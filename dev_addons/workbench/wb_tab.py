@@ -498,7 +498,7 @@ class WorkbenchTab(QWidget):
             return None
         ok, why = a.available(self)
         if not ok:
-            self.say(why)
+            a.explain_unavailable(self, why)
             return None
         note = self.refresh_geometry_on_open(n) if getattr(a, "simulation", False) else None
         try:

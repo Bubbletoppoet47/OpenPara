@@ -44,9 +44,24 @@ class SlicerError(Exception):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the engine and the profiles
+NOT_INSTALLED = "The slicing engine is not installed in this copy of OpenPara."
+
+ENGINE_HELP = (
+    "The Slicer needs Orca Slicer's slicing engine: a compiled program (the module orca_core) with Orca's printer profiles in the same file. It is not part of OpenPara's own files, and "
+    "there is no automatic download of it yet.\n\n"
+    "On Windows it is made by the GitHub workflow 'Slicer engine (orca_core, Windows)' (the Actions page of the OpenPara repository): when a run has finished, open it, download the "
+    "artifact 'orca_core-windows' and choose that file here. It is a zip with the engine inside (orca_core-...whl); it does not need to be unpacked first.")
+
+
+def engine_home():
+    """The folder the engine is installed into: in the user folder and not in the add-on's own folder, because an update of the add-on replaces that folder."""
+    import paths
+    return os.path.join(paths.user_dir(), "slicer", "engine")
+
+
 def _engine_paths():
     here = os.path.dirname(os.path.abspath(__file__))
-    out = [os.environ.get("OPARA_ORCA_CORE_PYTHON", "")]
+    out = [os.environ.get("OPARA_ORCA_CORE_PYTHON", ""), engine_home()]
     for up in (os.path.join("..", ".."), os.path.join("..", "..", ".."), ".."):
         out.append(os.path.normpath(os.path.join(here, up, "engines", "orca_core", "python")))
     try:
@@ -60,26 +75,15 @@ def _engine_paths():
 def engine():
     """-> (the orca_core package, "") or (None, why not, in words).  The compiled part must be there too."""
     import sys
-    try:
-        import orca_core
-    except ImportError:
-        orca_core = None
-        for p in _engine_paths():
-            if p not in sys.path:
-                sys.path.insert(0, p)
-            try:
-                import orca_core
-                break
-            except ImportError:
-                continue
-    if orca_core is None:
-        return None, "The slicing engine is not part of this copy of OpenPara (the Slicer add-on's download)."
+    oc, why = engine_package()
+    if oc is None:
+        return None, why
     try:
         from orca_core import _engine
         _engine._core()
     except Exception as ex:                                  # noqa: BLE001
         return None, str(ex) or "The slicing engine cannot be loaded."
-    return orca_core, ""
+    return oc, ""
 
 
 def profiles():
@@ -108,7 +112,78 @@ def engine_package():
                 return orca_core, ""
             except ImportError:
                 continue
-    return None, "The slicing engine is not part of this copy of OpenPara (the Slicer add-on's download)."
+    return None, NOT_INSTALLED
+
+
+def install_engine_file(path, home=None):
+    """Installs the engine from a file: the wheel (orca_core-...whl) or the zip that GitHub gives for the workflow's artifact (it holds the wheel).  -> a sentence for the person.
+    Raises SlicerError in words.  The old engine, if there is one, is replaced; nothing is changed when the file is not an engine for this Python."""
+    import re
+    import shutil
+    import sys
+    import sysconfig
+    import tempfile
+    import zipfile
+    import addons
+    home = home or engine_home()
+    if not os.path.isfile(path):
+        raise SlicerError(f"There is no file {path}.")
+    work = tempfile.mkdtemp(prefix="opara_engine_")
+    try:
+        try:
+            z = zipfile.ZipFile(path)
+        except (zipfile.BadZipFile, OSError):
+            raise SlicerError(f"{os.path.basename(path)} is not a zip or a wheel file.") from None
+        with z:
+            names = z.namelist()
+            wheel = path
+            if not any(n.startswith("orca_core/") for n in names):                       # the artifact of the workflow: a zip that holds the wheel
+                inner = [n for n in names if n.lower().endswith(".whl") and "/" not in n.strip("/")]
+                if len(inner) != 1:
+                    raise SlicerError(f"{os.path.basename(path)} does not hold the slicing engine (a file orca_core-...whl was expected).")
+                z.extract(inner[0], work)
+                wheel = os.path.join(work, inner[0])
+        base = os.path.basename(wheel)
+        m = re.match(r"orca_core-[^-]+-(cp(\d)(\d+))-[^-]+-(.+)\.whl$", base)
+        if m:
+            if (int(m.group(2)), int(m.group(3))) != sys.version_info[:2]:
+                raise SlicerError(f"This engine was built for Python {m.group(2)}.{m.group(3)}; this OpenPara runs Python {sys.version_info[0]}.{sys.version_info[1]}.")
+            here = sysconfig.get_platform().replace("-", "_").replace(".", "_")
+            if m.group(4) != here and not (here.startswith("linux") and m.group(4).startswith(("linux", "manylinux"))):
+                raise SlicerError(f"This engine is for {m.group(4)}; this computer is {here}.")
+        staging = os.path.join(work, "unpacked")
+        os.makedirs(staging)
+        try:
+            addons.unpack_wheel(wheel, staging)
+        except (zipfile.BadZipFile, addons.AddonError, OSError) as ex:
+            raise SlicerError(f"The engine file could not be unpacked: {ex}") from None
+        pkg = os.path.join(staging, "orca_core")
+        compiled = [n for n in (os.listdir(pkg) if os.path.isdir(pkg) else []) if n.startswith("_orca_core") and n.endswith((".pyd", ".so"))]
+        if not os.path.isfile(os.path.join(pkg, "__init__.py")) or not compiled:
+            raise SlicerError("The file does not hold the compiled slicing engine (orca_core with its _orca_core module).")
+        has_profiles = os.path.isfile(os.path.join(pkg, "resources", "profiles.zip"))
+        new = home + ".new"
+        shutil.rmtree(new, ignore_errors=True)
+        os.makedirs(os.path.dirname(home), exist_ok=True)
+        shutil.copytree(staging, new)
+        if os.path.isdir(home):
+            shutil.rmtree(home, ignore_errors=True)
+            if os.path.isdir(home):
+                shutil.rmtree(new, ignore_errors=True)
+                raise SlicerError("The engine that is installed now is in use. Restart OpenPara and choose the file again.")
+        os.replace(new, home)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    for n in [k for k in sys.modules if k == "orca_core" or k.startswith("orca_core.") or k == "_orca_core"]:       # what was imported from elsewhere must not stay
+        sys.modules.pop(n, None)
+    import importlib
+    importlib.invalidate_caches()
+    if home not in sys.path:
+        sys.path.insert(0, home)
+    oc, why = engine()
+    if oc is None:
+        raise SlicerError(f"The engine was installed but cannot be loaded: {why}")
+    return "The slicing engine is installed" + (" with the printer profiles." if has_profiles else ", but the file has no printer profiles (Setup needs them).")
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the Setup
@@ -341,9 +416,46 @@ def summary(res):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the adapter
+def offer_engine_install(tab, why):
+    """The block was opened and there is no engine: say what is missing and offer to install it from a file.  The box is opened and not run, so it never holds up the caller."""
+    from PyQt6.QtWidgets import QFileDialog, QMessageBox
+    box = QMessageBox(tab)
+    box.setIcon(QMessageBox.Icon.Information)
+    box.setWindowTitle("Slicer: the slicing engine is missing")
+    box.setText(why)
+    box.setInformativeText(ENGINE_HELP + "\n\nIt is installed into: " + engine_home())
+    choose = box.addButton("Choose the engine file...", QMessageBox.ButtonRole.AcceptRole)
+    box.addButton(QMessageBox.StandardButton.Close)
+
+    def done(_btn):
+        if box.clickedButton() is not choose:
+            return
+        path, _ = QFileDialog.getOpenFileName(tab, "The slicing engine (orca_core-...whl, or the zip from GitHub)", "", "Engine (*.whl *.zip);;All files (*)")
+        if not path:
+            return
+        try:
+            tab.say(install_engine_file(path))
+        except SlicerError as ex:
+            tab.say(str(ex))
+            QMessageBox.warning(tab, "Slicer: the engine was not installed", str(ex))
+            return
+        try:
+            tab.toolbox.fill()
+        except Exception:                                    # noqa: BLE001
+            pass
+    box.buttonClicked.connect(done)
+    tab._slicer_engine_box = box
+    box.open()
+    return box
+
+
 class SlicerAdapter(nodes.Adapter):
     kind = "slicer"
     first_cell = "setup"
+
+    def explain_unavailable(self, tab, why):
+        tab.say(why)
+        offer_engine_install(tab, why)
 
     def available(self, tab):
         oc, why = engine()

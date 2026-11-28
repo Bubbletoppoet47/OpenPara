@@ -29,7 +29,7 @@ def _core():
                 return _orca_core
             except ImportError:
                 pass
-        raise errors.EngineMissing("The slicing engine is not built into this copy of OpenPara yet.") from None
+        raise errors.EngineMissing("The slicing engine is not installed in this copy of OpenPara (it is not built for this computer yet, or its file was not chosen).") from None
     return _orca_core
 
 

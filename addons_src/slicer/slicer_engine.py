@@ -48,7 +48,7 @@ def status(add_on_folder=None):
         mod = importlib.import_module(MODULE)
     except ModuleNotFoundError:
         return {"available": False, "version": "",
-                "reason": "The slicing engine has not been downloaded yet. It is a separate download the first time you slice."}
+                "reason": "The slicing engine is not installed. Open a Slicer block in a Workbench and choose the engine file there (there is no automatic download yet)."}
     except Exception as e:                                 # noqa: BLE001
         return {"available": False, "version": "",
                 "reason": "The slicing engine is there but cannot be loaded (%s: %s)." % (type(e).__name__, e)}

@@ -73,6 +73,14 @@ od = os.path.join(tempfile.mkdtemp(), "mine")
 r3 = job().slice(backend=BACKEND, output_dir=od)
 assert os.path.dirname(r3.gcode_path) == od
 
+# the embedded Python of OpenPara (python312._pth) is started as `python -I` would be: PYTHONPATH and the current folder are ignored.  The worker must still find its package.
+if os.name != "nt":
+    iso = os.path.join(tempfile.mkdtemp(), "python_isolated")
+    open(iso, "w").write('#!/bin/sh\nexec "%s" -I "$@"\n' % sys.executable)
+    os.chmod(iso, 0o755)
+    r4 = job().slice(backend=BACKEND, python=iso)
+    assert len(r4.paths) == len(r.paths), "a worker started in isolated mode (as the embedded Python is) finds the package and slices"
+
 # ---- 2. errors that are the engine's way of saying no: typed, with the key and the object, and the worker is not blamed
 e = raises(errors.ConfigError, lambda: job("config").slice(backend=BACKEND))
 assert e.key == "sparse_infill_density" and e.object == "cube" and "between 0 %" in str(e)

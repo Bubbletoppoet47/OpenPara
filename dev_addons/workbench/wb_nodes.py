@@ -34,6 +34,10 @@ class Adapter:
         """(True, "") or (False, why not): the add-on that the kind needs is not installed, a package is missing ..."""
         return True, ""
 
+    def explain_unavailable(self, tab, why):
+        """The person opened a block that cannot be opened here: say why (a kind may offer more than words, for example to install what is missing)."""
+        tab.say(why)
+
     # ---- the node and its editor
     def created(self, tab, node):
         """A node of this kind was just added in the schematic."""

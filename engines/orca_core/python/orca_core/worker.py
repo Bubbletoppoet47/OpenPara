@@ -160,6 +160,13 @@ def _package_parent():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def worker_command(python, folder):
+    """The command that starts the worker.  The package's folder is put on the path by the command itself and not through PYTHONPATH or the working folder: OpenPara's own Python (the
+    embedded one) has a python312._pth file, which makes it ignore PYTHONPATH and the current folder (as -I does), and `-m orca_core.worker` would then not find the package."""
+    code = "import sys; sys.path.insert(0, sys.argv[1]); import orca_core.worker as w; sys.exit(w.worker_main(sys.argv[2]))"
+    return [python, "-c", code, _package_parent(), folder]
+
+
 def run_job(objects, settings, threads=1, until="gcode", progress=None, cancel=None, timeout=None, backend=None, python=None,
             cancel_grace=3.0, poll=0.05, keep_folder=False, output_dir=None):
     """Slices in a worker process and returns the Result (its G-code file is in a folder that the caller owns: result.gcode_path).
@@ -180,7 +187,7 @@ def run_job(objects, settings, threads=1, until="gcode", progress=None, cancel=N
             kw["creationflags"] = 0x08000000                      # CREATE_NO_WINDOW: no black window next to OpenPara
         log = open(os.path.join(folder, "worker.log"), "wb")
         try:
-            proc = subprocess.Popen([python or sys.executable, "-m", "orca_core.worker", folder], cwd=folder, env=env,
+            proc = subprocess.Popen(worker_command(python or sys.executable, folder), cwd=folder, env=env,
                                     stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **kw)
         finally:
             log.close()

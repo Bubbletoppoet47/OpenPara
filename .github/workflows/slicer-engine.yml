@@ -128,7 +128,9 @@ jobs:
           Copy-Item $mod.FullName engines/orca_core/python/orca_core/
           # Orca's licence (AGPL-3.0) and notices go into the wheel next to the module
           Copy-Item orca_src\LICENSE.txt engines/orca_core/python/orca_core/LICENSE-OrcaSlicer.txt
-          python -m pip wheel --no-deps -w wheelhouse engines/orca_core/python
+          # Orca's printer profiles (the Elegoo ones, the generic filaments and the generic printers), unchanged, in one zip inside the package: nothing else has to be downloaded
+          python engines/orca_core/tools/build_profiles.py orca_src/resources/profiles engines/orca_core/python/orca_core/resources/profiles.zip --orca-version $env:ORCA_TAG
+          python -m pip wheel --no-deps -w wheelhouse ./engines/orca_core/python
 
       - uses: actions/upload-artifact@v4
         with:

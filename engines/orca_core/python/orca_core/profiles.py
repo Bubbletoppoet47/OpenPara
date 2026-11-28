@@ -100,7 +100,7 @@ class Profiles:
 
     def __init__(self, location, user_dir=None):
         if not location or not os.path.exists(location):
-            raise ProfileError("The printer profiles are not there (looked in %r). Download them in the slicer add-on's settings." % (location,))
+            raise ProfileError("The printer profiles are not there (looked in %r). They come with the slicing engine (resources/profiles.zip in the engine file) or from the folder in ORCA_CORE_PROFILES." % (location,))
         self.location = location
         self.src = _Folder(location) if os.path.isdir(location) else _Zip(location)
         self.user_dir = user_dir

@@ -14,4 +14,4 @@ license = { text = "AGPL-3.0-only" }
 packages = ["orca_core"]
 
 [tool.setuptools.package-data]
-orca_core = ["*.pyd", "*.so", "resources/info/*.json", "resources/README.md", "LICENSE-*.txt"]
+orca_core = ["*.pyd", "*.so", "resources/info/*.json", "resources/README.md", "resources/profiles.zip", "LICENSE-*.txt"]

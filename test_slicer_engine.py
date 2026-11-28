@@ -12,7 +12,7 @@ assert set(st) == {"available", "version", "reason"}
 if st["available"]:
     print("note: a real orca_core is installed here; the 'missing' checks are skipped")
 else:
-    assert st["version"] == "" and "downloaded" in st["reason"] and "Traceback" not in st["reason"], st
+    assert st["version"] == "" and "not installed" in st["reason"] and "Traceback" not in st["reason"], st
     assert se.load() is None
 
 # 2. a folder that does not exist leaves the path alone

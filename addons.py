@@ -85,7 +85,7 @@ CATALOG = {
                  "description": "Live autotune: sing or speak into a microphone and hear yourself pulled onto the notes of a key and scale, with a "
                                 "tuner display. Wear headphones. Mainly for fun. Playground only."},
     "slicer": {"name": "Slicer",
-               "description": "Slicer: slice a part or an assembly with Orca Slicer's slicing engine, built into OpenPara, and use the toolpaths and G-code in a Workbench (for example as the print data of an anisotropic 3D analysis). Needs a printer profile and the engine, which is downloaded the first time. Playground only."},
+               "description": "Slicer: slice a part or an assembly with Orca Slicer's slicing engine, built into OpenPara, and use the toolpaths and G-code in a Workbench (for example as the print data of an anisotropic 3D analysis). Needs the slicing engine (a compiled Windows file with Orca's printer profiles in it, chosen from a file the first time: there is no automatic download yet). Playground only."},
     "trainer": {"project_marker": {"marker": "training.json", "format": "openpara-training"},
                 "name": "Trainer",
                 "description": "Merge annotator datasets (zips) into one training project, choose training and validation sets and distortions, and "
