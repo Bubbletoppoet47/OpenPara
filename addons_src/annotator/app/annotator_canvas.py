@@ -53,6 +53,7 @@ class ImageCanvas(QWidget):
         self._qimg = None                 # (QImage, x, y) of the drawn picture part
         self.scale = 1.0
         self.offset = (0, 0)
+        self.tag_opacity = 1.0            # how solid the name tag of each box is: 0 = not drawn, 1 = as it always was (the outline is not changed by it)
 
     # ------------------------------------------------------------------ geometry (same as the Tk version)
     def fit_geometry(self):
@@ -261,8 +262,13 @@ class ImageCanvas(QWidget):
         p.drawText(QRectF(0, self.height() / 2, self.width(), 24), Qt.AlignmentFlag.AlignCenter, "Choose a frame in the list on the left. Nothing is shown here when the list has no frame to choose.")
 
     def box_label(self, p, text, box, color):
-        """The class and the distance on a tab of the class's colour, on the top edge of the box (inside it when the box is at the top of the picture)."""
+        """The class and the distance on a tab of the class's colour, on the top edge of the box (inside it when the box is at the top of the picture).  The tag is drawn at
+        `tag_opacity` (the number in the Annotate ribbon); the box's outline is drawn before it, at full strength."""
+        op = max(0.0, min(1.0, float(self.tag_opacity)))
+        if op <= 0.0:
+            return
         p.save()
+        p.setOpacity(p.opacity() * op)                   # the tab and its text together: the colours stay, the tag is see-through
         f = QFont(self.font())
         f.setPointSize(10)
         f.setBold(True)

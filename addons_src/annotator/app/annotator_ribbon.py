@@ -111,6 +111,7 @@ class Ribbon(QTabWidget):
         self.setDocumentMode(True)
         self.setTabPosition(QTabWidget.TabPosition.South)
         self.buttons = {}                 # key -> QToolButton, over all pages
+        self.fields = {}                  # key -> the window's own widgets on the pages (for example the Tag opacity entry), over all pages
         self.page_index = {}              # page name -> tab index
 
     def add_page(self, name, items):
@@ -120,6 +121,7 @@ class Ribbon(QTabWidget):
         lay.setContentsMargins(6, 2, 6, 2)
         lay.setSpacing(2)
         made = {}
+        fields = {}                                  # the items that are a widget of the window's own and not a button
         groups = {}
         for it in items:
             if it == "|":
@@ -131,6 +133,7 @@ class Ribbon(QTabWidget):
             if it.get("widget") is not None:
                 lay.addWidget(it["widget"])
                 made[it["key"]] = it["widget"]
+                fields[it["key"]] = it["widget"]
                 continue
             b = make_button(it)
             lay.addWidget(b)
@@ -148,7 +151,8 @@ class Ribbon(QTabWidget):
         sc.setFrameShape(QFrame.Shape.NoFrame)
         sc.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.page_index[name] = self.addTab(sc, name)
-        self.buttons.update(made)
+        self.buttons.update({k: v for k, v in made.items() if k not in fields})      # `buttons` holds buttons only
+        self.fields.update(fields)
         return made
 
     def show_page(self, name):

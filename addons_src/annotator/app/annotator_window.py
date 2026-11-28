@@ -23,9 +23,9 @@ import threading
 
 import numpy as np
 from PIL import Image
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QShortcut
-from PyQt6.QtWidgets import QCheckBox, QFileDialog, QHBoxLayout, QLabel, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QCheckBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget
 
 try:                                                         # inside OpenPara: the shared look (bar, button weights); on its own the annotator does without
     import ui_kit
@@ -61,6 +61,30 @@ def models_dir():
     except Exception:  # noqa: BLE001
         base = os.path.join(os.path.expanduser("~"), ".openpara")
     return os.path.join(base, "Annotator", "Models")
+
+
+def ui_settings_path():
+    """The Annotator's settings of the person (not of a project): <user folder>/Annotator/settings.json."""
+    return os.path.join(os.path.dirname(models_dir()), "settings.json")
+
+
+def load_ui_settings():
+    try:
+        with open(ui_settings_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_ui_settings(d):
+    """Best effort: a setting that cannot be written is only forgotten at the next start."""
+    try:
+        os.makedirs(os.path.dirname(ui_settings_path()), exist_ok=True)
+        with open(ui_settings_path(), "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1)
+    except OSError:
+        pass
 
 
 def untitled_dir():
@@ -222,6 +246,7 @@ class AnnotatorWindow(QMainWindow):
         self.panel = pnl.AnnotatorPanel(self)
         body.addWidget(self.panel)
         self.canvas = cv.ImageCanvas(self)
+        self.canvas.tag_opacity = self._saved_tag_opacity()
         body.addWidget(self.canvas)
         body.setStretchFactor(1, 1)
         body.setSizes([330, 900])
@@ -269,6 +294,47 @@ class AnnotatorWindow(QMainWindow):
             out[page].append(rib.button(f"addon{i}", icon, label, shown, lambda fn=fn: fn(self)))
         return out
 
+    # ---- the opacity of the name tag on each box (a setting of the person, not of the project)
+    TAG_OPACITY_STEP = 0.1
+
+    @staticmethod
+    def _saved_tag_opacity():
+        v = load_ui_settings().get("tag_opacity", 1.0)
+        try:
+            return max(0.0, min(1.0, float(v)))
+        except (TypeError, ValueError):
+            return 1.0
+
+    def _tag_opacity_block(self):
+        """The entry with its up and down arrows: 0 is a tag you cannot see, 1 a solid one (as it was).  The outline of the box is not changed by it."""
+        spin = QDoubleSpinBox()
+        spin.setRange(0.0, 1.0)
+        spin.setDecimals(2)
+        spin.setSingleStep(self.TAG_OPACITY_STEP)
+        spin.setKeyboardTracking(False)                      # a typed value counts when Enter is pressed or the box is left, not at every key
+        spin.setValue(self.canvas.tag_opacity)
+        spin.setFixedWidth(72)
+        spin.setToolTip("How see-through the name tag on each box is: 0 is invisible, 1 is solid (how it was). Type a number or use the arrows. The box's outline does not change.")
+        spin.valueChanged.connect(self._on_tag_opacity)
+        spin.editingFinished.connect(self._canvas_focus)
+        self.tag_opacity_spin = spin
+        block, _cap = rib.field_block([("Tag opacity", spin)], caption="0 clear  ·  1 solid", label_px=70)
+        return block
+
+    def _on_tag_opacity(self, value):
+        self.canvas.tag_opacity = float(value)
+        d = load_ui_settings()
+        d["tag_opacity"] = round(float(value), 2)
+        save_ui_settings(d)
+        self.canvas.update()
+        QTimer.singleShot(0, self._canvas_focus)             # the hotkeys of the picture must keep working after the arrows were clicked
+
+    def _canvas_focus(self):
+        try:
+            self.canvas.setFocus()
+        except RuntimeError:                                 # (the window was closed meanwhile)
+            pass
+
     def _build_ribbon(self):
         B, R = rib.button, self.ribbon
         addon = self._addon_buttons()
@@ -285,6 +351,8 @@ class AnnotatorWindow(QMainWindow):
             B("lidar", "ann_lidar", "LiDAR\ndistance", "", checkable=True),
             B("clear_dist", "ann_clear_dist", "Clear\ndistance", "Remove the distance of the selected box.", self.clear_selected_distance),
             B("delete_box", "ann_delete_box", "Delete\nbox", "", self.delete_selected_box),
+            "|",
+            rib.widget("tag_opacity", self._tag_opacity_block()),
             "|",
             B("retry_ai", "ann_retry_ai", "Clear &&\nretry AI", "Wipes this image's boxes and predicts again.", self.clear_and_retry_ai),
         ])
