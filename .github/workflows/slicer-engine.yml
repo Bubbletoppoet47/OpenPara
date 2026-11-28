@@ -8,6 +8,11 @@ name: Slicer engine (orca_core, Windows)
 # CMake file and the same dependency list; the first run will find what is different (the first full build is SLC-1's Windows gate).  Expect to
 # change it after that run.
 on:
+  # GitHub lists a hand-started workflow only when its file is on the default branch, and nothing of the slicer goes to main yet; so a push to dev that changes
+  # engines/orca_core/WINDOWS_BUILD (and only that: no other push starts this long job) starts it too.  Change the number in that file to start a build.
+  push:
+    branches: [dev]
+    paths: ["engines/orca_core/WINDOWS_BUILD"]
   workflow_dispatch:
     inputs:
       run_parity:
