@@ -56,20 +56,58 @@ jobs:
       - name: "Our patches (a patch that does not apply fails the job: that is how a new Orca announces itself)"
         run: python engines/orca_core/tools/prepare_orca.py orca_src
 
-      - name: Cache of the dependencies
-        uses: actions/cache@v4
+      # The libraries take hours to build.  Each group is a step of its own (the run's step list then shows where the time goes and a hang names itself), and what was built is saved
+      # whatever happens afterwards (a failure or a cancel in a later step does not throw the libraries away): the next run starts from it.
+      - name: Cache of the dependencies (restore)
+        uses: actions/cache/restore@v4
         with:
           path: vcpkg-cache
           key: vcpkg-${{ runner.os }}-${{ hashFiles('engines/orca_core/ORCA_PIN', 'engines/orca_core/CMakeLists.txt') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-
 
-      - name: Dependencies (vcpkg)
+      - name: vcpkg itself
         shell: pwsh
         run: |
-          # the libraries the CMake file asks for: Boost 1.83 (the components listed in CMakeLists.txt), TBB, zlib, libpng, libjpeg, expat, OpenSSL,
-          # NLopt, cereal; CGAL 6.2.1 and Eigen 5.0.1 come from their own sources (ORCA_PIN), libnoise from its source
           git clone --depth 1 https://github.com/microsoft/vcpkg.git vcpkg
           & vcpkg\bootstrap-vcpkg.bat -disableMetrics
-          & vcpkg\vcpkg.exe install "boost-system" "boost-filesystem" "boost-thread" "boost-log" "boost-locale" "boost-regex" "boost-chrono" "boost-atomic" "boost-date-time" "boost-iostreams" "boost-program-options" "boost-nowide" "boost-geometry" "boost-multiprecision" "boost-property-tree" "boost-spirit" "boost-polygon" "boost-polygon" "tbb" "zlib" "libpng" "libjpeg-turbo" "expat" "openssl" "nlopt" "cereal" "gmp" "mpfr" "pybind11" --triplet $env:VCPKG_DEFAULT_TRIPLET
+
+      # the libraries the CMake file asks for: Boost 1.83 (the components listed in CMakeLists.txt), TBB, zlib, libpng, libjpeg, expat, OpenSSL, NLopt, cereal; GMP and MPFR for CGAL;
+      # CGAL 6.2.1 and Eigen 5.0.1 come from their own sources (ORCA_PIN), libnoise from its source
+      - name: "vcpkg: Boost"
+        timeout-minutes: 120
+        shell: pwsh
+        run: |
+          & vcpkg\vcpkg.exe install "boost-system" "boost-filesystem" "boost-thread" "boost-log" "boost-locale" "boost-regex" "boost-chrono" "boost-atomic" "boost-date-time" "boost-iostreams" "boost-program-options" "boost-nowide" "boost-geometry" "boost-multiprecision" "boost-property-tree" "boost-spirit" "boost-polygon" --triplet $env:VCPKG_DEFAULT_TRIPLET
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg failed (Boost)" }
+
+      - name: "vcpkg: TBB, zlib, libpng, libjpeg, expat, NLopt, cereal, pybind11"
+        timeout-minutes: 60
+        shell: pwsh
+        run: |
+          & vcpkg\vcpkg.exe install "tbb" "zlib" "libpng" "libjpeg-turbo" "expat" "nlopt" "cereal" "pybind11" --triplet $env:VCPKG_DEFAULT_TRIPLET
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg failed (TBB and the small libraries)" }
+
+      - name: "vcpkg: OpenSSL"
+        timeout-minutes: 60
+        shell: pwsh
+        run: |
+          & vcpkg\vcpkg.exe install "openssl" --triplet $env:VCPKG_DEFAULT_TRIPLET
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg failed (OpenSSL)" }
+
+      - name: "vcpkg: GMP and MPFR"
+        timeout-minutes: 90
+        shell: pwsh
+        run: |
+          & vcpkg\vcpkg.exe install "gmp" "mpfr" --triplet $env:VCPKG_DEFAULT_TRIPLET
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg failed (GMP and MPFR)" }
+
+      - name: Cache of the dependencies (save, whatever happened)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('engines/orca_core/ORCA_PIN', 'engines/orca_core/CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Eigen, CGAL and libnoise from source
         shell: pwsh
