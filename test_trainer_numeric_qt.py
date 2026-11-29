@@ -140,6 +140,20 @@ assert txt.startswith("network, rung 6   distance only") and "distance error" in
 assert os.path.isfile(w.models_list.item(0).data(0x100)) and w.models_list.item(0).data(0x100).endswith(".opdm")
 assert not os.path.exists(os.path.join(tc.annotator_models_dir(), "Scratch")) and not os.path.exists(os.path.join(tc.annotator_models_dir(), "Assist"))
 ok("Start training runs the network in the background without torch; the model is listed as 'network, rung 6 - distance only' with its error")
+tip = w.models_list.item(0).toolTip()
+assert "   90% within " in txt and "Error bands on the validation boxes" in tip and "all classes (" in tip and "90 % within " in tip, (txt, tip)
+newest = w.models_list.item(0).data(0x100)
+old_copy = os.path.join(os.path.dirname(newest), "older_model.opdm")                                 # a file made before the bands were saved
+d = json.load(open(newest))
+d.pop("error_bands")
+d["created"] = d["created"] - 10
+json.dump(d, open(old_copy, "w"))
+w.refresh_models()
+assert w.models_list.count() == 2 and "90% within" not in w.models_list.item(1).text() and "No error bands in this file" in w.models_list.item(1).toolTip(), w.models_list.item(1).toolTip()
+os.remove(old_copy)
+w.refresh_models()
+assert w.models_list.count() == 1
+ok("the model list says '90% within x%' and its hover text gives the error bands per class; a file made before the bands existed says so instead")
 
 # ---- the Train page followed the run (live.json) and says how it ended
 assert os.path.isfile(os.path.join(w.tp.runs_dir, sorted(os.listdir(w.tp.runs_dir))[-1], "live.json"))

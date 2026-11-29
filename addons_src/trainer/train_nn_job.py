@@ -342,6 +342,10 @@ def main():
                  "train_recordings": int(len(set(train.group))), "val_recordings": int(len(set(val.group)))}
         res = eh.result_json("3", key, rep["pred"], val.dist, seed=rep["seed"], split="validation", config=json_cfg(cfg), group=val.group, train_rows=len(train),
                              train_seconds=rep["seconds"], n_boot=int(P["n_boot"]), extra=extra)
+        bands = eh.error_bands(rep["pred"], val.dist, val.cls, val.names)          # how far off, per class, on the validation boxes: kept in the model file
+        res["error_bands"] = bands
+        for line in eh.bands_text(bands):
+            print(f"[{key}]   error band, {line}", flush=True)
         vdir = os.path.join(run, "variants", key)
         os.makedirs(vdir, exist_ok=True)
         with open(os.path.join(vdir, "result.json"), "w", encoding="utf-8") as f:
@@ -350,7 +354,7 @@ def main():
         m = res["metrics"]
         scores = {"dist_median_err": round(m["median_rel_err"], 4), "dist_within_20": round(m["within20"], 4), "dist_mae_m": round(m["mae_m"], 3)}
         path = model.save(os.path.join(run, "models", key + dmod.EXT), scores=scores,
-                          extra={"trained": {"rows": len(train), "val_rows": len(val), "seconds": round(rep["seconds"], 3), "seed": rep["seed"], "classes": train.names,
+                          extra={"error_bands": bands, "trained": {"rows": len(train), "val_rows": len(val), "seconds": round(rep["seconds"], 3), "seed": rep["seed"], "classes": train.names,
                                              "ci95_median_rel_err": res["ci95"]["median_rel_err"], "trainer": job.get("trainer"), "run": os.path.basename(run), "rung": rung}})
         rung_out[rung] = {"key": key, "lr": best_lr, "stats": stats, "rep": rep, "res": res, "path": path, "across": across, "n_runs": len(mine),
                           "n_diverged": sum(x["diverged"] for x in mine), "epochs_to_target_median": extra["epochs_to_target"]["median"], "across_runs_ok": errs_ok}

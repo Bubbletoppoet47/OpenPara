@@ -147,6 +147,13 @@ def distance_models():
     return dist_models
 
 
+def eval_harness():
+    """The eval_harness module (numpy only; it lives beside this file): error bands and how they read."""
+    distance_models()
+    import eval_harness as eh
+    return eh
+
+
 def list_distance_versions(models_dir):
     """The distance-only models in <models_dir>/Distance/*.opdm, newest first, in the shape of model_library.list_versions plus 'kind': 'distance', 'family', 'id', 'pickled'
     and 'info' (what the fit says about itself).  Only the head of each file is read, never a pickle."""
@@ -162,7 +169,7 @@ def list_distance_versions(models_dir):
         tr = h.get("trained") or {}
         out.append({"path": p, "file": f, "key": "distance", "kind": "distance", "size": None, "ts": h.get("created") or os.path.getmtime(p), "trainer": tr.get("trainer"),
                     "classes": h.get("names") or tr.get("classes"), "scores": h.get("scores"), "based_on": None, "family": h.get("family"), "id": h.get("id"),
-                    "pickled": bool(h.get("pickled")), "info": h.get("info")})
+                    "pickled": bool(h.get("pickled")), "info": h.get("info"), "bands": h.get("error_bands")})
     out.sort(key=lambda v: (v["ts"], v["file"]), reverse=True)
     return out
 

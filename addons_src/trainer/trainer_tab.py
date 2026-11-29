@@ -1596,9 +1596,15 @@ class TrainerTab(QWidget):
             if v.get("kind") == "distance":
                 what = tc.model_types().get("nn_ladder" if v.get("family") == "mlp" else "classical_regress", {}).get("size_names", {})
                 name = (f"network, rung {(v.get('info') or {}).get('rung')}" if v.get("family") == "mlp" else what.get(v.get("family"), v.get("family")))
-                it = QListWidgetItem(f"{name}   distance only   {time.strftime('%Y-%m-%d %H:%M', time.localtime(v['ts']))}" + self.ml.distance_text(sc, "   "))
+                eh = tc.eval_harness()
+                b90, _src = eh.band_value(v.get("bands"), None, 0.9)
+                it = QListWidgetItem(f"{name}   distance only   {time.strftime('%Y-%m-%d %H:%M', time.localtime(v['ts']))}" + self.ml.distance_text(sc, "   ")
+                                     + (f"   90% within {b90 * 100:.0f}%" if b90 is not None else ""))
                 it.setData(Qt.ItemDataRole.UserRole, v["path"])
-                it.setToolTip(v["file"] + ("\nThis file holds a pickle: it is opened only if you say you trust it." if v.get("pickled") else ""))
+                lines = eh.bands_text(v.get("bands"))
+                it.setToolTip(v["file"] + ("\nThis file holds a pickle: it is opened only if you say you trust it." if v.get("pickled") else "")
+                              + ("\nError bands on the validation boxes (the error, relative to the labelled distance, that this share of the boxes stays inside):\n" + "\n".join(lines)
+                                 if lines else "\nNo error bands in this file (it was made before the Trainer saved them)."))
                 self.models_list.addItem(it)
                 continue
             kind = {"two": "classes + boxes + distance", "old": "classes + boxes + distance (earlier kind)"}.get(tc.checkpoint_kind(v["path"]), "classes + boxes")

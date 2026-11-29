@@ -184,6 +184,10 @@ def main():
         m = res["metrics"]
         print(f"[{v}] validation: median error {pct(m['median_rel_err'])} (95%: {pct(res['ci95']['median_rel_err'][0])} - {pct(res['ci95']['median_rel_err'][1])}), "
               f"within 20%: {pct(m['within20'])}, off by {m['mae_m']:.2f} m on average   [{res['train_seconds']:.1f} s, {res['parameters']} parameters]", flush=True)
+        bands = eh.error_bands(pred, val.dist, val.cls, val.names)          # how far off, per class, on the validation boxes: kept in the model file
+        res["error_bands"] = bands
+        for line in eh.bands_text(bands):
+            print(f"[{v}]   error band, {line}", flush=True)
         vdir = os.path.join(run, "variants", v)
         os.makedirs(vdir, exist_ok=True)
         with open(os.path.join(vdir, "result.json"), "w", encoding="utf-8") as f:
@@ -191,7 +195,7 @@ def main():
         write_predictions(os.path.join(vdir, "predictions.csv"), val, pred)
         scores = {"dist_median_err": round(m["median_rel_err"], 4), "dist_within_20": round(m["within20"], 4), "dist_mae_m": round(m["mae_m"], 3)}
         path = model.save(os.path.join(models_out, v + dmod.EXT), scores=scores,
-                          extra={"trained": {"rows": len(train), "val_rows": len(val), "seconds": round(res["train_seconds"], 3), "seed": seed, "classes": train.names,
+                          extra={"error_bands": bands, "trained": {"rows": len(train), "val_rows": len(val), "seconds": round(res["train_seconds"], 3), "seed": seed, "classes": train.names,
                                              "ci95_median_rel_err": res["ci95"]["median_rel_err"], "trainer": job.get("trainer"), "run": os.path.basename(run)}})
         results[v], models[v], preds[v] = res, path, pred
     if not results:

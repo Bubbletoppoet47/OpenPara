@@ -195,6 +195,72 @@ def clip_m(d):
     return np.clip(np.asarray(d, float), D_MIN, D_MAX)
 
 
+# ------------------------------------------------------------------ error bands
+BAND_LEVELS = (0.5, 0.6, 0.7, 0.8, 0.9, 0.95)               # the shares of the validation boxes that stay inside a band (any level in between is read off linearly)
+BAND_MIN_BOXES = 20                                         # a class with fewer validation boxes has no band of its own: the band of all the boxes is used for it
+BAND_SHOWN = (0.5, 0.8, 0.9)                                # the levels the window and the log write out
+
+
+def error_bands(pred_m, true_m, cls=None, names=None, levels=BAND_LEVELS, min_boxes=BAND_MIN_BOXES):
+    """How far off the model can be, from its errors on the validation boxes: for each class (and for all boxes) the relative error |predicted - labelled| / labelled that a share of
+    the boxes stays inside.  values[i] belongs to levels[i]: with level 0.9 and value 0.22, nine validation boxes in ten are within 22 % of their label.  This is a statement about
+    boxes the model has not seen, so it is only as honest as the validation set: boxes of the training recordings would make it too small.
+        {"kind": "relative", "source": "validation", "levels": [...], "min_boxes": 20, "all": {"n", "values"}, "classes": {name: {"n", "values"}}}
+    names[k] is the name of class number k; `cls` gives the class number of each box (omit both for one band over all boxes)."""
+    p, t = np.asarray(pred_m, float).ravel(), np.asarray(true_m, float).ravel()
+    keep = np.isfinite(p) & np.isfinite(t) & (t > 0)
+    r = rel_err(p[keep], t[keep])
+    c = None if cls is None else np.asarray(cls, int).ravel()[keep]
+
+    def entry(rr):
+        return {"n": int(len(rr)), "values": [round(float(v), 5) for v in np.quantile(rr, levels)] if len(rr) else None}
+    out = {"kind": "relative", "source": "validation", "levels": [float(v) for v in levels], "min_boxes": int(min_boxes), "all": entry(r), "classes": {}}
+    if c is not None:
+        for k, name in enumerate(names or []):
+            out["classes"][str(name)] = entry(r[c == k])
+    return out
+
+
+def band_value(bands, name=None, level=0.9):
+    """(relative error, where it comes from) for one class (matched by name, any case) at a level: "class" when the class had enough validation boxes, else "all" (the band of all
+    the boxes); (None, None) when there are no bands.  A level between two stored ones is read off linearly, one outside them gets the nearest stored value.  name None: all boxes."""
+    if not isinstance(bands, dict):
+        return None, None
+    levels = bands.get("levels") or []
+    mine = None
+    if name is not None:
+        want = str(name).strip().lower()
+        for k, e in (bands.get("classes") or {}).items():
+            if str(k).strip().lower() == want:
+                mine = e
+                break
+    need = int(bands.get("min_boxes", BAND_MIN_BOXES))
+    for source, e in (("class", mine), ("all", bands.get("all"))):
+        if e and e.get("values") and len(e["values"]) == len(levels) and (source == "all" or int(e.get("n", 0)) >= need):
+            return float(np.interp(float(level), levels, e["values"])), source
+    return None, None
+
+
+def bands_text(bands, shown=BAND_SHOWN):
+    """The bands as lines of text, 'all classes (412 boxes): 50 % within 6.1 %, 80 % within 13.0 %, 90 % within 22.4 %', one for all boxes and one per class; [] without bands."""
+    if not isinstance(bands, dict) or not bands.get("all"):
+        return []
+    levels = bands.get("levels") or []
+    need = int(bands.get("min_boxes", BAND_MIN_BOXES))
+
+    def boxes(n):
+        return f"{n} box" + ("" if n == 1 else "es")
+
+    def line(label, e):
+        n = int((e or {}).get("n", 0))
+        if not e or not e.get("values"):
+            return f"{label}: no validation boxes"
+        if label != "all classes" and n < need:
+            return f"{label} ({boxes(n)}): too few for a band of its own, the band of all classes is used"
+        return f"{label} ({boxes(n)}): " + ", ".join(f"{round(lv * 100)} % within {float(np.interp(lv, levels, e['values'])) * 100:.1f} %" for lv in shown)
+    return [line("all classes", bands["all"])] + [line(k, e) for k, e in (bands.get("classes") or {}).items()]
+
+
 if __name__ == "__main__":                                   # python eval_harness.py pred.csv truth.csv  (one number per line): prints the metrics
     if len(sys.argv) != 3:
         print("usage: eval_harness.py predicted.txt labelled.txt   (one distance in metres per line)")

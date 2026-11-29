@@ -162,7 +162,7 @@ def read_header(path):
         return None
     if not isinstance(d, dict) or d.get("format") != FORMAT:
         return None
-    return {k: d.get(k) for k in ("family", "id", "imgsz", "nc", "names", "seed", "config", "info", "needs", "pickled", "created", "scores", "trained")}
+    return {k: d.get(k) for k in ("family", "id", "imgsz", "nc", "names", "seed", "config", "info", "needs", "pickled", "created", "scores", "trained", "error_bands")}
 
 
 def is_distance_model_file(path):

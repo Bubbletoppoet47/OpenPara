@@ -110,9 +110,14 @@ for v in ("pinhole", "loglinear", "knn", "boosting", "gp"):
     assert len(preds) == rj["n"] and list(preds[0]) == ["image", "class", "labelled_m", "predicted_m"]
     m = dm.load(os.path.join(run, "models", v + dm.EXT), trust_pickle=True)
     assert m.family == v
+    eb = dm.read_header(os.path.join(run, "models", v + dm.EXT))["error_bands"]
+    pr, lb = np.array([float(p["predicted_m"]) for p in preds]), np.array([float(p["labelled_m"]) for p in preds])
+    assert eb["source"] == "validation" and rj["error_bands"] == eb and eb["all"]["n"] == rj["n"] == len(preds) and list(eb["classes"]) == ["person"] and eb["classes"]["person"]["n"] == len(preds), (v, eb)
+    assert abs(eb["all"]["values"][4] - float(np.quantile(np.abs(pr - lb) / lb, 0.9))) < 2e-3 and f"[{v}]   error band, all classes (" in log, (v, eb["all"]["values"])
     assert rj["metrics"]["median_rel_err"] == eh.median_rel_err(np.array([float(p["predicted_m"]) for p in preds]), np.array([float(p["labelled_m"]) for p in preds])) or \
         abs(rj["metrics"]["median_rel_err"] - eh.median_rel_err(np.array([float(p["predicted_m"]) for p in preds]), np.array([float(p["labelled_m"]) for p in preds]))) < 1e-3
 ok("the run folder has results.csv, paired.csv, a result file, the predictions of every validation box and the model of each variant; the files agree with each other")
+ok("every model file carries the error bands of its validation boxes (50 to 95 %, for all boxes and for each class), the ones the predictions file gives, and the log prints them")
 
 pin = json.load(open(os.path.join(run, "variants", "pinhole", "result.json")))
 assert pin["config"]["seed"] == 0 and pin["train_rows"] == len(dd.load_boxes(yaml_path, "train")) and pin["n"] == len(dd.load_boxes(yaml_path, "val"))

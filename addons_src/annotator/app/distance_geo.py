@@ -101,6 +101,7 @@ class GeoModel:
         self.nc = int(header.get("nc", 1))
         self.names = [str(n) for n in (header.get("names") or [])]
         self.scores = header.get("scores") or {}
+        self.bands = header.get("error_bands") if isinstance(header.get("error_bands"), dict) else None      # the Trainer's error bands on its validation boxes (None in an older file)
         self.needs = list(header.get("needs") or [])
         self.info = header.get("info") or {}
         self.created = header.get("created")
@@ -158,6 +159,25 @@ class GeoModel:
     def kind_text(self):
         return KIND_TEXT.get(self.family, self.family)
 
+    def band(self, name=None, level=0.9, fallback=None):
+        """(relative error, where it comes from): how far off this model was on the validation boxes of the Trainer.  The relative error |predicted - labelled| / labelled that `level`
+        of the boxes of the class `name` (matched like class_numbers) stayed inside ("class"), or of all the boxes ("all") for a class with too few of its own.  A level between two
+        stored ones is read off linearly, one outside them gets the nearest.  An older file has no bands: `fallback` (a relative error the person typed, 0.25 for 25 %) comes back as
+        "typed", or (None, None) when there is none."""
+        levels = (self.bands or {}).get("levels") or []
+        mine = None
+        if name is not None:
+            want = str(name).strip().lower()
+            for k, e in ((self.bands or {}).get("classes") or {}).items():
+                if str(k).strip().lower() == want:
+                    mine = e
+                    break
+        need = int((self.bands or {}).get("min_boxes", 20))
+        for source, e in (("class", mine), ("all", (self.bands or {}).get("all"))):
+            if e and e.get("values") and len(e["values"]) == len(levels) and (source == "all" or int(e.get("n", 0)) >= need):
+                return float(np.interp(float(level), levels, e["values"])), source
+        return (float(fallback), "typed") if fallback is not None else (None, None)
+
     def describe(self):
         """One line: the kind, the classes it knows, and its median error on the Trainer's validation boxes when the file says so."""
         parts = [self.kind_text + (f" ({self.id})" if self.id else "")]
@@ -166,11 +186,14 @@ class GeoModel:
         err = self.scores.get("dist_median_err")
         if isinstance(err, (int, float)):
             parts.append(f"median error {err * 100:.1f} %")
+        b90, _src = self.band(None, 0.9)
+        if b90 is not None:
+            parts.append(f"90 % of its validation boxes within {b90 * 100:.0f} %")
         return "; ".join(parts)
 
 
 def _header(d):
-    return {k: d.get(k) for k in ("family", "id", "imgsz", "nc", "names", "seed", "config", "info", "needs", "pickled", "created", "scores", "trained")}
+    return {k: d.get(k) for k in ("family", "id", "imgsz", "nc", "names", "seed", "config", "info", "needs", "pickled", "created", "scores", "trained", "error_bands")}
 
 
 def from_dict(d, trust_pickle=False):

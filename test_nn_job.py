@@ -133,6 +133,10 @@ again = model.predict_boxes(val)
 assert np.allclose(again, [float(p["predicted_m"]) for p in preds], atol=1e-3) and len(preds) == len(val)
 assert abs(eh.median_rel_err(again, val.dist) - rj["metrics"]["median_rel_err"]) < 1e-3
 ok(f"the result file follows the schema; the saved network, read back from its file, answers what predictions.csv says (769 parameters, {rj['metrics']['median_rel_err'] * 100:.1f}% median error)")
+eb = dm.read_header(os.path.join(run, "models", "rung6" + dm.EXT))["error_bands"]
+assert eb["source"] == "validation" and rj["error_bands"] == eb and eb["all"]["n"] == len(val) == len(preds) and "[rung6]   error band, all classes (" in r.stdout, eb
+assert abs(eb["all"]["values"][4] - float(np.quantile(eh.rel_err(again, val.dist), 0.9))) < 2e-3 and list(eb["classes"]) == list(val.names), eb["all"]["values"]
+ok("the network's file carries the error bands of its validation boxes, the ones its predictions give, and the log prints them")
 
 # a network answers from raw boxes in the original picture too (what a detector hands over)
 xyxy = np.array([[300.0, 100.0, 340.0, 200.0]])
