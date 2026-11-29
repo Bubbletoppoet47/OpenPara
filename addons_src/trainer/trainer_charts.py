@@ -368,6 +368,91 @@ class LayerBars(QWidget):
         g.end()
 
 
+class LidarHist(QWidget):
+    """The Model tab's picture of the LiDAR dots: how many dots there are at each distance (dots per metre, so a wide bin is not taller for being wide), and the maximum range as a line.
+    What lies at or beyond the range is the ink; it all counts as "range or more"."""
+    LEFT, RIGHT, TOP, BOTTOM = 56, 14, 24, 36
+
+    def __init__(self):
+        super().__init__()
+        self.stats, self.range_m = None, None
+        self.setMinimumSize(320, 200)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def set_data(self, stats, range_m):
+        self.stats, self.range_m = stats, range_m
+        self.update()
+
+    def bars(self):
+        """[(lo, hi, dots per metre)] of the bins that are drawn: from 0 up to a little beyond the range (or the farthest dot)."""
+        st = self.stats
+        if not st or not st.get("dots"):
+            return [], 0.0
+        edges, counts = st["edges"], st["counts"]
+        top = max(float(self.range_m or 0) * 1.3, 10.0)
+        top = min(top, max(edges[-1], st["percentiles"].get("max", top)))
+        out = []
+        for k, c in enumerate(counts):
+            lo = edges[k]
+            hi = edges[k + 1] if k + 1 < len(edges) else top
+            if lo >= top:
+                break
+            hi = min(hi, top)
+            out.append((lo, hi, c / max(hi - lo, 1e-9) if k + 1 < len(edges) else c / max(edges[-1] - edges[-2], 1e-9)))
+        return out, top
+
+    def paintEvent(self, _e):
+        g = QPainter(self)
+        g.setRenderHint(QPainter.RenderHint.Antialiasing)
+        g.fillRect(self.rect(), QColor(SURFACE))
+        fm = QFontMetrics(self.font())
+        bars, top = self.bars()
+        if not bars:
+            g.setPen(QColor(AXIS))
+            g.drawText(self.rect(), int(Qt.AlignmentFlag.AlignCenter), "No LiDAR dots yet.")
+            g.end()
+            return
+        plot = QRectF(self.LEFT, self.TOP, self.width() - self.LEFT - self.RIGHT, max(40, self.height() - self.TOP - self.BOTTOM))
+        ymax = max(b[2] for b in bars) * 1.08 or 1.0
+        ticks = nice_ticks(0, ymax, integer=False)
+        y1 = max(ticks[-1], ymax)
+
+        def tx(d):
+            return plot.left() + plot.width() * d / top
+
+        def ty(v):
+            return plot.bottom() - plot.height() * v / y1
+
+        for v in ticks:
+            g.setPen(QPen(QColor(GRID), 1))
+            g.drawLine(QPointF(plot.left(), ty(v)), QPointF(plot.right(), ty(v)))
+            g.setPen(QColor(AXIS))
+            g.drawText(QRectF(0, ty(v) - 8, self.LEFT - 6, 16), int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), fmt_tick(v))
+        rng = float(self.range_m) if self.range_m else None
+        for lo, hi, dens in bars:
+            far = rng is not None and lo >= rng
+            g.setPen(Qt.PenStyle.NoPen)
+            g.setBrush(QBrush(QColor(INK if far else PALETTE[0])))
+            g.drawRect(QRectF(tx(lo), ty(dens), max(1.0, tx(hi) - tx(lo) - 1), plot.bottom() - ty(dens)))
+        for d in nice_ticks(0, top, integer=True):
+            if d <= top:
+                g.setPen(QColor(AXIS))
+                g.drawText(QRectF(tx(d) - 24, plot.bottom() + 5, 48, fm.height()), int(Qt.AlignmentFlag.AlignCenter), fmt_tick(d))
+        g.setPen(QColor(AXIS))
+        g.drawText(QRectF(plot.left(), plot.bottom() + 5 + fm.height(), plot.width(), fm.height()), int(Qt.AlignmentFlag.AlignCenter), "distance of a dot (m)")
+        g.drawText(QRectF(self.LEFT, 2, plot.width(), fm.height()), int(Qt.AlignmentFlag.AlignLeft), "dots per metre")
+        if rng is not None and rng <= top:
+            pen = QPen(QColor(INK), 1.5, Qt.PenStyle.DashLine)
+            g.setPen(pen)
+            g.drawLine(QPointF(tx(rng), plot.top()), QPointF(tx(rng), plot.bottom()))
+            g.setPen(QColor(INK))
+            g.drawText(QRectF(tx(rng) + 4, plot.top(), 120, fm.height()), int(Qt.AlignmentFlag.AlignLeft), f"{rng:g} m or more")
+        g.setPen(QPen(QColor(AXIS), 1))
+        g.drawLine(QPointF(plot.left(), plot.top()), QPointF(plot.left(), plot.bottom()))
+        g.drawLine(QPointF(plot.left(), plot.bottom()), QPointF(plot.right(), plot.bottom()))
+        g.end()
+
+
 class ChartsPane(QWidget):
     """Which run, which figure, which rungs; the chart or the table of its numbers; a sentence under it."""
     shown = pyqtSignal(str)                                  # the id of the figure that is drawn (for the window's status line)

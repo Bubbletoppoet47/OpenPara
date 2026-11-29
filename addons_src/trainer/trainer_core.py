@@ -39,8 +39,11 @@ HELPER_SCRIPT = os.path.join(HERE, "train_helper_job.py")
 DISTANCE_SCRIPT = os.path.join(HERE, "train_distance_job.py")
 CLASSICAL_SCRIPT = os.path.join(HERE, "train_classical_job.py")
 NN_SCRIPT = os.path.join(HERE, "train_nn_job.py")
-DISTANCE_DIR = "Distance"                   # models/Distance: the distance-only models (.opdm files)
+LIDAR_SCRIPT = os.path.join(HERE, "train_lidar_job.py")
+DISTANCE_DIR = "Distance"                   # models/Distance: the distance-only models (.opdm files, and the LiDAR networks, .oplm)
 DISTANCE_EXT = ".opdm"
+LIDAR_EXT = ".oplm"
+DISTANCE_EXTS = (DISTANCE_EXT, LIDAR_EXT)
 TWO_FORMAT = b"opara-two-model"             # a detector with a distance model added carries this at its start (distance_model.FORMAT)
 OLD_DISTANCE_FORMAT = b"gimble-det-dist"    # the earlier kind: one network for boxes and distance (gimble_model.MODEL_FORMAT)
 OLD_KIND_TEXT = ("This model is the earlier kind, where one network gave boxes and distance together. It still works in the Annotator and on "
@@ -116,6 +119,9 @@ def model_types():
                                                  "boosting": "Gradient boosting", "gp": "Gaussian process"}),
            "nn_ladder": dict(numeric, label="Distance only: neural network", script=NN_SCRIPT,
                              sizes=("6", "ladder") + tuple(str(k) for k in (0, 1, 2, 3, 4, 5, 7, 8)) + ("demo_sigmoid", "demo_relu_he", "demo_bn"), default_size="6", size_names=rung_names)}
+    out["lidar_net"] = dict(numeric, label="Distance: LiDAR network (the picture only)", script=LIDAR_SCRIPT, numpy_only=False, torch_only=True, lidar=True, distance=False, optional_packages=[],
+                          sizes=("baseline", "n", "s", "m", "l"), default_size="s",
+                          size_names={"baseline": "Plain interpolation only (no network)", "n": "Nano (16 channels)", "s": "Small (24)", "m": "Medium (32)", "l": "Large (48)"})
     try:
         import ext
         for k, spec in ext.MODEL_TRAINERS.items():
@@ -154,8 +160,36 @@ def eval_harness():
     return eh
 
 
+def is_distance_file(path):
+    """True for a distance-only model file: .opdm (a model of a box) or .oplm (a LiDAR network)."""
+    return str(path).lower().endswith(DISTANCE_EXTS)
+
+
+def lidar_model():
+    """The lidar_model module (standard library only; it lives beside this file): the .oplm file."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import lidar_model as lm
+    return lm
+
+
+def lidar_data():
+    """The lidar_data module (numpy and Pillow; it lives beside this file): LiDAR frames, the hold-out split, the range and the baseline."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import lidar_data as ld
+    return ld
+
+
+def read_distance_header(path):
+    """The header of a distance model file of either kind (never a pickle, never torch), or None."""
+    if str(path).lower().endswith(LIDAR_EXT):
+        return lidar_model().read_header(path)
+    return distance_models().read_header(path)
+
+
 def list_distance_versions(models_dir):
-    """The distance-only models in <models_dir>/Distance/*.opdm, newest first, in the shape of model_library.list_versions plus 'kind': 'distance', 'family', 'id', 'pickled'
+    """The distance-only models in <models_dir>/Distance/*.opdm and *.oplm, newest first, in the shape of model_library.list_versions plus 'kind': 'distance', 'family', 'id', 'pickled'
     and 'info' (what the fit says about itself).  Only the head of each file is read, never a pickle."""
     dmod = distance_models()
     out, d = [], os.path.join(models_dir, DISTANCE_DIR)
@@ -163,10 +197,15 @@ def list_distance_versions(models_dir):
         return out
     for f in os.listdir(d):
         p = os.path.join(d, f)
-        h = dmod.read_header(p) if f.lower().endswith(DISTANCE_EXT) else None
+        h = dmod.read_header(p) if f.lower().endswith(DISTANCE_EXT) else lidar_model().read_header(p) if f.lower().endswith(LIDAR_EXT) else None
         if h is None:
             continue
         tr = h.get("trained") or {}
+        if h.get("family") == lidar_model().FAMILY:                      # a LiDAR network: no boxes, no classes, no pickle
+            out.append({"path": p, "file": f, "key": "distance", "kind": "distance", "size": h.get("size"), "ts": h.get("created") or os.path.getmtime(p), "trainer": tr.get("trainer"),
+                        "classes": None, "scores": h.get("scores"), "based_on": None, "family": h.get("family"), "id": h.get("id"), "pickled": False, "info": {"range_m": h.get("range_m"),
+                        "input": h.get("input"), "params": h.get("params"), "native_size": h.get("native_size")}, "bands": None, "header": h})
+            continue
         out.append({"path": p, "file": f, "key": "distance", "kind": "distance", "size": None, "ts": h.get("created") or os.path.getmtime(p), "trainer": tr.get("trainer"),
                     "classes": h.get("names") or tr.get("classes"), "scores": h.get("scores"), "based_on": None, "family": h.get("family"), "id": h.get("id"),
                     "pickled": bool(h.get("pickled")), "info": h.get("info"), "bands": h.get("error_bands")})
@@ -293,9 +332,22 @@ def check_env(python=None):
     return info
 
 
-def env_problems(info, spec=None):
+def lidar_baseline_only(spec, size):
+    """True for the LiDAR type with size "baseline": it needs no PyTorch (plain interpolation, numpy and Pillow)."""
+    return bool(spec and spec.get("lidar") and size == "baseline")
+
+
+def env_problems(info, spec=None, size=None):
     """(problems, warnings) of a check_env result for a model type.  The YOLO types need torch and ultralytics (what check_env found); a distance-only type is plain numpy:
-    it needs only numpy, and scikit-learn / scipy for the variants that use them (a missing one is a warning: that variant is skipped, the others go on)."""
+    it needs only numpy, and scikit-learn / scipy for the variants that use them (a missing one is a warning: that variant is skipped, the others go on).
+    The LiDAR network needs torch but not ultralytics; with size "baseline" (plain interpolation) it needs only numpy."""
+    if spec and spec.get("torch_only") and not lidar_baseline_only(spec, size):
+        problems = [p for p in info["problems"] if "ultralytics" not in p]
+        if not info.get("torch") and not any("torch" in p for p in problems):
+            problems.append("torch is not installed in the training Python.  The LiDAR network needs it (size \"Plain interpolation only\" does not).")
+        return problems, list(info["warnings"])
+    if lidar_baseline_only(spec, size):
+        spec = dict(spec, numpy_only=True)
     if not spec or not spec.get("numpy_only"):
         return list(info["problems"]), list(info["warnings"])
     if not info.get("started", True):
@@ -385,10 +437,17 @@ _YOLO_CKPT = ("import json,re,sys\nfrom ultralytics import YOLO\nm=YOLO(sys.argv
               "print('CKPT'+json.dumps({'size':sc,'classes':[n[k] for k in sorted(n)] if isinstance(n,dict) else list(n)}))\n")
 
 
-def env_text(info, spec=None):
+def env_text(info, spec=None, size=None):
     lines = [f"Training Python: {info['python']}"]
-    if spec and spec.get("numpy_only"):
-        problems, warnings = env_problems(info, spec)
+    if spec and spec.get("torch_only") and not lidar_baseline_only(spec, size):
+        problems, warnings = env_problems(info, spec, size)
+        if info.get("torch"):
+            lines.append(f"torch {info['torch']}" + (f"  -  GPU: {info['gpu']}" if info.get("cuda") else "  -  no GPU"))
+        if problems and spec.get("lidar"):
+            warnings = warnings + ["The size \"Plain interpolation only (no network)\" needs no torch: it shows what a network would have to beat."]
+        return "\n".join(lines + problems + warnings)
+    if spec and (spec.get("numpy_only") or lidar_baseline_only(spec, size)):
+        problems, warnings = env_problems(info, spec, size)
         have = [f"{n} {info[k]}" for n, k in (("numpy", "numpy_version"), ("scikit-learn", "sklearn_version"), ("scipy", "scipy_version")) if info.get(k)]
         return "\n".join(lines + ([", ".join(have)] if have else []) + ["No GPU is used: this model is trained on the processor."] * (not problems) + problems + warnings)
     if info.get("torch"):
@@ -1007,7 +1066,7 @@ class TrainingProject:
         """Takes a model file (a .pt, with its .json information when there is one next to it) into this project's models.  -> the path of the copy.
         The kind is read from the file (a distance model goes with the Scratch models); a file that is here already (same name and size) is not copied again."""
         ml = self.ml
-        if path.lower().endswith(DISTANCE_EXT):
+        if is_distance_file(path):
             return self._import_distance_model(path)
         key = "scratch" if checkpoint_kind(path) in ("two", "old") else "assist"
         d = ml.folder_path(self.models_dir, key)
@@ -1031,18 +1090,19 @@ class TrainingProject:
         return dest
 
     def _import_distance_model(self, path):
-        """A .opdm file into models/Distance (a file that is there already, same name and size, is not copied again).  It must be a distance model file."""
-        if distance_models().read_header(path) is None:
+        """A .opdm or .oplm file into models/Distance (a file that is there already, same name and size, is not copied again).  It must be a distance model file."""
+        if read_distance_header(path) is None:
             raise ValueError(f"{os.path.basename(path)} is not an OpenPara distance model file.")
         d = self.distance_dir()
         os.makedirs(d, exist_ok=True)
+        ext = LIDAR_EXT if path.lower().endswith(LIDAR_EXT) else DISTANCE_EXT
         stem, n = os.path.splitext(os.path.basename(path))[0], 1
-        dest = os.path.join(d, stem + DISTANCE_EXT)
+        dest = os.path.join(d, stem + ext)
         while os.path.exists(dest):
             if os.path.getsize(dest) == os.path.getsize(path):
                 return dest
             n += 1
-            dest = os.path.join(d, f"{stem}_{n}{DISTANCE_EXT}")
+            dest = os.path.join(d, f"{stem}_{n}{ext}")
         tmp = dest + ".part"
         shutil.copyfile(path, tmp)
         os.replace(tmp, dest)
@@ -1052,9 +1112,10 @@ class TrainingProject:
         """Writes the model `path` out as a file: the .pt as `dest` (made to end in .pt) and its information as the .json beside it.  -> the .pt written.
         A distance-only model is one file, written as `dest` (made to end in .opdm)."""
         ml = self.ml
-        if path.lower().endswith(DISTANCE_EXT):
-            if not dest.lower().endswith(DISTANCE_EXT):
-                dest += DISTANCE_EXT
+        if is_distance_file(path):
+            ext = LIDAR_EXT if path.lower().endswith(LIDAR_EXT) else DISTANCE_EXT
+            if not dest.lower().endswith(ext):
+                dest += ext
             os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
             tmp = dest + ".part"
             shutil.copyfile(path, tmp)
@@ -1073,7 +1134,7 @@ class TrainingProject:
 
     def remove_model(self, path):
         """Deletes a model of this project (the .pt and its .json, or the one .opdm file)."""
-        for f in ((path,) if path.lower().endswith(DISTANCE_EXT) else (path, self.ml.info_path(path))):
+        for f in ((path,) if is_distance_file(path) else (path, self.ml.info_path(path))):
             try:
                 os.remove(f)
             except OSError:
@@ -1087,6 +1148,88 @@ class TrainingProject:
                 if v["size"] == size and v["classes"] == list(classes) and (best is None or v["ts"] > best["ts"]):
                     best = v
         return best
+
+    # ---- the LiDAR network
+    def lidar_params(self, params=None):
+        """The settings of a LiDAR run: LIDAR_DEFAULTS over what the window saved (a missing or empty value is the default)."""
+        out = dict(LIDAR_DEFAULTS)
+        for k, v in (params if params is not None else (self.settings.get("model") or {}).get("params") or {}).items():
+            if k in out and (v is not None or k == "range_m"):
+                out[k] = v
+        return out
+
+    def lidar_plan(self, params=None):
+        """What a LiDAR run would use, without making anything: -> {"frames": [...], "assign": {id: side}, "split": info, "camera": ..., "params": ...}.  The window shows it."""
+        ld = lidar_data()
+        prm = self.lidar_params(params)
+        frames = ld.frames_of(self.data)
+        roles = sorted(s for s, r in (self.data.manifest.get("session_roles") or {}).items() if r == "val")
+        assign, info = ld.split_frames(frames, prm["holdout"], float(prm["share"]) / 100.0, int(prm["block"]), int(prm["gap"]), int(prm["seed"]), val_sessions=roles or None)
+        return {"frames": frames, "assign": assign, "split": info, "params": prm}
+
+    def freeze_lidar(self, dest, plan, progress_cb=None, stop=None):
+        """The frames of a LiDAR run into dest/lidar (pictures and depth images hard-linked or copied) and dest/lidar/frames.json: the rows of the frames that train and of the frames that
+        are held out, the split, the camera of the recordings and the histogram of the dots of the training frames.  The frames left out between them are not copied."""
+        ld = lidar_data()
+        base = os.path.join(dest, "lidar")
+        os.makedirs(os.path.join(base, "images"), exist_ok=True)
+        os.makedirs(os.path.join(base, "depth"), exist_ok=True)
+        rows = {"train": [], "val": []}
+        frames = [f for f in plan["frames"] if plan["assign"].get(f.id) in ("train", "val")]
+        for k, f in enumerate(frames):
+            if stop and k % 50 == 0 and stop():
+                raise Cancelled()
+            if progress_cb and k % 10 == 0:
+                progress_cb(k, len(frames))
+            img, dep = os.path.join(base, "images", f.id + ".jpg"), os.path.join(base, "depth", f.id + ".png")
+            for src, dst in ((f.image, img), (f.depth, dep)):
+                try:
+                    os.link(src, dst)
+                except OSError:
+                    shutil.copyfile(src, dst)
+            rows[plan["assign"][f.id]].append({"id": f.id, "session": f.session, "index": f.index, "image": img, "depth": dep, "width": f.width, "height": f.height, "annotated": f.annotated})
+        cam = ld.camera_of(self.data, plan["frames"])
+        stats = ld.range_stats([ld.Frame(r["id"], r["session"], r["index"], r["image"], r["depth"], r["width"], r["height"], 0, r["annotated"]) for r in rows["train"]])
+        with open(os.path.join(base, "frames.json"), "w", encoding="utf-8") as fh:
+            json.dump({"train": rows["train"], "val": rows["val"], "split": plan["split"], "camera": cam, "stats": stats, "params": plan["params"]}, fh)
+        return {"train": len(rows["train"]), "val": len(rows["val"]), "gap": plan["split"].get("gap", 0), "stats": stats, "camera": cam}
+
+    def _start_lidar(self, m, spec, python, me_name, tell, stop):
+        """The LiDAR network: no boxes and no distorted copies, the frames of the project with a depth image, split into training and held-out, then the job."""
+        prm = self.lidar_params(m.get("params"))
+        tell("copy")
+        plan = self.lidar_plan(prm)
+        if not plan["frames"]:
+            raise ValueError("None of the pictures has a LiDAR depth image.\n\nThe LiDAR network learns from the dots of a Gimble recording: import one in the Annotator "
+                             "(Data > Import session), then take the data again here.")
+        info = plan["split"]
+        if info.get("train", 0) == 0:
+            raise ValueError("There are no training frames. Hold out fewer of the recordings or blocks.")
+        if info.get("val", 0) == 0:
+            raise ValueError("There are no held-out frames, so nothing could say how good the network is.\n\nWith one recording, choose blocks; with a few pictures, use a smaller block.")
+        run_id = time.strftime("%Y%m%d_%H%M%S") + f"_{m['type']}_{m['size']}"
+        run_dir, n = os.path.join(self.runs_dir, run_id), 1
+        while os.path.exists(run_dir):
+            n += 1
+            run_dir = os.path.join(self.runs_dir, f"{run_id}_{n}")
+        os.makedirs(run_dir)
+        try:
+            out = self.freeze_lidar(run_dir, plan, lambda d, t: tell("copy", d, t), stop)
+        except BaseException:
+            shutil.rmtree(run_dir, ignore_errors=True)
+            raise
+        job = {"data_yaml": None, "run_dir": run_dir, "type": m["type"], "size": m["size"], "epochs": int(prm["epochs"]), "patience": int(prm["patience"]), "batch": int(prm["batch"]),
+               "imgsz": int(prm["width"]), "workers": 2, "device": None, "classes": [], "counts": {"train": out["train"], "val": out["val"]}, "distance": True, "dist_counts": {"train": 0, "val": 0},
+               "lr": None, "start_weights": None, "based_on": None, "distance_only": True, "models_key": spec["models_key"],
+               "models_dirs": [self.models_dir] + ([annotator_models_dir()] if self.publish_shared else []), "trainer": (m.get("name") or "").strip() or me_name or "trainer",
+               "lib_dir": ANNOTATOR_APP, "params": {k: v for k, v in prm.items() if k in ("range_m", "seed", "lr", "patience")}}
+        with open(os.path.join(run_dir, "job.json"), "w", encoding="utf-8") as f:
+            json.dump(job, f, indent=2)
+        if stop and stop():
+            shutil.rmtree(run_dir, ignore_errors=True)
+            raise Cancelled()
+        tell("start")
+        return Job.start(run_dir, spec["script"], python, cwd=self.cache_dir)
 
     # ---- runs
     def start_run(self, me_name, progress_cb=None, python=None, stop=None, **overrides):
@@ -1125,6 +1268,8 @@ class TrainingProject:
         spec = types[m["type"]]                                      # (continuing a model can change the type)
         if m["size"] not in spec["sizes"]:
             m["size"] = spec["default_size"]
+        if spec.get("lidar"):
+            return self._start_lidar(m, spec, python, me_name, tell, stop)
         names = [c for c in self.data.classes if m.get("classes") is None or c in m["classes"]]
         if prev and prev["classes"] != names:
             raise ValueError("The model you are continuing from knows these classes:\n    " + ", ".join(prev["classes"])
@@ -1177,6 +1322,9 @@ class TrainingProject:
             raise Cancelled()
         tell("start")
         return Job.start(run_dir, spec["script"], python, cwd=self.cache_dir)
+
+
+LIDAR_DEFAULTS = {"range_m": None, "holdout": "blocks", "block": 100, "gap": 10, "share": 20, "seed": 0, "lr": 0.002, "epochs": 40, "batch": 8, "width": 320, "patience": 0}
 
 
 class Job:

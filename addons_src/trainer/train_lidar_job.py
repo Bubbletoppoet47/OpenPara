@@ -1,0 +1,239 @@
+"""train_lidar_job.py - trains the LiDAR network (a camera-only depth heat map) and judges it at LiDAR dots it has not seen.
+Run by the Trainer as   python train_lidar_job.py <run>/job.json   and by hand as   python train_lidar_job.py --selftest   (a few seconds of training on made-up pictures, to find out
+whether PyTorch and this code work on this computer before hours are spent on a real run).
+
+What it does, in order:
+    1  reads <run>/lidar/frames.json (the Trainer wrote it: the frames that train and the frames that are held out, whole recordings or blocks, and the camera of the recordings)
+       and prints what is in it: how many, the histogram of dot distances, the maximum range, warnings about the camera
+    2  the plain baseline: a fifth of the dots of every held-out frame are hidden and filled in from the others by interpolation (nearest dot, the four nearest), given all of them,
+       one in ten and one in a hundred.  This needs no PyTorch.  With size "baseline" the run ends here.
+    3  the network, from scratch (lidar_net): the loss only at real dots, no zoom or scale change, scored at the held-out dots after every epoch; the best epoch is kept
+    4  the verdict: the network's error at the hidden dots next to the baseline's at the same dots, by distance range, and which shares of dots the baseline needs to do as well
+    5  the model file (.oplm, lidar_model) in the project's Distance folder, and result.json for the Trainer
+"""
+import json
+import os
+import shutil
+import sys
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import numpy as np  # noqa: E402
+
+import job_common as jc  # noqa: E402
+import lidar_data as ld  # noqa: E402
+import lidar_model as lm  # noqa: E402
+
+DEFAULTS = {"range_m": None, "seed": 0, "lr": 2e-3, "patience": 0, "workers": None}
+
+
+def fail(job, message):
+    print(message, flush=True)
+    jc.write_result(job, ok=False, message=message)
+    return 1
+
+
+def frame_of(r):
+    return ld.Frame(r["id"], r.get("session", ""), int(r.get("index", 0)), r["image"], r["depth"], int(r.get("width", 0)), int(r.get("height", 0)), 0, bool(r.get("annotated")))
+
+
+def verdict(sc_net, base):
+    """Lines that say how the network's error at the hidden dots compares with the baseline's: for each share of dots the baseline is given, whether the network (given none) is better."""
+    if not sc_net or not sc_net.get("n"):
+        return ["no held-out dots: nothing to compare"]
+    net = sc_net["median_rel"]
+    best = {}
+    for r in base.get("rows", []):
+        if r["scores"]["n"]:
+            m = r["scores"]["median_rel"]
+            if r["keep"] not in best or m < best[r["keep"]][0]:
+                best[r["keep"]] = (m, r["method"], r["known_per_frame"])
+    out = [f"the network, given no dots: median error {100 * net:.1f} % at {sc_net['n']:,} hidden dots"]
+    for keep in sorted(best, reverse=True):
+        m, method, kn = best[keep]
+        out.append(f"  plain interpolation ({method}) given {100 * keep:g} % of the other dots (~{kn:.0f} per frame): {100 * m:.1f} %  ->  the network is " + ("better" if net < m else "not better"))
+    beaten = [k for k in best if net < best[k][0]]
+    if not best:
+        out.append("there is no baseline to compare with")
+    elif len(beaten) == len(best):
+        out.append("so the network beats plain interpolation even when that is given every other dot.")
+    elif beaten:
+        out.append(f"so the network beats plain interpolation only when that is given {100 * max(beaten):g} % of the other dots or fewer.")
+    else:
+        out.append(f"so the network does not beat plain interpolation here, not even when that is given only {100 * min(best):g} % of the other dots.")
+    return out
+
+
+def run(job, say=None):
+    say = say or (lambda text="": print(text, flush=True))
+    P = dict(DEFAULTS, **(job.get("params") or {}))
+    run_dir = job["run_dir"]
+    with open(os.path.join(run_dir, "lidar", "frames.json"), encoding="utf-8") as f:
+        fr = json.load(f)
+    train_rows, val_rows = fr["train"], fr["val"]
+    camera = fr.get("camera") or {}
+    stats = fr.get("stats") or {}
+    if not train_rows:
+        return fail(job, "There are no training frames.")
+    if not val_rows:
+        return fail(job, "There are no held-out frames: nothing could say how good the network is.")
+    range_m = float(P["range_m"] or stats.get("suggested_range") or 30.0)
+    seed = int(P["seed"])
+    size = job["size"]
+    say(f"{len(train_rows)} training frames, {len(val_rows)} held out" + (f", {fr['split'].get('gap', 0)} left out between them" if fr.get("split", {}).get("gap") else "")
+        + f" ({fr['split'].get('mode_used', fr['split'].get('mode', '?'))}" + (f"; {fr['split']['note']}" if fr["split"].get("note") else "") + ")")
+    for line in ld.hist_text(stats, range_m):
+        say(line)
+    for w in camera.get("warnings", []):
+        say("warning: " + w)
+    W, H = (camera.get("image_size") or [train_rows[0]["width"], train_rows[0]["height"]])
+    pw, ph = ld.net_size(W, H, int(job.get("imgsz") or 320))
+
+    val_frames = [frame_of(r) for r in val_rows]
+    t0 = time.time()
+    base = ld.baseline_eval(val_frames, range_m, seed=seed)
+    for line in ld.baseline_text(base):
+        say(line)
+    with open(os.path.join(run_dir, "baseline.json"), "w", encoding="utf-8") as f:
+        json.dump(base, f, indent=1)
+    say(f"(the baseline took {time.time() - t0:.0f} s)")
+    base_rows = [{"method": r["method"], "keep": r["keep"], "known_per_frame": r["known_per_frame"], "median_rel": r["scores"]["median_rel"], "within_20": r["scores"]["within_20"],
+                  "mae_m": r["scores"]["mae_m"], "n": r["scores"]["n"]} for r in base["rows"]]
+    if size == "baseline":
+        msg = ("Plain interpolation only, no network was trained, so no model was made. The error of the baseline at the held-out dots is in the log "
+               "(and in baseline.json in the run folder).")
+        say("\n" + msg)
+        jc.write_result(job, ok=True, kind="lidar_net", message=msg, baseline=base_rows, range_m=range_m, finished=time.time())
+        return 0
+
+    try:
+        import lidar_net as lnet
+        import torch
+    except ImportError as e:
+        return fail(job, f"PyTorch is not installed in the training Python ({e}), so the network cannot be trained. The baseline above does not need it.")
+    workers = P["workers"] if P["workers"] is not None else min(4, os.cpu_count() or 1)
+    cfg = {"size": size, "width": pw, "height": ph, "range_m": range_m, "epochs": int(job["epochs"]), "batch": int(job["batch"]), "lr": float(P["lr"]), "seed": seed,
+           "workers": int(workers), "patience": int(P["patience"])}
+    best_pt = os.path.join(run_dir, "best_state.pt")
+    res = lnet.train(train_rows, val_rows, cfg, log=lambda s: print(s, flush=True), on_best=lambda _e, st: torch.save(st, best_pt))
+    sc, sh = res["scores"], res["scores_hidden"]
+    say("\nHeld-out dots by distance range (the network sees the picture only):")
+    for line in ld.scores_text(sh, "  "):
+        say(line)
+    say("")
+    for line in verdict(sh, base):
+        say(line)
+
+    scores = {"dist_median_err": round(sh["median_rel"], 4), "dist_within_20": round(sh["within_20"], 4), "dist_mae_m": round(sh["mae_m"], 3)} if sh["n"] else {}
+    cam = {k: camera.get(k) for k in ("image_size", "camera_matrix", "warnings", "consistent")}
+    trained = {"trainer": job.get("trainer"), "frames_train": len(train_rows), "frames_val": len(val_rows), "split": fr.get("split"), "seed": seed, "epochs": cfg["epochs"],
+               "best_epoch": res["best_epoch"], "batch": cfg["batch"], "lr": cfg["lr"], "device": res["device"], "torch": torch.__version__, "hidden_dots": sh["n"],
+               "held_out_dots": sc["n"] if sc else 0, "histogram": {k: stats.get(k) for k in ("edges", "counts", "percentiles", "dots", "frames")}}
+    header = lm.make_header(size, (pw, ph), (W, H), range_m, ld.DMIN, camera=cam, params=res["params"], scores=scores, by_range=sh["bins"], baseline=base_rows, trained=trained)
+    model_path = lm.write(os.path.join(run_dir, "models", "lidar" + lm.EXT), header, lnet.state_bytes(res["state"]))
+    saved = []
+    mdirs = job.get("models_dirs") or []
+    if mdirs:
+        d = os.path.join(mdirs[0], "Distance")
+        os.makedirs(d, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d_%H%M", time.localtime())
+        dest, n = os.path.join(d, f"lidar_{size}_{stamp}{lm.EXT}"), 1
+        while os.path.exists(dest):
+            n += 1
+            dest = os.path.join(d, f"lidar_{size}_{stamp}_{n}{lm.EXT}")
+        shutil.copyfile(model_path, dest)
+        saved.append(dest)
+    info = dict(scores, epoch=res["best_epoch"], total_epochs=cfg["epochs"])
+    with open(os.path.join(run_dir, "history.json"), "w", encoding="utf-8") as f:
+        json.dump(res["history"], f, indent=1)
+    jc.write_result(job, ok=True, kind="lidar_net", best=model_path, info=info, saved=saved, finished=time.time(), by_range=sh["bins"], baseline=base_rows, range_m=range_m,
+                    history=res["history"])
+    say(f"\nDone. Best epoch {res['best_epoch']} of {cfg['epochs']}: median error {100 * sh['median_rel']:.1f} % at the hidden dots ({100 * sh['within_20']:.0f} % within 20 %).")
+    for p in saved:
+        say(f"Saved as a new model: {p}")
+    return 0
+
+
+# ---------------------------------------------------------------- the self test
+def make_selftest_job(folder, frames=24, size="n", epochs=3):
+    """A made-up job: a ground plane seen from a camera (the distance of a pixel below the horizon is k / (row - horizon)), small pictures, a run folder in `folder`."""
+    from PIL import Image
+    W, H, horizon = 64, 48, 20
+    rng = np.random.default_rng(0)
+    os.makedirs(os.path.join(folder, "lidar", "images"), exist_ok=True)
+    os.makedirs(os.path.join(folder, "lidar", "depth"), exist_ok=True)
+    rows = {"train": [], "val": []}
+    for k in range(frames):
+        split = "val" if k % 4 == 3 else "train"
+        rr = np.arange(H)[:, None] * np.ones((1, W))
+        img = np.stack([np.clip(rr * 255.0 / H + rng.normal(0, 6, (H, W)), 0, 255)] * 3, 2).astype(np.uint8)
+        depth = np.zeros((H, W), np.uint16)
+        v, u = np.nonzero(rng.random((H, W)) < 0.15)
+        keep = v > horizon
+        v, u = v[keep], u[keep]
+        depth[v, u] = np.round(40.0 / (v - horizon) * 1000).astype(np.uint16)
+        name = f"st_{k:03d}"
+        Image.fromarray(img).save(os.path.join(folder, "lidar", "images", name + ".jpg"), quality=92)
+        Image.fromarray(depth).save(os.path.join(folder, "lidar", "depth", name + ".png"))
+        rows[split].append({"id": name, "session": "st", "index": k, "image": os.path.join(folder, "lidar", "images", name + ".jpg"),
+                            "depth": os.path.join(folder, "lidar", "depth", name + ".png"), "width": W, "height": H, "annotated": False})
+    allf = [frame_of(r) for r in rows["train"] + rows["val"]]
+    stats = ld.range_stats(allf)
+    with open(os.path.join(folder, "lidar", "frames.json"), "w", encoding="utf-8") as f:
+        json.dump({"train": rows["train"], "val": rows["val"], "split": {"mode": "blocks", "gap": 0}, "camera": {"image_size": [W, H], "camera_matrix": None, "warnings": [], "consistent": True},
+                   "stats": stats}, f)
+    job = {"run_dir": folder, "type": "lidar_net", "size": size, "epochs": epochs, "batch": 4, "imgsz": W, "models_dirs": [os.path.join(folder, "project_models")],
+           "trainer": "selftest", "params": {"range_m": 30.0, "seed": 0, "lr": 3e-3, "workers": 0}}
+    with open(os.path.join(folder, "job.json"), "w", encoding="utf-8") as f:
+        json.dump(job, f)
+    return job
+
+
+def selftest():
+    import tempfile
+    folder = tempfile.mkdtemp(prefix="lidar_selftest_")
+    try:
+        job = make_selftest_job(folder)
+        print("self test: made-up pictures of a flat ground, 3 epochs of the smallest network", flush=True)
+        code = run(job)
+        if code:
+            print("SELF TEST FAILED: the run did not finish (see above)")
+            return code
+        saved = (json.load(open(os.path.join(folder, "result.json"), encoding="utf-8")).get("saved") or [None])[0]
+        import lidar_net as lnet
+        model, header = lnet.load(saved)
+        picture = json.load(open(os.path.join(folder, "lidar", "frames.json"), encoding="utf-8"))["val"][0]["image"]
+        m = lnet.predict(model, header, picture)
+        w, h = header["input"]
+        if m.shape != (h, w) or not np.isfinite(m).all() or m.min() < ld.DMIN * 0.99 or m.max() > header["range_m"] * 1.01:
+            print(f"SELF TEST FAILED: the map has the wrong shape or values ({m.shape}, {m.min():.2f} to {m.max():.2f} m)")
+            return 1
+        print(f"SELF TEST OK: a model file was written ({os.path.getsize(saved):,} bytes), read back, and gave a {w} x {h} map from {m.min():.1f} to {m.max():.1f} m")
+        return 0
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    try:
+        if "--selftest" in sys.argv:
+            try:
+                import torch  # noqa: F401
+            except ImportError as e:
+                print(f"SELF TEST: PyTorch is not installed in this Python ({e}). Install it (the Trainer's window can download it) and run this again.")
+                sys.exit(2)
+            code = selftest()
+        else:
+            code = run(jc.load_job())
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        try:
+            if "--selftest" not in sys.argv:
+                jc.write_result(jc.load_job(), ok=False, message=f"{type(e).__name__}: {e}")
+        except Exception:  # noqa: BLE001
+            pass
+        code = 1
+    sys.exit(code)

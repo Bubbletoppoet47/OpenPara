@@ -100,8 +100,8 @@ def pick_size(d):
 
 # ---- the four tabs and the four kinds
 assert [w.ribbon.tabText(i) for i in range(w.ribbon.count())] == ["Data", "Model", "Train", "Setup"] and w.pages.count() == 4
-assert list(w._kind_buttons) == ["yolo", "yolo_distance", "classical_regress", "nn_ladder"], list(w._kind_buttons)
-assert [b.text() for b in w._kind_buttons.values()] == ["Detector", "Detector +\ndistance", "Distance:\nclassic", "Distance:\nnetwork"]
+assert list(w._kind_buttons) == ["yolo", "yolo_distance", "classical_regress", "nn_ladder", "lidar_net"], list(w._kind_buttons)
+assert [b.text() for b in w._kind_buttons.values()] == ["Detector", "Detector +\ndistance", "Distance:\nclassic", "Distance:\nnetwork", "Distance:\nLiDAR"]
 assert all(b.isCheckable() and b.toolTip() for b in w._kind_buttons.values())
 w._kind_buttons["nn_ladder"].click(); app.processEvents()
 assert w.type_box.currentData() == "nn_ladder" and [k for k, b in w._kind_buttons.items() if b.isChecked()] == ["nn_ladder"]

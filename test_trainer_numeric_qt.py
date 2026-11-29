@@ -92,7 +92,7 @@ wait(lambda: w.env is not None)
 
 # ---- the types
 labels = [w.type_box.itemText(i) for i in range(w.type_box.count())]
-assert labels[:2] == ["Classes + boxes", "Classes + boxes + distance"] and labels[2:] == ["Distance only: formula and regressors", "Distance only: neural network"], labels
+assert labels[:2] == ["Classes + boxes", "Classes + boxes + distance"] and labels[2:] == ["Distance only: formula and regressors", "Distance only: neural network", "Distance: LiDAR network (the picture only)"], labels
 assert "no torch" in tt.HINTS["type"] or "need no torch" in tt.HINTS["type"]
 w.type_box.setCurrentIndex(w.type_box.findData("classical_regress")); app.processEvents()
 sizes = [w.size_box.itemText(i) for i in range(w.size_box.count())]

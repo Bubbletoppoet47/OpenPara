@@ -91,6 +91,22 @@ def hint(key_or_text):
     return lab
 
 
+HINTS.update({
+    "lid_range": "The farthest distance the network is asked for. A dot at or beyond it counts as \"range or more\" (an answer of the range is right for it). Leave it at the first setting and the "
+                 "range is taken from the dots: the distance that 99 dots in 100 are within, rounded up to 5 m. The histogram on the right shows where it falls.",
+    "lid_hold": "How the frames that are not trained on are chosen. Blocks: runs of consecutive pictures, with a gap taken out of the training side beside each. Whole recordings: the recordings marked "
+                "Validation, or chosen by the seed when none is. Neighbouring pictures are nearly the same picture, so a held-out picture next to a training one proves nothing.",
+    "lid_block": "How many pictures in a row make one block (Blocks only). With fewer than five blocks' worth of pictures the blocks are made smaller.",
+    "lid_gap": "How many pictures of the training side next to a held-out block are left out of both (Blocks only).",
+    "lid_share": "About how much of the frames to hold out, in per cent.",
+    "lid_seed": "The seed for choosing what is held out, for the order of the pictures and for the weights the network starts from. The same seed gives the same run.",
+    "lid_epochs": "How many times the network goes through all the training frames.",
+    "lid_batch": "How many pictures the GPU handles at once. If training runs out of memory, lower it.",
+    "lid_width": "How many pixels across the network sees the picture (the height follows the picture's shape, in multiples of 16). Smaller is faster; the network cannot see what is smaller than a pixel of it.",
+    "lid_lr": "The largest learning rate of the cycle (it rises, then falls to nearly nothing).",
+})
+
+
 def tip(widget, key):
     widget.setToolTip(HINTS[key])
     return widget
@@ -303,6 +319,7 @@ class TrainerTab(QWidget):
         "yolo_distance": ("Detector +\ndistance", "trn_detector_dist", "Classes + boxes + distance: that detector, then a separate model that says how far each box is."),
         "classical_regress": ("Distance:\nclassic", "trn_dist_classic", "Distance only: the formula k / height and four regressors; they train in seconds on the processor."),
         "nn_ladder": ("Distance:\nnetwork", "trn_dist_network", "Distance only: a small neural network, on a ladder of recipes from 1986 to today."),
+        "lidar_net": ("Distance:\nLiDAR", "trn_lidar", "Distance for every part of the picture: a network that learns from the LiDAR dots of your recordings and then needs only the camera."),
     }
     ABOUT = {
         "yolo": "Classes + boxes.\n\nA YOLO model that finds objects in a picture and says what they are. It starts from random weights: nothing pretrained is used, so it needs many "
@@ -313,6 +330,10 @@ class TrainerTab(QWidget):
         "classical_regress": "Distance only: classic.\n\nNo boxes are found. The model is told a box (where it is and how big) and answers how far away it is. The formula k / height, a "
                              "log-linear regression, k nearest neighbours, gradient boosting and a Gaussian process.\n\nThey train in seconds to minutes on the processor, need no torch, "
                              "and are kept in this project. Choose one on the left, or all five to compare them.",
+        "lidar_net": "Distance: LiDAR network.\n\nNo boxes. The network is given the picture and nothing else and answers, for every pixel, how far away it is: a depth heat map. It learns that "
+                     "from the LiDAR dots of every frame with a depth image (annotated or not), from random weights, and is scored at dots it has not seen: whole recordings, or blocks of "
+                     "pictures, are held out.\n\nThe size \"Plain interpolation only\" trains nothing and needs no PyTorch: it fills in hidden dots from the other dots, which is what a "
+                     "network has to beat. The run always prints that baseline first.",
     }
 
     def _build(self):
@@ -524,7 +545,7 @@ class TrainerTab(QWidget):
             self._rows.append((kinds, lab, field))
             return lab
 
-        ALL, YOLO, NET, CLS = ("yolo", "net", "classic"), ("yolo",), ("net",), ("classic",)
+        ALL, YOLO, NET, CLS, LID = ("yolo", "net", "classic", "lidar"), ("yolo",), ("net",), ("classic",), ("lidar",)
         self.size_box = QComboBox()
         self.size_box.currentIndexChanged.connect(lambda _i: self._size_changed())
         self.size_label = row(ALL, "Size", self.size_box, "size")
@@ -566,6 +587,35 @@ class TrainerTab(QWidget):
         row(CLS, "Gaussian process: most boxes", self.cl_gprows)
         self.cl_gprest = self._spinbox(0, 20, 2, "cl_gprest")
         row(CLS, "Gaussian process: restarts", self.cl_gprest)
+        # -- the LiDAR network
+        self.lid_range = self._spinbox(0, 200, 0, "lid_range")
+        self.lid_range.setSpecialValueText("from the dots")
+        self.lid_range.setSuffix(" m")
+        row(LID, "Maximum range", self.lid_range, "lid_range")
+        self.lid_hold = QComboBox()
+        for text, data in (("Blocks of pictures", "blocks"), ("Whole recordings", "recordings")):
+            self.lid_hold.addItem(text, data)
+        self.lid_hold.currentIndexChanged.connect(lambda _i: self._model_changed())
+        row(LID, "Hold out", self.lid_hold, "lid_hold")
+        self.lid_block = self._spinbox(1, 100000, 100, "lid_block")
+        row(LID, "Block (pictures)", self.lid_block, "lid_block")
+        self.lid_gap = self._spinbox(0, 10000, 10, "lid_gap")
+        row(LID, "Gap (pictures)", self.lid_gap, "lid_gap")
+        self.lid_share = self._spinbox(1, 90, 20, "lid_share")
+        self.lid_share.setSuffix(" %")
+        row(LID, "Held out", self.lid_share, "lid_share")
+        self.lid_epochs = self._spinbox(1, 5000, 40, "lid_epochs")
+        row(LID, "Epochs", self.lid_epochs, "lid_epochs")
+        self.lid_batch = self._spinbox(1, 256, 8, "lid_batch")
+        row(LID, "Batch size", self.lid_batch, "lid_batch")
+        self.lid_width = self._spinbox(64, 1024, 320, "lid_width")
+        self.lid_width.setSuffix(" px")
+        row(LID, "Picture width", self.lid_width, "lid_width")
+        self.lid_lr = Num(0.002, 1e-6, 1.0)
+        self.lid_lr.changed.connect(self._model_changed)
+        row(LID, "Learning rate", self.lid_lr, "lid_lr")
+        self.lid_seed = self._spinbox(0, 999999, 0, "lid_seed")
+        row(LID, "Seed", self.lid_seed, "lid_seed")
         # -- what every trained kind has
         self.epochs = QSpinBox()
         self.epochs.setRange(1, 5000)
@@ -631,6 +681,21 @@ class TrainerTab(QWidget):
         av.addStretch(1)
         self.kind_stack.addWidget(net_page)
         self.kind_stack.addWidget(about)
+        lid_page = QWidget()
+        lp = QVBoxLayout(lid_page)
+        lp.setContentsMargins(0, 0, 0, 0)
+        lp.addWidget(pane_head("The LiDAR dots"))
+        self.lid_hist = tch.LidarHist()
+        lp.addWidget(self.lid_hist, 1)
+        self.lid_info = QLabel("")
+        self.lid_info.setWordWrap(True)
+        self.lid_info.setAlignment(Qt.AlignmentFlag.AlignTop)
+        lp.addWidget(self.lid_info)
+        self.lid_suggest = QPushButton("Use the suggested range")
+        self.lid_suggest.setToolTip("Sets the maximum range to the one the dots suggest (99 dots in 100 are within it, rounded up to 5 m).")
+        self.lid_suggest.clicked.connect(lambda _c=False: self._lidar_use_suggested())
+        lp.addWidget(self.lid_suggest, 0, Qt.AlignmentFlag.AlignLeft)
+        self.kind_stack.addWidget(lid_page)
         rv.addWidget(self.kind_stack, 1)
         rv.addWidget(pane_head("Data"))
         self.data_table = QTableWidget(1, 4)
@@ -905,8 +970,8 @@ class TrainerTab(QWidget):
 
     # ------------------------------------------------------------------ the kind of model, and the Model page
     def _kind(self):
-        """'net' (a distance network), 'classic' (the formula and regressors) or 'yolo' (a detector, with or without distance, and the types add-ons bring)."""
-        return {"nn_ladder": "net", "classical_regress": "classic"}.get(self.type_box.currentData() or "yolo", "yolo")
+        """'net' (a distance network), 'classic' (the formula and regressors), 'lidar' (the LiDAR network) or 'yolo' (a detector, with or without distance, and the types add-ons bring)."""
+        return {"nn_ladder": "net", "classical_regress": "classic", "lidar_net": "lidar"}.get(self.type_box.currentData() or "yolo", "yolo")
 
     def _sync_kind_buttons(self):
         cur = self.type_box.currentData()
@@ -939,9 +1004,11 @@ class TrainerTab(QWidget):
             self._row_visible(self.dist_only, False)
         self.size_label.setText({"net": "Recipe", "classic": "Regressor"}.get(kind, "Size"))
         self.layers_box.setVisible(kind == "net")
-        self.learn_head.setText({"net": "LEARNING", "classic": "REGRESSOR", "yolo": "TRAINING"}[kind])
-        self.kind_stack.setCurrentIndex(0 if kind == "net" else 1)
-        if kind != "net":
+        self.learn_head.setText({"net": "LEARNING", "classic": "REGRESSOR", "yolo": "TRAINING", "lidar": "LIDAR NETWORK"}[kind])
+        self.kind_stack.setCurrentIndex({"net": 0, "lidar": 2}.get(kind, 1))
+        if kind == "lidar":
+            self.about_label.setText(self.ABOUT["lidar_net"])
+        elif kind != "net":
             spec = self._spec()
             self.about_label.setText(self.ABOUT.get(self.type_box.currentData() or "", f"{spec.get('label', '')}\n\nA model type added by an add-on."))
         self._cl_enable()
@@ -1121,6 +1188,8 @@ class TrainerTab(QWidget):
             self.rd_params.setText("-")
             self.rd_shape.setText("-")
             self.model_caption.setText(self._spec().get("label", ""))
+            if self._kind() == "lidar":
+                self._lidar_view()
         for w in (self.rd_params, self.rd_shape):
             w.setEnabled(self._kind() == "net")                          # (the numbers of a network)
         self._runs_caption()
@@ -1143,6 +1212,8 @@ class TrainerTab(QWidget):
         for c in (self.chk_error, self.chk_grad, self.chk_units):
             c.setEnabled(self._kind() == "net")
         self.live_note.setText("The charts fill in while the network trains." if self._kind() == "net" else "Live charts are drawn for a distance network. Follow this run in the Log tab.")
+        if self._kind() == "lidar":
+            self.runs_caption.setText("One run: the log shows the baseline first, then each epoch with its error at the held-out dots.")
 
     def _rung_count(self):
         d = self.size_box.currentData()
@@ -1222,6 +1293,10 @@ class TrainerTab(QWidget):
             if depths:
                 out["boosting_depths"] = depths
             return out
+        if kind == "lidar":
+            return {"range_m": float(self.lid_range.value()) or None, "holdout": self.lid_hold.currentData(), "block": self.lid_block.value(), "gap": self.lid_gap.value(),
+                    "share": self.lid_share.value(), "seed": self.lid_seed.value(), "lr": float(self.lid_lr.value()), "epochs": self.lid_epochs.value(), "batch": self.lid_batch.value(),
+                    "width": self.lid_width.value(), "patience": 0}
         return {}
 
     @staticmethod
@@ -1262,6 +1337,15 @@ class TrainerTab(QWidget):
             self.cl_biter.setValue(int(p.get("boosting_max_iter", 500)))
             self.cl_gprows.setValue(int(p.get("gp_max_rows", 6000)))
             self.cl_gprest.setValue(int(p.get("gp_restarts", 2)))
+        elif kind == "lidar":
+            p = dict(tc.LIDAR_DEFAULTS, **{k: v for k, v in (prm or {}).items() if v is not None})
+            self.lid_range.setValue(int(round(p["range_m"] or 0)))
+            i = self.lid_hold.findData(p["holdout"])
+            self.lid_hold.setCurrentIndex(max(0, i))
+            for spin, key in ((self.lid_block, "block"), (self.lid_gap, "gap"), (self.lid_share, "share"), (self.lid_seed, "seed"), (self.lid_epochs, "epochs"), (self.lid_batch, "batch"),
+                              (self.lid_width, "width")):
+                spin.setValue(int(p[key]))
+            self.lid_lr.setValue(float(p["lr"]))
 
     def _own_lrs_text(self):
         i = self.lrs_box.findData("own")
@@ -1461,6 +1545,7 @@ class TrainerTab(QWidget):
             i = self.type_box.findData(m["type"])
             self.type_box.setCurrentIndex(max(0, i))
             self._fill_sizes(m["size"])
+            self._sizes_type = self.type_box.currentData() or "yolo"
             self._show_kind_rows()
             self.epochs.setValue(m["epochs"])
             for k, s in self.more.items():
@@ -1547,6 +1632,74 @@ class TrainerTab(QWidget):
             self._loading = was
         self._summary()
 
+    # ---- the LiDAR network: what the project has for it (counted in the background: reading depth images takes a moment)
+    def _lidar_view(self):
+        """The histogram with the maximum range now chosen, and the words under it."""
+        st = getattr(self, "_lid_stats", None)
+        self.lid_hist.set_data(st, self._lidar_range())
+        self.lid_suggest.setEnabled(bool(st and st.get("dots")))
+
+    def _lidar_range(self):
+        st = getattr(self, "_lid_stats", None)
+        return float(self.lid_range.value()) or (float(st["suggested_range"]) if st and st.get("dots") else None)
+
+    def _lidar_use_suggested(self):
+        st = getattr(self, "_lid_stats", None)
+        if st and st.get("dots"):
+            self.lid_range.setValue(int(round(st["suggested_range"])))
+
+    def _lidar_refresh(self):
+        if getattr(self, "_lid_busy", False):
+            self._lid_again = True
+            return
+        self._lid_busy, self._lid_again = True, False
+        prm, tp = self._params(), self.tp
+
+        def run():
+            try:
+                plan = tp.lidar_plan(prm)
+                ld = tc.lidar_data()
+                train = [f for f in plan["frames"] if plan["assign"].get(f.id) == "train"]
+                key = hash(tuple(f.id for f in train))
+                cache = getattr(self, "_lid_cache", None)
+                stats = cache[1] if cache and cache[0] == key else ld.range_stats(train)
+                res = (plan, stats, ld.camera_of(tp.data, plan["frames"]), key, None)
+            except Exception as e:  # noqa: BLE001
+                res = (None, None, None, None, f"{type(e).__name__}: {e}")
+            self.post(lambda: self._lidar_done(res))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _lidar_done(self, res):
+        self._lid_busy = False
+        if self._closed:
+            return
+        plan, stats, cam, key, err = res
+        if err:
+            self.lid_info.setText("Could not read the LiDAR frames: " + err)
+            self.data_info.setText("Could not read the LiDAR frames: " + err)
+        else:
+            self._lid_cache, self._lid_stats = (key, stats), stats
+            ld = tc.lidar_data()
+            n = len(plan["frames"])
+            sp = plan["split"]
+            sess = len({f.session for f in plan["frames"]})
+            if not n:
+                text = "No picture has a LiDAR depth image. Import a Gimble recording in the Annotator (Data > Import session) and take the data again here."
+                self.lid_info.setText(text)
+                self.data_info.setText(text)
+            else:
+                lines = [f"{n:,} frames with LiDAR in {sess} recording{'s' if sess != 1 else ''} ({sum(1 for f in plan['frames'] if f.annotated):,} annotated; the network needs no boxes): "
+                         f"{sp.get('train', 0):,} train, {sp.get('val', 0):,} held out" + (f", {sp['gap']:,} left out between them" if sp.get("gap") else "") + "."]
+                if sp.get("note"):
+                    lines.append(sp["note"][0].upper() + sp["note"][1:] + ".")
+                lines += ld.hist_text(stats, self._lidar_range())
+                lines += ["Warning: " + w for w in cam.get("warnings", [])]
+                self.lid_info.setText("\n".join(lines))
+                self.data_info.setText("\n".join(lines[:1]))
+            self._lidar_view()
+        if self._lid_again:
+            self._lidar_refresh()
+
     def _chosen_classes(self):
         if self.class_list.count() == 0:
             return None
@@ -1559,6 +1712,10 @@ class TrainerTab(QWidget):
         self._distort_pictures = s["distort_pictures"]
         self._data_table_fill(s, total)
         self._dist_note()
+        if self._kind() == "lidar":
+            self._lidar_refresh()
+            self.refresh_bar()
+            return
         if not total:
             self.data_info.setText("No pictures yet. Import a dataset zip made by the Annotator (or another Trainer): Import dataset zip... above.")
             self.refresh_bar()
@@ -1593,6 +1750,15 @@ class TrainerTab(QWidget):
         self.models_list.clear()
         for v in self.tp.list_models():
             sc = v.get("scores") or {}
+            if v.get("kind") == "distance" and v.get("family") == "lidar_net":
+                lm = tc.lidar_model()
+                h = v.get("header") or {}
+                it = QListWidgetItem(f"LiDAR network {lm.SIZE_NAMES.get(v.get('size'), v.get('size'))}   the picture only   {time.strftime('%Y-%m-%d %H:%M', time.localtime(v['ts']))}"
+                                     + self.ml.distance_text(sc, "   ") + f"   up to {h.get('range_m', 0):g} m")
+                it.setData(Qt.ItemDataRole.UserRole, v["path"])
+                it.setToolTip(v["file"] + "\n" + lm.describe(h) + "\nCamera: " + lm.camera_text(h) + "\nIt gives a depth heat map from a picture; the Annotator does not use it yet.")
+                self.models_list.addItem(it)
+                continue
             if v.get("kind") == "distance":
                 what = tc.model_types().get("nn_ladder" if v.get("family") == "mlp" else "classical_regress", {}).get("size_names", {})
                 name = (f"network, rung {(v.get('info') or {}).get('rung')}" if v.get("family") == "mlp" else what.get(v.get("family"), v.get("family")))
@@ -1661,7 +1827,7 @@ class TrainerTab(QWidget):
         if not path:
             QMessageBox.information(self, "Export model", "Choose a model in the list of models first.")
             return
-        dest, _ = QFileDialog.getSaveFileName(self, "Export the model as a file", os.path.basename(path), "Distance model (*.opdm)" if path.lower().endswith(tc.DISTANCE_EXT) else "Model (*.pt)")
+        dest, _ = QFileDialog.getSaveFileName(self, "Export the model as a file", os.path.basename(path), ("LiDAR network (*.oplm)" if path.lower().endswith(tc.LIDAR_EXT) else "Distance model (*.opdm)") if tc.is_distance_file(path) else "Model (*.pt)")
         if not dest:
             return
         try:
@@ -1669,18 +1835,18 @@ class TrainerTab(QWidget):
         except OSError as e:
             QMessageBox.critical(self, "Export model", f"Could not write the model: {e}")
             return
-        self.status.setText(f"Exported {os.path.basename(out)}." if out.lower().endswith(tc.DISTANCE_EXT)
+        self.status.setText(f"Exported {os.path.basename(out)}." if tc.is_distance_file(out)
                             else f"Exported {os.path.basename(out)}, with its information in {os.path.basename(self.ml.info_path(out))}.")
 
     def import_model(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "Import model file(s)", "", "Models (*.pt *.opdm);;Model (*.pt);;Distance model (*.opdm)")
+        paths, _ = QFileDialog.getOpenFileNames(self, "Import model file(s)", "", "Models (*.pt *.opdm *.oplm);;Model (*.pt);;Distance model (*.opdm);;LiDAR network (*.oplm)")
         if paths:
             self.import_model_files(paths)
 
     def import_model_files(self, paths):
         """Takes model files into the project (the Workbench block then keeps each inside its project file up to 500 MB, or linked).  A .pt file can run code when it is loaded:
         the person is asked once."""
-        paths = [p for p in paths if p.lower().endswith((".pt", tc.DISTANCE_EXT)) and os.path.isfile(p)]
+        paths = [p for p in paths if p.lower().endswith((".pt",) + tc.DISTANCE_EXTS) and os.path.isfile(p)]
         if not paths:
             return 0
         if any(p.lower().endswith(".pt") for p in paths):                  # (a distance model is numbers, and is only copied here; the one with a pickle asks when it is opened)
@@ -1713,7 +1879,7 @@ class TrainerTab(QWidget):
         self._models_changed_here()
 
     def dragEnterEvent(self, e):
-        if any(u.toLocalFile().lower().endswith((".pt", tc.DISTANCE_EXT)) for u in e.mimeData().urls()):
+        if any(u.toLocalFile().lower().endswith((".pt",) + tc.DISTANCE_EXTS) for u in e.mimeData().urls()):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
@@ -1774,7 +1940,7 @@ class TrainerTab(QWidget):
     def _dist_note(self):
         """Says what the next start has to make, so a long wait is known before Start training is pressed."""
         p = self.tp.distortion_plan(self._distort_pictures)
-        if self._spec().get("numpy_only") and p["enabled"]:
+        if (self._spec().get("numpy_only") or self._spec().get("lidar")) and p["enabled"]:
             self.dist_note.setText("This model type learns from the original pictures' boxes: no distorted copies are made for it, whatever is set here. (They are made again for a YOLO type.)")
         elif not p["enabled"] or not p["pictures"]:
             self.dist_note.setText("")
@@ -1789,7 +1955,12 @@ class TrainerTab(QWidget):
     def _type_changed(self):
         if self._loading:
             return
-        self._fill_sizes(self.size_box.currentData())
+        types = tc.model_types()
+        now = self.type_box.currentData() or "yolo"
+        before = getattr(self, "_sizes_type", "yolo")
+        mixed = before != now and (types.get(before, {}).get("lidar") or types.get(now, {}).get("lidar"))
+        self._fill_sizes(None if mixed else self.size_box.currentData())          # (a size is kept from type to type, but a detector's "m" is not a LiDAR network's "m": that one starts at its own default)
+        self._sizes_type = now
         self._show_kind_rows()
         if self._kind() == "net":
             self._net_recipe_reset()
@@ -1809,6 +1980,8 @@ class TrainerTab(QWidget):
         self.tp.set_settings({"model": m})
         self._update_env_view()
         self._model_view_update()
+        if self._kind() == "lidar":
+            self._lidar_refresh()
 
     def _fill_continue(self, want=None):
         was = self._loading
@@ -1839,7 +2012,7 @@ class TrainerTab(QWidget):
 
     def _type_rows(self):
         """What the chosen kind uses: a distance-only model is trained from random weights (nothing to continue from) on the processor, from the original pictures."""
-        numeric = bool(self._spec().get("numpy_only"))
+        numeric = bool(self._spec().get("numpy_only") or self._spec().get("lidar"))
         self.cont_on.setEnabled(not numeric)
         for wdg in (self.cont_row, self.cont_box, self.cont_browse):
             wdg.setEnabled(not numeric and self.cont_on.isChecked())
@@ -1847,7 +2020,7 @@ class TrainerTab(QWidget):
 
     def _continue_enable(self):
         self._type_rows()
-        numeric = bool(self._spec().get("numpy_only"))
+        numeric = bool(self._spec().get("numpy_only") or self._spec().get("lidar"))
         on = self.cont_on.isChecked() and not numeric
         path = self.cont_box.currentData() if on else None
         kind = tc.checkpoint_kind(path) if path and os.path.isfile(path) else "plain"
@@ -2182,8 +2355,9 @@ class TrainerTab(QWidget):
             self._pkg_buttons(False)
             return
         spec = self._spec()
-        problems, warnings = tc.env_problems(self.env, spec)
-        text = tc.env_text(self.env, spec)
+        size = self.size_box.currentData()
+        problems, warnings = tc.env_problems(self.env, spec, size)
+        text = tc.env_text(self.env, spec, size)
         if problems:
             self.env_label.setStyleSheet("color: #b00020;")
             text = "Training is not possible with this Python yet:\n" + text
@@ -2191,7 +2365,7 @@ class TrainerTab(QWidget):
             self.env_label.setStyleSheet("color: #b36b00;")
         else:
             self.env_label.setStyleSheet("")
-        offer = tc.can_download(self.env) and not self._pkg and not spec.get("numpy_only")
+        offer = tc.can_download(self.env) and not self._pkg and not spec.get("numpy_only") and not tc.lidar_baseline_only(spec, size)
         if offer:
             text += "\nOpenPara can download what is missing: press the button below."
         self.env_label.setText(text)
@@ -2203,8 +2377,8 @@ class TrainerTab(QWidget):
         it is doing; the window stays usable and Cancel ends it.  Then the training program starts."""
         if self.running() or self._bg or self.preparing():
             return
-        if self.env is None or tc.env_problems(self.env, self._spec())[0]:
-            QMessageBox.warning(self, "Training", tc.env_text(self.env, self._spec()) if self.env else "No usable Python yet. Wait for the scan to finish, or use Browse... to pick one.")
+        if self.env is None or tc.env_problems(self.env, self._spec(), self.size_box.currentData())[0]:
+            QMessageBox.warning(self, "Training", tc.env_text(self.env, self._spec(), self.size_box.currentData()) if self.env else "No usable Python yet. Wait for the scan to finish, or use Browse... to pick one.")
             return
         me = self._ensure_me()
         if not me:
@@ -2401,6 +2575,8 @@ class TrainerTab(QWidget):
             self.refresh_models()
             self._models_changed_here()
             self._tell_annotators()
+        elif res and res.get("ok") and res.get("kind") == "lidar_net" and res.get("message"):
+            self.run_label.setText(res["message"])
         elif res and res.get("ok") and res.get("stopped_early"):
             self.run_label.setText(f"Stopped after the run that was going ({res['stopped_early']} of {res.get('planned')} runs). The model is made from the runs that finished and saved"
                                    + (" in this project." if self.workbench_block else " and the annotator lists it."))

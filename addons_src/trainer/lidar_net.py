@@ -1,0 +1,270 @@
+"""lidar_net.py - the LiDAR network: a camera-only depth heat map.  Needs PyTorch (the Trainer's job imports it; the window and the tests of the data never do).
+
+The network is a small encoder-decoder (a U-Net) trained from scratch.  It is given the picture (resized to the size the model file says) and two channels that say where in the picture
+each pixel is (row and column, from -1 to 1: how high a thing sits in the picture is the strongest hint of how far it is), and answers with the natural log of the distance in metres for
+every pixel.  Four things are kept simple on purpose:
+
+    * the answer is held between ln(dmin) and ln(range): a thing at or beyond the maximum range is "range or more"
+    * the loss is only at real dots: the cells of the target (lidar_data.dots_to_grid) that hold a dot; a cell at the range asks only that the answer is not below it
+    * no zoom, crop or scale change in the training data: how far a thing is depends on how big it looks, so changing the scale changes the right answer.  What is changed:
+      a mirror image (a mirrored scene has the same distances), and brightness, contrast and a small colour cast
+    * the first layer's width is the size: n 16, s 24, m 32, l 48 channels, doubling at each of the four steps down
+
+Everything the job does with it is here: build, train, evaluate at held-out dots, save and load a .oplm file (lidar_model), and predict a map for one picture.
+"""
+import io
+import math
+import os
+import random
+import time
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from PIL import Image
+
+import lidar_data as ld
+import lidar_model as lm
+
+WIDTHS = {"n": 16, "s": 24, "m": 32, "l": 48}
+MEAN, STD = 0.45, 0.25                                   # the picture (0 to 1) is moved and scaled by these before it goes in
+
+
+def conv_block(cin, cout, stride=1):
+    return nn.Sequential(nn.Conv2d(cin, cout, 3, stride, 1, bias=False), nn.BatchNorm2d(cout), nn.ReLU(inplace=True),
+                         nn.Conv2d(cout, cout, 3, 1, 1, bias=False), nn.BatchNorm2d(cout), nn.ReLU(inplace=True))
+
+
+class LidarNet(nn.Module):
+    """picture (B, 3, H, W) in 0 to 1  ->  ln distance (B, 1, H, W).  H and W are multiples of 16."""
+
+    def __init__(self, width=24, coords=True, dmin=ld.DMIN, range_m=30.0):
+        super().__init__()
+        self.coords = bool(coords)
+        self.lo, self.hi = math.log(dmin), math.log(range_m)
+        self.mid = 0.5 * (self.lo + self.hi)                 # the answer starts in the middle of what is allowed
+        c = int(width)
+        chs = [c, 2 * c, 4 * c, 8 * c, 8 * c]
+        self.enc = nn.ModuleList([conv_block(3 + 2 * int(self.coords), chs[0]), conv_block(chs[0], chs[1], 2), conv_block(chs[1], chs[2], 2),
+                                  conv_block(chs[2], chs[3], 2), conv_block(chs[3], chs[4], 2)])
+        self.ctx = nn.Sequential(nn.Linear(chs[4], chs[4]), nn.ReLU(inplace=True))        # what the whole picture is like, added to every place of the smallest map
+        self.dec = nn.ModuleList([conv_block(chs[4] + chs[3], chs[3]), conv_block(chs[3] + chs[2], chs[2]), conv_block(chs[2] + chs[1], chs[1]), conv_block(chs[1] + chs[0], chs[0])])
+        self.head = nn.Conv2d(chs[0], 1, 1)
+
+    def forward(self, x):
+        x = (x - MEAN) / STD
+        if self.coords:
+            b, _c, h, w = x.shape
+            ys = torch.linspace(-1.0, 1.0, h, device=x.device, dtype=x.dtype).view(1, 1, h, 1).expand(b, 1, h, w)
+            xs = torch.linspace(-1.0, 1.0, w, device=x.device, dtype=x.dtype).view(1, 1, 1, w).expand(b, 1, h, w)
+            x = torch.cat([x, ys, xs], 1)
+        skips = []
+        for blk in self.enc:
+            x = blk(x)
+            skips.append(x)
+        x = x + self.ctx(x.mean((2, 3)))[:, :, None, None]
+        for k, blk in enumerate(self.dec):
+            skip = skips[3 - k]
+            x = F.interpolate(x, size=skip.shape[-2:], mode="bilinear", align_corners=False)
+            x = blk(torch.cat([x, skip], 1))
+        return self.mid + self.head(x)
+
+    def depth(self, x):
+        """Metres (B, H, W), held between dmin and the range."""
+        return torch.exp(self.forward(x).float().clamp(self.lo, self.hi)).squeeze(1)
+
+
+def build(size, coords=True, dmin=ld.DMIN, range_m=30.0):
+    if size not in WIDTHS:
+        raise ValueError(f"unknown size {size!r}: use one of {', '.join(WIDTHS)}")
+    return LidarNet(WIDTHS[size], coords, dmin, range_m)
+
+
+def count_params(model):
+    return int(sum(p.numel() for p in model.parameters()))
+
+
+def masked_loss(pred, ln, mask, far, beta=0.2):
+    """Smooth L1 on ln distance at the cells that hold a dot.  At a far cell (the dots are at or beyond the range) an answer above the range's is right, so only a lower one costs."""
+    if not bool(mask.any()):
+        return pred.sum() * 0.0
+    eff = torch.where(far & (pred > ln), ln, pred)
+    return F.smooth_l1_loss(eff[mask], ln[mask], beta=beta)
+
+
+# ---------------------------------------------------------------- the pictures
+def load_picture(path, w, h):
+    """The picture as float32 (3, h, w) in 0 to 1, resized to the network's size."""
+    with Image.open(path) as im:
+        im = im.convert("RGB").resize((int(w), int(h)), Image.BILINEAR)
+        return np.asarray(im, np.float32).transpose(2, 0, 1) / 255.0
+
+
+class Frames(torch.utils.data.Dataset):
+    """rows: [{"id", "image", "depth"}].  Gives (picture, ln target, mask, far) at the network's size.  train=True mirrors and changes brightness, contrast and colour; nothing else."""
+
+    def __init__(self, rows, w, h, range_m, train):
+        self.rows, self.w, self.h, self.range_m, self.train = list(rows), int(w), int(h), float(range_m), bool(train)
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self, i):
+        r = self.rows[i]
+        img = load_picture(r["image"], self.w, self.h)
+        d = ld.read_depth_mm(r["depth"])
+        u, v, z = ld.dots_of(d)
+        ln, mask, far = ld.dots_to_grid(u, v, z, d.shape[1], d.shape[0], self.w, self.h, self.range_m)
+        if self.train:
+            if random.random() < 0.5:
+                img, ln, mask, far = img[:, :, ::-1], ln[:, ::-1], mask[:, ::-1], far[:, ::-1]
+            gain = np.array([random.uniform(0.92, 1.08) for _ in range(3)], np.float32)[:, None, None]
+            img = np.clip((img * gain - 0.5) * random.uniform(0.8, 1.25) + 0.5 + random.uniform(-0.1, 0.1), 0.0, 1.0)
+        return (torch.from_numpy(np.ascontiguousarray(img, dtype=np.float32)), torch.from_numpy(np.ascontiguousarray(ln)),
+                torch.from_numpy(np.ascontiguousarray(mask)), torch.from_numpy(np.ascontiguousarray(far)))
+
+
+def make_scaler(enabled):
+    try:
+        return torch.amp.GradScaler("cuda", enabled=enabled)
+    except (AttributeError, TypeError):
+        return torch.cuda.amp.GradScaler(enabled=enabled)
+
+
+def pick_device():
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+# ---------------------------------------------------------------- scoring at held-out dots
+@torch.no_grad()
+def evaluate(model, rows, w, h, range_m, device, batch=16, seed=0, workers=0, amp=False):
+    """The error of the network at the dots of held-out frames.  -> (scores at all dots, scores at the hidden dots the baseline was asked for), both as lidar_data.score_dots."""
+    model.eval()
+    dl = torch.utils.data.DataLoader(Frames(rows, w, h, range_m, False), batch_size=batch, shuffle=False, num_workers=workers)
+    pa, ta, ph, th = [], [], [], []
+    k = 0
+    for img, _ln, _m, _f in dl:
+        with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
+            maps = model.depth(img.to(device)).cpu().numpy()
+        for j in range(maps.shape[0]):
+            r = rows[k]
+            k += 1
+            d = ld.read_depth_mm(r["depth"])
+            u, v, z = ld.dots_of(d)
+            p = ld.sample_map(maps[j], u, v, d.shape[1], d.shape[0])
+            pa.append(p)
+            ta.append(z)
+            hide = ld.hidden_dots(r["id"], len(z), seed)
+            ph.append(p[hide])
+            th.append(z[hide])
+    cat = lambda xs: np.concatenate(xs) if xs else np.zeros(0)       # noqa: E731
+    return ld.score_dots(cat(pa), cat(ta), range_m), ld.score_dots(cat(ph), cat(th), range_m)
+
+
+# ---------------------------------------------------------------- training
+def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
+    """Trains from scratch.  cfg: size, width (picture size across), height, range_m, epochs, batch, lr, seed, workers, patience (0 = never).
+    -> {"state": best state_dict (cpu), "history": [per epoch dict], "best_epoch", "scores", "scores_hidden", "params", "device"}; on_best(epoch, state) is called at each new best."""
+    seed = int(cfg.get("seed", 0))
+    torch.manual_seed(seed)
+    random.seed(seed)
+    np.random.seed(seed % (2 ** 32 - 1))
+    device = pick_device()
+    amp = device.type == "cuda"
+    w, h, range_m = int(cfg["width"]), int(cfg["height"]), float(cfg["range_m"])
+    model = build(cfg["size"], True, ld.DMIN, range_m).to(device)
+    params = count_params(model)
+    workers = int(cfg.get("workers", 0))
+    batch = max(1, min(int(cfg.get("batch", 8)), len(rows_train)))
+    dl = torch.utils.data.DataLoader(Frames(rows_train, w, h, range_m, True), batch_size=batch, shuffle=True, num_workers=workers, drop_last=len(rows_train) > batch,
+                                     pin_memory=device.type == "cuda", persistent_workers=workers > 0)
+    epochs = int(cfg.get("epochs", 30))
+    steps = max(1, len(dl)) * epochs
+    opt = torch.optim.AdamW(model.parameters(), lr=float(cfg.get("lr", 2e-3)), weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=float(cfg.get("lr", 2e-3)), total_steps=steps, pct_start=0.15)
+    scaler = make_scaler(amp)
+    log(f"network {cfg['size']}: {params:,} parameters, picture {w} x {h}, range {range_m:g} m, {len(rows_train)} training frames, {len(rows_val)} held out, batch {batch}, "
+        f"{epochs} epochs on {device.type}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else ""))
+    best, best_state, best_epoch, history, since = None, None, 0, [], 0
+    for epoch in range(1, epochs + 1):
+        if stop is not None and stop():
+            log("stopped")
+            break
+        t0 = time.time()
+        model.train()
+        total, n = 0.0, 0
+        for img, ln, mask, far in dl:
+            img, ln, mask, far = img.to(device, non_blocking=True), ln.to(device), mask.to(device), far.to(device)
+            with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
+                out = model(img)
+            loss = masked_loss(out.float().squeeze(1), ln, mask, far)
+            opt.zero_grad(set_to_none=True)
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+            scaler.step(opt)
+            scaler.update()
+            sched.step()
+            total += float(loss)
+            n += 1
+        sc, sh = evaluate(model, rows_val, w, h, range_m, device, batch=max(1, min(16, batch * 2)), seed=seed, workers=0, amp=amp) if rows_val else (None, None)
+        row = {"epoch": epoch, "loss": total / max(1, n), "val_median_rel": sc["median_rel"] if sc else None, "val_within_20": sc["within_20"] if sc else None,
+               "val_mae_m": sc["mae_m"] if sc else None, "seconds": time.time() - t0}
+        history.append(row)
+        err = row["val_median_rel"]
+        log(f"epoch {epoch}/{epochs}  loss {row['loss']:.4f}" + (f"  held out: median error {100 * err:.1f} %, {100 * row['val_within_20']:.0f} % within 20 %, mean {row['val_mae_m']:.2f} m"
+                                                                  if err is not None else "") + f"  ({row['seconds']:.0f} s)")
+        score = err if err is not None else row["loss"]
+        if best is None or score < best:
+            best, best_epoch, since = score, epoch, 0
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            best_scores = (sc, sh)
+            if on_best:
+                on_best(epoch, best_state)
+        else:
+            since += 1
+            if int(cfg.get("patience", 0)) and since >= int(cfg["patience"]):
+                log(f"no better for {since} epochs: stopping early")
+                break
+    if best_state is None:
+        raise RuntimeError("training ended before the first epoch finished")
+    return {"state": best_state, "history": history, "best_epoch": best_epoch, "scores": best_scores[0], "scores_hidden": best_scores[1], "params": params, "device": device.type}
+
+
+# ---------------------------------------------------------------- files and predictions
+def state_bytes(state):
+    buf = io.BytesIO()
+    torch.save(state, buf)
+    return buf.getvalue()
+
+
+def load(path, device=None):
+    """-> (model in eval mode, header) from a .oplm file."""
+    h = lm.read_header(path)
+    if h is None:
+        raise ValueError(f"{os.path.basename(path)} is not a LiDAR network file")
+    device = device or pick_device()
+    model = build(h["size"], h.get("coords", True), h["dmin"], h["range_m"])
+    data = io.BytesIO(lm.read_weights(path))
+    try:
+        state = torch.load(data, map_location="cpu", weights_only=True)
+    except TypeError:                                                # an older torch has no weights_only
+        data.seek(0)
+        state = torch.load(data, map_location="cpu")
+    model.load_state_dict(state)
+    return model.to(device).eval(), h
+
+
+@torch.no_grad()
+def predict(model, header, picture, device=None):
+    """The depth map in metres, (h, w) at the network's size, for a picture given as a path or a PIL image or an array (H, W, 3) uint8."""
+    device = device or next(model.parameters()).device
+    w, h = header["input"]
+    if isinstance(picture, str):
+        x = load_picture(picture, w, h)
+    else:
+        im = picture if isinstance(picture, Image.Image) else Image.fromarray(np.asarray(picture, np.uint8))
+        x = np.asarray(im.convert("RGB").resize((int(w), int(h)), Image.BILINEAR), np.float32).transpose(2, 0, 1) / 255.0
+    model.eval()
+    return model.depth(torch.from_numpy(np.ascontiguousarray(x))[None].to(device))[0].cpu().numpy()

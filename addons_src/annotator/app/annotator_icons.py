@@ -76,6 +76,9 @@ ICONS = {
                          '<circle class="d" cx="13.5" cy="9" r="1.3"/><circle class="d" cx="18" cy="7.5" r="1.3"/>', "ai"),
     "trn_dist_network": ('<path class="l" d="M6 7l6 5-6 5M6 7l6-3M6 17l6 3M12 12l6-4M12 12l6 4M12 4l6 4M12 20l6-4"/><circle class="b" cx="6" cy="7" r="2.2"/><circle class="b" cx="6" cy="17" r="2.2"/>'
                          '<circle class="a" cx="12" cy="12" r="2.4"/><circle class="b" cx="12" cy="4" r="2.2"/><circle class="b" cx="12" cy="20" r="2.2"/><circle class="a" cx="18" cy="8" r="2.2"/><circle class="a" cx="18" cy="16" r="2.2"/>', "ai"),
+    "trn_lidar": ('<rect class="p" x="3" y="3.5" width="18" height="11.5"/><circle class="d" cx="7" cy="7.5" r="1.2"/><circle class="d" cx="12" cy="7.5" r="1.2"/><circle class="d" cx="17" cy="7.5" r="1.2"/>'
+                  '<circle class="d" cx="9.5" cy="11.5" r="1.2"/><circle class="d" cx="14.5" cy="11.5" r="1.2"/><rect class="a" x="3" y="18" width="6" height="3"/><rect class="b" x="9" y="18" width="6" height="3"/>'
+                  '<rect class="p" x="15" y="18" width="6" height="3"/>', "ai"),
     "trn_start": ('<circle class="a" cx="12" cy="12" r="9"/><path class="k" d="M10 7.5v9l7-4.5z"/>', "ai"),
     "trn_stop": ('<circle class="b" cx="12" cy="12" r="9"/><rect class="k" x="8.2" y="8.2" width="7.6" height="7.6"/>', "cut"),
 }
