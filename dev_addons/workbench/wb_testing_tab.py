@@ -258,6 +258,7 @@ class TestingWindow(QWidget):
         old.deleteLater()
         p.tol_spin = new
         new.valueChanged.connect(self.analyse.set_tolerance_percent)
+        new.valueChanged.connect(lambda _v: self.lidar.refresh_pane())             # (after the Analyse tab has taken the number: the dot test's numbers follow at once)
 
     # ------------------------------------------------------------------ what the LiDAR side asks of the window
     def set_lidar_page(self, on):
