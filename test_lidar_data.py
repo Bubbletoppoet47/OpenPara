@@ -1,0 +1,265 @@
+import faulthandler; faulthandler.dump_traceback_later(300, exit=True)
+"""lidar_data.py: the LiDAR frames of a project as numbers for the LiDAR network (numpy and Pillow; no PyTorch).
+
+What it checks, with data made up so the answers can be worked out by hand: the frames of a real project (made by importing three made-up Gimble recordings) are every picture
+that has a depth image, annotated or not, in the order of recording and sample, and a picture whose depth file is gone is not listed; the split holds out whole recordings (those asked
+for, or chosen by the seed; a single recording falls back to blocks and says so) or blocks of consecutive pictures with the gap taken out of the training side beside each held-out block, the
+same for the same seed, never leaving nothing to train on; the histogram of dot distances adds up, the suggested range is the 99th percentile rounded up to 5 m and kept between 5 and 200 m;
+the network's size keeps the picture's shape in multiples of 16; the target at the network's size holds the lower median of the dots in a cell, held between 0.3 m and the range, and marks the
+far ones; the error by range is worked out by hand (both numbers held to the range first, the range-or-more bin, within 10 % and 20 % with the rounding of the arithmetic allowed for);
+interpolation gives the nearest dot, an inverse-distance mean of the four nearest, the same with and without scipy, and nothing when it has no dots; the hidden dots are the same for the same
+picture and seed; the baseline on a smooth made-up scene gets worse as it is given fewer dots; the camera of the recordings is read from meta.json and differences are warned about.
+python test_lidar_data.py"""
+import json
+import math
+import os
+import shutil
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+ADD = os.path.join(HERE, "addons_src")
+sys.path.insert(0, os.path.join(ADD, "trainer"))
+sys.path.insert(0, os.path.join(ADD, "annotator", "app"))
+import numpy as np
+from PIL import Image
+
+import annotator_core as ac
+import lidar_data as ld
+
+FAILS = []
+TMP = tempfile.mkdtemp()
+
+
+def ok(cond, text):
+    print(("ok   " if cond else "FAIL ") + text, flush=True)
+    if not cond:
+        FAILS.append(text)
+
+
+# ---------------------------------------------------------------- three made-up recordings, imported into a real project
+W, H, HORIZON, KDEPTH = 64, 48, 20, 40.0          # the ground is at z = KDEPTH / (row - HORIZON): 1.4 m at the bottom row, 40 m just under the horizon
+
+
+def make_session(name, n, seed, focal=60.0, size=(W, H)):
+    folder = os.path.join(TMP, "raw", f"{len(os.listdir(os.path.join(TMP, 'raw'))) if os.path.isdir(os.path.join(TMP, 'raw')) else 0}", name)
+    os.makedirs(os.path.join(folder, "images"))
+    os.makedirs(os.path.join(folder, "depth"))
+    g = np.random.default_rng(seed)
+    w, h = size
+    lines = ["idx,time_unix,image,depth,lidar,lidar_points_total,depth_pixels,sharpness"]
+    for k in range(n):
+        rows = np.arange(h)[:, None] * np.ones((1, w))
+        img = np.stack([np.clip(rows * 255.0 / h + g.normal(0, 6, (h, w)), 0, 255)] * 3, 2).astype(np.uint8)
+        depth = np.zeros((h, w), np.uint16)
+        v, u = np.nonzero(g.random((h, w)) < 0.12)
+        keep = v > HORIZON
+        v, u = v[keep], u[keep]
+        z = KDEPTH / (v - HORIZON) * np.exp(g.normal(0, 0.02, len(v)))
+        depth[v, u] = np.round(z * 1000).astype(np.uint16)
+        Image.fromarray(img).save(os.path.join(folder, "images", f"{k:06d}.jpg"), quality=92)
+        Image.fromarray(depth).save(os.path.join(folder, "depth", f"{k:06d}.png"))
+        lines.append(f"{k},{1.7e9 + k},images/{k:06d}.jpg,depth/{k:06d}.png,,{len(z)},{len(z)},1.0")
+    with open(os.path.join(folder, "index.csv"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    with open(os.path.join(folder, "meta.json"), "w") as f:
+        json.dump({"image_size": [w, h], "camera_matrix": [[focal, 0, w / 2], [0, focal, h / 2], [0, 0, 1]], "distortion": [0, 0, 0, 0, 0]}, f)
+    return folder
+
+
+def make_project(specs):
+    root = os.path.join(TMP, f"p{len(os.listdir(TMP))}.annotator")
+    os.makedirs(root)
+    P = ac.Project(root)
+    P.add_class("person")
+    for name, n, seed, focal in specs:
+        P.import_gimble_session(make_session(name, n, seed, focal))
+    return P
+
+
+P = make_project([("20261128_100000", 30, 1, 60.0), ("20261128_110000", 24, 2, 60.0), ("20261128_120000", 18, 3, 61.0)])
+ids = sorted(P.manifest["images"])
+for i in ids[:5] + ids[40:43]:
+    P.set_boxes(i, [(0, 0.5, 0.7, 0.2, 0.3)])                          # a few pictures with a box: annotated ones
+fr = ld.frames_of(P)
+ok(len(fr) == 72 and all(os.path.exists(f.depth) and os.path.exists(f.image) for f in fr), f"every picture with a depth image is a frame ({len(fr)} of 72)")
+ok(sum(1 for f in fr if f.annotated) == 8 and sum(1 for f in fr if not f.annotated) == 64, "annotated or not: both are frames")
+ok([(f.session, f.index) for f in fr] == sorted((f.session, f.index) for f in fr) and fr[0].session == "20261128_100000" and fr[0].index == 0 and fr[-1].index == 17, "in the order of recording and sample")
+ok(all((f.width, f.height) == (W, H) and f.turns == 0 for f in fr), "with the picture's size")
+os.remove(fr[3].depth)
+m = P.manifest["images"][fr[5].id]
+m["has_depth"] = False
+fr2 = ld.frames_of(P)
+ok(len(fr2) == 70 and fr[3].id not in {f.id for f in fr2} and fr[5].id not in {f.id for f in fr2}, "a picture whose depth file is gone, or that has none, is not a frame")
+m["has_depth"] = True
+Image.fromarray(np.zeros((H, W), np.uint16)).save(fr[3].depth)             # put a (empty) depth back for the rest
+fr = ld.frames_of(P)
+
+# ---------------------------------------------------------------- the split
+ids = {f.id: f for f in fr}
+asg, info = ld.split_frames(fr, "recordings", 0.2, seed=1, val_sessions=["20261128_110000"])
+ok({ids[i].session for i, v in asg.items() if v == "val"} == {"20261128_110000"} and sum(v == "val" for v in asg.values()) == 24 and info["val_sessions"] == ["20261128_110000"] and "gap" not in asg.values(),
+   "recordings: the one asked for is held out whole, nothing else, no gap")
+asg1, info1 = ld.split_frames(fr, "recordings", 0.3, seed=5)
+asg2, _ = ld.split_frames(fr, "recordings", 0.3, seed=5)
+vs = {ids[i].session for i, v in asg1.items() if v == "val"}
+ok(asg1 == asg2 and 1 <= len(vs) < 3 and info1["val"] == sum(len(x) for x in [[f for f in fr if f.session == s] for s in vs]), f"recordings by seed: the same twice, whole recordings only ({sorted(vs)})")
+ok(any(ld.split_frames(fr, "recordings", 0.3, seed=s)[1]["val_sessions"] != info1["val_sessions"] for s in range(6, 16)), "another seed can choose other recordings")
+all_val, ia = ld.split_frames(fr, "recordings", 0.2, seed=0, val_sessions=["20261128_100000", "20261128_110000", "20261128_120000"])
+ok(sum(v == "train" for v in all_val.values()) > 0 and "one trains anyway" in ia["note"], "every recording asked for validation: one still trains, and it says so")
+one = [f for f in fr if f.session == "20261128_100000"]
+a1, i1 = ld.split_frames(one, "recordings", 0.2, seed=0)
+ok(i1["mode_used"] == "blocks" and "only one recording" in i1["note"] and 0 < sum(v == "val" for v in a1.values()) < 30, "a single recording cannot be held out whole: blocks of it are, and the note says so")
+
+sess = ld.sessions_of(fr)
+had_gap = False
+for seed in range(8):
+    ab, ib = ld.split_frames(fr, "blocks", 0.25, block=10, gap=2, seed=seed)
+    cnt = {k: sum(v == k for v in ab.values()) for k in ("train", "val", "gap")}
+    had_gap = had_gap or cnt["gap"] > 0
+    bad_gap, bad_edge, split_block = 0, 0, 0
+    for s_, lst in sess.items():
+        marks = [ab[f.id] for f in lst]
+        for k, mk in enumerate(marks):
+            near_val = any(marks[j] == "val" for j in range(max(0, k - 2), min(len(marks), k + 3)))
+            if mk == "gap" and not near_val:
+                bad_gap += 1
+            if mk == "train" and any(marks[j] == "val" for j in (k - 1, k + 1) if 0 <= j < len(marks)):
+                bad_edge += 1
+        for a in range(0, len(lst), 10):
+            if len({m_ for m_ in marks[a:a + 10] if m_ == "val"}) and any(m_ == "val" for m_ in marks[a:a + 10]) and not all(m_ == "val" for m_ in marks[a:a + 10]):
+                split_block += 1
+    ok(sum(cnt.values()) == 72 and cnt["val"] >= 18 and bad_gap == 0 and bad_edge == 0 and split_block == 0,
+       f"blocks, seed {seed}: {cnt['train']} train, {cnt['val']} held out, {cnt['gap']} gap; a block is held out whole, a gap picture is within 2 pictures of a held-out one, and no training picture touches one")
+ok(had_gap, "a held-out block with a training block beside it has a gap of 2 pictures beside it (some seed shows it)")
+ab, ib = ld.split_frames(fr, "blocks", 0.25, block=10, gap=2, seed=3)
+cnt = {k: sum(v == k for v in ab.values()) for k in ("train", "val", "gap")}
+ok(ld.split_frames(fr, "blocks", 0.25, block=10, gap=2, seed=3)[0] == ab and ld.split_frames(fr, "blocks", 0.25, block=10, gap=2, seed=4)[0] != ab, "the same seed gives the same split, another seed another")
+a0, i0 = ld.split_frames(fr, "blocks", 0.25, block=10, gap=0, seed=3)
+ok(i0["gap"] == 0 and i0["val"] == cnt["val"] and i0["train"] == 72 - cnt["val"], "a gap of 0 leaves nothing out")
+big, ibig = ld.split_frames(fr, "blocks", 0.5, block=1000, gap=50, seed=0)
+ok(sum(v == "train" for v in big.values()) > 0 and sum(v == "val" for v in big.values()) > 0 and ibig["block_used"] == 14 and "short" in ibig["note"],
+   "blocks of 1000 pictures in 72 pictures: smaller blocks are used (a fifth of the pictures, 14) so that both sides exist, and the note says so")
+two, _ = ld.split_frames(fr[:2], "blocks", 0.5, block=1, gap=5, seed=0)
+ok(sorted(two.values()) == ["train", "val"], "two frames: one trains, one is held out (the gap does not take the last training picture)")
+ok(ld.split_frames([], "blocks")[0] == {}, "no frames: nothing")
+
+# ---------------------------------------------------------------- the histogram and the range
+stats = ld.range_stats(fr)
+tot = sum(len(ld.dots_of(ld.read_depth_mm(f.depth))[2]) for f in fr)
+ok(stats["dots"] == tot and sum(stats["counts"]) == min(tot, 400000) and stats["frames"] == 72, f"the histogram adds up to the dots ({stats['dots']:,} dots in {stats['frames']} frames)")
+ok(0 < stats["percentiles"]["50"] < stats["percentiles"]["90"] <= stats["percentiles"]["99"] <= stats["percentiles"]["max"] <= 45.0, f"percentiles in order: {stats['percentiles']}")
+z = np.concatenate([ld.dots_of(ld.read_depth_mm(f.depth))[2] for f in fr])
+want = math.ceil(np.percentile(z, 99) / 5) * 5
+ok(stats["suggested_range"] == want and stats["suggested_range"] % 5 == 0, f"the suggested range is the 99th percentile rounded up to 5 m: {stats['suggested_range']:g} m")
+ok(ld.suggest_range(np.array([])) == 5.0 and ld.suggest_range(np.array([1.0, 2.0, 3.0])) == 5.0 and ld.suggest_range(np.linspace(1, 900, 1000)) == 200.0 and ld.suggest_range(np.linspace(1, 47, 1000)) == 50.0, "the range stays between 5 m and 200 m; 1 - 47 m of dots ask for 50 m")
+small = ld.range_stats(fr[:10], max_frames=3)
+ok(small["frames"] == 3, "at most max_frames frames are read")
+e = ld.range_stats([])
+ok(e["dots"] == 0 and e["suggested_range"] == 5.0 and ld.hist_text(e) == ["no LiDAR dots found"], "no frames: no dots, said so")
+txt = ld.hist_text(stats, 5.0)
+ok(len(txt) == 3 and "maximum range 5 m: about" in txt[2], f"the text for the log: {txt[2]}")
+
+# ---------------------------------------------------------------- the network's size and the target
+ok(ld.net_size(640, 480) == (320, 240) and ld.net_size(1920, 1080) == (320, 176) and ld.net_size(64, 48, 64) == (64, 48) and ld.net_size(10, 10, 5) == (16, 16), "the network's size keeps the shape, in multiples of 16")
+u = np.array([0, 1, 1, 7])
+v = np.array([0, 1, 0, 7])
+zz = np.array([3.0, 5.0, 4.0, 100.0])
+ln, mask, far = ld.dots_to_grid(u, v, zz, 8, 8, 4, 4, 30.0)
+ok(ln.shape == (4, 4) and mask.sum() == 2 and mask[0, 0] and mask[3, 3], "two cells have dots (2 x 2 pixels each)")
+ok(abs(ln[0, 0] - math.log(4.0)) < 1e-6, "three dots 3, 4 and 5 m: the cell holds the median, 4 m")
+ok(far[3, 3] and not far[0, 0] and abs(ln[3, 3] - math.log(30.0)) < 1e-6, "the cell with the dot at 100 m is far and holds the range, 30 m")
+ln2b, mk2b, _ = ld.dots_to_grid(np.array([7, 6]), np.array([7, 7]), np.array([0.1, 100.0]), 8, 8, 4, 4, 30.0)
+ok(abs(ln2b[3, 3] - math.log(0.3)) < 1e-6, "two dots in a cell, 0.1 m and 100 m: the lower median, 0.1 m held at 0.3 m")
+ln2, mk2, fr2_ = ld.dots_to_grid(np.array([7]), np.array([7]), np.array([100.0]), 8, 8, 4, 4, 30.0)
+ok(fr2_[3, 3] and abs(ln2[3, 3] - math.log(30.0)) < 1e-6, "a dot at 100 m with a range of 30 m is a far cell and holds 30 m")
+ln3, mk3, _ = ld.dots_to_grid(np.array([6]), np.array([7]), np.array([0.1]), 8, 8, 4, 4, 30.0)
+ok(abs(ln3[3, 3] - math.log(0.3)) < 1e-6, "a dot nearer than 0.3 m is held at 0.3 m")
+ln4, mk4, fr4 = ld.dots_to_grid(np.array([], int), np.array([], int), np.array([]), 8, 8, 4, 4, 30.0)
+ok(mk4.sum() == 0 and fr4.sum() == 0, "no dots: an empty target")
+m_ = np.arange(16, dtype=float).reshape(4, 4)
+ok(list(ld.sample_map(m_, np.array([0, 7, 3]), np.array([0, 7, 5]), 8, 8)) == [0.0, 15.0, 9.0], "a map is read at the cell each dot falls in")
+cu_, cv_ = ld.cell_of(np.array([0, 639, 320]), np.array([0, 479, 240]), 640, 480, 320, 240)
+ok(list(cu_) == [0, 319, 160] and list(cv_) == [0, 239, 120], "pixels of a 640 x 480 picture fall in the cells of a 320 x 240 map two by two")
+
+# ---------------------------------------------------------------- the error by range, worked out by hand
+sc = ld.score_dots(np.array([1.1, 3.0, 8.0, 40.0]), np.array([1.0, 3.0, 10.0, 50.0]), 30.0)
+ok(sc["n"] == 4 and abs(sc["median_rel"] - 0.05) < 1e-12 and sc["within_10"] == 0.75 and sc["within_20"] == 1.0 and abs(sc["mae_m"] - (0.1 + 0 + 2 + 0) / 4) < 1e-12,
+   f"true 1, 3, 10, 50 m and answers 1.1, 3, 8, 40 m, range 30 m: errors 10 %, 0, 20 %, 0 (50 and 40 are both 30 m): median 5 %, 3 of 4 within 10 %, all within 20 %, mean {sc['mae_m']:.3f} m")
+names = [b["name"] for b in sc["bins"]]
+ok(names == ["0-2 m", "2-5 m", "5-10 m", "10-20 m", "20-30 m", "30 m or more"], f"the ranges for 30 m: {names}")
+ns = [b["n"] for b in sc["bins"]]
+ok(ns == [1, 1, 0, 1, 0, 1] and sc["bins"][2]["median_rel"] is None and abs(sc["bins"][3]["median_rel"] - 0.2) < 1e-9 and sc["bins"][5]["median_rel"] == 0.0 and sc["bins"][5]["hi"] is None, f"dots by range {ns}: 10 m is in 10-20 m, an empty range has no numbers, 'or more' has no upper end")
+ok([b[0] for b in ld.bins_for(5.0)] == ["0-2 m", "2-5 m", "5 m or more"] and ld.bins_for(200.0)[-2][0] == "160-200 m", "the ranges follow the range: 5 m has three, 200 m ends with 160-200 m")
+bad = ld.score_dots(np.array([1.0, np.nan, 2.0, 3.0]), np.array([1.0, 2.0, np.nan, -1.0]), 30.0)
+ok(bad["n"] == 1, "a dot with no answer, no label or a label of 0 or less is left out")
+none = ld.score_dots(np.array([]), np.array([]), 30.0)
+ok(none["n"] == 0 and none["median_rel"] is None and ld.scores_text(none)[0].endswith("no dots"), "no dots: no numbers")
+lines = ld.scores_text(sc, "  ")
+ok(lines[0].startswith("  all ranges") and len(lines) == 1 + 4 and "10-20 m" in lines[3], "the lines for the log: one for all, one per range that has dots")
+tight = ld.score_dots(np.array([1.1]), np.array([1.0]), 30.0)
+ok(tight["within_10"] == 1.0, "1.1 against 1.0 is within 10 % (the rounding of 0.10000000000000009 is allowed for)")
+
+# ---------------------------------------------------------------- interpolation
+ku, kv, kz = np.array([0, 10, 20, 30]), np.array([0, 0, 0, 0]), np.array([1.0, 2.0, 4.0, 8.0])
+q = np.array([10, 12, 25]), np.array([0, 0, 0])
+n1 = ld.interpolate_at(ku, kv, kz, *q, k=1)
+ok(list(n1) == [2.0, 2.0, 4.0] or list(n1) == [2.0, 2.0, 8.0], f"the nearest dot: {list(n1)} (25 is as near 20 as 30)")
+n4 = ld.interpolate_at(ku, kv, kz, *q, k=4)
+ok(abs(n4[0] - 2.0) < 0.05, "at a known dot the four-nearest mean is that dot")
+w = 1.0 / np.maximum(np.abs(ku - 12.0), 0.5) ** 2
+ok(abs(n4[1] - (w * kz).sum() / w.sum()) < 1e-12, "at 12 the four nearest are weighted by 1 / distance squared")
+ok(np.allclose(ld.interpolate_at(ku, kv, kz, *q, k=4, tree=False), n4) and np.allclose(ld.interpolate_at(ku, kv, kz, *q, k=1, tree=False)[:2], n1[:2]), "with and without scipy the answers are the same")
+ok(np.isnan(ld.interpolate_at(np.array([]), np.array([]), np.array([]), *q)).all() and len(ld.interpolate_at(ku, kv, kz, np.array([]), np.array([]))) == 0, "no dots to go by: NaN; nothing asked: nothing")
+ok(len(ld.interpolate_at(ku[:2], kv[:2], kz[:2], *q, k=4)) == 3, "fewer dots than k: the ones there are")
+
+# ---------------------------------------------------------------- the hidden dots
+h1 = ld.hidden_dots("gim_a_000001", 200, seed=0)
+ok(h1.sum() == 40 and (ld.hidden_dots("gim_a_000001", 200, seed=0) == h1).all() and not (ld.hidden_dots("gim_a_000002", 200, seed=0) == h1).all() and not (ld.hidden_dots("gim_a_000001", 200, seed=1) == h1).all(),
+   "a fifth of the dots are hidden; the same picture and seed hide the same ones, another picture or seed other ones")
+ok(ld.hidden_dots("x", 9, 0).sum() == 0 and ld.hidden_dots("x", 10, 0).sum() == 2, "a picture with fewer than 10 dots hides none")
+
+# ---------------------------------------------------------------- the baseline on the smooth made-up scene
+val = [f for f in fr if f.session == "20261128_110000"]
+base = ld.baseline_eval(val, 30.0, seed=0)
+rows = {(r["method"], r["keep"]): r for r in base["rows"]}
+ok(set(rows) == {(m, k) for m in ("nearest dot", "4 nearest dots") for k in (1.0, 0.1, 0.01)} and base["frames"] == 24 and base["hidden_dots"] > 0, f"{len(rows)} rows: two methods, three shares kept ({base['hidden_dots']:,} hidden dots in {base['frames']} frames)")
+e1, e2, e3 = (rows[("4 nearest dots", k)]["scores"]["median_rel"] for k in (1.0, 0.1, 0.01))
+ok(e1 < e2 < e3 and e1 < 0.10, f"the plain baseline gets worse the fewer dots it is given: {100 * e1:.1f} %, {100 * e2:.1f} %, {100 * e3:.1f} %")
+ok(rows[("4 nearest dots", 1.0)]["known_per_frame"] > rows[("4 nearest dots", 0.1)]["known_per_frame"] > rows[("4 nearest dots", 0.01)]["known_per_frame"] >= 3, "and says how many dots it was given per frame")
+ok(ld.baseline_eval(val, 30.0, seed=0)["rows"][0]["scores"] == base["rows"][0]["scores"], "the same seed, the same numbers")
+btxt = ld.baseline_text(base)
+ok(len(btxt) == 1 + 6 and "hidden dots" in btxt[0] and "given 100 %" in btxt[1], "the lines for the log")
+mem = {"A": np.zeros((6, 8), np.uint16)}
+for k, (uu, vv, zm) in enumerate([(0, 0, 1000), (1, 0, 1000), (2, 0, 2000), (3, 0, 2000), (4, 0, 3000), (5, 0, 3000), (6, 0, 4000), (7, 0, 4000), (0, 5, 5000), (7, 5, 5000)]):
+    mem["A"][vv, uu] = zm
+Fm = ld.Frame("A", "s", 0, "", "A", 8, 6, 0, False)
+hide = ld.hidden_dots("A", 10, seed=0)
+bm = ld.baseline_eval([Fm], 30.0, keeps=(1.0,), seed=0, reader=lambda p: mem[p])
+uu, vv, zz_ = ld.dots_of(mem["A"])
+pred = ld.interpolate_at(uu[~hide], vv[~hide], zz_[~hide], uu[hide], vv[hide], k=1)
+want_s = ld.score_dots(pred, zz_[hide], 30.0)
+got_s = [r for r in bm["rows"] if r["method"] == "nearest dot"][0]["scores"]
+ok(bm["hidden_dots"] == 2 and got_s == want_s, "on a tiny picture the baseline's numbers are the ones worked out directly from the hidden dots")
+
+# ---------------------------------------------------------------- the camera
+cam = ld.camera_of(P, fr)
+ok(cam["image_size"] == [W, H] and cam["camera_matrix"][0][0] == 60.0 and len(cam["sessions"]) == 3, f"the camera is read from meta.json: {cam['image_size']}, fx {cam['camera_matrix'][0][0]}")
+ok(cam["consistent"] and cam["warnings"] == [], "focal lengths of 60 and 61 pixels (1.7 % apart) agree")
+P2 = make_project([("20261128_100000", 6, 1, 60.0), ("20261128_110000", 6, 2, 75.0)])
+c2 = ld.camera_of(P2, ld.frames_of(P2))
+ok(not c2["consistent"] and any("focal lengths" in w for w in c2["warnings"]), f"recordings with focal lengths 25 % apart are warned about: {c2['warnings']}")
+P3 = make_project([("20261128_100000", 6, 1, 60.0)])
+f3 = ld.frames_of(P3)
+P3.rotate_image(f3[0].id)
+c3 = ld.camera_of(P3, ld.frames_of(P3))
+ok(any("turned in the Annotator" in w for w in c3["warnings"]), "a picture turned in the Annotator is warned about (the camera matrix no longer fits it)")
+ok(ld.camera_of(P3, [])["camera_matrix"] is None and ld.camera_of(P3, [])["consistent"], "no frames: no camera, no complaint")
+shutil.rmtree(os.path.join(P3.sessions_dir, "20261128_100000"))
+c4 = ld.camera_of(P3, ld.frames_of(P3))
+ok(c4["camera_matrix"] is None and c4["image_size"], "a recording whose meta.json is gone: no matrix, the size is the pictures'")
+
+print("FAILED: " + "; ".join(FAILS) if FAILS else "lidar data: all passed")
+shutil.rmtree(TMP, ignore_errors=True)
+sys.exit(1 if FAILS else 0)

@@ -1,0 +1,436 @@
+"""lidar_data.py - the LiDAR frames of a project as numbers for the LiDAR network (numpy and Pillow only: no PyTorch, no Qt).
+
+A LiDAR network looks at the picture and nothing else, and says for every pixel how far away it is: a depth heat map.  It learns from the LiDAR dots of the pictures
+(a depth PNG in millimetres, 0 where the LiDAR had no return) and is judged at dots it has not seen.  Everything that is about the data and about judging is here, so
+the Trainer's job (which needs PyTorch) and the tests (which do not) read the same numbers:
+
+    frames_of(project)            every picture of the project that has a depth image, annotated or not (the network needs no boxes)
+    split_frames(...)             which of them are training and which are held out: whole recordings, or blocks of consecutive pictures with a gap beside them
+    range_stats / suggest_range   how far the dots are (a histogram), and the maximum range the network is asked for: a dot at or beyond it counts as "range or more"
+    dots_to_grid                  the dots of a picture as a target at the network's size: ln distance per cell (the median of the dots in it), where there is one
+    score_dots / bins_for         the error at dots by distance range: median relative error, share within 10 % and 20 %, mean error in metres
+    baseline_eval                 the plain interpolation baseline: hide some dots, fill them in from the others (nearest dot, or the 4 nearest weighted), at several shares kept
+    camera_of                     the camera of the recordings (size and matrix from each session's meta.json) and whether they agree
+
+The relative error is |predicted - labelled| / labelled, the one the Trainer's distance models are scored with (eval_harness); both numbers are held to the range first
+(a labelled 45 m with a range of 30 m is 30 m, and a prediction of 30 m for it is right).  Distances are metres of z-depth along the optical axis, as the depth PNG has them.
+"""
+import math
+import os
+import zlib
+from collections import namedtuple
+
+import numpy as np
+
+DMIN = 0.3                                   # nearest distance (m) the network answers; a dot closer than this is held at it
+RANGE_MIN, RANGE_MAX = 5.0, 200.0            # the maximum range may be chosen between these (m)
+RANGE_PERCENTILE = 99.0                      # the suggested range is this share of all dots, rounded up to 5 m
+BIN_EDGES = (0.0, 2.0, 5.0, 10.0, 20.0, 40.0, 80.0, 160.0)    # the ranges errors are reported for; the last one before the range ends at it, and "range or more" follows
+HIST_EDGES = tuple(float(e) for e in list(range(0, 20)) + list(range(20, 60, 5)) + list(range(60, 201, 20)))   # 1 m bins up to 20 m, 5 m up to 60 m, 20 m up to 200 m
+KEEP_SHARES = (1.0, 0.1, 0.01)               # the baseline is given this share of the dots that stay visible (all of them, one in ten, one in a hundred)
+TEST_SHARE = 0.2                             # the share of the dots of a held-out picture that are hidden and asked for
+BLOCK, GAP = 100, 10                         # consecutive pictures in a block, and the pictures taken out of the training side beside a held-out block
+
+Frame = namedtuple("Frame", "id session index image depth width height turns annotated")
+
+
+# ---------------------------------------------------------------- the frames
+def frames_of(data):
+    """Every picture of the project `data` (annotator_core.Project) that has a depth image on disk, annotated or not, in the order of (recording, sample number).
+    A picture the Annotator turned by a quarter turn is listed with `turns` (the depth image turned with it)."""
+    out = []
+    for i, m in data.manifest["images"].items():
+        if not data.has_depth(i):
+            continue
+        path = data.image_path(i)
+        if not os.path.exists(path):
+            continue
+        out.append(Frame(i, str(m.get("session_id") or m.get("source_name") or ""), int(m.get("sample_index") or 0), path, data.depth_path(i),
+                         int(m.get("width") or 0), int(m.get("height") or 0), int(m.get("quarter_turns_cw") or 0), bool(m.get("annotated"))))
+    out.sort(key=lambda f: (f.session, f.index, f.id))
+    return out
+
+
+def sessions_of(frames):
+    """{recording: [frames in order]}."""
+    out = {}
+    for f in frames:
+        out.setdefault(f.session, []).append(f)
+    return out
+
+
+def split_frames(frames, mode="blocks", val_share=0.2, block=BLOCK, gap=GAP, seed=0, val_sessions=None):
+    """Which frames are held out.  -> ({id: "train" | "val" | "gap"}, info)
+    mode "recordings": whole recordings are held out: those in `val_sessions` when given, else recordings chosen by `seed` until `val_share` of the frames is reached.
+    mode "blocks": each recording is cut into blocks of `block` consecutive pictures and blocks are chosen by `seed` until `val_share` of the frames is reached; the `gap` pictures
+        of the training side next to a held-out block are left out of both (neighbouring pictures are nearly the same picture).
+    A single recording cannot be held out whole; asked to, the blocks are used and info["note"] says so.  At least one frame trains and, when there are two or more frames, one is held out."""
+    sess = sessions_of(frames)
+    n = len(frames)
+    info = {"mode": mode, "val_share": float(val_share), "block": int(block), "gap": int(gap), "seed": int(seed), "note": "", "val_sessions": []}
+    if n == 0:
+        return {}, info
+    rng = np.random.default_rng(int(seed))
+    want = max(1, int(round(n * min(max(float(val_share), 0.0), 0.9)))) if n > 1 else 0
+    names = sorted(sess)
+    if mode == "recordings" and len(names) < 2 and not val_sessions:
+        info["note"] = "there is only one recording, so blocks of it are held out instead"
+        mode = "blocks"
+    assign = {f.id: "train" for f in frames}
+    if mode == "recordings":
+        chosen = [s for s in (val_sessions or []) if s in sess]
+        if not val_sessions:
+            order = list(rng.permutation(len(names)))
+            count = 0
+            for k in order:
+                if count >= want or len(chosen) >= len(names) - 1:
+                    break
+                chosen.append(names[k])
+                count += len(sess[names[k]])
+        if len(chosen) >= len(names):                                   # keep one recording for training
+            chosen = chosen[:-1]
+            info["note"] = "every recording was marked for validation; one trains anyway"
+        for s in chosen:
+            for f in sess[s]:
+                assign[f.id] = "val"
+        info["val_sessions"] = sorted(chosen)
+    else:
+        blocks = []                                                      # (session, [frames])
+        step = max(1, int(block))
+        if n < 5 * step:                                                 # not enough pictures for five blocks: smaller ones, so that both sides exist
+            step = max(1, n // 5)
+            info["note"] = (info["note"] + "; " if info["note"] else "") + f"the recordings are short: blocks of {step} pictures instead of {int(block)}"
+        info["block_used"] = step
+        for s in names:
+            fr = sess[s]
+            for a in range(0, len(fr), step):
+                blocks.append((s, fr[a:a + step]))
+        order = list(rng.permutation(len(blocks)))
+        taken, count = set(), 0
+        for k in order:
+            if count >= want or len(taken) >= len(blocks) - 1:
+                break
+            taken.add(k)
+            count += len(blocks[k][1])
+        for k in taken:
+            for f in blocks[k][1]:
+                assign[f.id] = "val"
+        g = max(0, int(gap))
+        for k in sorted(taken):                                          # the gap: training pictures next to a held-out block, in the same recording
+            s, fr = blocks[k]
+            if k > 0 and blocks[k - 1][0] == s and (k - 1) not in taken:
+                prev = blocks[k - 1][1]
+                for f in prev[max(0, len(prev) - g):] if g else []:
+                    assign[f.id] = "gap" if assign[f.id] == "train" else assign[f.id]
+            if k + 1 < len(blocks) and blocks[k + 1][0] == s and (k + 1) not in taken:
+                for f in blocks[k + 1][1][:g]:
+                    assign[f.id] = "gap" if assign[f.id] == "train" else assign[f.id]
+        if not any(v == "train" for v in assign.values()):                # a gap must never leave nothing to train on
+            for f in frames:
+                if assign[f.id] == "gap":
+                    assign[f.id] = "train"
+            info["note"] = (info["note"] + "; " if info["note"] else "") + "the gap would have left nothing to train on and was dropped"
+    info["mode_used"] = mode
+    for key in ("train", "val", "gap"):
+        info[key] = sum(1 for v in assign.values() if v == key)
+    return assign, info
+
+
+# ---------------------------------------------------------------- the dots
+def read_depth_mm(path):
+    """(H, W) uint16 millimetres from a depth PNG (0 = no LiDAR return)."""
+    from PIL import Image
+    with Image.open(path) as im:
+        return np.array(im).astype(np.uint16)
+
+
+def dots_of(depth_mm):
+    """The dots of a depth image: (u, v, z) = column, row (int arrays) and distance in metres (float32)."""
+    v, u = np.nonzero(depth_mm)
+    return u.astype(np.int32), v.astype(np.int32), depth_mm[v, u].astype(np.float32) / 1000.0
+
+
+def hist_edges():
+    return list(HIST_EDGES)
+
+
+def range_stats(frames, max_frames=300, max_dots=400000, seed=0, reader=read_depth_mm):
+    """How far the dots are, from a spread of the frames (at most `max_frames`, evenly spaced; at most `max_dots` dots kept at random).
+    -> {"frames", "dots", "dots_per_frame", "edges", "counts", "percentiles": {"50", "90", "95", "99", "99.9", "max"}, "suggested_range"}; counts[k] are the dots from edges[k] up to edges[k+1],
+    the last count those beyond the last edge.  No dots: counts of zero and the smallest range."""
+    fr = list(frames)
+    if len(fr) > max_frames:
+        pick = np.unique(np.linspace(0, len(fr) - 1, max_frames).round().astype(int))
+        fr = [fr[k] for k in pick]
+    rng = np.random.default_rng(int(seed))
+    zs, total = [], 0
+    per = max(1, int(max_dots // max(1, len(fr))))
+    for f in fr:
+        try:
+            _u, _v, z = dots_of(reader(f.depth))
+        except Exception:
+            continue
+        total += len(z)
+        if len(z) > per:
+            z = z[rng.choice(len(z), per, replace=False)]
+        zs.append(z)
+    z = np.concatenate(zs) if zs else np.zeros(0, np.float32)
+    edges = hist_edges()
+    counts = np.histogram(np.minimum(z, edges[-1] + 1e-3), bins=edges + [edges[-1] + 1e9])[0] if len(z) else np.zeros(len(edges), int)
+    pc = {}
+    for key, q in (("50", 50), ("90", 90), ("95", 95), ("99", 99), ("99.9", 99.9)):
+        pc[key] = float(np.percentile(z, q)) if len(z) else 0.0
+    pc["max"] = float(z.max()) if len(z) else 0.0
+    return {"frames": len(fr), "dots": int(total), "dots_per_frame": float(total / max(1, len(fr))), "edges": edges, "counts": [int(c) for c in counts],
+            "percentiles": pc, "suggested_range": suggest_range(z)}
+
+
+def suggest_range(z):
+    """The maximum range to ask for: the RANGE_PERCENTILE-th percentile of the dot distances, rounded up to a multiple of 5 m, kept between RANGE_MIN and RANGE_MAX."""
+    z = np.asarray(z, float)
+    z = z[np.isfinite(z) & (z > 0)]
+    if z.size == 0:
+        return float(RANGE_MIN)
+    r = math.ceil(float(np.percentile(z, RANGE_PERCENTILE)) / 5.0) * 5.0
+    return float(min(max(r, RANGE_MIN), RANGE_MAX))
+
+
+def hist_text(stats, range_m=None):
+    """Lines that say what the histogram shows (for the log and the window)."""
+    if not stats or not stats.get("dots"):
+        return ["no LiDAR dots found"]
+    pc = stats["percentiles"]
+    out = [f"{stats['dots']:,} dots in {stats['frames']} frames ({stats['dots_per_frame']:.0f} per frame)",
+           f"distance of the dots: half within {pc['50']:.1f} m, 90 % within {pc['90']:.1f} m, 99 % within {pc['99']:.1f} m, the farthest {pc['max']:.1f} m"]
+    r = float(range_m if range_m is not None else stats["suggested_range"])
+    edges, counts = stats["edges"], stats["counts"]
+    far = sum(c for e, c in zip(edges, counts) if e >= r)
+    out.append(f"maximum range {r:g} m: about {100.0 * far / max(1, sum(counts)):.1f} % of the dots are at or beyond it and count as \"{r:g} m or more\"")
+    return out
+
+
+# ---------------------------------------------------------------- the target at the network's size
+def net_size(width, height, wide=320, multiple=16):
+    """The network's input size (w, h) for pictures of width x height: `wide` pixels across (rounded to a multiple of 16) and the same shape."""
+    w = max(multiple, int(round(wide / multiple)) * multiple)
+    h = max(multiple, int(round(wide * float(height) / max(1.0, float(width)) / multiple)) * multiple)
+    return w, h
+
+
+def cell_of(u, v, W, H, w, h):
+    """The cell (column, row) at network size (w, h) that each dot at (u, v) of a W x H picture falls in."""
+    cu = np.minimum((np.asarray(u, np.int64) * w) // max(1, W), w - 1)
+    cv = np.minimum((np.asarray(v, np.int64) * h) // max(1, H), h - 1)
+    return cu.astype(np.int64), cv.astype(np.int64)
+
+
+def dots_to_grid(u, v, z, W, H, w, h, range_m, dmin=DMIN):
+    """The dots of a W x H picture as a target at size (w, h): (ln_depth (h, w) float32, mask (h, w) bool, far (h, w) bool).
+    A cell with dots holds the (lower) median of their distances, held between dmin and range_m; `far` marks the cells whose median is at or beyond the range."""
+    ln = np.zeros(h * w, np.float32)
+    mask = np.zeros(h * w, bool)
+    far = np.zeros(h * w, bool)
+    z = np.asarray(z, np.float64)
+    if z.size:
+        cu, cv = cell_of(u, v, W, H, w, h)
+        cell = cv * w + cu
+        order = np.lexsort((z, cell))
+        cs, zs = cell[order], z[order]
+        start = np.flatnonzero(np.r_[True, cs[1:] != cs[:-1]])
+        end = np.r_[start[1:], len(cs)]
+        med = zs[(start + end - 1) // 2]
+        ln[cs[start]] = np.log(np.clip(med, dmin, range_m)).astype(np.float32)
+        mask[cs[start]] = True
+        far[cs[start]] = med >= range_m
+    return ln.reshape(h, w), mask.reshape(h, w), far.reshape(h, w)
+
+
+def sample_map(m, u, v, W, H):
+    """The values of a map (h, w) at the dots (u, v) of a W x H picture (the cell each dot falls in)."""
+    h, w = m.shape[:2]
+    cu, cv = cell_of(u, v, W, H, w, h)
+    return np.asarray(m)[cv, cu]
+
+
+# ---------------------------------------------------------------- the error by range
+def bins_for(range_m, edges=BIN_EDGES):
+    """[(name, lo, hi)] for a range: the ranges of BIN_EDGES below it, then the one that ends at it, then "range or more" (hi = inf)."""
+    lo_list = [e for e in edges if e < range_m]
+    bounds = lo_list + [float(range_m)]
+    out = [(f"{a:g}-{b:g} m", a, b) for a, b in zip(bounds[:-1], bounds[1:])]
+    out.append((f"{range_m:g} m or more", float(range_m), math.inf))
+    return out
+
+
+def _stats(rel, err):
+    if rel.size == 0:
+        return {"n": 0, "median_rel": None, "within_10": None, "within_20": None, "mae_m": None}
+    return {"n": int(rel.size), "median_rel": float(np.median(rel)), "within_10": float((rel <= 0.10 + 1e-9).mean()), "within_20": float((rel <= 0.20 + 1e-9).mean()), "mae_m": float(err.mean())}
+
+
+def score_dots(pred, true, range_m, edges=BIN_EDGES):
+    """How well `pred` (metres) matches `true` at dots.  Both are held between DMIN and range_m before they are compared.
+    -> {"range_m", ...all dots: "n", "median_rel", "within_10", "within_20", "mae_m", "bins": [{"name", "lo", "hi", ...the same}]}; the bin of a dot is by its labelled distance."""
+    pred, true = np.asarray(pred, float), np.asarray(true, float)
+    good = np.isfinite(pred) & np.isfinite(true) & (true > 0)
+    pred, true = pred[good], true[good]
+    tc = np.clip(true, DMIN, range_m)
+    pc = np.clip(pred, DMIN, range_m)
+    err = np.abs(pc - tc)
+    rel = err / tc
+    out = {"range_m": float(range_m)}
+    out.update(_stats(rel, err))
+    out["bins"] = []
+    for name, lo, hi in bins_for(range_m, edges):
+        sel = (true >= lo) & (true < hi)
+        row = {"name": name, "lo": float(lo), "hi": None if math.isinf(hi) else float(hi)}
+        row.update(_stats(rel[sel], err[sel]))
+        out["bins"].append(row)
+    return out
+
+
+def scores_text(sc, label=""):
+    """Lines for the log: the error at all dots and in each range."""
+    def one(s):
+        if not s.get("n"):
+            return "no dots"
+        return f"{s['n']:,} dots: median error {100 * s['median_rel']:.1f} %, {100 * s['within_20']:.0f} % within 20 %, mean {s['mae_m']:.2f} m"
+    out = [f"{label}all ranges   " + one(sc)]
+    out += [f"{label}{b['name']:<14}" + one(b) for b in sc.get("bins", []) if b.get("n")]
+    return out
+
+
+# ---------------------------------------------------------------- the baseline: fill in hidden dots from the others
+def frame_rng(frame_id, seed):
+    return np.random.default_rng([int(seed) & 0xFFFFFFFF, zlib.crc32(str(frame_id).encode("utf-8"))])
+
+
+def hidden_dots(frame_id, n, seed=0, share=TEST_SHARE):
+    """Which of the n dots of a held-out picture are hidden and asked for: a boolean array.  The same for the same picture and seed, so the network and the baseline are asked the same."""
+    hide = np.zeros(n, bool)
+    if n >= 10:
+        k = max(1, int(round(n * share)))
+        hide[frame_rng(frame_id, seed).choice(n, k, replace=False)] = True
+    return hide
+
+
+def interpolate_at(ku, kv, kz, qu, qv, k=4, power=2.0, chunk=256, tree=True):
+    """The distance at the places (qu, qv) from the known dots (ku, kv, kz): k = 1 the nearest dot, k > 1 the k nearest weighted by 1 / distance^power (in pixels).
+    No known dots: NaN.  `tree=False` uses numpy only (the answer is the same)."""
+    qu, qv = np.asarray(qu, float), np.asarray(qv, float)
+    if len(kz) == 0 or len(qu) == 0:
+        return np.full(len(qu), np.nan)
+    kz = np.asarray(kz, float)
+    k = int(max(1, min(k, len(kz))))
+    pts = np.stack([np.asarray(ku, float), np.asarray(kv, float)], 1)
+    qry = np.stack([qu, qv], 1)
+    try:
+        if not tree:
+            raise ImportError
+        from scipy.spatial import cKDTree
+        d, idx = cKDTree(pts).query(qry, k=k)
+        d, idx = d.reshape(len(qry), k), idx.reshape(len(qry), k)
+    except ImportError:                                            # no scipy (or asked not to): the same answer by brute force
+        d, idx = np.zeros((len(qry), k)), np.zeros((len(qry), k), int)
+        for a in range(0, len(qry), chunk):
+            dd = np.hypot(qry[a:a + chunk, None, 0] - pts[None, :, 0], qry[a:a + chunk, None, 1] - pts[None, :, 1])
+            ii = np.argpartition(dd, k - 1, axis=1)[:, :k]
+            dk = np.take_along_axis(dd, ii, 1)
+            o = np.argsort(dk, axis=1)
+            idx[a:a + chunk], d[a:a + chunk] = np.take_along_axis(ii, o, 1), np.take_along_axis(dk, o, 1)
+    if k == 1:
+        return kz[idx[:, 0]]
+    w = 1.0 / np.maximum(d, 0.5) ** power
+    return (w * kz[idx]).sum(1) / w.sum(1)
+
+
+def baseline_eval(frames, range_m, keeps=KEEP_SHARES, test_share=TEST_SHARE, seed=0, max_frames=200, reader=read_depth_mm, min_known=3):
+    """The plain baseline at held-out dots.  In each frame (at most max_frames, evenly spaced) a share of the dots is hidden (hidden_dots); of the others a share `keep` stays visible and
+    the hidden dots are filled in from those by the nearest dot and by the 4 nearest (inverse distance).  A baseline that sees all the other dots is a good guess at the best a plain
+    method can do with this LiDAR; a network that has no dots at all is compared with it.
+    -> {"frames", "hidden_dots", "rows": [{"method", "keep", "known_per_frame", "scores": score_dots(...)}]}"""
+    fr = list(frames)
+    if len(fr) > max_frames:
+        fr = [fr[k] for k in np.unique(np.linspace(0, len(fr) - 1, max_frames).round().astype(int))]
+    methods = (("nearest dot", 1), ("4 nearest dots", 4))
+    acc = {(m, kp): [[], [], 0] for m, _k in methods for kp in keeps}
+    used, hidden = 0, 0
+    for f in fr:
+        try:
+            u, v, z = dots_of(reader(f.depth))
+        except Exception:
+            continue
+        hide = hidden_dots(f.id, len(z), seed, test_share)
+        if not hide.any():
+            continue
+        used += 1
+        hidden += int(hide.sum())
+        ku, kv, kz = u[~hide], v[~hide], z[~hide]
+        for kp in keeps:
+            n = len(kz)
+            if kp < 1.0:
+                sel = frame_rng(f.id + "#keep", seed).choice(n, max(min_known, int(round(n * kp))), replace=False) if n > min_known else np.arange(n)
+            else:
+                sel = np.arange(n)
+            if len(sel) < min_known:
+                continue
+            for name, k in methods:
+                pred = interpolate_at(ku[sel], kv[sel], kz[sel], u[hide], v[hide], k=k)
+                a = acc[(name, kp)]
+                a[0].append(pred)
+                a[1].append(z[hide])
+                a[2] += len(sel)
+    rows = []
+    for (name, kp), (p, t, kn) in acc.items():
+        if not p:
+            continue
+        rows.append({"method": name, "keep": float(kp), "known_per_frame": float(kn / max(1, used)), "scores": score_dots(np.concatenate(p), np.concatenate(t), range_m)})
+    return {"frames": used, "hidden_dots": hidden, "rows": rows, "range_m": float(range_m)}
+
+
+def baseline_text(res):
+    """Lines for the log: one per method and share kept, the error at the hidden dots."""
+    out = [f"plain interpolation at {res['hidden_dots']:,} hidden dots of {res['frames']} held-out frames (the network is not given any dots):"]
+    for r in res["rows"]:
+        s = r["scores"]
+        if s["n"]:
+            out.append(f"  {r['method']:<15} given {100 * r['keep']:g} % of the other dots (~{r['known_per_frame']:.0f} per frame): median error {100 * s['median_rel']:.1f} %, {100 * s['within_20']:.0f} % within 20 %, mean {s['mae_m']:.2f} m")
+    return out
+
+
+# ---------------------------------------------------------------- the camera
+def camera_of(data, frames, tolerance=0.03):
+    """The camera of the recordings of `frames`: -> {"image_size": [W, H], "camera_matrix": 3x3 or None, "sessions": {name: {"image_size", "camera_matrix", "frames", "turned"}}, "consistent": bool, "warnings": [..]}.
+    Read from each session's meta.json (what the Gimble wrote).  A network trained from scratch learns one camera: recordings with another picture size, another focal length (more than
+    `tolerance` apart) or pictures turned in the Annotator are listed in the warnings."""
+    import json
+    sess = sessions_of(frames)
+    info = {}
+    for s, fr in sess.items():
+        meta = {}
+        p = os.path.join(getattr(data, "sessions_dir", ""), s, "meta.json")
+        try:
+            with open(p, encoding="utf-8") as fh:
+                meta = json.load(fh)
+        except (OSError, ValueError):
+            meta = {}
+        K = meta.get("camera_matrix")
+        try:
+            K = [[float(x) for x in row] for row in K] if K and len(K) == 3 else None
+        except (TypeError, ValueError):
+            K = None
+        size = [int(x) for x in meta["image_size"]] if isinstance(meta.get("image_size"), (list, tuple)) and len(meta["image_size"]) == 2 else [fr[0].width, fr[0].height]
+        info[s] = {"image_size": size, "camera_matrix": K, "frames": len(fr), "turned": sum(1 for f in fr if f.turns % 4), "picture_size": [fr[0].width, fr[0].height]}
+    warnings = []
+    sizes = {tuple(v["picture_size"]) for v in info.values()}
+    main = max(sizes, key=lambda z: sum(v["frames"] for v in info.values() if tuple(v["picture_size"]) == z)) if sizes else (0, 0)
+    if len(sizes) > 1:
+        warnings.append("the pictures are not all the same size (" + ", ".join(f"{a}x{b}" for a, b in sorted(sizes)) + "): they are all resized to one shape, which changes how far things look")
+    turned = sum(v["turned"] for v in info.values())
+    if turned:
+        warnings.append(f"{turned} picture(s) were turned in the Annotator: the camera matrix of their recording no longer fits them")
+    fx = [v["camera_matrix"][0][0] / max(1, v["image_size"][0]) for v in info.values() if v["camera_matrix"]]
+    if len(fx) > 1 and (max(fx) - min(fx)) / max(1e-9, min(fx)) > tolerance:
+        warnings.append("the recordings were made with different focal lengths (more than {:.0f} % apart): one network cannot learn both".format(100 * tolerance))
+    K0 = next((v["camera_matrix"] for v in info.values() if v["camera_matrix"]), None)
+    return {"image_size": list(main), "camera_matrix": K0, "sessions": info, "consistent": not warnings, "warnings": warnings}
