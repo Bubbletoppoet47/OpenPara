@@ -39,6 +39,7 @@ import annotator_dialogs as dlg
 import annotator_panel as pnl
 import annotator_ribbon as rib
 import dataset_zip as dz
+import distance_assist as da
 import distance_geo as dgeo
 import hotkeys as hk
 import model_download as md
@@ -376,6 +377,7 @@ class AnnotatorWindow(QMainWindow):
         R.add_page("Models", [
             B("load_model", "ann_model_load", "Load AI\nmodel", "Pick the model that pre-labels: one downloaded from GitHub, or one you trained.", menu=self.model_menu),
             B("load_distance", "trn_dist_classic", "Load distance\nmodel", "Pick a distance model made by the Trainer (a .opdm file: geo classic or geo network). It gives the distance of a box from its place, size and class.", menu=self.dist_menu),
+            B("distance_assist", "ann_lidar", "Distance\nassist…", "With a distance model loaded: which dot of a box the model's distance points to (the band, which dot is chosen, on or off).", self.open_distance_assist),
             B("download_models", "ann_model_dl", "Download\nmodels…", "Get the models from GitHub.", self.download_models),
             B("confidence", "ann_conf", "AI\nconfidence…", "Only keep predictions at or above this confidence.", self.set_ai_confidence),
         ] + (["|"] + addon["models"] if addon["models"] else []))
@@ -462,7 +464,8 @@ class AnnotatorWindow(QMainWindow):
         cls, xc, yc, w, h = self.boxes[i]
         name = self.project.classes[cls] if cls < len(self.project.classes) else f"class {cls}"
         x1, y1, x2, y2 = ac.yolo_box_to_pixel(xc, yc, w, h, *self.current_pil_image.size)
-        dist = (f"Distance <b>{d['distance_m']:.2f} m</b> (LiDAR point at {d['u']}, {d['v']})" if d else "No distance attached.")
+        dist = (f"Distance <b>{d['distance_m']:.2f} m</b> (LiDAR point at {d['u']}, {d['v']})"
+                + (" - suggested by the distance model: confirm the image to keep it, or click another dot" if da.is_suggestion(d) else "") if d else "No distance attached.")
         panel.box_info.setText(f"<span style='color:{color_for_class(cls)}; font-weight:600'>{html.escape(name)}</span><br>{int(x2 - x1)} × {int(y2 - y1)} px<br>{dist}")
 
     def _frame_note(self, img_id):
@@ -614,8 +617,130 @@ class AnnotatorWindow(QMainWindow):
             self.dist_status.setText(f"Distance: {m.kind_text}")
             miss = self.distance_unknown_classes() if getattr(self, "project", None) is not None else []
             self.dist_status.setToolTip(f"{m.describe()}\n{m.path or ''}" + (f"\nNo distance for the classes: {', '.join(miss)} (the model was not trained on them)." if miss else ""))
+        self._assist_changed()
         if getattr(self, "analyse", None) is not None:
             self.analyse.refresh_models()
+
+    # ------------------------------------------------------------------ distance assist: the distance model points at the LiDAR dot of a box
+    # With a distance model loaded, the distance it gives for a box is held against the LiDAR dots inside the box (distance_assist.py): the dots whose distance is within the model's error
+    # band light up and the others dim, and when exactly one group of dots (the person, not the wall behind) is where the model says, one dot of it is chosen as a SUGGESTION.  A suggestion
+    # sits on an AI draft (nothing trains on it), carries "suggested": true in its pick, and is replaced by a human pick; a human's pick is never touched.
+    _assist_cache = None
+    _assist_cfg = None
+
+    def assist_settings(self):
+        """{"on", "level", "rule", "fallback"}, the person's (<user folder>/Annotator/settings.json): suggest at all (True); the share of the Trainer's validation boxes the band covers
+        (0.9; 0.5 to 0.95); which dot of the group is chosen ("median": at the group's median distance, "centre": nearest the middle of the box); the band to use for a model file
+        that has none (0.25)."""
+        if self._assist_cfg is None:
+            s = load_ui_settings()
+
+            def num(key, default, lo, hi):
+                try:
+                    v = float(s.get(key, default))
+                except (TypeError, ValueError):
+                    return default
+                return min(hi, max(lo, v)) if v == v else default
+            self._assist_cfg = {"on": s.get("assist_on", True) is not False, "level": num("assist_level", da.DEFAULT_LEVEL, 0.5, 0.95),
+                                "rule": s.get("assist_rule") if s.get("assist_rule") in da.RULES else "median", "fallback": num("assist_fallback", da.DEFAULT_FALLBACK, 0.05, 1.0)}
+        return self._assist_cfg
+
+    def set_assist_settings(self, on, level, rule, fallback):
+        s = load_ui_settings()
+        s.update(assist_on=bool(on), assist_level=round(float(level), 4), assist_rule=rule if rule in da.RULES else "median", assist_fallback=round(float(fallback), 4))
+        save_ui_settings(s)
+        self._assist_cfg = None
+        self._assist_changed()
+
+    def _assist_changed(self):
+        """A new distance model or new settings: what was worked out is stale, and the picture shows the dots again."""
+        self._assist_cache = None
+        c = getattr(self, "canvas", None)
+        if c is not None:
+            c.update()
+
+    def open_distance_assist(self):
+        return dlg.DistanceAssistDialog.open(self)
+
+    def assist_ready(self):
+        return self.distance_model is not None and self.assist_settings()["on"]
+
+    def _assist_calc(self, box, size, pts):
+        """The distance model's answer for one box (class, xc, yc, w, h) of a picture of `size`, held against its dots `pts` = (u, v, z): see distance_assist.assist."""
+        cls, xc, yc, w, h = box
+        names = self.project.classes
+        name = names[cls] if 0 <= cls < len(names) else None
+        s, m = self.assist_settings(), self.distance_model
+        W, H = size
+        px = ac.yolo_box_to_pixel(xc, yc, w, h, W, H)
+        pred = float(m.predict_named(np.array([px], float), W, H, [name])[0]) if name else float("nan")
+        band, source = m.band(name, s["level"], fallback=s["fallback"])
+        u, v, z = pts
+        return {"res": da.assist(u, v, z, px, pred, band, s["rule"]), "pred": pred, "band": band, "source": source, "name": name, "box": px, "level": s["level"]}
+
+    @staticmethod
+    def _assist_text(v):
+        res, name = v["res"], v["name"]
+        if res["why"] == "unknown":
+            return f"The distance model has no answer for the class '{name}'."
+        src = {"class": f"{v['level'] * 100:.0f} % of its validation boxes of {name}", "all": f"{v['level'] * 100:.0f} % of its validation boxes",
+               "typed": "the band set in Distance assist: this model file has none"}.get(v["source"], "")
+        return f"Model: {v['pred']:.1f} m, within {v['band'] * 100:.0f} % ({src}); {int(res['fits'].sum())} of {len(res['inside'])} dots fit; {da.WHY[res['why']]}"
+
+    def assist_view(self, i):
+        """What the distance model says about box i of the open image, for the picture: the dict of _assist_calc plus "fit" ({(u, v): the dot fits}) and "text"; None when there is
+        nothing to say (no model, assist off, no LiDAR, no such box)."""
+        if not self.assist_ready() or i is None or not (0 <= i < len(self.boxes)) or self.current_pil_image is None:
+            return None
+        pts = self.current_depth_points()
+        if pts is None or len(pts[0]) == 0:
+            return None
+        size = self.current_pil_image.size
+        key = (self.current_image_id, size, tuple(self.boxes[i]), id(self.distance_model))
+        cache = self._assist_cache if self._assist_cache is not None else {}
+        self._assist_cache = cache
+        if key not in cache:
+            if len(cache) > 300:
+                cache.clear()
+            v = self._assist_calc(self.boxes[i], size, pts)
+            u, vv, _z = pts
+            v["fit"] = {(int(u[k]), int(vv[k])): bool(f) for k, f in zip(v["res"]["inside"], v["res"]["fits"])}
+            v["text"] = self._assist_text(v)
+            cache[key] = v
+        return cache[key]
+
+    def _suggest_pick(self, box, size, pts):
+        """The pick record of the dot the distance model points to in this box, or None when it is not sure (see distance_assist.assist)."""
+        v = self._assist_calc(box, size, pts)
+        k = v["res"]["pick"]
+        if k is None:
+            return None
+        u, vv, z = pts
+        return da.suggestion(u, vv, z, k, v["pred"], v["band"], v["source"])
+
+    def _suggest_picks(self, img_id, boxes):
+        """The suggested picks for the boxes of an AI draft, parallel to `boxes` (None where the model is not sure, or there is no model, no LiDAR or assist is off).  Also called from
+        the tablet's server thread: it only reads."""
+        out = [None] * len(boxes)
+        if not boxes or not self.assist_ready():
+            return out
+        pts = self.project.depth_points(img_id)
+        if pts is None or len(pts[0]) == 0:
+            return out
+        try:
+            with Image.open(self.project.image_path(img_id)) as im:
+                size = im.size
+        except OSError:
+            return out
+        return [self._suggest_pick(b, size, pts) for b in boxes]
+
+    def _reassist_box(self, i):
+        """A box whose pick is still the model's suggestion gets a fresh one after its class changed (the answer depends on the class; it may be none now).  A human's pick, a cleared
+        pick and a box that has no pick are left alone."""
+        if not (0 <= i < len(self.boxes)) or i >= len(self.box_dist) or not da.is_suggestion(self.box_dist[i]) or not self.assist_ready() or self.current_pil_image is None:
+            return
+        pts = self.current_depth_points()
+        self.box_dist[i] = self._suggest_pick(self.boxes[i], self.current_pil_image.size, pts) if pts is not None and len(pts[0]) else None
 
     # ------------------------------------------------------------------ small things
     def set_progress(self, text):
@@ -700,7 +825,7 @@ class AnnotatorWindow(QMainWindow):
                 with self._web_ai_lock:
                     return self._map_model_classes(ma.predict_boxes(self.project.image_path(img_id), conf_threshold=self.model_conf))
             self._web_ai_lock = threading.Lock()
-            w = wm.WebShare(self.project, predict=predict, on_change=lambda: self.post(self._refresh_image_list))
+            w = wm.WebShare(self.project, predict=predict, on_change=lambda: self.post(self._refresh_image_list), suggest=self._suggest_picks)
             try:
                 w.start()
             except OSError as e:
@@ -824,6 +949,7 @@ class AnnotatorWindow(QMainWindow):
         if self.selected_box_index is not None and self.selected_box_index < len(self.boxes):
             _, xc, yc, w, h = self.boxes[self.selected_box_index]
             self.boxes[self.selected_box_index] = (idx, xc, yc, w, h)
+            self._reassist_box(self.selected_box_index)
             self._save_current_boxes()
         self.canvas.redraw()
         self._update_status()
@@ -1202,6 +1328,9 @@ class AnnotatorWindow(QMainWindow):
         c = self.canvas
         had = c.hover is not None
         c.hover = None
+        hb = self.box_at(x, y) if self.pick_check.isChecked() and self.current_pil_image is not None else None
+        moved = hb != c.hover_box                                 # the box under the cursor decides which dots the distance model lights up
+        c.hover_box = hb
         if self.pick_check.isChecked() and self.current_pil_image is not None:
             cand = self._pick_candidate(x, y)
             if cand is None:
@@ -1216,8 +1345,10 @@ class AnnotatorWindow(QMainWindow):
             else:
                 _idx, u, v, z = cand
                 px, py = c.to_canvas(u, v)
-                c.hover = ("dot", (px, py, f"{z:.2f} m  (click to attach)"))
-        if had or c.hover is not None:
+                view = self.assist_view(_idx)
+                note = "" if view is None or view["res"]["why"] == "unknown" else ("  - fits the model" if view["fit"].get((u, v)) else "  - off from the model")
+                c.hover = ("dot", (px, py, f"{z:.2f} m  (click to attach){note}"))
+        if had or c.hover is not None or moved:
             c.update()
 
     def _assign_pick(self, cx, cy):
@@ -1690,9 +1821,10 @@ class AnnotatorWindow(QMainWindow):
                 if error:
                     qtk.error(self, "Prediction failed", error)
                 else:
-                    self.project.set_ai_predicted_boxes(img_id, boxes)
+                    picks = self._suggest_picks(img_id, boxes)          # with a distance model: the dot of each box its answer points to (a draft, like the boxes)
+                    self.project.set_ai_predicted_boxes(img_id, boxes, distances=picks)
                     if img_id == self.current_image_id:
-                        self._set_boxes(boxes)
+                        self._set_boxes(boxes, picks)
                         self.selected_box_index = None
                         self.canvas.redraw()
                         self._update_status()

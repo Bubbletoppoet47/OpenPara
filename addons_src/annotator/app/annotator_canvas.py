@@ -13,6 +13,7 @@ from PyQt6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen
 from PyQt6.QtWidgets import QWidget
 
 import annotator_core as ac
+import distance_assist as da
 
 CANVAS_BG = "#1e1e1e"
 CHIP_TEXT, QUIET_TEXT = "#e6e9ee", "#8793ad"                   # the text of a chip and of a message on the dark canvas (#e6e9ee is an old colour of the baseline, #8793ad one of the palette)
@@ -50,6 +51,7 @@ class ImageCanvas(QWidget):
         self.draw_now = None
         self.pan_last = None
         self.hover = None                 # (kind, data) of the pick hover, or None
+        self.hover_box = None             # the box under the cursor in pick mode (the distance model lights up the dots of that one)
         self._qimg = None                 # (QImage, x, y) of the drawn picture part
         self.scale = 1.0
         self.offset = (0, 0)
@@ -221,11 +223,14 @@ class ImageCanvas(QWidget):
                 label += " (AI)"
             pk = a.box_dist[i] if i < len(a.box_dist) else None
             if pk:
-                label += f" {pk['distance_m']:.1f} m"
+                label += f" {pk['distance_m']:.1f} m" + (" (model)" if da.is_suggestion(pk) else "")      # "(model)": the distance model's suggestion, no human has picked it
             self.box_label(p, label, QRectF(QPointF(cx1, cy1), QPointF(cx2, cy2)).normalized(), color)
             if pk:
                 mx, my = self.to_canvas(pk['u'], pk['v'])
-                p.setPen(QPen(QColor("#ffffff"), 2))
+                ring = QPen(QColor("#ffffff"), 2)
+                if da.is_suggestion(pk):
+                    ring.setStyle(Qt.PenStyle.DashLine)                  # a suggested dot has a dashed ring
+                p.setPen(ring)
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawEllipse(QPointF(mx, my), 6, 6)
                 p.setPen(QPen(color, 1))
@@ -238,10 +243,37 @@ class ImageCanvas(QWidget):
             p.setPen(pen)
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRect(QRectF(QPointF(*self.draw_start), QPointF(*self.draw_now)).normalized())
+        if a_pick(a):
+            self.paint_assist(p)
         if self.hover is not None:
             self.paint_hover(p)
         self.paint_chips(p)
         p.end()
+
+    def paint_assist(self, p):
+        """Pick mode, a distance model loaded: for the box under the cursor (else the selected one) the dots whose distance is where the model says get a white ring and the others are
+        dimmed, and a chip says what the model thinks (the numbers come from annotator_window.assist_view)."""
+        a = self.app
+        i = self.hover_box if self.hover_box is not None else a.selected_box_index
+        v = a.assist_view(i) if i is not None else None
+        pts = a.current_depth_points()
+        if v is None or pts is None:
+            return
+        res = v["res"]
+        u, vv, _z = pts
+        ring, dim = QPen(QColor(255, 255, 255), 1.5), QColor("#10204d")        # the kit's ink, half see-through, for the dots that do not fit
+        dim.setAlpha(150)
+        for k, fit in zip(res["inside"], res["fits"]):
+            x, y = self.to_canvas(float(u[k]), float(vv[k]))
+            if fit:
+                p.setPen(ring)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QPointF(x, y), 4, 4)
+            else:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(dim)
+                p.drawEllipse(QPointF(x, y), 3, 3)
+        self.chip(p, v["text"], max(10, self.offset[0] + 10), max(10, self.offset[1] + 10) + 2 * (p.fontMetrics().height() + 10), False)
 
     def paint_nothing(self, p):
         """No picture is open although the project has some (the empty project has its own panel): say so, and what to do."""

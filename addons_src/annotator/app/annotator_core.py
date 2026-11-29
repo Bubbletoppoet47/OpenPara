@@ -875,7 +875,7 @@ class Project:
     def is_ai_pending(self, img_id):
         return self.manifest['images'].get(img_id, {}).get('ai_pending', False)
 
-    def set_ai_predicted_boxes(self, img_id, boxes):
+    def set_ai_predicted_boxes(self, img_id, boxes, distances=None):
         """Writes model-predicted boxes for img_id as an UNREVIEWED draft.
         Unlike set_boxes(), this deliberately does not mark the image
         annotated and does not move its file into images/annotated/ - the
@@ -884,9 +884,14 @@ class Project:
         differently) until a human actually looks at it and calls
         set_boxes(), whether by editing something or just hitting
         Confirm. Nothing this writes is trusted training data on its own,
-        however confident the model's predictions look."""
+        however confident the model's predictions look.
+
+        `distances`: picks the distance model SUGGESTED for these boxes (parallel to `boxes`, None where it was not sure; each suggestion has "suggested": true).  They are a draft
+        like the boxes: the image is not annotated, so nothing trains on them until a human confirms the image (set_boxes keeps them, with their mark) or picks another dot."""
         save_label_file(self.label_path(img_id), boxes)
-        if os.path.exists(self.distance_path(img_id)):
+        if distances is not None and any(distances):
+            self.set_distances(img_id, list(distances))
+        elif os.path.exists(self.distance_path(img_id)):
             self.set_distances(img_id, [])     # a fresh draft has no picks
         self.manifest['images'][img_id]['ai_pending'] = True
         self.save_manifest()

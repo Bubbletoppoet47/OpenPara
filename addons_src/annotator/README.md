@@ -12,6 +12,7 @@ Rebuilt in Qt from the Tkinter program in the General-Classification-Annotator r
 - `app/annotator_analysis.py` the Analyse tab's numbers (no toolkit): sessions, the LiDAR inside each box, the three comparisons, results, CSV, report, a made-up session
 - `app/annotator_analyse.py` the Analyse tab's screens: setup card, Results / Boxes / Frames, the picture with its verdict colours, the scrubber, the exports
 - `app/distance_geo.py`      reads a Trainer's distance-only model (`.opdm`) with numpy alone, and gives the Trainer's numbers
+- `app/distance_assist.py`   which LiDAR dot of a box the distance model's answer points to (numpy only)
 - `app/annotator_canvas.py`  the picture area (zoom, pan, boxes, LiDAR dots, distance hover, hint and frame number)
 - `app/annotator_dialogs.py` classes, hotkeys, sessions, thin out, import to edit, download models, open in browser
 - `app/qtk.py`               message boxes, input dialogs, thread hand-over, key names
@@ -23,7 +24,7 @@ Import Gimble session; Models: load AI model, download models, AI confidence; Se
 What is not here on purpose: *File > Check for updates* and *Update folder location* (the old self-updater); OpenPara's add-on updates take
 its place. *Dataset location* reopens the new dataset in the same tab instead of restarting the program.
 Tests: `test_annotator_qt.py` (projects, zips, add-on buttons), `test_annotator_ribbon.py` (ribbon, side panel, thumbnails, stand-alone fallback),
-`test_annotator_analyse.py` (the Analyse tab), `test_distance_geo.py` and `test_annotator_distance_model_qt.py` (distance models).
+`test_annotator_analyse.py` (the Analyse tab), `test_distance_geo.py` and `test_annotator_distance_model_qt.py` (distance models), `test_distance_assist.py` and `test_annotator_distance_assist_qt.py` (distance assist).
 
 **Analyse tab: how well does a model's distance agree with the LiDAR?** Open a recorded Gimble session folder (`images/`, `depth/`, `index.csv`; a dataset
 folder with several sessions asks which), pick a model of the Annotator's list and press *Run analysis*. The model runs once over every frame
@@ -50,6 +51,19 @@ which can run code when it is opened, so the Annotator asks first; the answer is
 model* forgets it. In the **Analyse tab** a *Distance model* box sits under the model: *The model's own distance* (as before: a combined `.pt` that gives a distance keeps giving it),
 the loaded file, a file picked here, or *Choose a file...*. With a distance model chosen the run uses its distances, box by box, and not the detector's own. Old combined `.pt` files
 still load in the Annotator as detectors (their own distance is only used by Analyse when no distance model is chosen).
+
+**Distance assist (Models tab > *Distance assist...*).** With a distance model loaded the Annotator holds each box's LiDAR dots against what the model says (`app/distance_assist.py`).
+The model's distance for the box and its error band (the relative error that 90 % of the Trainer's validation boxes stayed inside; the level is editable, 50 to 95 %; a model file with no
+bands uses a typed +- %, 25 % to start with) make an interval of metres. The dots in the box are cut into groups by distance (the person, the wall behind: neighbours further apart than
+30 cm or 8 % of their distance start a new group, and a group of fewer than 3 dots is noise); a group *fits* when its median distance is inside the interval. In pick mode (LiDAR distance)
+the box under the cursor shows the dots that fit with a white ring and dims the others, a chip says what the model thinks, and the hover on a dot says whether it fits. When the AI predicts
+a box (the live predict, *Clear & retry AI*, the tablet's AI button) and **exactly one group fits**, one dot of it is **suggested**: the dot at the group's median distance, or the one
+nearest the middle of the box (a setting). Two groups that fit (the person and something just behind) choose none, and so do no group that fits, no LiDAR and a class the model was not
+trained on. A suggestion is part of the AI draft: the picture is not annotated, so nothing trains on it; the pick says `suggested`, what the model said and the band, the tag reads
+*6.4 m (model)* and the ring is dashed. Clicking another dot makes an ordinary pick, and a human's pick is never replaced by the model. Changing the class of a box whose pick is still a
+suggestion asks the model again (the answer depends on the class; it may end with none); confirming the picture accepts what is there (the suggestion keeps its mark in the pick file and
+counts like any pick from then on). Boxes you draw yourself get the highlight but no automatic suggestion. The settings (on or off, level, which dot, the typed band) are the person's, in
+`<user folder>/Annotator/settings.json`.
 
 In the Workbench (`dev_addons/workbench`) the Annotator is a block with no wires in or out: it opens this tab and keeps a link to the project folder (no copy of the
 dataset).  A new block works in a temporary project until you save it to a folder; then the block follows that folder.  A Trainer block will take a wire from it later.

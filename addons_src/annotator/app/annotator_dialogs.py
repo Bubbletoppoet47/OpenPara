@@ -6,7 +6,7 @@ import threading
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QImage, QPixmap
 from PyQt6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QPushButton, QRadioButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHeaderView)
+                             QListWidgetItem, QPushButton, QRadioButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QHeaderView, QCheckBox, QSpinBox)
 
 import annotator_core as ac
 import annotator_canvas as cv
@@ -792,6 +792,66 @@ class DownloadModels(_Base):
 
 
 # ============================================================================================ open in browser (tablet)
+class DistanceAssistDialog(_Base):
+    """Models tab > Distance assist: how the loaded distance model points at a LiDAR dot (kept in the person's settings, not the project's)."""
+    key = "distance_assist"
+
+    def __init__(self, app):
+        super().__init__(app, "Distance assist", None)
+        s = app.assist_settings()
+        lay = QVBoxLayout(self)
+        m = app.distance_model
+        if m is None:
+            note = "No distance model is loaded yet (Models tab > Load distance model), so there is nothing to suggest. The settings are kept for when there is one."
+        elif m.bands is None:
+            note = f"{m.describe()}\n\nThis model file has no error bands (it was made before the Trainer saved them): the band typed below is used."
+        else:
+            note = m.describe()
+        lay.addWidget(label(note))
+        self.on = QCheckBox("Suggest a LiDAR dot for each box the AI predicts (and for a box whose class is changed while it is still a suggestion)")
+        self.on.setChecked(s["on"])
+        lay.addWidget(self.on)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("A dot fits when the model's error band covers"))
+        self.level = QSpinBox()
+        self.level.setRange(50, 95)
+        self.level.setSingleStep(5)
+        self.level.setSuffix(" %")
+        self.level.setValue(int(round(s["level"] * 100)))
+        self.level.setToolTip("The share of the Trainer's validation boxes that were within the band: 90 % means nine boxes in ten were no further off than that.")
+        row.addWidget(self.level)
+        row.addWidget(QLabel("of the validation boxes"))
+        row.addStretch(1)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("When one group of dots fits, choose"))
+        self.rule = QComboBox()
+        self.rule.addItem("the dot at the group's median distance", "median")
+        self.rule.addItem("the dot nearest the middle of the box", "centre")
+        self.rule.setCurrentIndex(max(0, self.rule.findData(s["rule"])))
+        row.addWidget(self.rule)
+        row.addStretch(1)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("A model file with no error bands: allow ±"))
+        self.fallback = QSpinBox()
+        self.fallback.setRange(5, 100)
+        self.fallback.setSingleStep(5)
+        self.fallback.setSuffix(" %")
+        self.fallback.setValue(int(round(s["fallback"] * 100)))
+        row.addWidget(self.fallback)
+        row.addStretch(1)
+        lay.addLayout(row)
+        lay.addWidget(label("Two groups of dots that both fit (the person and the wall behind) choose no dot: you pick. A suggestion is a draft until you confirm the image."))
+        row, _b = buttons((None, None), ("Save", self.save), ("Cancel", self.close))
+        lay.addLayout(row)
+        self.setMinimumWidth(520)
+
+    def save(self):
+        self.app.set_assist_settings(self.on.isChecked(), self.level.value() / 100.0, self.rule.currentData(), self.fallback.value() / 100.0)
+        self.close()
+
+
 class WebWindow(_Base):
     key = "web"
 

@@ -76,10 +76,10 @@ def clean_boxes_d(raw, n_classes):
 
 class WebShare:
     """predict(img_id) -> boxes (or raises) / None when no AI model is loaded; on_change() is told after the page
-    changed something (so the desktop list can refresh)."""
+    changed something (so the desktop list can refresh); suggest(img_id, boxes) -> the distance picks a distance model suggests for an AI draft (parallel to boxes), or None."""
 
-    def __init__(self, project, predict=None, on_change=None, port=DEFAULT_PORT, code=None):
-        self.project, self.predict, self.on_change = project, predict, on_change
+    def __init__(self, project, predict=None, on_change=None, port=DEFAULT_PORT, code=None, suggest=None):
+        self.project, self.predict, self.on_change, self.suggest = project, predict, on_change, suggest
         self.port = port
         self.code = code or f"{secrets.randbelow(10**6):06d}"
         self.lock = threading.Lock()
@@ -254,8 +254,9 @@ class WebShare:
         if pr.is_annotated(img_id):
             return dict(self._out(img_id, pr.get_boxes(img_id)), ai=False)
         boxes = [tuple(b) for b in (self.predict(img_id) or [])]
+        picks = self.suggest(img_id, boxes) if self.suggest is not None else None
         with self.lock:
-            pr.set_ai_predicted_boxes(img_id, boxes)
+            pr.set_ai_predicted_boxes(img_id, boxes, distances=picks)
             self._set_dash(img_id, [1] * len(boxes))
         self._changed()
         return dict(self._out(img_id, boxes), ai=True)
