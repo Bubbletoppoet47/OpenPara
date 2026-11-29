@@ -182,10 +182,14 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     epochs = int(cfg.get("epochs", 30))
     steps = max(1, len(dl)) * epochs
     opt = torch.optim.AdamW(model.parameters(), lr=float(cfg.get("lr", 2e-3)), weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=float(cfg.get("lr", 2e-3)), total_steps=steps, pct_start=0.15)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=float(cfg.get("lr", 2e-3)), total_steps=steps, pct_start=ld.ONECYCLE_PCT)
     scaler = make_scaler(amp)
     log(f"network {cfg['size']}: {params:,} parameters, picture {w} x {h}, range {range_m:g} m, {len(rows_train)} training frames, {len(rows_val)} held out, batch {batch}, "
         f"{epochs} epochs on {device.type}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else ""))
+    patience = int(cfg.get("patience", 0))
+    if patience:
+        log(f"stops early after {patience} epochs without a better score, counted from epoch {ld.stop_counts_from(epochs)} (when the learning rate is down to half of its largest value); "
+            "the best epoch is kept")
     best, best_state, best_epoch, history, since = None, None, 0, [], 0
     for epoch in range(1, epochs + 1):
         if stop is not None and stop():
@@ -216,17 +220,17 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
         log(f"epoch {epoch}/{epochs}  loss {row['loss']:.4f}" + (f"  held out: median error {100 * err:.1f} %, {100 * row['val_within_20']:.0f} % within 20 %, mean {row['val_mae_m']:.2f} m"
                                                                   if err is not None else "") + f"  ({row['seconds']:.0f} s)")
         score = err if err is not None else row["loss"]
-        if best is None or score < best:
-            best, best_epoch, since = score, epoch, 0
+        improved = best is None or score < best
+        if improved:
+            best, best_epoch = score, epoch
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             best_scores = (sc, sh)
             if on_best:
                 on_best(epoch, best_state)
-        else:
-            since += 1
-            if int(cfg.get("patience", 0)) and since >= int(cfg["patience"]):
-                log(f"no better for {since} epochs: stopping early")
-                break
+        since, done = ld.early_stop_step(since, improved, epoch, epochs, patience)
+        if done:
+            log(f"no better score for {since} epochs: stopping early after epoch {epoch} of {epochs} (the best was epoch {best_epoch})")
+            break
     if best_state is None:
         raise RuntimeError("training ended before the first epoch finished")
     return {"state": best_state, "history": history, "best_epoch": best_epoch, "scores": best_scores[0], "scores_hidden": best_scores[1], "params": params, "device": device.type}

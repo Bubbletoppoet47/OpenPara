@@ -30,6 +30,24 @@ HIST_EDGES = tuple(float(e) for e in list(range(0, 20)) + list(range(20, 60, 5))
 KEEP_SHARES = (1.0, 0.1, 0.01)               # the baseline is given this share of the dots that stay visible (all of them, one in ten, one in a hundred)
 TEST_SHARE = 0.2                             # the share of the dots of a held-out picture that are hidden and asked for
 BLOCK, GAP = 100, 10                         # consecutive pictures in a block, and the pictures taken out of the training side beside a held-out block
+ONECYCLE_PCT = 0.15                          # the share of a LiDAR run in which the learning rate rises to its largest value (it then falls to nearly nothing)
+
+
+def stop_counts_from(epochs):
+    """The first epoch (1 is the first) whose lack of a better score counts towards stopping early: the one by which the learning rate has fallen to half of its largest value,
+    the half-way point of the fall (15 % + 85 % / 2 of the run, so epoch 58 of 100).  Before that the score may go flat without it meaning anything."""
+    return max(1, math.ceil(round((ONECYCLE_PCT + (1 - ONECYCLE_PCT) / 2) * int(epochs), 6)))
+
+
+def early_stop_step(since, improved, epoch, epochs, patience):
+    """One epoch of the stop-early rule of the LiDAR network -> (epochs without a better score that count, stop now?).
+    A better score sets the count to 0; an epoch without one adds to it only from stop_counts_from(epochs) on, because the score of a one-cycle run often sits flat while the learning
+    rate is high and only drops as it falls, so a flat stretch there must not end the run.  patience 0 never stops."""
+    if improved:
+        return 0, False
+    if int(epoch) >= stop_counts_from(epochs):
+        since += 1
+    return since, bool(patience) and since >= int(patience)
 
 Frame = namedtuple("Frame", "id session index image depth width height turns annotated")
 

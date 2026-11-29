@@ -260,6 +260,36 @@ shutil.rmtree(os.path.join(P3.sessions_dir, "20261128_100000"))
 c4 = ld.camera_of(P3, ld.frames_of(P3))
 ok(c4["camera_matrix"] is None and c4["image_size"], "a recording whose meta.json is gone: no matrix, the size is the pictures'")
 
+# ---- the stop-early rule of the LiDAR network
+ok([ld.stop_counts_from(n) for n in (100, 40, 10, 1)] == [58, 23, 6, 1], f"the epoch the count starts at (the learning rate is down to half): {[ld.stop_counts_from(n) for n in (100, 40, 10, 1)]}")
+
+
+def run_rule(scores, epochs, patience):
+    """-> the epoch the rule stops at (None: it runs on), for held-out scores per epoch."""
+    since, best = 0, None
+    for e, s in enumerate(scores, 1):
+        improved = best is None or s < best
+        best = s if improved else best
+        since, stop = ld.early_stop_step(since, improved, e, epochs, patience)
+        if stop:
+            return e
+    return None
+
+
+flat = [0.30] + [0.31] * 99
+ok(run_rule(flat, 100, 0) is None, "patience 0 never stops, however flat the score is")
+ok(run_rule(flat, 100, 10) == 67, f"a flat score at 100 epochs, patience 10: the count starts at epoch 58, so it stops at 67 and not at 11: {run_rule(flat, 100, 10)}")
+ok(run_rule(flat, 100, 60) is None, "a patience longer than what is left of the run never stops it")
+falling = [0.5 - 0.004 * e for e in range(100)]
+ok(run_rule(falling, 100, 5) is None, "a score that keeps getting better is never stopped")
+steps = [0.30] * 30 + [0.20] * 70                          # flat while the rate is high, better later, then flat again
+ok(run_rule(steps, 100, 10) == 67, "a flat stretch before the count starts is forgiven; the long flat end then stops it")
+late = [0.3 - 0.001 * e for e in range(70)] + [0.24] * 30
+ok(run_rule(late, 100, 10) == 80, f"a best at epoch 70 then flat: stops 10 epochs later: {run_rule(late, 100, 10)}")
+ok(ld.early_stop_step(5, True, 90, 100, 3) == (0, False), "a better score resets the count")
+ok(ld.early_stop_step(2, False, 10, 100, 3) == (2, False), "an epoch before the count starts adds nothing")
+ok(ld.early_stop_step(2, False, 58, 100, 3) == (3, True), "from epoch 58 of 100 it adds, and reaching the patience stops")
+
 print("FAILED: " + "; ".join(FAILS) if FAILS else "lidar data: all passed")
 shutil.rmtree(TMP, ignore_errors=True)
 sys.exit(1 if FAILS else 0)

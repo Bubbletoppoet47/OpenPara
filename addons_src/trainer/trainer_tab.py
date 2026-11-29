@@ -101,6 +101,9 @@ HINTS.update({
     "lid_share": "About how much of the frames to hold out, in per cent.",
     "lid_seed": "The seed for choosing what is held out, for the order of the pictures and for the weights the network starts from. The same seed gives the same run.",
     "lid_epochs": "How many times the network goes through all the training frames.",
+    "lid_patience": "The run ends early when the held-out score has not improved for this many epochs, and the best epoch is kept as the model. Epochs only count once the learning rate has come "
+                    "down to half of its largest value (about 58 % of the way through the run), because the score often goes flat while the rate is high and improves as it falls. "
+                    "Never = it runs all its epochs. A good start: about a fifth of the epochs.",
     "lid_batch": "How many pictures the GPU handles at once. If training runs out of memory, lower it.",
     "lid_width": "How many pixels across the network sees the picture (the height follows the picture's shape, in multiples of 16). Smaller is faster; the network cannot see what is smaller than a pixel of it.",
     "lid_lr": "The largest learning rate of the cycle (it rises, then falls to nearly nothing).",
@@ -606,6 +609,9 @@ class TrainerTab(QWidget):
         row(LID, "Held out", self.lid_share, "lid_share")
         self.lid_epochs = self._spinbox(1, 5000, 40, "lid_epochs")
         row(LID, "Epochs", self.lid_epochs, "lid_epochs")
+        self.lid_patience = self._spinbox(0, 1000, 0, "lid_patience")
+        self.lid_patience.setSpecialValueText("never")
+        row(LID, "Stop early after (epochs)", self.lid_patience, "lid_patience")
         self.lid_batch = self._spinbox(1, 256, 8, "lid_batch")
         row(LID, "Batch size", self.lid_batch, "lid_batch")
         self.lid_width = self._spinbox(64, 1024, 320, "lid_width")
@@ -1304,7 +1310,7 @@ class TrainerTab(QWidget):
         if kind == "lidar":
             return {"range_m": float(self.lid_range.value()) or None, "holdout": self.lid_hold.currentData(), "block": self.lid_block.value(), "gap": self.lid_gap.value(),
                     "share": self.lid_share.value(), "seed": self.lid_seed.value(), "lr": float(self.lid_lr.value()), "epochs": self.lid_epochs.value(), "batch": self.lid_batch.value(),
-                    "width": self.lid_width.value(), "patience": 0}
+                    "width": self.lid_width.value(), "patience": self.lid_patience.value()}
         return {}
 
     @staticmethod
@@ -1351,7 +1357,7 @@ class TrainerTab(QWidget):
             i = self.lid_hold.findData(p["holdout"])
             self.lid_hold.setCurrentIndex(max(0, i))
             for spin, key in ((self.lid_block, "block"), (self.lid_gap, "gap"), (self.lid_share, "share"), (self.lid_seed, "seed"), (self.lid_epochs, "epochs"), (self.lid_batch, "batch"),
-                              (self.lid_width, "width")):
+                              (self.lid_width, "width"), (self.lid_patience, "patience")):
                 spin.setValue(int(p[key]))
             self.lid_lr.setValue(float(p["lr"]))
 
