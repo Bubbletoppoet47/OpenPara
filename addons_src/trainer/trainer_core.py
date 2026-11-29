@@ -830,9 +830,21 @@ class TrainingProject:
         return self.data.session_summary()
 
     def set_role(self, session_id, role):
+        """role 'train', 'val' (the whole set) or 'split' (in the automatic split, see split_plan / apply_split)."""
         n = self.data.set_session_role(session_id, role)
         self.data.save_manifest()
         return n
+
+    def split_plan(self, settings=None, mode="update", sets=None, inputs=None, pins=None):
+        """The automatic split as a plan, written nowhere (annotator_core.Project.split_plan)."""
+        return self.data.split_plan(settings, mode, sets, inputs, pins)
+
+    def apply_split(self, plan):
+        """Keeps a plan: returns how many distorted copies of pictures that left training were removed."""
+        return self.data.apply_split(plan)
+
+    def clear_split(self):
+        self.data.clear_split()
 
     def annotated_ids(self):
         return [i for i in self.data.list_images() if self.data.is_annotated(i)]
@@ -844,10 +856,13 @@ class TrainingProject:
         names = list(self.data.classes)
         use = [c for c in names if classes is None or c in classes]
         idx = {names.index(c): n for n, c in enumerate(use)}
-        out = {"classes": use, "train": 0, "val": 0, "unsplit": 0, "boxes": {"train": [0] * len(use), "val": [0] * len(use)},
+        out = {"classes": use, "train": 0, "val": 0, "unsplit": 0, "unused": 0, "pending": self.data.split_pending(), "boxes": {"train": [0] * len(use), "val": [0] * len(use)},
                "dist": {"train": 0, "val": 0}, "distort_pictures": 0}
         for i in self.annotated_ids():
-            side = "val" if self.data.is_val_image(i) else "train"
+            side = self.data.split_side(i)
+            if side == "unused":                                            # the gap beside a validation block: in neither
+                out["unused"] += 1
+                continue
             out[side] += 1
             boxes = self.data.get_boxes(i)
             out["distort_pictures"] += side == "train" and bool(boxes)      # the pictures that get distorted copies (distortion_plan)
@@ -883,7 +898,7 @@ class TrainingProject:
             return {"enabled": False, "count": count, "pictures": pictures, "ready": 0, "to_make": 0}
         ready = 0
         if self.meta.get("distortion_sig") == self._distortion_sig():
-            ready = sum(1 for i, v in self.data.manifest["distortions"].items() if len(v) >= count and not self.data.is_val_image(i))
+            ready = sum(1 for i, v in self.data.manifest["distortions"].items() if len(v) >= count and self.data.split_side(i) == "train")
         ready = min(ready, pictures)
         return {"enabled": True, "count": count, "pictures": pictures, "ready": ready, "to_make": (pictures - ready) * count}
 
@@ -902,7 +917,7 @@ class TrainingProject:
         # sync_labels=False: freeze() writes every copy's labels from its picture's boxes, the copies' own label files are not read here
         if not self.data.ensure_all_distortions(int(s["count"]), distortion_ranges(s), progress_cb, stop=stop, sync_labels=False):
             raise Cancelled()
-        return sum(1 for i, v in self.data.manifest["distortions"].items() if v and not self.data.is_val_image(i))
+        return sum(1 for i, v in self.data.manifest["distortions"].items() if v and self.data.split_side(i) == "train")
 
     # ---- the frozen copy a run trains on
     def freeze(self, dest, classes=None, distortions=False, progress_cb=None, stop=None):
@@ -943,7 +958,9 @@ class TrainingProject:
                 raise Cancelled()
             if progress_cb:
                 progress_cb(k, len(ids))
-            split = "val" if d.is_val_image(i) else "train"
+            split = d.split_side(i)
+            if split == "unused":                              # the gap beside a validation block: in neither
+                continue
             boxes = d.get_boxes(i)
             picks = d.get_distances(i, len(boxes))
             put(split, i, d.image_path(i), boxes, picks)

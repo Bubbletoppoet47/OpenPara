@@ -60,6 +60,8 @@ import time
 import numpy as np
 from PIL import Image, ImageEnhance, ImageFilter
 
+import dataset_split as dsp
+
 # Pillow >= 9.1 moved these constants to Image.Transpose.*, deprecating the
 # old Image.* spelling (still present but noisy/eventually-removed) - this
 # shim picks whichever one this installed Pillow actually has, so the rest
@@ -379,6 +381,7 @@ class Project:
         m.setdefault('sessions_imported', {})  # session_id -> {path, stride, samples_imported, copied_lidar}
         m.setdefault('distortions', {})      # source id -> [distorted ids]
         m.setdefault('session_roles', {})    # session_id -> 'val' (held out for validation); absent = train
+        m.setdefault('split', {})            # the automatic split in blocks (dataset_split): settings, sets, blocks, final (picture id -> 'val' | 'gap'); {} = none
         return m
 
     def save_manifest(self):
@@ -442,7 +445,9 @@ class Project:
                 continue
             boxes = self.get_boxes(img_id)
             picks = self.get_distances(img_id, len(boxes))
-            side = 'val' if self.is_val_image(img_id) else 'train'
+            side = self.split_side(img_id)
+            if side == 'unused':
+                continue
             for b, pk in zip(boxes, picks):
                 if 0 <= b[0] < len(stats):
                     stats[b[0]][side] += 1
@@ -933,6 +938,7 @@ class Project:
                 pass
 
         del self.manifest['images'][img_id]
+        self._split_state().get('final', {}).pop(img_id, None)
 
     def rotate_image(self, img_id, clockwise=True):
         """Rotates img_id's image file 90 degrees in place (a real pixel
@@ -1326,37 +1332,181 @@ class Project:
             row['source_path'] = self.manifest['sessions_imported'].get(sid, {}).get('path', '')
         return [out[k] for k in sorted(out)]
 
+    # -- train / validation: a whole set at a time, or in blocks (dataset_split) ---------------------------------------
+
+    def _split_state(self):
+        return self.manifest.setdefault('split', {})
+
     def session_role(self, session_id):
-        return 'val' if self.manifest['session_roles'].get(session_id) == 'val' else 'train'
+        """'val' (the whole set is held out), 'split' (its pictures are split in blocks, see apply_split) or 'train'."""
+        if self.manifest['session_roles'].get(session_id) == 'val':
+            return 'val'
+        return 'split' if session_id in self._split_state().get('sets', []) else 'train'
+
+    def split_side(self, img_id):
+        """'train', 'val', or 'unused' for img_id: a picture left out as the gap beside a validation block is neither."""
+        sid = self.manifest['images'].get(img_id, {}).get('session_id')
+        if not sid:
+            return 'train'
+        role = self.session_role(sid)
+        if role == 'val':
+            return 'val'
+        if role == 'split':
+            return {'val': 'val', 'gap': 'unused'}.get(self._split_state().get('final', {}).get(img_id), 'train')
+        return 'train'
 
     def is_val_image(self, img_id):
-        sid = self.manifest['images'].get(img_id, {}).get('session_id')
-        return bool(sid) and self.session_role(sid) == 'val'
+        return self.split_side(img_id) == 'val'
+
+    def split_sets(self):
+        """The sets whose pictures are split in blocks."""
+        return [s for s in self._split_state().get('sets', []) if self.manifest['session_roles'].get(s) != 'val']
+
+    def split_settings(self):
+        """{'block', 'gap', 'share', 'seed'} as last used (the defaults: block 20, gap 5, share 20 %)."""
+        return dsp.clean_settings(self._split_state().get('settings'))
+
+    def split_blocks(self):
+        """The blocks kept in the project: {block id: {'set', 'images', 'side', 'pin'}}."""
+        return self._split_state().get('blocks', {})
+
+    def split_pending(self):
+        """How many annotated pictures of the split sets are in no decided block yet (they train until the split is updated)."""
+        st = self._split_state()
+        decided = {i for b in st.get('blocks', {}).values() if b.get('side') in dsp.SIDES for i in b.get('images', [])}
+        sets = set(self.split_sets())
+        return sum(1 for i, info in self.manifest['images'].items() if info.get('session_id') in sets and info.get('annotated') and i not in decided)
+
+    def split_inputs(self, sets=None, cache=None):
+        """The numbers dataset_split.build_plan needs: the pictures of `sets` (default: the sets in the split) in recording order with what each holds,
+        and the sums of the pictures that are not in the split (a set held out whole is validation, every other set trains).  `cache` ({picture id: counts}) keeps
+        the label files from being read again when the plan is made again with other settings."""
+        sets = list(self.split_sets() if sets is None else sets)
+        cache = {} if cache is None else cache
+        nc = len(self.classes)
+
+        def feat(img_id):
+            if not self.is_annotated(img_id):
+                return None
+            if img_id not in cache:
+                boxes = self.get_boxes(img_id)
+                cache[img_id] = dsp.picture_features(boxes, self.get_distances(img_id, len(boxes)), nc)
+            return cache[img_id]
+        out_sets = {sid: [{'id': i, 'feat': feat(i)} for i in self.session_frames_in_order(sid)] for sid in sets}
+        n = len(dsp.feature_names(self.classes))
+        fixed = {'train': np.zeros(n), 'val': np.zeros(n)}
+        inside = set(sets)
+        for img_id, info in self.manifest['images'].items():
+            if info.get('session_id') in inside or not info.get('annotated'):
+                continue
+            side = 'val' if self.manifest['session_roles'].get(info.get('session_id')) == 'val' else 'train'
+            fixed[side] = fixed[side] + np.array(feat(img_id), float)
+        return {'classes': list(self.classes), 'sets': out_sets, 'fixed': {k: [float(x) for x in v] for k, v in fixed.items()}, 'cache': cache}
+
+    def split_plan(self, settings=None, mode='update', sets=None, inputs=None, pins=None):
+        """The split as a plan (nothing is written; dataset_split.build_plan says what is in it).  settings default to the ones kept in the project; mode 'update' keeps the blocks
+        decided before, 'redo' cuts every set in blocks again and decides everything again.  Pass `inputs` (from split_inputs) to make plans for other settings without reading
+        the labels again; `pins` = {tuple of a block's pictures: 'train' | 'val' | None} are pins set in the window and not stored yet."""
+        st = self._split_state()
+        inputs = inputs or self.split_inputs(sets)
+        cfg = dsp.clean_settings(dict(st.get('settings') or {}, **(settings or {})))      # settings that are left out stay as they were kept
+        chosen = set(inputs['sets'])
+        existing = {bid: b for bid, b in st.get('blocks', {}).items() if b.get('set') in chosen}
+        plan = dsp.build_plan(inputs, cfg, existing, mode, pins)
+        plan['sets'] = list(inputs['sets'])
+        return plan
+
+    def apply_split(self, plan):
+        """Keeps a plan from split_plan: the sets in it are split in blocks from now on.  A picture that is validation or left out loses its distorted copies (validation is never
+        distorted); one that went back to training gets them again when they are next made.  Call refresh_exports() afterwards.  Returns how many distorted copies were removed."""
+        st = self._split_state()
+        state = dsp.stored_state(plan, plan['sets'])
+        for sid in plan['sets']:
+            self.manifest['session_roles'].pop(sid, None)
+        # blocks and decisions of sets that are not in this plan are dropped: those sets are no longer in the split
+        st.clear()
+        st.update(state)
+        removed = 0
+        for sid in plan['sets']:
+            for img_id in self.session_image_ids(sid):
+                if self.split_side(img_id) != 'train':
+                    removed += self._drop_variants(img_id)
+        self.save_manifest()
+        return removed
+
+    def clear_split(self):
+        """Ends the automatic split: every set goes back to being training (a set held out whole stays validation)."""
+        self.manifest['split'] = {}
+        self.save_manifest()
+
+    def pin_split_block(self, block_id, pin):
+        """Pins a block to 'train' or 'val' (None takes the pin away); it keeps that side when the split is updated or redone.  Make a plan and apply it to see the effect."""
+        st = self._split_state()
+        blocks = st.get('blocks', {})
+        if block_id not in blocks:
+            raise ValueError(f"No block '{block_id}'.")
+        st['blocks'] = dsp.pin_block(blocks, block_id, pin)
+        self.save_manifest()
+
+    def _drop_variants(self, img_id):
+        """Deletes the distorted copies of one picture; returns how many there were."""
+        n = 0
+        for v in self.manifest['distortions'].pop(img_id, []):
+            for p in (os.path.join(self.dist_images_dir, f"{v}.jpg"), os.path.join(self.dist_labels_dir, f"{v}.txt")):
+                try:
+                    if os.path.exists(p):
+                        os.remove(p)
+                except OSError:
+                    pass
+            n += 1
+        return n
+
+    def _split_forget(self, session_id):
+        """Takes a set out of the split: its blocks and what they decided are forgotten."""
+        st = self._split_state()
+        if not st:
+            return
+        ids = {i for i, info in self.manifest['images'].items() if info.get('session_id') == session_id}
+        st['sets'] = [s for s in st.get('sets', []) if s != session_id]
+        st['blocks'] = {k: b for k, b in st.get('blocks', {}).items() if b.get('set') != session_id}
+        st['final'] = {k: v for k, v in st.get('final', {}).items() if k not in ids}
+
+    def _split_rename(self, old, new, id_map):
+        st = self._split_state()
+        if not st:
+            return
+        st['sets'] = [new if s == old else s for s in st.get('sets', [])]
+        blocks = {}
+        for bid, b in st.get('blocks', {}).items():
+            if b.get('set') == old:
+                b = dict(b, set=new, images=[id_map.get(i, i) for i in b.get('images', [])])
+                bid = new + bid[len(old):] if bid.startswith(old + ':') else bid
+            blocks[bid] = b
+        st['blocks'] = blocks
+        st['final'] = {id_map.get(k, k): v for k, v in st.get('final', {}).items()}
 
     def set_session_role(self, session_id, role):
-        """role 'val' holds the whole set out for validation; 'train' (default) trains on it.
-        Validation images are never augmented, so making a set 'val' deletes its distorted
-        copies. (Switching back to 'train' regenerates them automatically.) Call
-        refresh_exports() afterwards. Returns how many distorted copies were removed."""
-        if role not in ('train', 'val'):
-            raise ValueError("role must be 'train' or 'val'")
+        """role 'val' holds the whole set out for validation; 'train' (default) trains on it; 'split' puts it in the automatic split (the blocks come with apply_split: until then
+        its pictures train).  Validation images are never augmented, so making a set 'val' deletes its distorted copies. (Switching back to 'train' regenerates them
+        automatically.) Call refresh_exports() afterwards. Returns how many distorted copies were removed."""
+        if role not in ('train', 'val', 'split'):
+            raise ValueError("role must be 'train', 'val' or 'split'")
         if session_id not in {i.get('session_id') for i in self.manifest['images'].values()}:
             raise ValueError(f"No imported session named '{session_id}'.")
         removed = 0
-        if role == 'val':
-            self.manifest['session_roles'][session_id] = 'val'
-            for img_id in self.session_image_ids(session_id):
-                for v in self.manifest['distortions'].pop(img_id, []):
-                    for p in (os.path.join(self.dist_images_dir, f"{v}.jpg"),
-                              os.path.join(self.dist_labels_dir, f"{v}.txt")):
-                        try:
-                            if os.path.exists(p):
-                                os.remove(p)
-                        except OSError:
-                            pass
-                    removed += 1
-        else:
+        if role == 'split':
             self.manifest['session_roles'].pop(session_id, None)
+            st = self._split_state()
+            if session_id not in st.get('sets', []):
+                st['sets'] = list(st.get('sets', [])) + [session_id]
+        else:
+            self._split_forget(session_id)
+            if role == 'val':
+                self.manifest['session_roles'][session_id] = 'val'
+                for img_id in self.session_image_ids(session_id):
+                    removed += self._drop_variants(img_id)
+            else:
+                self.manifest['session_roles'].pop(session_id, None)
         self.save_manifest()
         return removed
 
@@ -1531,6 +1681,7 @@ class Project:
             self.manifest['sessions_imported'][new] = self.manifest['sessions_imported'].pop(old)
         if old in self.manifest['session_roles']:
             self.manifest['session_roles'][new] = self.manifest['session_roles'].pop(old)
+        self._split_rename(old, new, id_map)
         self.save_manifest()
         return {'renamed': len(id_map), 'id_map': id_map}
 
@@ -1540,6 +1691,7 @@ class Project:
         record. The original recording on the drive is not touched. Call refresh_exports()
         afterwards. Returns the number of samples removed."""
         ids = self.session_image_ids(session_id)
+        self._split_forget(session_id)
         n = self.delete_images(ids)
         shutil.rmtree(os.path.join(self.sessions_dir, session_id), ignore_errors=True)
         self.manifest['sessions_imported'].pop(session_id, None)
@@ -1620,8 +1772,8 @@ class Project:
         each one). sync_labels=False skips the re-sync, for a caller that
         does not read the variants' label files (the Trainer writes its
         labels from the source boxes)."""
-        if self.is_val_image(img_id):
-            return []       # validation images are never augmented
+        if self.split_side(img_id) != 'train':
+            return []       # validation images are never augmented, and a picture left out of the split has no use for copies
         existing = self.manifest['distortions'].get(img_id, [])
         src_boxes = self.get_boxes(img_id)
         if sync_labels:
@@ -1687,7 +1839,7 @@ class Project:
         import concurrent.futures as cf
         targets, todo = 0, []
         for img_id in self.list_images():
-            if not self.is_annotated(img_id) or self.is_val_image(img_id):
+            if not self.is_annotated(img_id) or self.split_side(img_id) != 'train':
                 continue
             boxes = self.get_boxes(img_id)
             if not boxes:
@@ -1797,6 +1949,8 @@ class Project:
         # marked 'val' is validation, everything else trains. Neighbouring frames of a recording
         # are near-duplicates, so splitting inside a recording would leak and inflate the scores.
         annotated = [i for i in self.list_images() if self.is_annotated(i)]
+        n_unused = sum(1 for i in annotated if self.split_side(i) == 'unused')          # the gap beside a validation block: in neither list
+        annotated = [i for i in annotated if self.split_side(i) != 'unused']
         val_sources = {i for i in annotated if self.is_val_image(i)}
 
         if classes is None:
@@ -1909,6 +2063,7 @@ class Project:
             'val_count': len(val_paths),
             'n_source_images': len(annotated),
             'n_val_sources': len(val_sources),
+            'n_unused': n_unused,
             'val_sessions': sorted(r['session_id'] for r in self.session_summary() if r['role'] == 'val'),
             'train_sessions': sorted({self.manifest['images'][i].get('session_id') or '(uploads)' for i in annotated if i not in val_sources}),
             'no_validation': len(val_sources) == 0,

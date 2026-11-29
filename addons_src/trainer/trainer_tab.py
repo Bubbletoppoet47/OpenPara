@@ -399,11 +399,12 @@ class TrainerTab(QWidget):
         for c in (1, 2):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        self.sets_table.setColumnWidth(3, 120)
+        self.sets_table.setColumnWidth(3, 140)
         self.sets_table.verticalHeader().setVisible(False)
         self.sets_table.setMinimumHeight(120)
         gv.addWidget(self.sets_table, 1)
-        gv.addWidget(ui_kit.note("A set marked Validation is never trained on: it is only used for the scores, so they say how the model does on pictures it has not seen."))
+        gv.addWidget(ui_kit.note("A set marked Validation is never trained on: it is only used for the scores, so they say how the model does on pictures it has not seen. "
+                                 "Split in blocks does the same for part of a set: Auto split... gives blocks of pictures in a row to training or validation, balanced."))
         self.data_info = QLabel("")
         self.data_info.setWordWrap(True)
         gv.addWidget(self.data_info)
@@ -815,11 +816,13 @@ class TrainerTab(QWidget):
             B("take", "ann_sync", "Take from\nAnnotator", "Takes the pictures, boxes and distances of the Annotator wired into this block again (the Workbench's Refresh does the same).", self.take_from_annotator),
             B("save_as", "ann_export_zip", "Save project\nas...", "Gives the project a .training folder of its own (or copies it to a new one).", lambda: self.save(True)),
             "|",
+            B("split", "ann_sessions", "Auto split\ntrain / val...", "Cuts sets into blocks of pictures in a row and gives each block to training or validation, balanced on pictures, boxes, distances and distance ranges.", lambda: self.open_split()),
+            "|",
             B("clear_dist", "ann_clear_dist", "Delete distorted\ncopies", "Deletes the distorted copies of the training pictures (they are made again when training starts).", self.clear_distortions),
         ])
         self.take_btn, self.save_as_btn = made["take"], made["save_as"]
         self.take_btn.setVisible(False)                      # only a block that has an Annotator wired into it
-        self.bar_buttons = [made["import_zip"], made["take"], made["save_as"], made["clear_dist"]]
+        self.bar_buttons = [made["import_zip"], made["take"], made["save_as"], made["split"], made["clear_dist"]]
         # Model: the kind of model, what the network comes to, and Start / Stop
         items = []
         for i in range(self.type_box.count()):
@@ -1526,7 +1529,9 @@ class TrainerTab(QWidget):
                 box = QComboBox()
                 box.addItem("Training", "train")
                 box.addItem("Validation", "val")
-                box.setCurrentIndex(1 if row["role"] == "val" else 0)
+                box.addItem("Split in blocks", "split")
+                box.setItemData(2, "Cut the set into blocks of pictures in a row and give each block to training or validation, balanced (Auto split...).", Qt.ItemDataRole.ToolTipRole)
+                box.setCurrentIndex({"train": 0, "val": 1, "split": 2}.get(row["role"], 0))
                 box.currentIndexChanged.connect(lambda _i, sid=row["session_id"], b=box: self._role_changed(sid, b.currentData()))
                 self.sets_table.setCellWidget(r, 3, box)
             sel = self._chosen_classes()
@@ -1562,7 +1567,7 @@ class TrainerTab(QWidget):
         va = ", ".join(f"{n}: {c}" for n, c in zip(s["classes"], s["boxes"]["val"]))
         warn = ""
         if s["val"] == 0:
-            warn = "\nNo validation pictures: mark at least one set as Validation."
+            warn = "\nNo validation pictures: mark at least one set as Validation, or split a set in blocks (Auto split...)."
         elif s["train"] == 0:
             warn = "\nNo training pictures: keep at least one set as Training."
         dist = ""
@@ -1575,7 +1580,11 @@ class TrainerTab(QWidget):
                         "Pick distances in the Annotator (on pictures recorded with LiDAR), or choose a \"Classes + boxes\" model type.")
             elif s["dist"]["val"] == 0:
                 warn = "\nNo validation box has a distance: the model still learns distance, but its distance error cannot be scored."
-        self.data_info.setText(f"{s['train']} training and {s['val']} validation pictures.\nBoxes in training - {tr}\nBoxes in validation - {va}{dist}{warn}")
+        left = f", {s['unused']} left out as gaps" if s["unused"] else ""
+        pend = ""
+        if s["pending"]:
+            pend = f"\n{s['pending']} annotated pictures of the split sets are not in a block yet (they train): open Auto split... and Apply to decide them."
+        self.data_info.setText(f"{s['train']} training and {s['val']} validation pictures{left}.\nBoxes in training - {tr}\nBoxes in validation - {va}{dist}{warn}{pend}")
         self.refresh_bar()
 
     def refresh_models(self):
@@ -1708,10 +1717,37 @@ class TrainerTab(QWidget):
     def _role_changed(self, sid, role):
         if self._loading:
             return
+        if role == "split":
+            self.open_split([sid])                              # nothing is written until the plan is applied there
+            return
         removed = self.tp.set_role(sid, role)
         self.refresh_data()
         if role == "val" and removed:
             self.status.setText(f"{removed} distorted copies of that set were removed.")
+
+    def open_split(self, preselect=()):
+        """The Auto split window (trainer_split.SplitDialog); the Data page is refreshed afterwards."""
+        try:
+            import trainer_split as tsp
+        except Exception as e:                                   # the annotator add-on (its split code) is missing
+            QMessageBox.warning(self, "Auto split", f"The automatic split is not available: {e}")
+            self.refresh_data()
+            return None
+        if not self.tp.annotated_ids():
+            QMessageBox.information(self, "Auto split", "There are no annotated pictures to split yet. Import a dataset zip first.")
+            self.refresh_data()
+            return None
+        dlg = tsp.SplitDialog(self, preselect)
+        self._split_dialog = dlg
+        dlg.exec()
+        self._split_dialog = None
+        self.refresh_data()
+        if dlg.applied:
+            n = dlg.removed
+            self.status.setText("Split applied." + (f" {n} distorted copies of pictures that left training were removed." if n else ""))
+        elif dlg.ended:
+            self.status.setText("The split was ended: its sets train again.")
+        return dlg
 
     def _classes_changed(self):
         if self._loading:
