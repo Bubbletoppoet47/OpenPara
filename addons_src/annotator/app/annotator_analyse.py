@@ -26,12 +26,15 @@ import annotator_canvas as cv
 import annotator_core as ac
 import annotator_icons as icons
 import annotator_ribbon as rib
+import distance_geo as dgeo
 import qtk
 
 PASS, FAIL, NONE, RING = "#2aa3ab", "#e0702f", "#9aa3b2", "#ffd23f"
 STATE_COLOUR = {"pass": PASS, "fail": FAIL, "none": "#6b7380", "empty": "#2c313a", None: "#1f232a"}
 MARK = {"pass": "✓", "fail": "✕", "none": "–"}
 DEMO_LABEL = "Made-up model (example)"
+OWN_DISTANCE = "The model's own distance"
+CHOOSE_FILE = "\0choose a distance model file"
 INK, MUTED = "#1f2a3c", "#5a6577"
 HEADING = "color:#4a5872; font-size:11px; font-weight:600; letter-spacing:1px;"
 
@@ -252,6 +255,13 @@ class AnalysePanel(QWidget):
         self.model_combo.setToolTip("The Annotator's models. It runs here on the PC; the Gimble runs the converted copy, so the two can differ a little.")
         self.model_combo.activated.connect(lambda _i: self.tab.set_model(self.model_combo.currentText()))
         v.addWidget(self.model_combo)
+        v.addWidget(self._muted("Distance model"))
+        self.dist_combo = QComboBox()
+        self.dist_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.dist_combo.setMinimumContentsLength(14)
+        self.dist_combo.setToolTip("Where the distance of each box comes from: the model above if it gives one, or a distance model of the Trainer (a .opdm file) that is told each box and its class.")
+        self.dist_combo.activated.connect(lambda _i: self.tab.set_distance_choice(self.dist_combo.currentData()))
+        v.addWidget(self.dist_combo)
         self.model_note = self._muted("")
         v.addWidget(self.model_note)
         r = QHBoxLayout()
@@ -296,6 +306,16 @@ class AnalysePanel(QWidget):
         lab.setWordWrap(True)
         lab.setStyleSheet("color:#6a7790; font-size:11px;")
         return lab
+
+    def set_distances(self, items, current=None):
+        """items = [(text, data)]: data is None (the model's own distance), a file path, or CHOOSE_FILE."""
+        self.dist_combo.blockSignals(True)
+        self.dist_combo.clear()
+        for text, data in items:
+            self.dist_combo.addItem(text, data)
+        k = self.dist_combo.findData(current)
+        self.dist_combo.setCurrentIndex(k if k >= 0 else 0)
+        self.dist_combo.blockSignals(False)
 
     def set_models(self, labels, current=None):
         self.model_combo.blockSignals(True)
@@ -728,7 +748,12 @@ class AnalyseTab(QObject):
         self.demo_dir = None
         self._img = (None, None)                # (frame, QImage)
         self._pts = (None, None)
-        self._assists = {}                      # model label -> predictor (a model is loaded once)
+        self._assists = {}                      # (model label, distance model file or None) -> predictor (a model is loaded once)
+        self._dists = {}                        # distance model file -> (stamp, distance_geo.GeoModel)
+        self.dist_extra = []                    # distance model files picked here, beside the one the window has loaded
+        self.dist_path = None                   # the choice of the Distance model box: None = the detector's own distance
+        self._dist_chosen = False               # False until the person picks: then the model the window has loaded is the one used
+        self._run_dist = None                   # the file the run that is going on uses
         self.predictor_for = self._default_predictor     # tests (and the example) put their own here
         self.panel = AnalysePanel(self)
         self.view = AnalyseView(self)
@@ -807,6 +832,64 @@ class AnalyseTab(QObject):
             labels.append(DEMO_LABEL)
         cur = self.panel.model_combo.currentText()
         self.panel.set_models(labels, cur if cur in labels else (labels[0] if labels else None))
+        self.refresh_distances()
+
+    def distance_choices(self):
+        """[(text, data)] of the Distance model box: the detector's own, the window's loaded distance model, the ones picked here, and the way to pick another."""
+        items = [(OWN_DISTANCE, None)]
+        seen = set()
+        loaded = getattr(self.win, "distance_model", None)
+        for path in ([loaded.path] if loaded is not None and loaded.path else []) + list(self.dist_extra):
+            key = os.path.normcase(os.path.abspath(path))
+            if key not in seen:
+                seen.add(key)
+                items.append((os.path.basename(path), path))
+        return items + [("Choose a file…", CHOOSE_FILE)]
+
+    def current_distance_path(self):
+        """The distance model file a run uses now: what was picked, else the one the window has loaded, else None (the detector's own distance)."""
+        if self._dist_chosen:
+            return self.dist_path
+        loaded = getattr(self.win, "distance_model", None)
+        return loaded.path if loaded is not None else None
+
+    def refresh_distances(self):
+        self.panel.set_distances(self.distance_choices(), self.current_distance_path())
+
+    def set_distance_choice(self, data):
+        if data == CHOOSE_FILE:
+            start = os.path.dirname(self.dist_extra[-1]) if self.dist_extra else os.path.expanduser("~")
+            path, _ = QFileDialog.getOpenFileName(self.win, "Choose a distance model", start, "Distance models (*.opdm);;All files (*)")
+            if not path:
+                self.refresh_distances()
+                return
+            path = os.path.normpath(path)
+            if dgeo.read_header(path) is None:
+                qtk.error(self.win, "Not a distance model", f"That file is not a distance model made by the Trainer:\n{path}")
+                self.refresh_distances()
+                return
+            if path not in self.dist_extra:
+                self.dist_extra.append(path)
+            data = path
+        self._dist_chosen, self.dist_path = True, data
+        self.analysis = None
+        self.refresh_distances()
+        self.refresh(True)
+
+    def _distance_model(self, path):
+        """The distance model of a file, loaded once (again when the file changed).  Runs on the worker thread, so it never asks: a file with a pickle must have been trusted
+        in Models > Load distance model."""
+        stamp = self.win._file_stamp(path)
+        if path in self._dists and self._dists[path][0] == stamp:
+            return self._dists[path][1]
+        header = dgeo.read_header(path)
+        if header is None:
+            raise RuntimeError(f"The distance model file is not there any more, or is not a distance model:\n{path}")
+        if header.get("pickled") and not self.win.distance_file_trusted(path):
+            raise RuntimeError("This distance model holds a pickle, which can run code when it is opened. Load it once with Models > Load distance model and say that you trust it, then run again.")
+        model = dgeo.load(path, trust_pickle=bool(header.get("pickled")))
+        self._dists[path] = (stamp, model)
+        return model
 
     def set_model(self, label):
         self.analysis = None
@@ -817,8 +900,10 @@ class AnalyseTab(QObject):
         busy predicting on another thread).  Runs on the worker thread."""
         if label == DEMO_LABEL:
             return aa.demo_predictor, True
-        if label in self._assists:
-            return self._assists[label]
+        dist_path = self._run_dist
+        key = (label, dist_path)
+        if key in self._assists:
+            return self._assists[key]
         entry = self.win._ai_entries.get(label)
         if entry is None or not os.path.exists(entry["path"]):
             raise RuntimeError(f"'{label}' is not there (any more). Pick another model, or download models on the Models tab.")
@@ -827,9 +912,9 @@ class AnalyseTab(QObject):
         except ImportError as e:
             raise RuntimeError(f"{e}\n\nRunning a model needs ultralytics and torch:\n\n    pip install ultralytics") from e
         assist = gimble_assist.GimbleAssist(entry["path"]) if entry["kind"] == "scratch" else gimble_assist.HelperAssist(entry["path"])
-        pred = aa.AssistPredictor(assist)
-        self._assists[label] = (pred, pred.has_distance)
-        return self._assists[label]
+        pred = aa.AssistPredictor(assist, self._distance_model(dist_path) if dist_path else None)
+        self._assists[key] = (pred, pred.has_distance)
+        return self._assists[key]
 
     # ---- opening a session
     def open_session(self, path=None):
@@ -905,6 +990,7 @@ class AnalyseTab(QObject):
             return
         self.running = True
         self._stop.clear()
+        self._run_dist = None if label == DEMO_LABEL else self.current_distance_path()
         self.analysis = aa.Analysis(self.session, label, self.region)
         an, sess = self.analysis, self.session
         self.panel.progress.setRange(0, len(sess))
@@ -917,7 +1003,7 @@ class AnalyseTab(QObject):
         def worker():
             try:
                 predict, has_distance = self.predictor_for(label)
-                self._post(lambda: self._note_model(has_distance))
+                self._post(lambda: self._note_model(has_distance, predict))
                 aa.run_into(an, predict, progress=lambda d, t: self._progress(d, t, last), stop=self._stop.is_set, region=self.region)
                 err = None
             except Exception as e:  # noqa: BLE001
@@ -932,7 +1018,15 @@ class AnalyseTab(QObject):
         except RuntimeError:
             pass
 
-    def _note_model(self, has_distance):
+    def _note_model(self, has_distance, predict=None):
+        dist = getattr(predict, "dist_model", None)
+        if dist is not None:
+            text = f"Distances come from {os.path.basename(dist.path or 'the distance model')} ({dist.kind_text}), box by box."
+            miss = getattr(predict, "unknown_classes", [])
+            if miss:
+                text += f" No distance for: {', '.join(miss)} (the distance model was not trained on that class)."
+            self.panel.model_note.setText(text)
+            return
         self.panel.model_note.setText("This model gives a distance." if has_distance else "This model gives no distance: boxes can be seen, but not judged.")
 
     def _progress(self, done, total, last):

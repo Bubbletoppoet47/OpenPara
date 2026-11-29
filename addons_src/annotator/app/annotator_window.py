@@ -39,6 +39,7 @@ import annotator_dialogs as dlg
 import annotator_panel as pnl
 import annotator_ribbon as rib
 import dataset_zip as dz
+import distance_geo as dgeo
 import hotkeys as hk
 import model_download as md
 import model_library as ml
@@ -123,6 +124,7 @@ class AnnotatorWindow(QMainWindow):
         if note:
             qtk.info(self, "Project folder", note)
         qtk.later(300, self._identify_old_models_in_background)
+        self._restore_distance_model()
         if first_run_prompt:
             qtk.later(700, self.first_run_models_prompt)
 
@@ -234,6 +236,7 @@ class AnnotatorWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         self._mode_analyse = False                           # the Analyse tab is shown (its own panel and picture, its own status line)
+        self.distance_model = None                           # a Trainer's distance-only model (distance_geo.GeoModel): what gives the distance of a box, apart from the detector
         self._analyse_status = self._annotate_status = ""
         self.ribbon = rib.Ribbon()
         outer.addWidget(self.ribbon)
@@ -270,9 +273,11 @@ class AnnotatorWindow(QMainWindow):
         self.status_label = QLabel("No project loaded")
         self.progress_label = QLabel("")
         self.ai_status = QLabel("No AI model loaded")
+        self.dist_status = QLabel("No distance model")
         self.statusBar().addWidget(self.status_label, 1)
         self.statusBar().addPermanentWidget(self.progress_label)
         self.statusBar().addPermanentWidget(self.ai_status)
+        self.statusBar().addPermanentWidget(self.dist_status)
 
     # Add-ons put commands in the annotator through ext.add_menu_item("annotator.file", text, fn); the ones this program knows have their
     # own place and icon, any other goes on the Data tab with a plain one.
@@ -339,6 +344,7 @@ class AnnotatorWindow(QMainWindow):
         B, R = rib.button, self.ribbon
         addon = self._addon_buttons()
         self.model_menu = QMenu(self)
+        self.dist_menu = QMenu(self)
         made = R.add_page("Annotate", [
             B("confirm", "ann_confirm", "Confirm\nimage", "Marks this image as annotated the way it is now (its boxes are kept) and goes to the next one.", self.confirm_current_as_is, bold=True),
             B("prev", "ann_prev", "Previous\nimage", "", self.prev_image),
@@ -369,6 +375,7 @@ class AnnotatorWindow(QMainWindow):
         ] + (["|"] + addon["data"] if addon["data"] else []))
         R.add_page("Models", [
             B("load_model", "ann_model_load", "Load AI\nmodel", "Pick the model that pre-labels: one downloaded from GitHub, or one you trained.", menu=self.model_menu),
+            B("load_distance", "trn_dist_classic", "Load distance\nmodel", "Pick a distance model made by the Trainer (a .opdm file: geo classic or geo network). It gives the distance of a box from its place, size and class.", menu=self.dist_menu),
             B("download_models", "ann_model_dl", "Download\nmodels…", "Get the models from GitHub.", self.download_models),
             B("confidence", "ann_conf", "AI\nconfidence…", "Only keep predictions at or above this confidence.", self.set_ai_confidence),
         ] + (["|"] + addon["models"] if addon["models"] else []))
@@ -510,6 +517,105 @@ class AnnotatorWindow(QMainWindow):
     def _pick_model(self, text):
         self._set_choice(text)
         self.load_ai_model()
+
+    # ------------------------------------------------------------------ the distance model: a Trainer's .opdm file, apart from the detector
+    # A detector finds boxes and their classes; a distance model (geo classic or geo network, made by the Trainer) answers metres for a box from where it is in the picture, how big it
+    # is and its class.  Both are the person's choices, kept in <user folder>/Annotator/settings.json and opened again at the next start.  A file that holds a pickle (gradient boosting)
+    # is opened only after the person says they trust it, and that answer is kept for that very file (its size and date) only.
+    @staticmethod
+    def _file_stamp(path):
+        try:
+            st = os.stat(path)
+            return [st.st_size, st.st_mtime_ns]
+        except OSError:
+            return None
+
+    def distance_file_trusted(self, path):
+        """True when the person said they trust this file (the same size and date as then)."""
+        key = os.path.normcase(os.path.abspath(path))
+        return (load_ui_settings().get("distance_trusted") or {}).get(key) == self._file_stamp(path)
+
+    def load_distance_model(self, path=None):
+        """Models tab > Load distance model: asks for a .opdm file (or takes `path`), loads it and keeps it for the next start.  -> True when it is loaded."""
+        if not path:
+            start = os.path.dirname(load_ui_settings().get("distance_model") or "") or os.path.expanduser("~")
+            path, _ = QFileDialog.getOpenFileName(self, "Load a distance model", start, f"Distance models (*{dgeo.EXT});;All files (*)")
+            if not path:
+                return False
+        return self._open_distance_model(os.path.normpath(path), ask=True)
+
+    def _open_distance_model(self, path, ask):
+        """ask False: the start-up path, which never asks and never shows a message (a file that is gone, changed or not trusted any more is left unloaded)."""
+        header = dgeo.read_header(path)
+        if header is None:
+            if ask:
+                qtk.error(self, "Not a distance model", f"That file is not a distance model made by the Trainer:\n{path}")
+            return False
+        trust = False
+        if header.get("pickled"):
+            trust = self.distance_file_trusted(path)
+            if not trust:
+                if not ask:
+                    return False
+                if not qtk.yesno(self, "Trust this file?", "This model file holds a pickle of a scikit-learn model. A pickle can run code when it is opened, so open it only if you know "
+                                 f"where the file came from (the Trainer on this computer, or somebody you trust).\n\n{path}\n\nOpen it?", default_no=True):
+                    return False
+                trust = True
+        try:
+            model = dgeo.load(path, trust_pickle=trust)
+        except (OSError, ValueError, KeyError, dgeo.UntrustedModel) as e:
+            if ask:
+                qtk.error(self, "Can't load the distance model", str(e))
+            return False
+        self.distance_model = model
+        s = load_ui_settings()
+        s["distance_model"] = path
+        if header.get("pickled"):
+            trusted = dict(s.get("distance_trusted") or {})
+            trusted[os.path.normcase(os.path.abspath(path))] = self._file_stamp(path)
+            s["distance_trusted"] = trusted
+        save_ui_settings(s)
+        self._refresh_dist_status()
+        if ask:
+            self._announce(f"Distance model loaded: {model.describe()}")
+        return True
+
+    def remove_distance_model(self):
+        """Forgets the distance model (and does not load it at the next start)."""
+        self.distance_model = None
+        s = load_ui_settings()
+        s.pop("distance_model", None)
+        save_ui_settings(s)
+        self._refresh_dist_status()
+
+    def _restore_distance_model(self):
+        path = load_ui_settings().get("distance_model")
+        if path and os.path.isfile(path):
+            self._open_distance_model(path, ask=False)
+        self._refresh_dist_status()
+
+    def distance_unknown_classes(self, names=None):
+        """The project's classes (or `names`) the loaded distance model was not trained on: a box of those gets no distance from it."""
+        m = self.distance_model
+        names = list(self.project.classes) if names is None and getattr(self, "project", None) is not None else list(names or [])
+        return [n for n, k in zip(names, m.class_numbers(names)) if k < 0] if m is not None else []
+
+    def _refresh_dist_status(self):
+        m = self.distance_model
+        menu = self.dist_menu
+        menu.clear()
+        menu.addAction("Load a distance model file…", lambda: self.load_distance_model())
+        rm = menu.addAction("Remove the distance model", self.remove_distance_model)
+        rm.setEnabled(m is not None)
+        if m is None:
+            self.dist_status.setText("No distance model")
+            self.dist_status.setToolTip("Models tab > Load distance model: a model made by the Trainer that gives the distance of a box.")
+        else:
+            self.dist_status.setText(f"Distance: {m.kind_text}")
+            miss = self.distance_unknown_classes() if getattr(self, "project", None) is not None else []
+            self.dist_status.setToolTip(f"{m.describe()}\n{m.path or ''}" + (f"\nNo distance for the classes: {', '.join(miss)} (the model was not trained on them)." if miss else ""))
+        if getattr(self, "analyse", None) is not None:
+            self.analyse.refresh_models()
 
     # ------------------------------------------------------------------ small things
     def set_progress(self, text):

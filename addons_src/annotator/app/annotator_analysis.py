@@ -234,17 +234,39 @@ def restat(an, region, progress=None, stop=None):
 
 
 class AssistPredictor:
-    """Makes the annotator's model objects (gimble_assist) fit run(): class names, pixel boxes, the distance when the model gives one."""
+    """Makes the annotator's model objects (gimble_assist) fit run(): class names, pixel boxes, the distance when the model gives one.
 
-    def __init__(self, assist):
+    `dist_model` (distance_geo.GeoModel, a Trainer's distance-only model) is the other half of a pair: the detector finds the boxes and their classes, and the distance model gives
+    the distance of each box from its place, its size and its class (matched by name; a class the distance model was not trained on gets no distance).  With a distance model the
+    distance the detector may carry itself is not used."""
+
+    def __init__(self, assist, dist_model=None):
         self.assist = assist
-        self.has_distance = hasattr(assist, "predict_detections")
+        self.dist_model = dist_model
+        self.has_distance = dist_model is not None or hasattr(assist, "predict_detections")
+
+    @property
+    def unknown_classes(self):
+        """The detector's classes the distance model gives no distance for."""
+        if self.dist_model is None:
+            return []
+        names = list(getattr(self.assist, "class_names", []) or [])
+        return [n for n, k in zip(names, self.dist_model.class_numbers(names)) if k < 0]
 
     def __call__(self, image_path):
         with Image.open(image_path) as im:
             w, h = im.size
         names = list(getattr(self.assist, "class_names", []) or [])
         out = []
+        if self.dist_model is not None:
+            if hasattr(self.assist, "predict_detections"):
+                raw = [d[:6] for d in self.assist.predict_detections(image_path, conf_threshold=FLOOR)]
+            else:
+                raw = [(c, xc, yc, bw, bh, 1.0) for (c, xc, yc, bw, bh) in self.assist.predict_boxes(image_path, conf_threshold=FLOOR)]
+            boxes = [((xc - bw / 2) * w, (yc - bh / 2) * h, (xc + bw / 2) * w, (yc + bh / 2) * h) for (_c, xc, yc, bw, bh, _f) in raw]
+            labels = [names[c] if 0 <= c < len(names) else f"class {c}" for (c, *_r) in raw]
+            dist = self.dist_model.predict_named(np.array(boxes, float).reshape(-1, 4), w, h, labels)
+            return [(lab, conf, *box, None if d != d else float(d)) for lab, (_c, _x, _y, _w, _h, conf), box, d in zip(labels, raw, boxes, dist)]
         if self.has_distance:
             raw = [(c, xc, yc, bw, bh, conf, dist) for (c, xc, yc, bw, bh, conf, dist) in self.assist.predict_detections(image_path, conf_threshold=FLOOR)]
         else:

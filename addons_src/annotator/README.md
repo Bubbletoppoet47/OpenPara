@@ -11,6 +11,7 @@ Rebuilt in Qt from the Tkinter program in the General-Classification-Annotator r
 - `app/annotator_icons.py`   the `ann_*` drawings in OpenPara's icon look (text-only buttons when the icon kit is not there)
 - `app/annotator_analysis.py` the Analyse tab's numbers (no toolkit): sessions, the LiDAR inside each box, the three comparisons, results, CSV, report, a made-up session
 - `app/annotator_analyse.py` the Analyse tab's screens: setup card, Results / Boxes / Frames, the picture with its verdict colours, the scrubber, the exports
+- `app/distance_geo.py`      reads a Trainer's distance-only model (`.opdm`) with numpy alone, and gives the Trainer's numbers
 - `app/annotator_canvas.py`  the picture area (zoom, pan, boxes, LiDAR dots, distance hover, hint and frame number)
 - `app/annotator_dialogs.py` classes, hotkeys, sessions, thin out, import to edit, download models, open in browser
 - `app/qtk.py`               message boxes, input dialogs, thread hand-over, key names
@@ -22,7 +23,7 @@ Import Gimble session; Models: load AI model, download models, AI confidence; Se
 What is not here on purpose: *File > Check for updates* and *Update folder location* (the old self-updater); OpenPara's add-on updates take
 its place. *Dataset location* reopens the new dataset in the same tab instead of restarting the program.
 Tests: `test_annotator_qt.py` (projects, zips, add-on buttons), `test_annotator_ribbon.py` (ribbon, side panel, thumbnails, stand-alone fallback),
-`test_annotator_analyse.py` (the Analyse tab).
+`test_annotator_analyse.py` (the Analyse tab), `test_distance_geo.py` and `test_annotator_distance_model_qt.py` (distance models).
 
 **Analyse tab: how well does a model's distance agree with the LiDAR?** Open a recorded Gimble session folder (`images/`, `depth/`, `index.csv`; a dataset
 folder with several sessions asks which), pick a model of the Annotator's list and press *Run analysis*. The model runs once over every frame
@@ -39,6 +40,16 @@ per box) and *Export report* (one self-contained page: settings, tables, the wor
 *Try the example* and *Self-check* run a made-up session and a made-up model and check answers worked out by hand. The Pi needs no change.
 **Not run with a real model while this was built** (no torch there): the screens and numbers are tested with made-up models, and the adapter for the
 Annotator's two model kinds with stand-ins. The PC runs the `.pt` while the Pi runs the converted copy, so the two can differ slightly.
+
+**Distance models (Models tab > *Load distance model*).** A detector finds boxes and their classes; a distance model made by the Trainer (a `.opdm` file: *geo classic*
+formula, log-linear, nearest neighbours, Gaussian process, gradient boosting, or *geo network*) answers the distance of a box from where it is in the picture, how big it is
+and its class. The Annotator reads these files with numpy alone (`app/distance_geo.py`; PyTorch is not needed) and `test_distance_geo.py` shows it gives the Trainer's numbers
+to 1e-9. Classes are matched **by name** (any order, any case); a class the distance model was not trained on gets no distance, and the status bar's hover text and the Analyse
+note say which. The file is remembered in `<user folder>/Annotator/settings.json` and loaded again at the next start, without a question. A gradient-boosting file holds a pickle,
+which can run code when it is opened, so the Annotator asks first; the answer is kept for that very file (its size and date) and a changed file asks again. *Remove the distance
+model* forgets it. In the **Analyse tab** a *Distance model* box sits under the model: *The model's own distance* (as before: a combined `.pt` that gives a distance keeps giving it),
+the loaded file, a file picked here, or *Choose a file...*. With a distance model chosen the run uses its distances, box by box, and not the detector's own. Old combined `.pt` files
+still load in the Annotator as detectors (their own distance is only used by Analyse when no distance model is chosen).
 
 In the Workbench (`dev_addons/workbench`) the Annotator is a block with no wires in or out: it opens this tab and keeps a link to the project folder (no copy of the
 dataset).  A new block works in a temporary project until you save it to a folder; then the block follows that folder.  A Trainer block will take a wire from it later.

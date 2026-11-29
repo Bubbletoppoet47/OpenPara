@@ -72,7 +72,7 @@ def page_texts(name):
     return [b.text().replace("\n", " ").replace("&&", "&") for b in R.widget(R.page_index[name]).widget().findChildren(QToolButton)]
 assert page_texts("Annotate") == ["Confirm image", "Previous image", "Next image", "Fit to screen", "Rotate 90°", "Delete frame…", "LiDAR distance", "Clear distance", "Delete box", "Clear & retry AI"], page_texts("Annotate")
 assert page_texts("Data") == ["Import video…", "Import zip…", "Export zip…", "Tablet mode…", "Sessions…", "Sync deleted files"], page_texts("Data")
-assert page_texts("Models") == ["Load AI model", "Download models…", "AI confidence…"], page_texts("Models")
+assert page_texts("Models") == ["Load AI model", "Load distance model", "Download models…", "AI confidence…"], page_texts("Models")
 assert page_texts("Setup") == ["Classes…", "Hotkeys…", "My name…"], page_texts("Setup")
 assert page_texts("Analyse") == ["Open session…", "Run analysis", "Stop", "Dots in boxes", "All dots", "Save frame image", "Export CSV", "Export report", "Try the example", "Self-check"], page_texts("Analyse")
 assert all(not b.icon().isNull() for b in R.buttons.values()), "every button has its icon"
