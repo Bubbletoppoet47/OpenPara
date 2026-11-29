@@ -181,6 +181,51 @@ def lidar_data():
     return ld
 
 
+LIDAR_PREDICT_SCRIPT = os.path.join(HERE, "lidar_predict.py")
+
+
+def lidar_predict(python, model_path, picture, script=None, timeout=600):
+    """The depth map of a LiDAR network for one picture, made by the training Python (it has PyTorch; the Python of the window may not).
+    -> (map (h, w) float32 in metres, "") or (None, a message that says why not)."""
+    import tempfile
+    script = script or LIDAR_PREDICT_SCRIPT
+    out = tempfile.mkdtemp(prefix="lidar_view_")
+    kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
+    try:
+        try:
+            r = subprocess.run([python, script, model_path, out, picture], capture_output=True, text=True, timeout=timeout,
+                               env=child_env(python, {"PYTHONIOENCODING": "utf-8"}), **kw)
+        except subprocess.TimeoutExpired:
+            return None, f"The network took more than {timeout} seconds for one picture and was stopped."
+        except OSError as e:
+            return None, f"The training Python could not be started: {e}"
+        lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+        if r.returncode != 0:
+            return None, (lines[-1] if lines else (r.stderr.strip().splitlines() or [f"The network program ended with code {r.returncode}."])[-1])
+        for ln in lines:
+            if ln.startswith("{"):
+                try:
+                    d = json.loads(ln)
+                except ValueError:
+                    continue
+                if d.get("error"):
+                    return None, d["error"]
+                if d.get("map"):
+                    import numpy as np
+                    return np.load(d["map"]).astype(np.float32), ""
+        return None, "The network program gave no map."
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+
+
+def lidar_eval():
+    """The lidar_eval module (numpy and Pillow; it lives beside this file): the boxes judged against confirmed distances."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import lidar_eval as le
+    return le
+
+
 def read_distance_header(path):
     """The header of a distance model file of either kind (never a pickle, never torch), or None."""
     if str(path).lower().endswith(LIDAR_EXT):
@@ -1191,7 +1236,8 @@ class TrainingProject:
         cam = ld.camera_of(self.data, plan["frames"])
         stats = ld.range_stats([ld.Frame(r["id"], r["session"], r["index"], r["image"], r["depth"], r["width"], r["height"], 0, r["annotated"]) for r in rows["train"]])
         with open(os.path.join(base, "frames.json"), "w", encoding="utf-8") as fh:
-            json.dump({"train": rows["train"], "val": rows["val"], "split": plan["split"], "camera": cam, "stats": stats, "params": plan["params"]}, fh)
+            json.dump({"train": rows["train"], "val": rows["val"], "split": plan["split"], "camera": cam, "stats": stats, "params": plan["params"],
+                       "boxes": lidar_eval().box_rows(self.data, plan["frames"], plan["assign"], "val")}, fh)
         return {"train": len(rows["train"]), "val": len(rows["val"]), "gap": plan["split"].get("gap", 0), "stats": stats, "camera": cam}
 
     def _start_lidar(self, m, spec, python, me_name, tell, stop):
@@ -1222,7 +1268,8 @@ class TrainingProject:
                "imgsz": int(prm["width"]), "workers": 2, "device": None, "classes": [], "counts": {"train": out["train"], "val": out["val"]}, "distance": True, "dist_counts": {"train": 0, "val": 0},
                "lr": None, "start_weights": None, "based_on": None, "distance_only": True, "models_key": spec["models_key"],
                "models_dirs": [self.models_dir] + ([annotator_models_dir()] if self.publish_shared else []), "trainer": (m.get("name") or "").strip() or me_name or "trainer",
-               "lib_dir": ANNOTATOR_APP, "params": {k: v for k, v in prm.items() if k in ("range_m", "seed", "lr", "patience")}}
+               "lib_dir": ANNOTATOR_APP, "params": {k: v for k, v in prm.items() if k in ("range_m", "seed", "lr", "patience")},
+               "geo_models": [v["path"] for v in self.list_distance_models() if v.get("family") != lidar_model().FAMILY and str(v["path"]).lower().endswith(DISTANCE_EXT)]}
         with open(os.path.join(run_dir, "job.json"), "w", encoding="utf-8") as f:
             json.dump(job, f, indent=2)
         if stop and stop():

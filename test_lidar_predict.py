@@ -1,0 +1,120 @@
+import faulthandler; faulthandler.dump_traceback_later(200, exit=True)
+"""lidar_predict.py and trainer_core.lidar_predict: the depth map of a LiDAR network made by the training Python for the heat-map viewer.  The real script is run without PyTorch (it says so
+in one line and exits with 2; the viewer shows that line); stand-in scripts in its place give a map, an error for the picture, a failure with a message, a crash, a hang and noise on the
+output, and each is answered in words and leaves no folder behind.  Where PyTorch is installed the real script is also run on a network file.   python test_lidar_predict.py"""
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ADD = os.path.join(HERE, "addons_src")
+TR = os.path.join(ADD, "trainer")
+sys.path.insert(0, TR)
+import numpy as np
+
+import lidar_model as lm
+import trainer_core as tc
+
+TMP = tempfile.mkdtemp()
+FAILS = []
+try:
+    import torch  # noqa: F401
+    HAVE_TORCH = True
+except ImportError:
+    HAVE_TORCH = False
+
+
+def ok(cond, text):
+    print(("ok   " if cond else "FAIL ") + text, flush=True)
+    if not cond:
+        FAILS.append(text)
+
+
+def stub(name, body):
+    p = os.path.join(TMP, name)
+    open(p, "w").write(textwrap.dedent(body))
+    return p
+
+
+model = lm.write(os.path.join(TMP, "net.oplm"), lm.make_header("n", (64, 48), (64, 48), 30.0, 0.3), b"weights")
+picture = os.path.join(TMP, "pic.jpg")
+open(picture, "wb").write(b"not really a picture")
+script = os.path.join(TR, "lidar_predict.py")
+
+# ---- the real script
+p = subprocess.run([sys.executable, script], capture_output=True, text=True)
+ok(p.returncode == 1 and p.stdout.startswith("usage: lidar_predict.py MODEL.oplm OUT_DIR PICTURE"), "without its arguments it says how to use it and exits with 1")
+if not HAVE_TORCH:
+    p = subprocess.run([sys.executable, script, model, os.path.join(TMP, "out"), picture], capture_output=True, text=True)
+    ok(p.returncode == 2 and p.stdout.startswith("PyTorch is not installed in this Python") and "does not need it" in p.stdout and "Traceback" not in p.stderr, "without PyTorch: one line that says so, exit 2, no traceback")
+    m, msg = tc.lidar_predict(sys.executable, model, picture)
+    ok(m is None and msg.startswith("PyTorch is not installed in this Python") and "plain interpolation" in msg, "and the Trainer's helper hands that line on: " + msg[:80])
+else:
+    p = subprocess.run([sys.executable, script, os.path.join(TMP, "gone.oplm"), os.path.join(TMP, "out"), picture], capture_output=True, text=True)
+    ok(p.returncode == 1 and p.stdout.startswith("The network file could not be used"), "a network file that is not there: exit 1 and a sentence")
+    print("note: PyTorch is installed here; a real network was not trained in this test", flush=True)
+
+# ---- the helper, with stand-in scripts
+good = stub("good.py", """
+    import json, os, sys
+    import numpy as np
+    model, out, pic = sys.argv[1:4]
+    open(os.environ["SEEN_OUT"], "w").write(out)
+    print("some noise from a library, not json")
+    os.makedirs(out, exist_ok=True)
+    np.save(os.path.join(out, "0.npy"), np.arange(12, dtype=np.float64).reshape(3, 4))
+    print(json.dumps({"picture": pic, "map": os.path.join(out, "0.npy"), "w": 4, "h": 3, "range_m": 30.0}))
+    """)
+os.environ["SEEN_OUT"] = os.path.join(TMP, "seen_out.txt")                      # (the helper's child gets the environment of this program)
+m, msg = tc.lidar_predict(sys.executable, model, picture, script=good)
+ok(msg == "" and m.dtype == np.float32 and m.shape == (3, 4) and (m == np.arange(12).reshape(3, 4)).all(), "a map comes back as float32 numbers, whatever noise was printed before it")
+seen = open(os.path.join(TMP, "seen_out.txt")).read()
+ok(seen and not os.path.exists(seen), "the folder the script wrote into is removed")
+
+bad_pic = stub("badpic.py", """
+    import json, sys
+    print(json.dumps({"picture": sys.argv[3], "error": "OSError: cannot identify image file"}))
+    """)
+m, msg = tc.lidar_predict(sys.executable, model, picture, script=bad_pic)
+ok(m is None and msg == "OSError: cannot identify image file", "a picture that cannot be read: the reason, no map")
+
+fail = stub("fail.py", """
+    print("The network file could not be used: ValueError: size mismatch")
+    raise SystemExit(1)
+    """)
+m, msg = tc.lidar_predict(sys.executable, model, picture, script=fail)
+ok(m is None and msg == "The network file could not be used: ValueError: size mismatch", "a program that fails with a message: that message")
+
+crash = stub("crash.py", """
+    raise RuntimeError("out of memory")
+    """)
+m, msg = tc.lidar_predict(sys.executable, model, picture, script=crash)
+ok(m is None and msg == "RuntimeError: out of memory", "a crash: the last line of what it printed to the error output")
+
+silent = stub("silent.py", """
+    raise SystemExit(3)
+    """)
+m, msg = tc.lidar_predict(sys.executable, model, picture, script=silent)
+ok(m is None and msg == "The network program ended with code 3.", "a program that ends with a code and no words: the code")
+
+nothing = stub("nothing.py", """
+    print("hello")
+    """)
+m, msg = tc.lidar_predict(sys.executable, model, picture, script=nothing)
+ok(m is None and msg == "The network program gave no map.", "a program that ends well and gives no map")
+
+hang = stub("hang.py", """
+    import time
+    time.sleep(60)
+    """)
+m, msg = tc.lidar_predict(sys.executable, model, picture, script=hang, timeout=1)
+ok(m is None and msg == "The network took more than 1 seconds for one picture and was stopped.", "a program that hangs is stopped after the time allowed")
+
+m, msg = tc.lidar_predict(os.path.join(TMP, "no_such_python"), model, picture, script=good)
+ok(m is None and msg.startswith("The training Python could not be started"), "a Python that cannot be started: said so")
+
+ok(tc.LIDAR_PREDICT_SCRIPT == script and os.path.isfile(script), "the helper runs lidar_predict.py from the Trainer's folder")
+print("lidar predict ok" if not FAILS else "lidar predict FAILED")
+sys.exit(1 if FAILS else 0)

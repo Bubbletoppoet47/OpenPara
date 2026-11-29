@@ -694,7 +694,15 @@ class TrainerTab(QWidget):
         self.lid_suggest = QPushButton("Use the suggested range")
         self.lid_suggest.setToolTip("Sets the maximum range to the one the dots suggest (99 dots in 100 are within it, rounded up to 5 m).")
         self.lid_suggest.clicked.connect(lambda _c=False: self._lidar_use_suggested())
-        lp.addWidget(self.lid_suggest, 0, Qt.AlignmentFlag.AlignLeft)
+        self.lid_view = QPushButton("View heat map...")
+        self.lid_view.setToolTip("Look at a frame with the depth map over it: made by plain interpolation of the frame's own LiDAR dots, or by a network of the list below (it needs the training "
+                                 "Python to have PyTorch). The dots, the boxes with a distance and the distance under the pointer can be shown.")
+        self.lid_view.clicked.connect(lambda _c=False: self._lidar_view_open())
+        brow = QHBoxLayout()
+        brow.addWidget(self.lid_suggest)
+        brow.addWidget(self.lid_view)
+        brow.addStretch(1)
+        lp.addLayout(brow)
         self.kind_stack.addWidget(lid_page)
         rv.addWidget(self.kind_stack, 1)
         rv.addWidget(pane_head("Data"))
@@ -1638,10 +1646,22 @@ class TrainerTab(QWidget):
         st = getattr(self, "_lid_stats", None)
         self.lid_hist.set_data(st, self._lidar_range())
         self.lid_suggest.setEnabled(bool(st and st.get("dots")))
+        self.lid_view.setEnabled(bool(st and st.get("dots")))
 
     def _lidar_range(self):
         st = getattr(self, "_lid_stats", None)
         return float(self.lid_range.value()) or (float(st["suggested_range"]) if st and st.get("dots") else None)
+
+    def _lidar_view_open(self):
+        """The heat-map viewer on this project's frames, with the network chosen in the models list (when one is) as the source of the map."""
+        import lidar_view_dialog as lvd
+        sel = self.models_list.currentItem()
+        path = sel.data(Qt.ItemDataRole.UserRole) if sel else None
+        dlg = lvd.LidarViewDialog(self, self.tp, python=self.env["python"] if self.env else None, range_m=self._lidar_range(),
+                                  model_path=path if path and str(path).lower().endswith(tc.LIDAR_EXT) else None)
+        self._view_dialog = dlg
+        dlg.show()
+        return dlg
 
     def _lidar_use_suggested(self):
         st = getattr(self, "_lid_stats", None)
@@ -1756,7 +1776,7 @@ class TrainerTab(QWidget):
                 it = QListWidgetItem(f"LiDAR network {lm.SIZE_NAMES.get(v.get('size'), v.get('size'))}   the picture only   {time.strftime('%Y-%m-%d %H:%M', time.localtime(v['ts']))}"
                                      + self.ml.distance_text(sc, "   ") + f"   up to {h.get('range_m', 0):g} m")
                 it.setData(Qt.ItemDataRole.UserRole, v["path"])
-                it.setToolTip(v["file"] + "\n" + lm.describe(h) + "\nCamera: " + lm.camera_text(h) + "\nIt gives a depth heat map from a picture; the Annotator does not use it yet.")
+                it.setToolTip(v["file"] + "\n" + lm.describe(h) + "\nCamera: " + lm.camera_text(h) + "\nIt gives a depth heat map from a picture: look at it with \"View heat map\" on the Model page. The Annotator does not use it yet.")
                 self.models_list.addItem(it)
                 continue
             if v.get("kind") == "distance":

@@ -74,6 +74,7 @@ with open(os.path.join(base_dir, "baseline.json"), encoding="utf-8") as f:
 assert len(bj["rows"]) == 6 and bj["rows"][0]["scores"]["n"] == rows[0]["n"], "baseline.json holds the same numbers in full"
 ok("size 'Plain interpolation only' runs without PyTorch, writes baseline.json and result.json for six rows, hides dots honestly (fewer dots given, a larger error) and makes no model")
 
+assert "No held-out box has a confirmed distance" in log and res["boxes"]["n_boxes"] == 0 and res["boxes"]["methods"] == [], "no boxes in the data: said in words, and no row of nothing"
 first = log.index("training frames")
 assert log.startswith("18 training frames, 6 held out"), log[:120]
 for need in ("dots in 24 frames", "distance of the dots: half within", "maximum range 30 m", "plain interpolation at", "given 100 % of the other dots", "given 1 % of the other dots",
@@ -87,6 +88,40 @@ tj.make_selftest_job(again, frames=24, size="baseline")
 run_job(again)
 assert result_of(again)["baseline"] == rows, "the same data and seed give the same numbers"
 ok("the same data gives the same numbers")
+
+# ---- box by box: the held-out boxes with a confirmed distance, answered without the network
+ANN = os.path.join(ADD, "annotator", "app")
+bx_dir = os.path.join(TMP, "boxes")
+tj.make_selftest_job(bx_dir, frames=24, size="baseline")
+pin = os.path.join(TMP, "pinhole.opdm")
+json.dump({"format": "opara-distance-model-v1", "family": "pinhole", "id": "pin", "imgsz": 640, "nc": 1, "names": ["person"], "params": {"k": [200.0]}}, open(pin, "w"))
+bst = os.path.join(TMP, "boost.opdm")
+json.dump({"format": "opara-distance-model-v1", "family": "boosting", "id": "bst", "imgsz": 640, "nc": 1, "names": ["person"], "pickled": True, "params": {"blob": "AAAA"}}, open(bst, "w"))
+
+
+def add_boxes(d):
+    d["boxes"] = [{"frame": r["id"], "k": 0, "cls": "person", "cx": 0.5, "cy": 0.8, "w": 0.2, "h": 0.3, "truth": t, "u": 32, "v": 38} for r, t in zip(d["val"][:3], (2.0, 2.5, 3.0))]
+
+
+edit_frames(bx_dir, add_boxes)
+jpath = os.path.join(bx_dir, "job.json")
+jb = json.load(open(jpath))
+jb.update(geo_models=[pin, bst, os.path.join(TMP, "gone.opdm")], lib_dir=ANN)
+json.dump(jb, open(jpath, "w"))
+code, log = run_job(bx_dir)
+assert code == 0, log
+res = result_of(bx_dir)
+bxs = res["boxes"]
+assert bxs["n_boxes"] == 3 and bxs["n_frames"] == 3 and [m["name"] for m in bxs["methods"]] == ["dots around the box", "pinhole"], bxs
+assert all(m["n"] == 3 and m["median_rel"] is not None for m in bxs["methods"]), bxs["methods"]
+assert any(t.startswith("boost: not opened, the file holds a pickle") for t in bxs["notes"]) and any(t.startswith("gone: could not be read") for t in bxs["notes"]), bxs["notes"]
+assert "Box by box: 3 held-out boxes with a confirmed distance, in 3 frames" in log and "  dots around the box" in log and "  pinhole " in log and "boost: not opened" in log, log[-1800:]
+assert "LiDAR network" not in log.split("Box by box")[1], "no network in a run that trains none"
+full = json.load(open(os.path.join(bx_dir, "boxes.json")))
+first_val = json.load(open(os.path.join(bx_dir, "lidar", "frames.json")))["val"][0]["id"]
+assert len(full["by_box"]) == 3 and full["by_box"][0]["frame"] == first_val and full["by_box"][0]["truth"] == 2.0, full["by_box"][0]
+assert set(full["by_box"][0]) >= {"frame", "k", "cls", "truth", "dots around the box", "pinhole"} and full["by_box"][0]["pinhole"] == round(200.0 / (0.3 * 48 * 10), 3), full["by_box"][0]
+ok("the plain-interpolation size judges the held-out boxes with a confirmed distance box by box (the dots around the box, the geo model), notes the pickle it did not open and the file it could not read, and writes boxes.json")
 
 # ---- a network size when PyTorch is not there: said plainly, the baseline is still made
 if not HAVE_TORCH:

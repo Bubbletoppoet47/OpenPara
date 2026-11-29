@@ -200,6 +200,13 @@ w.size_box.setCurrentIndex(w.size_box.findData("baseline")); app.processEvents()
 assert "Training is not possible" not in w.env_label.text() and "torch is not installed" not in w.env_label.text() and "numpy" in w.env_label.text(), w.env_label.text()
 assert w.btn_train.isEnabled(), "the plain-interpolation size is allowed without torch"
 w.lid_range.setValue(30); w.lid_hold.setCurrentIndex(w.lid_hold.findData("blocks")); w.lid_block.setValue(10); w.lid_gap.setValue(2); app.processEvents()
+for i in sorted(w.tp.data.manifest["images"]):                                         # every frame gets a box with a confirmed distance of 8 m (24 pixels high on a 48 pixel picture)
+    w.tp.data.set_boxes(i, [(0, 0.5, 0.5, 0.25, 0.5)], distances=[{"distance_m": 8.0, "u": 32, "v": 24}])
+w.tp.data.save_manifest()
+os.makedirs(w.tp.distance_dir(), exist_ok=True)
+pin = os.path.join(w.tp.distance_dir(), "pinhole_test.opdm")                           # a geo model that is exactly right for them: d = k / (10 x 24 pixels), k = 1920
+json.dump({"format": "opara-distance-model-v1", "family": "pinhole", "id": "pin", "imgsz": 640, "nc": 1, "names": ["person"], "params": {"k": [1920.0]}}, open(pin, "w"))
+lidar_file = lm.write(os.path.join(w.tp.distance_dir(), "other_net.oplm"), lm.make_header("n", (64, 48), (W, H), 30.0, 0.3), b"w")
 wait(lambda: not getattr(w, "_lid_busy", False))
 MSG.clear(); w.start()
 wait(lambda: w.job is not None or w._prep is None and "did not start" in w.run_label.text())
@@ -218,6 +225,14 @@ assert len(fr["train"]) == sp["train"] and len(fr["val"]) == sp["val"] and fr["s
 assert all(os.path.isfile(r["image"]) and os.path.isfile(r["depth"]) for r in fr["train"] + fr["val"]), "the run has its own copy of the pictures and depth images"
 assert not {r["id"] for r in fr["train"]} & {r["id"] for r in fr["val"]}, "no frame is on both sides"
 assert os.path.isfile(os.path.join(run, "baseline.json")) and json.load(open(os.path.join(run, "result.json")))["ok"] is True
+nval = len(fr["val"])
+assert nval > 0 and len(fr["boxes"]) == nval and {b["frame"] for b in fr["boxes"]} == {r["id"] for r in fr["val"]} and all(b["truth"] == 8.0 and b["cls"] == "person" for b in fr["boxes"]), "the boxes frozen are those of the held-out frames"
+assert json.load(open(os.path.join(run, "job.json")))["geo_models"] == [pin], "the geo models of the project go to the job, a LiDAR network does not"
+bx = json.load(open(os.path.join(run, "result.json")))["boxes"]
+assert bx["n_boxes"] == nval and [m["name"] for m in bx["methods"]] == ["dots around the box", "pinhole_test"] and all(m["n"] == nval for m in bx["methods"]), bx
+assert abs(bx["methods"][1]["median_rel"]) < 1e-9 and bx["methods"][0]["median_rel"] is not None, "the geo model made for these boxes is exactly right; the dots around the box say something"
+assert f"Box by box: {nval} held-out boxes with a confirmed distance" in log and "  pinhole_test" in log, log[-2500:]
+os.remove(pin); os.remove(lidar_file); w.refresh_models()
 assert w.models_list.count() == 0, "a run that trains nothing makes no model"
 assert not os.path.exists(w.tp.distance_dir()) or not [f for f in os.listdir(w.tp.distance_dir()) if f.endswith(".oplm")], "no file in the project's Distance folder"
 ok("the plain-interpolation size runs without torch: the frames are frozen (train and held out, no overlap), the baseline is printed first, and no model is made")
@@ -230,7 +245,7 @@ wn = tt.make_tab(tpn.root)
 wn.show(); app.processEvents()
 wait(lambda: wn.env is not None)
 wait(lambda: "No picture has a LiDAR depth image" in wn.lid_info.text())
-assert "Import a Gimble recording in the Annotator" in wn.data_info.text() and not wn.lid_suggest.isEnabled(), wn.data_info.text()
+assert "Import a Gimble recording in the Annotator" in wn.data_info.text() and not wn.lid_suggest.isEnabled() and not wn.lid_view.isEnabled(), wn.data_info.text()
 MSG.clear(); wn.start()
 wait(lambda: bool(MSG), 60)
 assert wn.job is None and len(MSG) == 1 and MSG[0][1].startswith("None of the pictures has a LiDAR depth image.") and "(Data > Import session)" in MSG[0][1], MSG
@@ -265,6 +280,27 @@ QFileDialog.getOpenFileNames = staticmethod(lambda *a, **k: ([out + ".oplm"], ""
 MSG.clear(); w.import_model()
 assert w.models_list.count() == 1 and w.models_list.item(0).text().startswith("LiDAR network Small") and not MSG, (MSG, w.models_list.count())
 assert w.models_list.item(0).data(0x100).endswith(".oplm") and lm.read_header(w.models_list.item(0).data(0x100))["size"] == "s"
+
+# ---- the heat-map viewer: a button next to "Suggest", opens on the project's frames with the chosen network as the source
+import lidar_view_dialog as lvd
+assert w.lid_view.text() == "View heat map..." and w.lid_view.isEnabled() and w.lid_suggest.isEnabled(), "the button is there and enabled while the project has dots"
+w.models_list.setCurrentRow(0)
+imported = w.models_list.item(0).data(0x100)
+w.lid_view.click(); app.processEvents()
+dv = w._view_dialog
+assert isinstance(dv, lvd.LidarViewDialog) and dv.isVisible() and dv.frame_list.count() > 0 and dv.only_val.isChecked(), "the viewer opens on the held-out frames"
+assert dv.source.currentData() == imported and dv.source.currentText().startswith("Network: lidarnet.oplm"), dv.source.currentText()
+wait(lambda: not dv.status.text().startswith("Running the network"), 60)
+if not HAVE_TORCH:
+    assert dv.status.text().startswith("PyTorch is not installed in this Python"), dv.status.text()
+assert dv.canvas.image is not None and dv.canvas.W == W and dv.canvas.H == H, "whatever the network does, the picture is shown"
+dv.close(); app.processEvents()
+w.models_list.setCurrentRow(-1); w.models_list.setCurrentItem(None); app.processEvents()
+w.lid_view.click(); app.processEvents()
+dv = w._view_dialog
+assert dv.source.currentData() is None and dv.heat_label == "interpolation" and dv.heat is not None and dv.status.text() == "Plain interpolation of this frame's own LiDAR dots.", "with no network chosen the map is the plain interpolation"
+dv.close(); app.processEvents()
+ok("the heat-map viewer: a button that is on while there are dots, opens on the held-out frames, takes the network chosen in the list as its source (or the plain interpolation), and shows the picture whatever the network does")
 class Url:
     def __init__(self, p): self.p = p
     def toLocalFile(self): return self.p

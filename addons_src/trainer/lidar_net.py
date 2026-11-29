@@ -256,6 +256,13 @@ def load(path, device=None):
     return model.to(device).eval(), h
 
 
+def from_state(size, range_m, state, device=None, coords=True):
+    """A network in eval mode from a state_dict held in memory (what train() returns), for predict() before the file is written."""
+    model = build(size, coords, ld.DMIN, range_m)
+    model.load_state_dict(state)
+    return model.to(device or pick_device()).eval()
+
+
 @torch.no_grad()
 def predict(model, header, picture, device=None):
     """The depth map in metres, (h, w) at the network's size, for a picture given as a path or a PIL image or an array (H, W, 3) uint8."""
