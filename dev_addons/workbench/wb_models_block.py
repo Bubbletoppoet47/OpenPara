@@ -110,7 +110,7 @@ class TrainedModelsAdapter(nodes.Adapter):
         for r in rows:
             dest = os.path.join(p, r["file"])
             if os.path.exists(dest):                         # (two models with one file name, e.g. from two Trainers)
-                dest = wb_parts.unique_path(p, os.path.splitext(r["file"])[0], ".pt")
+                dest = wb_parts.unique_path(p, os.path.splitext(r["file"])[0], wb_models.file_ext(r["entry"]))
             wb_models.export_entry(tab, r["node"], r["entry"], dest)
         return p
 

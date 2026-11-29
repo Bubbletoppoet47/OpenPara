@@ -117,7 +117,7 @@ class TrainerAdapter(nodes.Adapter):
             d = os.path.join(models_dir, wb_models.FOLDERS[key])
             if os.path.isdir(d):
                 for fn in sorted(os.listdir(d)):
-                    if fn.lower().endswith(wb_models.ext_of(key)):
+                    if fn.lower().endswith(wb_models.exts_of(key)):
                         try:
                             out.append(f"{key}/{fn}/{os.path.getsize(os.path.join(d, fn))}")
                         except OSError:

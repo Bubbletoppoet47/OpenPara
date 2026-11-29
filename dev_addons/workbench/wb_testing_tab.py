@@ -14,6 +14,7 @@ This window does not change what the Annotator's own Analyse tab does.
 A DISTANCE-ONLY model (.opdm: it answers how far a box is, it finds no boxes) is in the list too.  It is tried with the boxes of a detector: the "Boxes from" box over the setup card says
 which one (wb_testing_boxes.py).  The detector runs once over the session however many distance models are tried on it.  Every run made in the window is kept (in memory) and the
 "Compare models" pane shows them side by side: a table and the share that pass by distance (wb_testing_compare.py).  A model that holds a pickle is opened only after the person says yes.
+A LiDAR network (.oplm) is not in the list: it answers for a whole picture and not for a box.  The window keeps it in its block and says so in the bar.
 """
 import os
 import threading
@@ -158,8 +159,8 @@ class TestingWindow(QWidget):
         self.analyse.bind_ribbon(R.add_page("Test", self.analyse.ribbon_items()))
         B = rib.button
         self.models_buttons = R.add_page("Models", [
-            B("import_model", "ann_import_zip", "Import\nmodel...", "Takes model files (.pt, .opdm) into this block. A model up to 500 MB is kept inside the project file, a bigger one is linked.", self.import_model),
-            B("import_folder", "ann_import_zip", "Import\nfolder...", "Takes every model file (.pt, .opdm) of a folder into this block.", self.import_folder),
+            B("import_model", "ann_import_zip", "Import\nmodel...", "Takes model files (.pt, .opdm, .oplm) into this block. A model up to 500 MB is kept inside the project file, a bigger one is linked.", self.import_model),
+            B("import_folder", "ann_import_zip", "Import\nfolder...", "Takes every model file (.pt, .opdm, .oplm) of a folder into this block.", self.import_folder),
             "|",
             B("compare", "ann_an_report", "Compare\nmodels", "Show the runs made in this window side by side: a table, and the share that pass by distance.", checkable=True),
         ])
@@ -215,10 +216,12 @@ class TestingWindow(QWidget):
     # ------------------------------------------------------------------ the models
     def reload_models(self):
         """The models of the wires and of the block, as the Analyse tab's list (a model keeps its label while it is there)."""
-        every = wb_models.models_of(self.tab, self.node.id)
-        fp = wb_models.fingerprint(every)
+        everything = wb_models.models_of(self.tab, self.node.id)
+        fp = wb_models.fingerprint(everything)
         if fp == self._fp:
             return
+        lidar = [r for r in everything if wb_models.is_lidar_row(r)]                  # (a LiDAR network answers for a whole picture, not for a box: it is kept, and not tried here)
+        every = [r for r in everything if r not in lidar]
         self._fp = fp
         self._detectors.clear()                                                         # (what was loaded of the old list goes)
         self._composed.clear()
@@ -242,7 +245,10 @@ class TestingWindow(QWidget):
             self.analyse.refresh_models()
         self.reload_boxes_from()
         n, d = len(by), len(self._dist_labels)
-        self.bar_lbl.setText(f"{n} model{'s' if n != 1 else ''}" + (f"  ({d} distance only)" if d else ""))
+        k = len(lidar)
+        self.bar_lbl.setText(f"{n} model{'s' if n != 1 else ''}" + (f"  ({d} distance only)" if d else "") + (f"  + {k} LiDAR network{'s' if k != 1 else ''} (not tried here)" if k else ""))
+        self.bar_lbl.setToolTip("A LiDAR network answers how far every pixel of a picture is, so it has no use for the boxes this window tries models on. Its heat maps and its box-by-box "
+                                "judgement are in the Trainer (Distance: LiDAR)." if k else "")
 
     # ------------------------------------------------------------------ "Boxes from": the detector a distance-only model is put on
     def _boxes_card(self, ana):
@@ -459,12 +465,12 @@ class TestingWindow(QWidget):
         return path
 
     def import_model(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "Import model file(s)", "", "Models (*.pt *.opdm);;Model (*.pt);;Distance model (*.opdm)")
+        paths, _ = QFileDialog.getOpenFileNames(self, "Import model file(s)", "", "Models (*.pt *.opdm *.oplm);;Model (*.pt);;Distance model (*.opdm);;LiDAR network (*.oplm)")
         if paths:
             self.take_paths(paths)
 
     def import_folder(self):
-        d = QFileDialog.getExistingDirectory(self, "Import every model file (.pt, .opdm) of a folder")
+        d = QFileDialog.getExistingDirectory(self, "Import every model file (.pt, .opdm, .oplm) of a folder")
         if d:
             self.take_paths([d])
 

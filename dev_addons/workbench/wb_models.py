@@ -1,7 +1,8 @@
 """wb_models.py - the models of a workbench project: where they are kept, and how the blocks that use them find them.  No Qt here.
 
 A model is a .pt file with its information (a .json: kind, size, created, trainer, classes, scores, based_on; the annotator's model_library format), or a distance-only model: one
-.opdm file (the Trainer's formula, regressors and networks that answer the distance of a box and find no boxes), which carries its information inside.  In a project file a model is an
+.opdm file (the Trainer's formula, regressors and networks that answer the distance of a box and find no boxes), which carries its information inside, or one .oplm file (a LiDAR
+network: it is given a picture and answers the distance of every pixel; the key is "distance" too).  In a project file a model is an
 ENTRY of node.data["models"] of the block that holds it:
 
     {"file": "Medium_2026-10-08_1530_Ian.pt", "key": "assist" | "scratch" | "distance", "bytes": n, "info": {...},
@@ -26,7 +27,9 @@ SHARED_KEYS = ("assist", "scratch")                         # (the shared Models
 FOLDERS = {"assist": "Assist", "scratch": "Scratch", "distance": "Distance"}
 KIND_TEXT = {"assist": "Classes + boxes", "scratch": "Classes + boxes + distance", "distance": "Distance only"}
 FAMILY_TEXT = {"pinhole": "formula k / height", "loglinear": "log-linear regression", "knn": "k nearest neighbours", "boosting": "gradient boosting", "gp": "Gaussian process"}
-EXTS = (".pt", ".opdm")                                     # the files a model can be
+LIDAR_EXT = ".oplm"
+DISTANCE_EXTS = (".opdm", LIDAR_EXT)                        # the files a distance-only model can be (the second: a LiDAR network)
+EXTS = (".pt",) + DISTANCE_EXTS                             # the files a model can be
 STORED_TEXT = {"inside": "Inside the project", "linked": "Linked", "shared": "GitHub / shared folder"}
 HOLDERS = ("trainer", "trained_models", "model_test")      # the kinds of block that hold models of their own
 
@@ -55,11 +58,32 @@ def linked_folder(tab):
 
 
 def is_distance_file(path):
-    return str(path).lower().endswith(".opdm")
+    return str(path).lower().endswith(DISTANCE_EXTS)
+
+
+def is_lidar_file(path):
+    return str(path).lower().endswith(LIDAR_EXT)
+
+
+def is_lidar_row(row):
+    """True for a row (or an entry) of describe() that is a LiDAR network."""
+    return is_lidar_file(row.get("file") or "")
 
 
 def ext_of(key):
+    """The extension of a model of this key that is made new (a distance-only model: .opdm); a file that exists keeps its own, see file_ext."""
     return ".opdm" if key == "distance" else ".pt"
+
+
+def exts_of(key):
+    """Every extension a model file of this key can have."""
+    return DISTANCE_EXTS if key == "distance" else (".pt",)
+
+
+def file_ext(entry):
+    """The extension of the file an entry holds (a distance-only model is .opdm or .oplm: the file says which)."""
+    ext = os.path.splitext(entry.get("file") or "")[1].lower()
+    return ext if ext in EXTS else ext_of(entry.get("key"))
 
 
 def key_of(path):
@@ -84,8 +108,22 @@ def distance_info(path):
             "based_on": None, "family": fam, "pickled": bool(h.get("pickled"))}
 
 
+def lidar_info(path):
+    """The information of a LiDAR network, read from the head of its file (a zip with a text header; the weights are not opened)."""
+    _ml, tc = libs()
+    lm = tc.lidar_model() if tc is not None else None
+    h = lm.read_header(path) if lm is not None else None
+    if h is None:
+        raise ValueError(f"{os.path.basename(path)} is not an OpenPara LiDAR network file.")
+    tr = h.get("trained") or {}
+    return {"format": lm.FORMAT, "kind": "distance", "size": f"LiDAR network, {lm.SIZE_NAMES.get(h.get('size'), h.get('size'))}", "created": h.get("created") or os.path.getmtime(path),
+            "trainer": tr.get("trainer"), "classes": None, "scores": h.get("scores"), "based_on": None, "family": lm.FAMILY, "pickled": False, "range_m": h.get("range_m")}
+
+
 def info_of(path, key):
     """The information of a model file: the .json next to it when it has one, else what can be said without loading it (a model file can run code when it is loaded)."""
+    if is_lidar_file(path):
+        return lidar_info(path)
     if key == "distance" or is_distance_file(path):
         return distance_info(path)
     ml, _tc = libs()
@@ -152,12 +190,12 @@ def write_info(ml, pt, info):
 
 
 def export_entry(tab, node_id, entry, dest):
-    """Writes a model out as a file: the .pt as `dest` and its information beside it (a distance-only model is one .opdm file).  -> the file written."""
+    """Writes a model out as a file: the .pt as `dest` and its information beside it (a distance-only model is one .opdm file, a LiDAR network one .oplm file).  -> the file written."""
     ml, _tc = libs()
     src = entry_path(tab, node_id, entry)
     if src is None:
         raise ValueError(f"The file of {entry['file']} is not there ({(entry.get('link') or {}).get('abs', 'it is linked')}).")
-    ext = ext_of(entry.get("key"))
+    ext = file_ext(entry)
     if not dest.lower().endswith(ext):
         dest += ext
     os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
