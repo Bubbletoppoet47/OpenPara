@@ -213,6 +213,35 @@ MSGS.clear()
 ok(w2.import_paths([bad]) == 0 and len(nC2.data["models"]) == 1, "a file that only has the name is refused and nothing is added")
 ok("bad.oplm" in SAID[-1] and "not an OpenPara LiDAR network" in SAID[-1], f"and the window says which file it was and why ({SAID[-1] if SAID else ''})")
 
+# ============================================================================================================================ saved, the program closed, opened again
+print("--- saved, the program closed (an update), the file opened again")
+net_bytes = open(f1, "rb").read()
+fp = os.path.join(T, "lidar_project.opara")
+SAVE["path"] = fp
+ok(W.save(True) and os.path.isfile(fp), "Save writes the project")
+raw = json.load(open(fp))
+dn = next(n for n in raw["nodes"] if n["title"] == "Lidar trainer")["data"]
+ok(len(dn.get("models", [])) == 1 and dn["models"][0]["file"] == "Lidar_Distance_Test1.oplm" and "b64" in dn["models"][0]["blob"], f"the .opara holds the network inside it ({[(m['file'], m['stored']) for m in dn.get('models', [])]})")
+shell.close_tab(shell.tabs.indexOf(w1))
+old_ws = W.workspace
+W.drop_workspace()                                            # (what closing the program does to the temporary folder)
+ok(not os.path.exists(old_ws), "the temporary workspace is deleted, as it is when the program closes")
+os.makedirs(W.workspace, exist_ok=True)                       # (the next start makes a new one)
+shell.tabs.setCurrentWidget(W)
+W.load(fp)
+P = W.project
+nT = next(x for x in P.nodes.values() if x.kind == "trainer" and x.title == "Lidar trainer")
+nC = next(x for x in P.nodes.values() if x.title == "All models")
+nC2 = next(x for x in P.nodes.values() if x.title == "Imported")
+ok([m["file"] for m in nT.data.get("models", [])] == ["Lidar_Distance_Test1.oplm"], "opened again, the Trainer block still has the network")
+rows = wb_models.models_of(W, nC.id, shared=False)
+ok(len(rows) == 1 and rows[0]["name"] == "Lidar_Distance_Test1" and "LiDAR network" in rows[0]["size_text"], f"and the Trained models block lists it ({[(r['name'], r['size_text']) for r in rows]})")
+w1 = W.open_cell(nT.id, "training")
+f1 = os.path.join(w1.tp.models_dir, "Distance", "Lidar_Distance_Test1.oplm")
+ok(os.path.isfile(f1) and open(f1, "rb").read() == net_bytes, "the Trainer window has it back in its Distance folder, byte for byte")
+ok([v["file"] for v in tc.list_distance_versions(w1.tp.models_dir)] == ["Lidar_Distance_Test1.oplm"], "where the Trainer lists it")
+ok(W.sync_editors() == [], "and that is not a change")
+
 # ============================================================================================================================ a Trainer that opens the project again
 print("--- the project opened again")
 tmp_models = os.path.join(T, "rebuilt", "models")
