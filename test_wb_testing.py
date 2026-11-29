@@ -192,7 +192,8 @@ w = W.open_cell(nM.id, "data")
 ok(isinstance(w, wb_testing_tab.TestingWindow) and shell.tabs.indexOf(w) >= 0 and W.editor_of(nM.id) is w and w in shell.dependents(W), "double-click opens the test in its own tab")
 ok(W.open_cell(nM.id, "analysis") is w and w.title() == f"{nM.label} {nM.title}", "any cell shows the same tab, named after the block")
 R = w.ribbon
-ok([R.tabText(i) for i in range(R.count())] == ["Test", "Models"], f"the ribbon: Test (the Analyse tab's buttons) and Models ({[R.tabText(i) for i in range(R.count())]})")
+shown_tabs = [R.tabText(i) for i in range(R.count()) if R.isTabVisible(i)]
+ok(shown_tabs == ["Test", "Models"], f"the ribbon: Test (the Analyse tab's buttons) and Models; the LiDAR network page is there only when the list has a network ({shown_tabs})")
 A = w.analyse
 ok(set(A.rb) >= {"open", "run", "stop", "csv", "report", "example", "selfcheck", "dots_box", "dots_all", "save_img"}, "with the buttons of the Analyse tab")
 labels = [A.panel.model_combo.itemText(i) for i in range(A.panel.model_combo.count())]

@@ -2,7 +2,7 @@
 
 The Trainer block takes the network its window trained into its block (it was only looking for .opdm and .pt files, so a LiDAR network never reached the Trained models block wired to it),
 the Trained models list shows it as a distance-only model, it is exported and imported as the file it is (.oplm, byte for byte), a file that is not one is refused in words, and Model
-testing, which tries a model on boxes, leaves it out and says so.
+testing lists it with the other models (it is run on a session there: test_wb_testing_lidar_window.py).
 python test_wb_models_lidar.py"""
 import atexit
 import faulthandler
@@ -260,8 +260,9 @@ wt = W.open_cell(nM.id, "models")
 det = model_file("Detector.pt", 2500)
 wt.take_paths([det, f2])
 labels = [wt.analyse.panel.model_combo.itemText(i) for i in range(wt.analyse.panel.model_combo.count())]
-ok(labels == ["Detector"], f"the models it can try are the detector only ({labels})")
-ok("LiDAR network" in wt.bar_lbl.text(), f"and it says a LiDAR network is there and not tried ({wt.bar_lbl.text()})")
+ok(labels == ["Detector", "Net_for_testing (LiDAR network)"], f"the models it can try are the detector and the network ({labels})")
+ok("1 LiDAR network" in wt.bar_lbl.text() and "not tried" not in wt.bar_lbl.text(), f"and the bar counts the network ({wt.bar_lbl.text()})")
+ok(wt.lidar.card.isVisibleTo(wt) and "Net_for_testing (LiDAR network)" in wt.lidar.rows, "with its own card in the window")
 ok(len(nM.data.get("models", [])) == 2, "the network is kept in the block all the same")
 
 print()

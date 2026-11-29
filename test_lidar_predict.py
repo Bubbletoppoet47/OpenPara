@@ -56,6 +56,20 @@ else:
     ok(p.returncode == 1 and p.stdout.startswith("The network file could not be used"), "a network file that is not there: exit 1 and a sentence")
     print("note: PyTorch is installed here; a real network was not trained in this test", flush=True)
 
+# ---- a list file in place of the pictures (a whole recording is more pictures than a Windows command line holds)
+sys.path.insert(0, TR)
+import lidar_predict as lp
+lst = os.path.join(TMP, "pictures.txt")
+open(lst, "w", encoding="utf-8").write("a.jpg\n\r\nb c.jpg\r\n   \nd.jpg")
+ok(lp.pictures_of(["@" + lst]) == ["a.jpg", "b c.jpg", "d.jpg"], "a name that starts with @ is a file with a picture on each line (blank lines and the line ends of Windows do not count)")
+ok(lp.pictures_of(["x.jpg", "@" + lst, "y.jpg"]) == ["x.jpg", "a.jpg", "b c.jpg", "d.jpg", "y.jpg"], "it can be mixed with pictures named on the command line, in order")
+ok(lp.pictures_of(["@"]) == ["@"], "a lone @ is a picture's name")
+p = subprocess.run([sys.executable, script, model, os.path.join(TMP, "out"), "@" + os.path.join(TMP, "no_such_list.txt")], capture_output=True, text=True)
+ok(p.returncode == 1 and p.stdout.startswith("The list of pictures could not be read") and "Traceback" not in p.stderr, "a list file that is not there: exit 1 and a sentence")
+if not HAVE_TORCH:
+    p = subprocess.run([sys.executable, script, model, os.path.join(TMP, "out"), "@" + lst], capture_output=True, text=True)
+    ok(p.returncode == 2 and p.stdout.startswith("PyTorch is not installed in this Python"), "a list file that is there is read before PyTorch is asked for: the usual answer without it")
+
 # ---- the helper, with stand-in scripts
 good = stub("good.py", """
     import json, os, sys

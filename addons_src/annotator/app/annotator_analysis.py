@@ -395,7 +395,7 @@ figure{{margin:18px 0}} img{{display:block;width:100%;border:1px solid #bbb}} fi
 <h1>Model check against the LiDAR</h1>
 <div class="m">Session {esc(an.session.name)} &middot; {len(an.session)} frames ({an.analysed} analysed) &middot; model {esc(an.model or "-")} &middot; {esc(made)}</div>
 <h2>Settings</h2>
-<p>Boxes with confidence of at least <b>{settings.conf * 100:.0f} %</b>. A box passes when the LiDAR number is within <b>{settings.tol * 100:.0f} %</b> of the predicted distance.
+<p>Boxes with confidence of at least <b>{settings.conf * 100:.0f} %</b>. A box passes when the LiDAR number is within <b>{settings.tol * 100:g} %</b> of the predicted distance.
 LiDAR returns taken from {"the middle 60 % of each box" if an.region == "core" else "the whole box"}. Boxes counted: <b>{ev.boxes}</b>
 ({ev.no_lidar} without enough LiDAR returns, {ev.no_distance} without a predicted distance; those neither pass nor fail).</p>
 <h2>How the predicted distance compares</h2>

@@ -14,13 +14,18 @@ This window does not change what the Annotator's own Analyse tab does.
 A DISTANCE-ONLY model (.opdm: it answers how far a box is, it finds no boxes) is in the list too.  It is tried with the boxes of a detector: the "Boxes from" box over the setup card says
 which one (wb_testing_boxes.py).  The detector runs once over the session however many distance models are tried on it.  Every run made in the window is kept (in memory) and the
 "Compare models" pane shows them side by side: a table and the share that pass by distance (wb_testing_compare.py).  A model that holds a pickle is opened only after the person says yes.
-A LiDAR network (.oplm) is not in the list: it answers for a whole picture and not for a box.  The window keeps it in its block and says so in the bar.
+A LiDAR network (.oplm) is in the list too: it answers how far every point of a picture is.  It is run on the whole session (the Python that has PyTorch runs it, once: wb_testing_lidar.py),
+and two tests are made from its maps.  The DOT TEST (Test... "LiDAR network" page, Run dot test) puts the map next to every LiDAR dot of the session: the share of dots within the tolerance,
+the error by distance range, the pictures where it did worst.  The BOX TEST is the window's own Run analysis with the network chosen as the model: a detector (Boxes from) finds the boxes and the
+network's distance for a box is its map's median over the middle of the box ("Answer from the middle" on the LIDAR NETWORK card), judged against the LiDAR in the box like any other model, and
+in the Compare models table.  The layers over the picture (Camera, Heat map, LiDAR dots, Error) are display only.  wb_testing_lidar_ui.py is that side of the window.
+The tolerance has one decimal (2.5 %).  The dot test judges a dot by its error against the LiDAR distance, as the Trainer's evaluation does; the box test judges as the Analyse tab does, against the model's own answer.
 """
 import os
 import threading
 
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
-from PyQt6.QtWidgets import QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QSplitter, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QSplitter, QVBoxLayout, QWidget
 
 import ui_kit
 import wb_models
@@ -28,6 +33,8 @@ import wb_models_tab
 import wb_project as wp
 import wb_testing_boxes as tb
 import wb_testing_compare as tcmp
+import wb_testing_lidar as wtl
+import wb_testing_lidar_ui as wtu
 
 NO_DETECTOR = ("A distance-only model finds no boxes: it answers how far each box is. Pick the model that finds the boxes in 'Boxes from' (a model of the list that is not distance only: "
                "wire a Trainer or a Trained models block that has one into this block, or drop a .pt file on it).")
@@ -86,9 +93,11 @@ class TestingWindow(QWidget):
         self._trusted = set()                                # ids of the pickled models the person said yes to, while this window is open
         self.kept, self.slots = {}, {}                       # the runs made here: (model label, detector label) -> {...};  run -> its colour in the chart
         self._run_info = None                                # (model label, detector label) of the run that was started last
+        self._run_share = wtl.MIDDLE                         # the part of a box the last run with a LiDAR network asked it about
         self._queue = []                                     # model labels still to run ("Run the other distance models")
         self._shown_once = False
         self._build(ana)
+        self.lidar.preload(node.data.get("settings") or {})
         self.reload_models()
         self.restore()
         self._poll_state = None
@@ -120,6 +129,7 @@ class TestingWindow(QWidget):
     def shutdown(self):
         self._timer.stop()
         self.analyse.shutdown()
+        self.lidar.shutdown()
 
     # ------------------------------------------------------------------ what the Analyse tab asks of its window
     def _save_cfg(self):
@@ -131,6 +141,7 @@ class TestingWindow(QWidget):
         self.keep_run()
         self.refresh_compare()
         self.adapter.changed_in_window(self.tab)
+        self.lidar.after_run()
         if self._queue:
             kept = self.kept.get(self._run_info) if self._run_info else None
             if kept is not None and kept["an"].finished:
@@ -156,6 +167,15 @@ class TestingWindow(QWidget):
         outer.addWidget(R)
         self.analyse = ana.AnalyseTab(self)
         self.analyse.predictor_for = self._predictor_for     # (a distance-only model is put on the boxes of a detector; the other models are run as the Analyse tab does)
+        self.lidar = wtu.LidarSide(self, ana)                # (the LiDAR networks: the card, the maps, the dot test, the layers)
+        orig_buttons = self.analyse.update_buttons
+
+        def update_buttons():                                # (a session was opened, a run began or ended: the dot test button follows at once)
+            orig_buttons()
+            self.lidar.sync_buttons()
+            self.lidar.session_check()
+        self.analyse.update_buttons = update_buttons
+        self._tolerance_spin()
         self.analyse.bind_ribbon(R.add_page("Test", self.analyse.ribbon_items()))
         B = rib.button
         self.models_buttons = R.add_page("Models", [
@@ -165,6 +185,10 @@ class TestingWindow(QWidget):
             B("compare", "ann_an_report", "Compare\nmodels", "Show the runs made in this window side by side: a table, and the share that pass by distance.", checkable=True),
         ])
         self.models_buttons["compare"].toggled.connect(self.show_compare)
+        self.lidar_buttons = R.add_page("LiDAR network", self.lidar.buttons(B))
+        self._lidar_tab = R.count() - 1
+        R.setTabVisible(self._lidar_tab, False)               # (there when the list has a LiDAR network)
+        self.lidar_buttons["dot_pane"].toggled.connect(self.show_dot_pane)
         corner = QWidget()
         cl = QHBoxLayout(corner)
         cl.setContentsMargins(0, 0, 8, 0)
@@ -181,15 +205,18 @@ class TestingWindow(QWidget):
         ll.setContentsMargins(0, 0, 0, 0)
         ll.setSpacing(6)
         ll.addWidget(self._boxes_card(ana))
+        ll.addWidget(self.lidar.card)
         ll.addWidget(self.analyse.panel, 1)
         self.compare = tcmp.CompareView(self.run_others, self.export_comparison)
         self.compare.hide()
         body.addWidget(left)
         body.addWidget(self.analyse.view)
         body.addWidget(self.compare)
+        body.addWidget(self.lidar.pane)
         body.setStretchFactor(1, 1)
-        body.setSizes([330, 900, 0])
+        body.setSizes([330, 900, 0, 0])
         self.body = body
+        self.lidar.install()
         self.analyse.panel.model_combo.currentTextChanged.connect(self._model_changed)
         orig = self.analyse.refresh_models
 
@@ -213,6 +240,53 @@ class TestingWindow(QWidget):
     def say(self, text):
         self.status.setText(text)
 
+    def _tolerance_spin(self):
+        """The tolerance has one decimal place here (2.5 %): the Analyse tab's whole-number box is replaced by one that takes tenths."""
+        p = self.analyse.panel
+        old = p.tol_spin
+        new = QDoubleSpinBox()
+        new.setDecimals(1)
+        new.setRange(0.5, 100.0)
+        new.setSingleStep(0.5)
+        new.setValue(10.0)
+        new.setPrefix("± ")
+        new.setSuffix(" %")
+        new.setToolTip("A box passes when the LiDAR number is within this share of the model's distance (the dot test: of the LiDAR's distance at a dot). Tenths are taken: 2.5 %. "
+                       "Moving it judges again at once, the model is not run again.")
+        old.parentWidget().layout().replaceWidget(old, new)
+        old.hide()
+        old.deleteLater()
+        p.tol_spin = new
+        new.valueChanged.connect(self.analyse.set_tolerance_percent)
+
+    # ------------------------------------------------------------------ what the LiDAR side asks of the window
+    def set_lidar_page(self, on):
+        self.ribbon.setTabVisible(self._lidar_tab, bool(on))
+
+    def dot_pane_toggle(self, on):
+        self.lidar_buttons["dot_pane"].setChecked(bool(on))
+
+    def show_dot_pane(self, on):
+        self.lidar.pane.setVisible(bool(on))
+        self._resize_panes()
+        if on:
+            self.lidar.refresh_pane()
+
+    def _resize_panes(self):
+        """The widths of the four parts: the setup on the left, the picture, then the comparison and the dot test when they are shown."""
+        c, d = not self.compare.isHidden(), not self.lidar.pane.isHidden()
+        mid = max(300, 900 - (340 if c else 0) - (340 if d else 0))
+        self.body.setSizes([330, mid, 400 if c else 0, 340 if d else 0])
+
+    def layer_on(self, key):
+        return self.lidar.layer_on(key)
+
+    def layer_image(self, idx, qimg):
+        return self.lidar.layer_image(idx, qimg)
+
+    def paint_errors(self, p, rect, qimg, idx):
+        self.lidar.paint_errors(p, rect, qimg, idx)
+
     # ------------------------------------------------------------------ the models
     def reload_models(self):
         """The models of the wires and of the block, as the Analyse tab's list (a model keeps its label while it is there)."""
@@ -220,35 +294,39 @@ class TestingWindow(QWidget):
         fp = wb_models.fingerprint(everything)
         if fp == self._fp:
             return
-        lidar = [r for r in everything if wb_models.is_lidar_row(r)]                  # (a LiDAR network answers for a whole picture, not for a box: it is kept, and not tried here)
-        every = [r for r in everything if r not in lidar]
         self._fp = fp
         self._detectors.clear()                                                         # (what was loaded of the old list goes)
         self._composed.clear()
         count = {}
-        for r in every:
+        for r in everything:
             count[r["name"]] = count.get(r["name"], 0) + 1
-        by = {}
+        by, nets = {}, {}
         self._dist_labels, self._det_labels = [], []
-        for r in every:
+        for r in everything:
             label = r["name"] if count[r["name"]] == 1 else f"{r['name']} ({r['from']})"
-            if r["key"] == "distance":
+            if wb_models.is_lidar_row(r):                                               # (a LiDAR network gives distances, no boxes: like a distance-only model it is put on the boxes of a detector)
+                label += " (LiDAR network)"
+                self._dist_labels.append(label)
+                nets[label] = r
+            elif r["key"] == "distance":
                 label += " (distance only)"
                 self._dist_labels.append(label)
             else:
                 self._det_labels.append(label)
             by[label] = r
         self._ai_entries.set(by)
+        self.lidar.models_changed(nets)
         self.ai_choice.clear()
         self.ai_choice.addItems(list(by))
         if self.analyse is not None and not self.analyse.running:
             self.analyse.refresh_models()
         self.reload_boxes_from()
-        n, d = len(by), len(self._dist_labels)
-        k = len(lidar)
-        self.bar_lbl.setText(f"{n} model{'s' if n != 1 else ''}" + (f"  ({d} distance only)" if d else "") + (f"  + {k} LiDAR network{'s' if k != 1 else ''} (not tried here)" if k else ""))
-        self.bar_lbl.setToolTip("A LiDAR network answers how far every pixel of a picture is, so it has no use for the boxes this window tries models on. Its heat maps and its box-by-box "
-                                "judgement are in the Trainer (Distance: LiDAR)." if k else "")
+        n, k = len(by), len(nets)
+        d = len(self._dist_labels) - k
+        parts = ([f"{d} distance only"] if d else []) + ([f"{k} LiDAR network{'s' if k != 1 else ''}"] if k else [])
+        self.bar_lbl.setText(f"{n} model{'s' if n != 1 else ''}" + (f"  ({', '.join(parts)})" if parts else ""))
+        self.bar_lbl.setToolTip("A LiDAR network answers how far every point of a picture is. It is tried on the open session in two ways: Run dot test (the LiDAR network page: its map "
+                                "against every LiDAR dot) and Run analysis with it chosen as the model (the boxes of the detector in 'Boxes from', judged against the LiDAR in each box)." if k else "")
 
     # ------------------------------------------------------------------ "Boxes from": the detector a distance-only model is put on
     def _boxes_card(self, ana):
@@ -293,7 +371,13 @@ class TestingWindow(QWidget):
     def _model_changed(self, text):
         dist = text in self._dist_labels
         self.bf_combo.setEnabled(dist and not (self.analyse is not None and self.analyse.running))
-        if dist:
+        lidar = getattr(self, "lidar", None)
+        if lidar is not None:
+            lidar.model_selected(text)
+        if dist and lidar is not None and text in lidar.rows:
+            self.bf_note.setText("A LiDAR network gives the distance of every point of a picture. The boxes come from the model chosen here; its distance for a box is its map's middle." if self._bf
+                                 else wtu.NO_DETECTOR)
+        elif dist:
             self.bf_note.setText("This model gives distances only. The boxes come from the model chosen here." if self._bf else NO_DETECTOR)
         else:
             self.bf_note.setText("This model finds its own boxes." if text else "No model yet.")
@@ -342,6 +426,8 @@ class TestingWindow(QWidget):
         """(predict, has_distance) of a run, on its worker thread.  A model that finds boxes: as the Analyse tab does.  A distance-only one: the boxes of the detector chosen in 'Boxes from',
         the distance of each from the model."""
         row = self._ai_entries.rows.get(label)
+        if row is not None and label in self.lidar.rows:
+            return self.lidar.predictor(label, row)
         if row is None or row["key"] != "distance":
             self._run_info = (label, "")
             return self.analyse._default_predictor(label)
@@ -375,7 +461,10 @@ class TestingWindow(QWidget):
         info = self._run_info if self._run_info and self._run_info[0] == an.model else (an.model, "")
         if info not in self.slots:
             self.slots[info] = len(self.slots) if len(self.slots) < len(tcmp.PALETTE) else None
-        self.kept[info] = {"an": an, "region": an.region, "folder": tb.folder_key(a.session), "name": tb.run_name(info[0], info[1])}
+        name = tb.run_name(info[0], info[1])
+        if info[0] in self.lidar.rows and abs(self._run_share - wtl.MIDDLE) > 1e-9:       # (a run asked the network about another part of the box: the table says which)
+            name += f" [middle {self._run_share * 100:g} %]"
+        self.kept[info] = {"an": an, "region": an.region, "folder": tb.folder_key(a.session), "name": name}
         if len(self.kept) >= 2 and not self._shown_once:
             self._shown_once = True
             self.models_buttons["compare"].setChecked(True)
@@ -408,16 +497,19 @@ class TestingWindow(QWidget):
     def _poll(self):
         """The settings on the left moved, a run ended or the session changed: the pane follows."""
         a = self.analyse
+        self.lidar.poll()
         state = (round(a.settings.conf, 4), round(a.settings.tol, 4), a.settings.method, a.region, tb.folder_key(a.session), len(self.kept), a.running,
                  tuple(id(k["an"]) for k in self.kept.values()), a.analysis.analysed if a.analysis is not None else 0)
         if state != self._poll_state:
             self._poll_state = state
             self._model_changed(a.panel.model_combo.currentText())
             self.refresh_compare()
+            self.lidar.refresh_pane()
+            self.lidar.refresh_layers()
 
     def show_compare(self, on):
         self.compare.setVisible(bool(on))
-        self.body.setSizes([330, 560, 400] if on else [330, 900, 0])
+        self._resize_panes()
         if on:
             self.refresh_compare()
 
@@ -489,6 +581,7 @@ class TestingWindow(QWidget):
         d = {"conf": round(a.settings.conf, 4), "tol": round(a.settings.tol, 4), "method": a.settings.method, "region": a.region, "dots": a.dots, "model": a.panel.model_combo.currentText()}
         if self._dist_labels and self._bf:                                               # (only a block that has a distance-only model has a use for it)
             d["boxes_from"] = self._bf
+        d.update(self.lidar.settings())                                                  # (the part of the box the network is asked about; the Python the person chose)
         return d
 
     def restore(self):
@@ -498,7 +591,7 @@ class TestingWindow(QWidget):
         if "conf" in s:
             p.conf_slider.setValue(int(round(float(s["conf"]) * 100)))
         if "tol" in s:
-            p.tol_spin.setValue(int(round(float(s["tol"]) * 100)))
+            p.tol_spin.setValue(round(float(s["tol"]) * 100, 1))
         if s.get("region") == "core":
             p.core_check.setChecked(True)
         if s.get("method") in ("closest", "median", "average"):

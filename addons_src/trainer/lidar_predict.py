@@ -3,6 +3,7 @@ that shows the window may not have it:
 
     python lidar_predict.py MODEL.oplm OUT_DIR PICTURE [PICTURE ...]
 
+A PICTURE that starts with @ is a text file with one picture path on each line (a whole recording is more pictures than a command line can hold): its lines are the pictures, in order.
 For each picture it writes OUT_DIR/<number>.npy (float32, (h, w) metres, at the network's own size) and prints one line of JSON: {"picture", "map", "w", "h", "range_m"}.  A picture that
 cannot be read prints {"picture", "error"} and the others go on.  Exit 0 when it ran, 2 when PyTorch is not installed (one line says so), 1 when the model file cannot be used.
 """
@@ -15,11 +16,28 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 
+def pictures_of(args):
+    """The pictures the command line names: a plain argument is one, an argument that starts with @ is a file with one path on each line (blank lines are skipped)."""
+    out = []
+    for a in args:
+        if a.startswith("@") and len(a) > 1:
+            with open(a[1:], encoding="utf-8") as f:
+                out += [ln.rstrip("\r\n") for ln in f if ln.strip()]
+        else:
+            out.append(a)
+    return out
+
+
 def main(argv):
     if len(argv) < 4:
         print("usage: lidar_predict.py MODEL.oplm OUT_DIR PICTURE [PICTURE ...]")
         return 1
-    model_path, out_dir, pictures = argv[1], argv[2], argv[3:]
+    model_path, out_dir = argv[1], argv[2]
+    try:
+        pictures = pictures_of(argv[3:])
+    except OSError as e:
+        print(f"The list of pictures could not be read: {e}")
+        return 1
     try:
         import torch  # noqa: F401
     except ImportError as e:

@@ -650,7 +650,7 @@ class DetailCard(QFrame):
             ok = aa.judge(det.pred, v, settings.tol)
             mark = "" if ok is None else (f" <b style='color:{PASS}'>✓</b>" if ok else f" <b style='color:{FAIL}'>✕</b>")
             self.value_labels[m].setText("no LiDAR" if st.n < aa.MIN_POINTS else f"{fmt_m(v)} · {off_text(det.pred, v)}{mark}" if v is not None else "-")
-        self.note.setText(f"Pass means within ±{settings.tol * 100:.0f}%." + (" Points in the box include what is behind the object." if self.tab.region == "box" else ""))
+        self.note.setText(f"Pass means within ±{settings.tol * 100:g}%." + (" Points in the box include what is behind the object." if self.tab.region == "box" else ""))
         self.adjustSize()
         self.show()
         self.raise_()
@@ -1210,7 +1210,7 @@ class AnalyseTab(QObject):
         p.setFont(f)
         p.setPen(QColor(INK))
         y = H + foot_line
-        p.drawText(QPointF(10 * k, y - 5 * k), f"Frame {idx + 1} of {len(self.session)} · {self.session.frames[idx].key} · confidence ≥ {self.settings.conf * 100:.0f}% · pass within ±{self.settings.tol * 100:.0f}%")
+        p.drawText(QPointF(10 * k, y - 5 * k), f"Frame {idx + 1} of {len(self.session)} · {self.session.frames[idx].key} · confidence ≥ {self.settings.conf * 100:.0f}% · pass within ±{self.settings.tol * 100:g}%")
         for _bi, d, s in kept:
             y += foot_line
             st = box_state(d, s, self.settings)

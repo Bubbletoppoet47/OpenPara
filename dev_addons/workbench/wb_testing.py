@@ -13,7 +13,8 @@ Cells:
 
 Results are not saved in the project (the cells say so after the file is opened: Analysis is not ready until it is run again); the CSV and the report are what is kept.
 
-What the project file keeps of the block (node.data):  models (entries, see wb_models), session {"abs", "rel"}, settings {"conf", "tol", "method", "region", "dots", "model"}.
+What the project file keeps of the block (node.data):  models (entries, see wb_models), session {"abs", "rel"}, settings {"conf", "tol" (0.025 = 2.5 %), "method", "region", "dots", "model", "boxes_from",
+"middle" (the part of a box a LiDAR network is asked about), "python" (the Python the person chose to run a LiDAR network)}.  A LiDAR network (.oplm) is in the list: wb_testing_lidar.py.
 """
 import os
 import shutil
