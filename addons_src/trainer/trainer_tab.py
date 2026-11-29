@@ -11,7 +11,7 @@ import threading
 import time
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                              QProgressBar,
                              QListWidget,
                              QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QSplitter, QStackedWidget, QTableWidget,
@@ -886,7 +886,7 @@ class TrainerTab(QWidget):
         R = self.ribbon
         made = R.add_page("Data", [
             B("import_zip", "ann_import_zip", "Import\ndataset zip...", "Adds the pictures and boxes of a dataset zip (made by the Annotator or another Trainer) to this project.", self.import_zip),
-            B("take", "ann_sync", "Take from\nAnnotator", "Takes the pictures, boxes and distances of the Annotator wired into this block again (the Workbench's Refresh does the same).", self.take_from_annotator),
+            B("take", "ann_sync", "Take from\nAnnotator", "Takes the annotated pictures, boxes and distances of the Annotator wired into this block now (Start training does it by itself, for the models that need them; the Workbench's Refresh does the same).", self.take_from_annotator),
             B("save_as", "ann_export_zip", "Save project\nas...", "Gives the project a .training folder of its own (or copies it to a new one).", lambda: self.save(True)),
             "|",
             B("split", "ann_sessions", "Auto split\ntrain / val...", "Cuts sets into blocks of pictures in a row and gives each block to training or validation, balanced on pictures, boxes, distances and distance ranges.", lambda: self.open_split()),
@@ -1683,7 +1683,7 @@ class TrainerTab(QWidget):
                 key = hash(tuple(f.id for f in train))
                 cache = getattr(self, "_lid_cache", None)
                 stats = cache[1] if cache and cache[0] == key else ld.range_stats(train)
-                res = (plan, stats, ld.camera_of(tp.data, plan["frames"]), key, None)
+                res = (plan, stats, ld.camera_of(tp.lidar_data_project(), plan["frames"]), key, None)
             except Exception as e:  # noqa: BLE001
                 res = (None, None, None, None, f"{type(e).__name__}: {e}")
             self.post(lambda: self._lidar_done(res))
@@ -1704,7 +1704,8 @@ class TrainerTab(QWidget):
             sp = plan["split"]
             sess = len({f.session for f in plan["frames"]})
             if not n:
-                text = "No picture has a LiDAR depth image. Import a Gimble recording in the Annotator (Data > Import session) and take the data again here."
+                text = ("No picture in the Annotator has a LiDAR depth image. Import a Gimble recording there (Data > Import session)." if self.tp.lidar_data_project() is not self.tp.data else
+                        "No picture has a LiDAR depth image. Import a Gimble recording in the Annotator (Data > Import session) and take the data again here.")
                 self.lid_info.setText(text)
                 self.data_info.setText(text)
             else:
@@ -1737,7 +1738,9 @@ class TrainerTab(QWidget):
             self.refresh_bar()
             return
         if not total:
-            self.data_info.setText("No pictures yet. Import a dataset zip made by the Annotator (or another Trainer): Import dataset zip... above.")
+            wb = self.workbench_block or {}
+            self.data_info.setText((f"No pictures here yet. They are taken from {wb['annotator']} when you press Start training (Take from Annotator above does it now)." if wb.get("annotator") and callable(wb.get("supply"))
+                                    else "No pictures yet. Import a dataset zip made by the Annotator (or another Trainer): Import dataset zip... above."))
             self.refresh_bar()
             return
         tr = ", ".join(f"{n}: {c}" for n, c in zip(s["classes"], s["boxes"]["train"]))
@@ -1812,10 +1815,12 @@ class TrainerTab(QWidget):
         "take": a function that takes that Annotator's dataset again (-> None or what went wrong), "changed": a function that tells the Workbench a model was made or removed}."""
         self.workbench_block = info
         self.tp.publish_shared = False
+        self.tp.lidar_source = info.get("lidar_source")                 # the LiDAR network reads its frames from the wired Annotator where it is (annotated or not)
         self.save_as_btn.setVisible(False)
         self.take_btn.setVisible(bool(info.get("annotator")) and callable(info.get("take")))
         self.models_note.setText("They are kept in the Workbench project, inside its file.")
         self.refresh_bar()
+        self._summary()                                                 # (the Data page says where the pictures will come from; the LiDAR page counts the Annotator's frames)
 
     def _models_changed_here(self):
         fn = (self.workbench_block or {}).get("changed")
@@ -2432,7 +2437,38 @@ class TrainerTab(QWidget):
         self.ribbon.show_page("Train")                         # (the runs, the numbers and the charts are on the Train page)
         self._prep_view(True)
         self._prep_show()
+        if not self._supply(prep, progress):                   # a Workbench block takes what this model needs from its Annotator first (said and ended here when it cannot)
+            return
         threading.Thread(target=run, daemon=True).start()
+
+    def _supply(self, prep, progress):
+        """A Trainer block of the Workbench opens with no pictures: what the chosen model needs is taken from the wired Annotator now, when Start training is pressed.
+        The LiDAR network reads every picture with depth where the Annotator keeps it (nothing is copied here first; the run links or copies them), the other models take the annotated
+        pictures, boxes and distances (what has not changed since the last time is not taken again).  Runs in the window's thread: the numbers go to the bar.
+        -> True to go on; False after saying what went wrong (or that it was cancelled), the window is then as it was before Start."""
+        fn = (self.workbench_block or {}).get("supply")
+        if not callable(fn):
+            return True
+
+        def note(label, done, total):
+            prep["take"] = label
+            progress("take", done, total)
+            self._prep_show()
+            QApplication.processEvents()
+            if prep["stop"]:
+                raise tc.Cancelled()
+        kind = "lidar" if self._spec().get("lidar") else "boxes"
+        try:
+            err = fn(kind, note)
+        except BaseException as e:  # noqa: BLE001
+            self._prep_failed(prep, e)
+            return False
+        if err:
+            self._prep_failed(prep, ValueError(err))
+            return False
+        if kind == "boxes":
+            self.refresh_data()                                # (the pictures are here now: the Data page, the classes and the numbers)
+        return True
 
     def _prep_view(self, on):
         """The window while a run is being prepared: the left panel and the bar's commands wait, Stop is Cancel, the bar shows."""
@@ -2472,6 +2508,9 @@ class TrainerTab(QWidget):
         if stage == "copy":
             return (f"Putting the run's copy of the data together: {done:,} of {total:,} pictures" if total
                     else "Putting the run's copy of the data together ..."), done, total
+        if stage == "take":
+            what = {"reading": "Reading the annotated pictures of the Annotator", "comparing": "Comparing them with what is here", "taking": "Taking the pictures from the Annotator"}.get(p.get("take"), "Taking the pictures from the Annotator")
+            return (f"{what}: {done:,} of {total:,}" if total else what + " ..."), done, total
         if stage == "start":
             return "Starting the training program ...", 0, 0
         return "Preparing the training data ...", 0, 0
@@ -2496,6 +2535,8 @@ class TrainerTab(QWidget):
             stage, total, secs = p["finished"].pop(0)
             if stage == "distortions":
                 self.log.appendPlainText(f"Distorted copies ready for {total:,} training pictures ({self._dur(secs)}).")
+            elif stage == "take":
+                self.log.appendPlainText(f"The pictures of the Annotator are here: {total:,} ({self._dur(secs)}).")
             elif stage == "copy":
                 self.log.appendPlainText(f"The run's copy of the data is ready: {total:,} pictures ({self._dur(secs)}).")
 
@@ -2530,7 +2571,8 @@ class TrainerTab(QWidget):
         if not self._prep_end(prep):
             return
         if isinstance(err, tc.Cancelled):
-            self.run_label.setText("Cancelled before training started. Distorted copies that were made are kept, so the next start goes on from there.")
+            self.run_label.setText("Cancelled before training started. " + ("The pictures taken from the Annotator so far are kept, so the next start goes on from there."
+                                                                              if prep["stage"] == "take" else "Distorted copies that were made are kept, so the next start goes on from there."))
             self.log.appendPlainText("Cancelled.")
             return
         self.run_label.setText("Training did not start.")

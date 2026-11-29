@@ -1,7 +1,8 @@
 """The Annotator -> Trainer wire of the Workbench, in the real program window.
 
 The Annotator block gives its Dataset and its Distances; ONE Annotator can be wired into a Trainer.  Refresh takes the dataset into the Trainer's own training project (pictures are
-never in the project file), Update Project never trains.  The models a Trainer made are kept INSIDE the project file up to 500 MB each, a bigger one is LINKED (and said).  A change in
+never in the project file) and so does the window's Take from Annotator; opening the Trainer copies nothing (what a model needs is taken when Start training is pressed, see
+test_wb_trainer_supply.py), Update Project never trains.  The models a Trainer made are kept INSIDE the project file up to 500 MB each, a bigger one is LINKED (and said).  A change in
 the Annotator makes the Trainer's cells say refresh; the program's own reading of the dataset is not such a change.
 python test_wb_trainer.py"""
 import atexit
@@ -246,7 +247,8 @@ nA = next(x for x in P.nodes.values() if x.kind == "annotator" and x.title == "C
 ok(st(nT.id, "dataset") == wp.OK and st(nT.id, "training") == wp.OK and st(nT.id, "models") == wp.INCOMPLETE or st(nT.id, "models") == wp.OK, "after opening the file the cells are as they were")
 ok(W.node_state.get(nT.id, {}).get("built") is None, "(nothing of the training project is built yet: the pictures are not in the project file)")
 w = W.open_cell(nT.id, "training")
-ok(w is not None and len(w.tp.data.manifest["images"]) == 4, "opening the Trainer takes the pictures again from the Annotator's folder")
+ok(w is not None and len(w.tp.data.manifest["images"]) == 0, "opening the Trainer copies nothing: it opens at once, with no pictures")
+ok("Start training" in w.data_info.text() and f"{nA.label} Cups" in w.data_info.text(), f"and its Data page says where they will come from ({w.data_info.text()})")
 back = [x["file"] for x in w.tp.list_models()]
 ok(back == [mname], f"and the model is back in its Models ({back})")
 ok(W.sync_editors() == [] and st(nT.id, "dataset") == wp.OK, "that is not a change either")

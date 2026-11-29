@@ -246,7 +246,7 @@ class LidarViewDialog(QDialog):
                 pic = np.asarray(im.convert("RGB"))
             boxes = []
             H, W = pic.shape[:2]
-            for r in le.box_rows(self.tp.data, [f], {f.id: "val"}):
+            for r in le.box_rows(self.tp.lidar_data_project(), [f], {f.id: "val"}):
                 x0, y0, x1, y1 = le.xyxy_of(r, W, H)
                 boxes.append((x0, y0, x1, y1, r["truth"], r["cls"]))
             self._frame_cache = (f.id, pic, (lv.frame_dots(f, self.reader), boxes))

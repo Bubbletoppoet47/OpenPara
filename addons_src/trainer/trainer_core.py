@@ -873,6 +873,7 @@ class TrainingProject:
         self.runs_dir = os.path.join(self.root, "runs")
         self.cache_dir = os.path.join(self.root, "weights_cache")
         self.publish_shared = True           # a finished model is also saved in the Annotator's Models folder (a Workbench block keeps its models in its own project instead)
+        self.lidar_source = None             # a Workbench block sets a function -> the wired Annotator's project (annotator_core.Project, read in place) or None: the LiDAR network's frames come from there
         try:
             with open(self.file, encoding="utf-8") as f:
                 self.meta = json.load(f)
@@ -1203,11 +1204,24 @@ class TrainingProject:
                 out[k] = v
         return out
 
+    def lidar_data_project(self):
+        """Where the LiDAR network's frames come from: the Annotator wired to a Workbench block, read where it is (every picture it has with a depth image, annotated or not, and nothing
+        is copied here first), else this project's own pictures (the ones taken or imported into it)."""
+        fn = self.lidar_source
+        if callable(fn):
+            try:
+                p = fn()
+            except Exception:  # noqa: BLE001           (a source that cannot be read now: the project's own pictures are the answer)
+                p = None
+            if p is not None:
+                return p
+        return self.data
+
     def lidar_plan(self, params=None):
         """What a LiDAR run would use, without making anything: -> {"frames": [...], "assign": {id: side}, "split": info, "camera": ..., "params": ...}.  The window shows it."""
         ld = lidar_data()
         prm = self.lidar_params(params)
-        frames = ld.frames_of(self.data)
+        frames = ld.frames_of(self.lidar_data_project())
         roles = sorted(s for s, r in (self.data.manifest.get("session_roles") or {}).items() if r == "val")
         assign, info = ld.split_frames(frames, prm["holdout"], float(prm["share"]) / 100.0, int(prm["block"]), int(prm["gap"]), int(prm["seed"]), val_sessions=roles or None)
         return {"frames": frames, "assign": assign, "split": info, "params": prm}
@@ -1233,21 +1247,25 @@ class TrainingProject:
                 except OSError:
                     shutil.copyfile(src, dst)
             rows[plan["assign"][f.id]].append({"id": f.id, "session": f.session, "index": f.index, "image": img, "depth": dep, "width": f.width, "height": f.height, "annotated": f.annotated})
-        cam = ld.camera_of(self.data, plan["frames"])
+        src = self.lidar_data_project()
+        cam = ld.camera_of(src, plan["frames"])
         stats = ld.range_stats([ld.Frame(r["id"], r["session"], r["index"], r["image"], r["depth"], r["width"], r["height"], 0, r["annotated"]) for r in rows["train"]])
         with open(os.path.join(base, "frames.json"), "w", encoding="utf-8") as fh:
             json.dump({"train": rows["train"], "val": rows["val"], "split": plan["split"], "camera": cam, "stats": stats, "params": plan["params"],
-                       "boxes": lidar_eval().box_rows(self.data, plan["frames"], plan["assign"], "val")}, fh)
+                       "boxes": lidar_eval().box_rows(src, plan["frames"], plan["assign"], "val")}, fh)
         return {"train": len(rows["train"]), "val": len(rows["val"]), "gap": plan["split"].get("gap", 0), "stats": stats, "camera": cam}
 
     def _start_lidar(self, m, spec, python, me_name, tell, stop):
-        """The LiDAR network: no boxes and no distorted copies, the frames of the project with a depth image, split into training and held-out, then the job."""
+        """The LiDAR network: no boxes and no distorted copies, the frames with a depth image (all of them, annotated or not: from the wired Annotator where there is one, else the
+        project's own), split into training and held-out, then the job."""
         prm = self.lidar_params(m.get("params"))
         tell("copy")
         plan = self.lidar_plan(prm)
         if not plan["frames"]:
-            raise ValueError("None of the pictures has a LiDAR depth image.\n\nThe LiDAR network learns from the dots of a Gimble recording: import one in the Annotator "
-                             "(Data > Import session), then take the data again here.")
+            raise ValueError(("None of the pictures in the Annotator has a LiDAR depth image.\n\nThe LiDAR network learns from the dots of a Gimble recording: import one in the Annotator "
+                              "(Data > Import session).") if self.lidar_data_project() is not self.data else
+                             ("None of the pictures has a LiDAR depth image.\n\nThe LiDAR network learns from the dots of a Gimble recording: import one in the Annotator "
+                              "(Data > Import session), then take the data again here."))
         info = plan["split"]
         if info.get("train", 0) == 0:
             raise ValueError("There are no training frames. Hold out fewer of the recordings or blocks.")

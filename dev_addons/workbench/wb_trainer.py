@@ -3,10 +3,12 @@
     A Annotator  --Dataset--->  B Trainer  --Models--->  (a Trained models block, a Model testing block)
                  --Distances->
 
-The Trainer's two import cells take what the wired Annotator has (ONE Annotator for each Trainer).  Refresh copies it into the Trainer's own training project, in the block's
-workspace: the same zip the annotator shares (every annotated picture, its boxes and its distances) is made from the annotator's folder and merged in with the code the Trainer
-window uses, so a picture that is already there is not copied again and the newest edit wins.  Pictures are never stored in the project file: they are taken again from the
-Annotator's folder (a link) when the project is opened and the cell says refresh.
+The Trainer's two import cells take what the wired Annotator has (ONE Annotator for each Trainer).  Opening the block copies NOTHING: the window opens at once, with no pictures.
+What a model needs is taken when Start training is pressed (supply): the models with boxes take the annotated pictures, their boxes and distances into the Trainer's own training
+project, in the block's workspace (the same zip the annotator shares is made from the annotator's folder and merged in with the code the Trainer window uses, so a picture that is
+already there is not copied again and the newest edit wins); the LiDAR network takes nothing into the project: it reads every picture with a depth image, annotated or not, where
+the Annotator keeps it (annotator_project), and the run links or copies them into its own frozen copy.  The cell's Refresh and the window's "Take from Annotator" still take the
+annotated pictures at once.  Pictures are never stored in the project file.
 
 Update Project never trains.  The Training cell is a "data" cell: it is ready once a model was trained, and training starts only when the person presses Start training in the Trainer
 window.
@@ -22,12 +24,14 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 
 import wb_models
 import wb_nodes as nodes
 import wb_parts
 import wb_project as wp
 
+_SOURCE_LOCK = threading.Lock()                  # (one thread at a time opens the Annotator's folder as a project)
 KEYS = wb_models.KEYS                            # the model folders of a training project (the annotator's Models layout, and Distance for the distance-only models)
 mb = wb_models.mb
 
@@ -179,25 +183,22 @@ class TrainerAdapter(nodes.Adapter):
             return None
         tab.sync_editors()
         folder = self.build(tab, node)
-        note = ""
         an = self.wired_annotator(tab, node)
-        if an is not None:
-            err = self.take(tab, node, only_if_stale=True)
-            if err:
-                note = f" The Annotator's dataset could not be taken: {err}"
         w = h.new_addon_tab(self.tab_kind, folder)
         if w is None:
             return None
         tab.adopt_editor(node, w)
         info = {"label": node.label, "title": node.title, "annotator": f"{an.label} {an.title}" if an is not None else "",
-                "take": lambda: self.take_now(tab, node), "changed": lambda: self.changed_in_window(tab)}
+                "take": lambda: self.take_now(tab, node), "changed": lambda: self.changed_in_window(tab),
+                "supply": lambda kind, progress=None: self.supply(tab, node, kind, progress),      # Start training: take what the chosen model needs
+                "lidar_source": lambda: self.annotator_project(tab, node)}                          # the LiDAR network's frames: the Annotator's own folder, read in place
         if hasattr(w, "set_workbench_block"):
             w.set_workbench_block(info)
         else:
             w.workbench_block = info
         self.look(tab, node, folder)
-        tab.say(f"{node.label} {node.title}: work in its tab. " + (f"Its dataset comes from {an.label} {an.title}." if an is not None else
-                "Wire an Annotator's Dataset into it to train on that, or import a dataset zip in its window.") + note)
+        tab.say(f"{node.label} {node.title}: work in its tab. " + (f"Its pictures are taken from {an.label} {an.title} when you press Start training." if an is not None else
+                "Wire an Annotator's Dataset into it to train on that, or import a dataset zip in its window."))
         return w
 
     def look(self, tab, node, folder):
@@ -246,8 +247,9 @@ class TrainerAdapter(nodes.Adapter):
             return self.take(tab, node)
         return None
 
-    def take(self, tab, node, only_if_stale=False):
-        """Copies the dataset (pictures, boxes, distances) of the wired Annotator into the training project.  -> None when done, else the text of what went wrong."""
+    def take(self, tab, node, only_if_stale=False, progress=None):
+        """Copies the dataset (annotated pictures, boxes, distances) of the wired Annotator into the training project.  -> None when done, else the text of what went wrong.
+        progress(label, done, total), when given, is called as the pictures are read, compared and taken (label "reading", "comparing", "taking"); it may raise to stop."""
         tc = trainer_core()
         an = self.wired_annotator(tab, node)
         if an is None:
@@ -280,8 +282,11 @@ class TrainerAdapter(nodes.Adapter):
                     if n - last[0] >= 25 or n == total:
                         last[0] = n
                         tab.say(f"{node.label} {node.title}: {label} {n} / {total} pictures ...")
-                        from PyQt6.QtWidgets import QApplication
-                        QApplication.processEvents()
+                        if progress is not None:
+                            progress(label, n, total)          # (the window shows it and handles the events; it raises when Cancel is pressed)
+                        else:
+                            from PyQt6.QtWidgets import QApplication
+                            QApplication.processEvents()
                 return cb
             project = ac.Project(src)
             res = dz.export_zip(project, zp, me, tick("reading"))
@@ -308,6 +313,47 @@ class TrainerAdapter(nodes.Adapter):
                     tab.project.mark_refreshed(node.id, key)
             tab.scene.refresh()
         return err
+
+    def supply(self, tab, node, kind, progress=None):
+        """Start training was pressed: take what the chosen model needs.  kind "boxes" (the models with boxes): the annotated pictures, boxes and distances, unless they have not changed since
+        they were last taken.  kind "lidar" (the LiDAR network): nothing is copied now, the Annotator's folder is read again (what the person did in it since is in), the run copies what it uses.
+        -> None, or the text of what went wrong.  No Annotator wired: nothing to take (the window's own pictures are used)."""
+        an = self.wired_annotator(tab, node)
+        if an is None:
+            return None
+        if kind == "lidar":
+            tab.sync_editors()
+            self.state(tab, node).pop("source", None)
+            if nodes.adapter_for("annotator").dataset_folder(tab, an) is None:
+                return f"The Annotator '{an.title}' has no saved project folder yet: open it and save the project into a folder (File > Save)."
+            return None
+        err = self.take(tab, node, only_if_stale=True, progress=progress)
+        if not err:
+            for key in ("dataset", "distances"):
+                if tab.project.incoming_all(node.id, key):
+                    tab.project.mark_refreshed(node.id, key)
+            tab.scene.refresh()
+        return err
+
+    def annotator_project(self, tab, node):
+        """The wired Annotator's project, read where it is (an annotator_core.Project on its folder: nothing is copied), for the LiDAR network: every picture it has with a depth image, annotated
+        or not.  Kept until the folder's manifest changes.  None when no Annotator is wired or it has no saved folder yet (the window then uses its own pictures).  May be asked from a thread."""
+        try:
+            an = self.wired_annotator(tab, node)
+            ad = nodes.adapter_for("annotator")
+            src = ad.dataset_folder(tab, an) if an is not None else None
+            if src is None:
+                return None
+            stamp = ad.mark(src)
+        except Exception:                                        # noqa: BLE001
+            return None
+        st = self.state(tab, node)
+        with _SOURCE_LOCK:
+            hit = st.get("source")
+            if hit is None or hit[0] != stamp:
+                tc = trainer_core()
+                hit = st["source"] = (stamp, tc.libs()[0].Project(src))
+            return hit[1]
 
     def changed_in_window(self, tab):
         """A model was made, imported or removed in the window: the project reads it back now (the cells say so at once)."""
