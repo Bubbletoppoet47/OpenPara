@@ -16,7 +16,8 @@ which one (wb_testing_boxes.py).  The detector runs once over the session howeve
 "Compare models" pane shows them side by side: a table and the share that pass by distance (wb_testing_compare.py).  A model that holds a pickle is opened only after the person says yes.
 A LiDAR network (.oplm) is in the list too: it answers how far every point of a picture is.  It is run on the whole session (the Python that has PyTorch runs it, once: wb_testing_lidar.py),
 and two tests are made from its maps.  The DOT TEST (Test... "LiDAR network" page, Run dot test) puts the map next to every LiDAR dot of the session: the share of dots within the tolerance,
-the error by distance range, the pictures where it did worst.  The BOX TEST is the window's own Run analysis with the network chosen as the model: a detector (Boxes from) finds the boxes and the
+the error by distance range, the pictures where it did worst; Export CSV gives them as a table and Export report (PDF) as a report of the whole dot test (the numbers with
+intervals, the charts, the best and worst pictures, the box test runs of the window, what the network file says about its training, what to trust and what to work on next: wb_testing_report.py).  The BOX TEST is the window's own Run analysis with the network chosen as the model: a detector (Boxes from) finds the boxes and the
 network's distance for a box is its map's median over the middle of the box ("Answer from the middle" on the LIDAR NETWORK card), judged against the LiDAR in the box like any other model, and
 in the Compare models table.  The layers over the picture (Camera, Heat map, LiDAR dots, Error) are display only.  wb_testing_lidar_ui.py is that side of the window.
 The tolerance has one decimal (2.5 %).  The dot test judges a dot by its error against the LiDAR distance, as the Trainer's evaluation does; the box test judges as the Analyse tab does, against the model's own answer.

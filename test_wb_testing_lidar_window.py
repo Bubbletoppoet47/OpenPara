@@ -2,7 +2,7 @@
 
 The network is listed with the other models and run on a session: by the Python that has PyTorch (a stand-in for the Trainer's lidar_predict.py gives the maps here: PyTorch is not
 needed to try everything around it), once per session, whatever is moved afterwards.  The DOT TEST (every LiDAR dot of the session against the map: the share within the tolerance, the error by range,
-the worst pictures, the CSV) and the BOX TEST (a detector's boxes, the network's answer is its map's median over the middle of the box, judged as every model is, and in the comparison) are
+the worst pictures, the CSV and the PDF report: made on a worker thread, from the runs the window holds, read back from the file) and the BOX TEST (a detector's boxes, the network's answer is its map's median over the middle of the box, judged as every model is, and in the comparison) are
 checked against numbers worked out from the made-up session.  The tolerance has tenths and moving it judges again without running the network.  The layers (Camera, Heat map, LiDAR dots,
 Error) are checked on the pixels of the picture.  PyTorch missing is said in words and its download is offered, and what the window keeps of all this in the project file is checked after the file is opened.
 python test_wb_testing_lidar_window.py"""
@@ -85,11 +85,17 @@ import wb_models
 import wb_project as wp
 import wb_testing_boxes as tb
 import wb_testing_lidar as wtl
+import wb_testing_report as wrep
+import wb_testing_report_pdf as wpdf
 import wb_testing_tab
 import annotator_analysis as aa
 import annotator_analyse as ana
 import lidar_model as lm
 tt.TrainerTab.check_env = lambda self: None
+
+REPORTS = []                                                         # (report, pictures) of every PDF the window writes: the numbers it was made from
+_write_pdf = wpdf.write_pdf
+wpdf.write_pdf = lambda rep, path, pictures=None: (REPORTS.append((rep, pictures)), _write_pdf(rep, path, pictures))[1]
 
 # PyTorch is not in this container: the probe of a Python says what the test says it has, and the "download" is a function of the test
 TORCH = {"version": "2.5.0-standin"}
@@ -246,6 +252,8 @@ ok(w.lidar.card.isVisibleTo(w) and w.lidar.bar.isVisibleTo(w) and [w.ribbon.tabT
 ok(A.view.layout().itemAt(0).widget() is w.lidar.bar and type(A.view.canvas).__name__ == "LayerCanvas" and w.lidar.pane.isHidden(), "the layer bar is over the picture, the picture draws the layers, the dot test pane is shut")
 ok(w.lidar_buttons["dot_test"].isEnabled() is False and not w.lidar.bar.buttons["heat"].isEnabled() and not w.lidar.bar.buttons["error"].isEnabled(),
    "no session, no maps: no dot test, and no heat map or error layer to switch on")
+ok(not w.lidar_buttons["dot_pdf"].isEnabled() and not w.lidar.pane.pdf_btn.isEnabled() and w.lidar.export_pdf() is None and w.status.text().startswith("Nothing to export yet"),
+   f"no dot test yet: no report to export, and the window says so ({w.status.text()})")
 w.lidar.sync_buttons()
 ok(wait_for(lambda: w.lidar.info is not None and "PyTorch" in w.lidar.py_status.text()), f"the card says what the Python has ({w.lidar.py_status.text()})")
 ok(w.lidar.python == tc.train_python() and w.lidar.torch_ok() and not w.lidar.dl_btn.isVisibleTo(w), "the Python is the one OpenPara trains with, which has PyTorch (no download offered)")
@@ -343,6 +351,73 @@ rows = list(csv.reader(open(SAVE["path"], encoding="utf-8")))
 ok(got == SAVE["path"] and rows[1][3] == "20.0" and rows[1][2] == "0.335" and any(r and r[0] == "all" and r[1] == "700" for r in rows), "the CSV has the settings (tolerance 0.335) and the numbers")
 p.tol_spin.setValue(10.0)
 wait_for(lambda: "±10 %" in w.lidar.pane.big.text())
+
+print("--- the report (PDF)")
+import fitz
+import re
+
+
+def flat(text):
+    """Letters and digits only: a PDF's marks may come back from a reader as codes of its font."""
+    return re.sub(r"[^A-Za-z0-9]", "", text)
+
+
+ok(w.lidar_buttons["dot_pdf"].isEnabled() and w.lidar.pane.pdf_btn.isEnabled() and not w.lidar.reporting, "with a dot test the report can be exported (the ribbon's button and the pane's)")
+w.lidar.mid_spin.setValue(50)
+nrep = len(REPORTS)
+SAVE["path"] = os.path.join(T, "dot_report")                          # the window adds ".pdf"
+w.lidar_buttons["dot_pdf"].click()
+ok(w.lidar.reporting and not w.lidar_buttons["dot_pdf"].isEnabled() and not w.lidar.pane.pdf_btn.isEnabled() and w.status.text() == "Making the report ...", f"the button is shut while it is made ({w.status.text()})")
+ok(w.lidar.export_pdf() is None and len(REPORTS) == nrep, "a second request while it is being made does nothing")
+ok(wait_for(lambda: not w.lidar.reporting), "the report is made, on a worker thread, and written")
+pdf_path = SAVE["path"] + ".pdf"
+ok(os.path.isfile(pdf_path) and w.status.text() == "Wrote dot_report.pdf." and w.lidar_buttons["dot_pdf"].isEnabled() and w.lidar.pane.pdf_btn.isEnabled(), f"{w.status.text()} The buttons are open again.")
+rep, pictures = REPORTS[-1]
+ok(len(REPORTS) == nrep + 1 and rep["session"] == A.session.name and rep["network"] == dt.label and rep["tol"] == 0.1 and rep["pictures"] == 6, f"it is the open session and the network, at the window's tolerance ({rep['session']}, {rep['network']}, {rep['tol']})")
+want = sum(1 for _k, _z, r in exp if r <= 0.1 + 1e-9) / len(exp)
+ok(rep["dots"] == 700 and abs(rep["overall"]["within"] - want) < 1e-9 and abs(rep["overall"]["within"] - dt.summary(0.1)["within"]) < 1e-9, f"700 dots, {100 * want:.1f} % within 10 %, as worked out and as the pane says")
+ok(runs_of_network() == 1, "making the report did not run the network")
+ok(rep["model_file"] and rep["model_file"]["name"] == "Net_for_testing.oplm" and len(rep["model_file"]["sha256"]) == 16 and rep["version"], f"it names the network file and the program ({rep['model_file']['name']}, {rep['version']})")
+tr = rep["training"]
+ok(tr is not None and abs(tr["median_rel"] - SC["dist_median_err"]) < 1e-9 and tr["epochs"] == 10 and abs(tr["within_20"] - SC["dist_within_20"]) < 1e-9, f"and what the file says about its training (read from its header: {tr and tr['median_rel']})")
+ok(rep["settings"] == {"conf": A.settings.conf, "tol": A.settings.tol, "method": A.settings.method}, "the box test's settings are the Analyse tab's")
+runs_in = {r["name"]: r for r in rep["boxes"]["runs"]}
+mine = [k for k in runs_in if k.startswith(dt.label) and "[middle" not in k]
+an_ref, sum_ref = box_run_expected(A.settings)
+ok(len(mine) == 1 and runs_in[mine[0]]["n"] == sum_ref["judged"] and runs_in[mine[0]]["passed"] == sum_ref["passed"], f"the runs of the window are in it, the network's with the Analyse tab's own counts ({[(k, v['n'], v['passed']) for k, v in runs_in.items()]}; worked out {sum_ref['judged']}, {sum_ref['passed']})")
+ok(len(runs_in) == 2 and "Made-up model (example)" in runs_in and rep["boxes"]["network"] == mine[0], f"the detector's own run is there too, and the network's is the one the others are compared with ({rep['boxes']['network']})")
+ok(pictures is not None and all(pictures.panels(r["frame"] - 1) is not None for r in rep["worst"][:wpdf.PICS_WORST]), "the pictures it shows were made on the worker")
+d = fitz.open(pdf_path)
+txt = flat(" ".join(pg.get_text() for pg in d))
+ok(len(d) >= 5 and all(flat(x) in txt for x in (dt.label, A.session.name, f"{100 * want:.0f} % of 700 LiDAR dots are within ±10 %", "What to work on next", "What to know before trusting these numbers", "Net_for_testing.oplm")),
+   f"the PDF ({len(d)} pages) says what network, what recording and what share, and ends with how to repeat it")
+ok(sum(len(pg.get_images()) for pg in d) >= 3, "and has the pictures")
+
+print("--- the report is cancelled, or cannot be made, or cannot be written")
+nrep = len(REPORTS)
+SAVE["path"] = ""
+w.lidar.pane.pdf_btn.click()
+pump(5)
+ok(not w.lidar.reporting and len(REPORTS) == nrep and w.lidar_buttons["dot_pdf"].isEnabled(), "no file name chosen: nothing is made, and the buttons stay open")
+_prepare = wpdf.prepare_pictures
+
+
+def boom(rep, pictures):
+    raise RuntimeError("the pictures went wrong")
+
+
+wpdf.prepare_pictures = boom
+SAVE["path"] = os.path.join(T, "never.pdf")
+w.lidar.export_pdf()
+ok(wait_for(lambda: not w.lidar.reporting) and w.status.text() == "The report could not be made: RuntimeError: the pictures went wrong" and not os.path.exists(SAVE["path"]) and w.lidar_buttons["dot_pdf"].isEnabled(),
+   f"a failure on the worker is said in words, leaves no file, and the buttons open again ({w.status.text()})")
+wpdf.prepare_pictures = _prepare
+SAVE["path"] = os.path.join(T, "no_such_folder", "x.pdf")
+w.lidar.export_pdf()
+ok(wait_for(lambda: not w.lidar.reporting) and "is not there" in w.status.text() and w.lidar_buttons["dot_pdf"].isEnabled(), f"a folder that is not there is said in words ({w.status.text()})")
+SAVE["path"] = os.path.join(T, "again.pdf")
+w.lidar.export_pdf()
+ok(wait_for(lambda: not w.lidar.reporting) and os.path.isfile(SAVE["path"]) and w.status.text() == "Wrote again.pdf.", "and after that it works again")
 
 print("--- the layers")
 shell.tabs.setCurrentWidget(w)

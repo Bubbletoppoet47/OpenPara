@@ -2,6 +2,8 @@
 
     LidarSide   one for the window: the LIDAR NETWORK card (the Python that runs the network and whether it has PyTorch, the part of a box the network is asked, a download of PyTorch),
                 the maps of the networks run on the open session (kept, so that nothing is run twice), the dot test, the layers over the picture and the pane of the dot test.
+                its CSV and its REPORT (a PDF: wb_testing_report.py makes the numbers and the sentences, wb_testing_report_pdf.py draws the pages).  The report is made on a worker thread
+                (the numbers, the intervals and the pictures) and drawn on the window's, from the kept dots and maps and the box runs the window holds: the network is not run for it.
 
 The network is run once per session and network (wb_testing_lidar.run_maps); everything the person moves afterwards (the tolerance, the part of the box, the layers) works on the
 kept maps.  A run of the window's own Run analysis and the Run dot test share the maps.  What runs on a worker thread says so in the Analyse tab's progress bar.
@@ -19,6 +21,8 @@ from PyQt6.QtWidgets import QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
 import ui_kit
 import wb_models
 import wb_testing_lidar as wtl
+import wb_testing_report as wrp
+import wb_testing_report_pdf as wpdf
 import wb_testing_view as wtv
 
 KEEP_RUNS = 2                                               # the maps of this many (network, session) pairs are kept on disk
@@ -83,7 +87,8 @@ class LidarSide(QObject):
         self._seen = None                                   # the folder of the session the layers and the pane were last made for
         self.card = self._build_card(ana)
         self.bar = wtv.LayerBar(self._layers_changed)
-        self.pane = wtv.DotPane(lambda i: self.win.analyse.goto(i), self.export_csv)
+        self.pane = wtv.DotPane(lambda i: self.win.analyse.goto(i), self.export_csv, self.export_pdf)
+        self.reporting = False                              # a report is being made
         self.pane.hide()
         self.card.hide()
         self.bar.hide()
@@ -171,7 +176,9 @@ class LidarSide(QObject):
         return [B("dot_test", "ann_an_dots_all", "Run\ndot test", "The network's depth map at every LiDAR dot of the open session, against the dot: the share within the tolerance, the error by distance, "
                   "the pictures where it did worst. Needs no detector.", self.run_dot_test, bold=True),
                 B("dot_pane", "ann_an_report", "Dot test\nresults", "Show or hide the numbers of the dot test.", checkable=True),
-                B("dot_csv", "ann_an_csv", "Export\ndot test", "The dot test as a CSV file: the settings, the numbers for all dots and for each distance range, and one row for each picture.", self.export_csv)]
+                B("dot_csv", "ann_an_csv", "Export\ndot test", "The dot test as a CSV file: the settings, the numbers for all dots and for each distance range, and one row for each picture.", self.export_csv),
+                B("dot_pdf", "wb_pdf", "Export\nreport (PDF)", "A report of the dot test as a PDF: the numbers with intervals, the error by distance, across the photo and along the recording, the pictures where it "
+                  "did worst and best, the box test of the runs made here, what the network file says about its training, and what to work on next.", self.export_pdf)]
 
     # ------------------------------------------------------------------ the networks of the list
     def models_changed(self, rows):
@@ -672,6 +679,97 @@ class LidarSide(QObject):
         w.say(f"Wrote {os.path.basename(path)}.")
         return path
 
+    # ------------------------------------------------------------------ the report
+    def report_runs(self):
+        """[(name, Analysis)] of the runs made in the window on the open session, read the way the Analyse tab reads now (the part of the box), and the settings they are judged with."""
+        import annotator_analysis as aa
+        w, a = self.win, self.win.analyse
+        here = os.path.abspath(a.session.folder) if a.session is not None else ""
+        runs = [(k["name"], k["an"]) for k in getattr(w, "kept", {}).values() if k["folder"] == here and (k["region"] or "box") == (a.region or "box") and k["an"].analysed]
+        return runs, aa.Settings(a.settings.conf, a.settings.tol, a.settings.method)
+
+    def make_report(self, runs, settings, tol, session, dot, label, row_path, maps, names):
+        """On a worker thread: the numbers of the report and the pictures it shows.  -> (rep, Ready)."""
+        header, info = None, None
+        if row_path and os.path.exists(row_path):
+            tc = self._tc()
+            if tc is not None:
+                try:
+                    header = tc.lidar_model().read_header(row_path)
+                except Exception:                           # noqa: BLE001  (a header that cannot be read leaves out what it would have said)
+                    header = None
+            info = wrp.file_info(row_path)
+        try:
+            import version
+            program = version.__version__
+        except ImportError:
+            program = ""
+        rep = wrp.build(dot, tol, header=header, runs=runs, settings=settings, names=names, model_file=info, version=program)
+        ready = wpdf.prepare_pictures(rep, wpdf.Pictures(session, maps, dot, tol))
+        return rep, ready
+
+    def kept_maps(self, label, session):
+        """The kept maps of network `label` on `session` (still on disk), or None."""
+        here = os.path.abspath(session.folder)
+        with self._lock:
+            for m in reversed(list(self.runs.values())):
+                if m.label == label and m.session_folder == here and os.path.isdir(m.folder):
+                    return m
+        return None
+
+    def export_pdf(self, path=None):
+        """The report of the dot test as a PDF.  It is made on a worker thread (the numbers and the pictures) and written on the window's; the window says when it is done."""
+        w, a = self.win, self.win.analyse
+        if self.reporting:
+            return None
+        if not self.dot_valid():
+            w.say("Nothing to export yet: run the dot test on the open session.")
+            return None
+        session, dot = a.session, self.dot
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(w, "Export the report", f"{session.name}_lidar_report.pdf", "PDF (*.pdf)")
+        if not path:
+            return None
+        if not path.lower().endswith(".pdf"):
+            path += ".pdf"
+        runs, settings = self.report_runs()
+        row = self.rows.get(dot.label)
+        row_path = wb_models.row_path(w.tab, row) if row else ""
+        maps, names, tol = self.kept_maps(dot.label, session), self.names(), a.settings.tol
+        self.reporting = True
+        self.pane.pdf_btn.setEnabled(False)
+        self.sync_buttons()
+        w.say("Making the report ...")
+
+        def work():
+            rep = ready = err = None
+            try:
+                rep, ready = self.make_report(runs, settings, tol, session, dot, dot.label, row_path, maps, names)
+            except Exception as e:                          # noqa: BLE001
+                err = f"{type(e).__name__}: {e}"
+            self._post(lambda: self._report_made(path, rep, ready, err))
+        threading.Thread(target=work, daemon=True).start()
+        return path
+
+    def _report_made(self, path, rep, ready, err):
+        if self._closed:
+            return
+        w = self.win
+        try:
+            if err:
+                w.say(f"The report could not be made: {err}")
+            else:
+                wpdf.write_pdf(rep, path, ready)
+                w.say(f"Wrote {os.path.basename(path)}.")
+        except OSError as e:
+            w.say(str(e))
+        except Exception as e:                              # noqa: BLE001  (a drawing that fails must not take the window down)
+            w.say(f"The report could not be written: {type(e).__name__}: {e}")
+        finally:
+            self.reporting = False
+            self.pane.pdf_btn.setEnabled(self.dot_valid())
+            self.sync_buttons()
+
     def session_check(self):
         """Another session was opened (the Analyse tab says so by updating its buttons): the heat map and the dot test of the one before are not shown on it."""
         a = self.win.analyse
@@ -692,6 +790,7 @@ class LidarSide(QObject):
         rb["dot_test"].setEnabled(bool(self.rows) and not a.running and a.session is not None)
         rb["dot_pane"].setEnabled(bool(self.rows))
         rb["dot_csv"].setEnabled(self.dot_valid() and not a.running)
+        rb["dot_pdf"].setEnabled(self.dot_valid() and not a.running and not self.reporting)
 
     # ------------------------------------------------------------------ the layers
     def layer_maps(self):

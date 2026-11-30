@@ -196,24 +196,27 @@ class MapOnBoxes:
 
 # ------------------------------------------------------------------------------------------------------------------ the dot test
 class DotTest:
-    """The network's map at every LiDAR dot of a session.  Kept: for each picture the distance of each dot (z), its error (a share of z) and its error in metres, so that another
-    tolerance gives its numbers at once."""
+    """The network's map at every LiDAR dot of a session.  Kept for each picture: the distance of each dot (z), what the map said there (p, as the network gave it) and where the dot
+    is (u, v), so that another tolerance gives its numbers at once and the report can say how the error runs with distance, across the picture and across the recording.  The error of
+    a dot (a share of its distance, and in metres) is worked out from z and p when it is asked for."""
 
-    def __init__(self, session_name, label, range_m, frames, n_pictures, folder=""):
+    def __init__(self, session_name, label, range_m, frames, n_pictures, folder="", sizes=None):
         self.session_name, self.label, self.range_m, self.folder = session_name, label, float(range_m), folder
-        self.frames = frames                                                 # per picture: None, or (z, rel, err) float32 arrays
+        self.frames = frames                                                 # per picture: None, or (z, p, u, v) arrays (float32, float32, int16, int16)
+        self.sizes = sizes if sizes is not None else [None] * len(frames)    # per picture: (width, height) of its photo, or None
         self.n_pictures = n_pictures
         self._cat = None
+        self._full = None
 
     @classmethod
     def build(cls, session, maps, label="", progress=None, stop=None):
         ld, _lv, _le, _tc = _t()
-        out = []
+        out, sizes = [], []
         total = len(session.frames)
         for fr in session.frames:
             if stop is not None and stop():
                 raise Stopped()
-            res = None
+            res, size = None, None
             m = maps.get(fr.index)
             if m is not None and fr.depth:
                 try:
@@ -222,18 +225,45 @@ class DotTest:
                     d = None
                 if d is not None:
                     H, W = d.shape[:2]
+                    size = (W, H)
                     u, v, z = ld.dots_of(d)
                     if len(z):
-                        p = ld.sample_map(m, u, v, W, H).astype(np.float64)
-                        zc = np.clip(z.astype(np.float64), ld.DMIN, maps.range_m)
-                        pc = np.clip(p, ld.DMIN, maps.range_m)
+                        p = ld.sample_map(m, u, v, W, H)
                         good = np.isfinite(p)
-                        err = np.abs(pc - zc)
-                        res = (z[good].astype(np.float32), (err / zc)[good].astype(np.float32), err[good].astype(np.float32))
+                        res = (z[good].astype(np.float32), p[good].astype(np.float32), u[good].astype(np.int16), v[good].astype(np.int16))
             out.append(res)
+            sizes.append(size)
             if progress is not None:
                 progress(fr.index + 1, total)
-        return cls(session.name, label, maps.range_m, out, total, os.path.abspath(session.folder))
+        return cls(session.name, label, maps.range_m, out, total, os.path.abspath(session.folder), sizes)
+
+    # ---- the error of the dots
+    def _errors(self, f):
+        """(zc, pc, rel, err) of one picture's dots: the distance of the dot and the map's answer, both held between 0.3 m and the maximum range (as everywhere in the LiDAR work),
+        the error as a share of the dot's distance (rel) and in metres (err)."""
+        ld = _t()[0]
+        zc = np.clip(f[0].astype(np.float64), ld.DMIN, self.range_m)
+        pc = np.clip(f[1].astype(np.float64), ld.DMIN, self.range_m)
+        err = np.abs(pc - zc)
+        return zc, pc, err / zc, err
+
+    def arrays(self):
+        """What the report asks of the dots, one entry per dot over all pictures (None when there are no dots): z (as the dot says), zc and pc (held), rel and err (|error| as a share
+        of zc, and in metres), sgn (the error with its sign as a share of zc: below 0 the network says nearer than the dot), x and y (where the dot is, 0 to 1 across the photo) and
+        pic (the picture's number from 0)."""
+        if self._full is None:
+            parts = [(i, f) for i, f in enumerate(self.frames) if f is not None and len(f[0])]
+            if not parts:
+                return None
+            cols = {k: [] for k in ("z", "zc", "pc", "rel", "err", "sgn", "x", "y", "pic")}
+            for i, f in parts:
+                zc, pc, rel, err = self._errors(f)
+                W, H = self.sizes[i] if self.sizes[i] else (1, 1)
+                for k, a in (("z", f[0].astype(np.float64)), ("zc", zc), ("pc", pc), ("rel", rel.astype(np.float32)), ("err", err.astype(np.float32)), ("sgn", (pc - zc) / zc),
+                             ("x", f[2] / float(W)), ("y", f[3] / float(H)), ("pic", np.full(len(zc), i, np.int32))):
+                    cols[k].append(a)
+            self._full = {k: np.concatenate(v) for k, v in cols.items()}
+        return self._full
 
     # ---- numbers
     def analysed(self):
@@ -243,7 +273,8 @@ class DotTest:
         if self._cat is None:
             parts = [f for f in self.frames if f is not None and len(f[0])]
             if parts:
-                self._cat = tuple(np.concatenate([f[k] for f in parts]) for k in range(3))
+                res = [self._errors(f) for f in parts]
+                self._cat = (np.concatenate([f[0] for f in parts]), np.concatenate([r[2] for r in res]).astype(np.float32), np.concatenate([r[3] for r in res]).astype(np.float32))
             else:
                 self._cat = tuple(np.zeros(0, np.float32) for _ in range(3))
         return self._cat
@@ -275,7 +306,8 @@ class DotTest:
         for i, f in enumerate(self.frames):
             if f is None or not len(f[0]):
                 continue
-            s = self._stats(f[1], f[2], tol)
+            _zc, _pc, rel, err = self._errors(f)
+            s = self._stats(rel.astype(np.float32), err.astype(np.float32), tol)
             rows.append({"frame": i + 1, "image": names[i] if names and i < len(names) else "", "dots": s["n"], "within": s["within"], "median_rel": s["median_rel"], "mae_m": s["mae_m"]})
         return rows
 

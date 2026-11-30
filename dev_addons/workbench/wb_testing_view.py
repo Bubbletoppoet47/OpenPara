@@ -157,7 +157,7 @@ class LayerCanvas(ana.AnalysisCanvas):
 class DotPane(QWidget):
     """The dot test in numbers."""
 
-    def __init__(self, on_frame, on_export):
+    def __init__(self, on_frame, on_export, on_pdf=None):
         super().__init__()
         self.on_frame = on_frame
         self.setMinimumWidth(300)
@@ -200,6 +200,13 @@ class DotPane(QWidget):
         self.export_btn = QPushButton("Export dot test (CSV)…")
         self.export_btn.clicked.connect(lambda _c=False: on_export())
         v.addWidget(self.export_btn)
+        self.pdf_btn = QPushButton("Export report (PDF)…")
+        self.pdf_btn.setToolTip("A report of the dot test: the numbers, charts, the pictures where it did worst and best, what to work on next.")
+        if on_pdf is not None:
+            self.pdf_btn.clicked.connect(lambda _c=False: on_pdf())
+        else:
+            self.pdf_btn.hide()
+        v.addWidget(self.pdf_btn)
         self._rows = []
         self.clear()
 
@@ -226,6 +233,7 @@ class DotPane(QWidget):
         self.worst.setRowCount(0)
         self._rows = []
         self.export_btn.setEnabled(False)
+        self.pdf_btn.setEnabled(False)
 
     def set_result(self, dt, tol, names=None):
         s = dt.summary(tol)
@@ -236,6 +244,7 @@ class DotPane(QWidget):
             self.ranges.setRowCount(0)
             self.worst.setRowCount(0)
             self.export_btn.setEnabled(False)
+            self.pdf_btn.setEnabled(False)
             return
         self.big.setText(f"<span style='font-size:26px; font-weight:600;'>{self._pct(s['within'])}</span> of {s['dots']:,} dots are within ±{wtl.tol_text(tol)}")
         self.small.setText(f"Median error {self._pct(s['median_rel'])}   ·   mean error {s['mae_m']:.2f} m   ·   {s['frames']} of {s['pictures']} pictures had dots")
@@ -250,6 +259,7 @@ class DotPane(QWidget):
             for c, text in enumerate([f"{w['frame']}" + (f"  {w['image']}" if w["image"] else ""), f"{w['dots']:,}", self._pct(w["within"]), self._pct(w["median_rel"])]):
                 self.worst.setItem(r, c, QTableWidgetItem(text))
         self.export_btn.setEnabled(True)
+        self.pdf_btn.setEnabled(True)
 
     def _clicked(self, row, _col):
         if 0 <= row < len(self._rows):
