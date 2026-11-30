@@ -2,8 +2,14 @@
 
 Double-click **Gimble** (choose Execute if asked). The start screen has two big buttons:
 
-- **RECORD DATA** - live camera with the LiDAR dots. Tap **REC** to record a session for training (about 3 samples a second), **STOP** to
-  end it. Each session is a folder in `dataset/`.
+- **RECORD DATA** - live camera with the LiDAR dots. Tap **REC** to record a session for training, **STOP** to end it. Each session is a
+  folder in `dataset/`. In between, **MODE** picks how samples are taken:
+  - **AUTO** (sparse): a sample every **GAP** seconds, each made from the last **HANG** seconds of LiDAR. Tap the GAP / HANG button to type
+    them (the first time they are 0.33 s and 0.2 s: about 3 samples a second, as before).
+  - **MANUAL** (dense): hold the rig still while the LiDAR dots pile up (the screen shows how much of the picture is filled), then press
+    the snap key: one sample holding everything that piled up since the last one. Move, hold still, press again. Tap **SNAP KEY**, then
+    press the key you want (Space at first). **CLEAR** (key C) starts the pile over.
+  The mode, gap, hang and snap key are remembered. **STOP** waits until the last samples are on the drive.
 - **TEST MODEL** - runs the trained model live: every box shows the class and confidence, the model's own distance when the model has
   one, and what the LiDAR measures inside the box. Tap **REC VIDEO** to record the test: the video (with everything drawn in) and a
   table of every prediction go to `test_videos/`.
@@ -43,6 +49,9 @@ Start TEST MODEL again to use a new model. **Put the previous model back** in Op
 
 - Recording: `depth/*.png` is 16-bit millimetres (0 = no LiDAR return) in the pixel grid of the raw image; `lidar/*.npz` keeps the raw
   points so depth can be made again after a better calibration. The dot range (the `0.15-15 m` button) limits what is drawn and recorded.
+  `meta.json` says how the samples were taken (`sampling_history`: AUTO with its gap and hang, or MANUAL, from which sample on). A MANUAL
+  sample holds the nearest return of every pixel over the whole hang, so its depth map is much fuller (a few seconds fill a fifth or more
+  of the picture; AUTO's 0.2 s fills about 1.5 %), and its `lidar/*.npz` is bigger (about half a MB per second hung).
 - Options when started from a terminal: `python3 app/gimble_pi.py --help`, `python3 app/gimble_detect.py --help`
   (`--windowed`, `--screen 1024x600`, `--hz`, `--conf`, `--video-fps` ...).
 - LiDAR shows "NO LIDAR DATA": check its power, the cable, and that the Pi's wired port has 192.168.1.2 (`ip addr show eth0`; SETUP sets it).

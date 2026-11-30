@@ -154,6 +154,150 @@ d = cv2.imread(os.path.join(S, rows[0]["depth"]), cv2.IMREAD_UNCHANGED); assert 
 assert shots["rec"].shape == (480, 800, 3) and "Recording" in open(gpaths.LOG_FILE).read() and "samples saved" in open(gpaths.LOG_FILE).read()
 now = recorded(); assert all(now.get(k) == v for k, v in BEFORE.items()), "an old recording is not changed by a new one"
 
+# ---- Record data, AUTO and MANUAL: REC first, then either mode, then STOP: one session folder.  Gap / Hang, the pile of dots, the snap key,
+# the settings that are remembered, and STOP waits until the last samples are on the drive
+DS = os.path.join(ROOT, "dataset")
+DS_BEFORE = set(os.listdir(DS))
+class PileRx(FakeRx):
+    """A LiDAR whose packets are put in by hand: put(points) is one packet that arrives now."""
+    def __init__(self, *a, **k): self.chunks, self.window, self.clock = [], None, 0.0
+    def put(self, pts):
+        self.clock = max(self.clock + 1e-4, time.time())
+        self.chunks.append((self.clock, np.asarray(pts, np.float32).reshape(-1, 4)))
+    def chunks_after(self, t_after): return [(t, a) for t, a in self.chunks if t > t_after]
+    def snapshot(self, window=None, t_end=None): self.window = window; return cloud
+class LiveRx(PileRx):
+    def chunks_after(self, t_after):
+        self.put(np.column_stack([cloud[rng.integers(0, len(cloud), 500), :3], np.ones(500)])); return super().chunks_after(t_after)
+def lid(*xyz): return [(x, y, z, 1.0) for x, y, z in xyz]            # LiDAR points: x forward, y left, z up (metres); the camera is at the LiDAR, 400 px focal length
+def join_saving(a):
+    for _w, th in list(a.finishing): th.join()
+    a.poll_finishing()
+def on_loop(a, steps):
+    """Like direct(), but each step runs inside the program's own loop, where a key press or a tap is handled on the real screen."""
+    todo, orig = [], a.poll_finishing
+    def hook():
+        while todo and time.time() >= todo[0][0]: todo.pop(0)[1]()
+        orig()
+    a.poll_finishing = hook
+    def go():
+        t_end = time.time() + 60
+        while a.frame is None and time.time() < t_end: time.sleep(0.05)
+        t0 = time.time(); todo.extend((t0 + d, fn) for d, fn in steps)
+    threading.Thread(target=go, daemon=True).start()
+app = gp.App(gp.build_parser().parse_args(["--windowed", "--mode", "manual"]))
+app.rx = PileRx(); app.frame, app.frame_t = frames[1].copy(), time.time()
+assert app.sampling and app.smode == "manual" and app.keys() == app.live_manual_keys and "snapkey" in app.keys() and "snap" not in app.keys()
+assert abs(app.gap - 1 / 3) < 1e-9 and app.hang == 0.2 and app.snap_key == 32, "AUTO's first gap and hang are what --hz and --window were: nothing changes until you change them"
+app.on_key(32); assert "Press REC first" in app.msg and app.writer is None, "MANUAL saves nothing until REC has been pressed"
+app.press("rec"); assert app.rec and app.writer is not None
+app.rx.put(lid((4, 0, 0), (4, -0.5, 0.25), (5, 0, 0)))
+app.rx.put(lid((3, 0, 0), (20, 0, 0), (-2, 0, 0), (0.1, 0, 0)))            # nearer in the same pixel; too far; behind the camera; too near
+app.update_pile()
+assert app.pile_points == 4 and np.count_nonzero(app.pile_depth) == 2, (app.pile_points, np.count_nonzero(app.pile_depth))
+assert app.pile_depth[240, 320] == 3000 and app.pile_depth[215, 370] == 4000, "the nearest return of each pixel, in millimetres"
+app.rx.put(lid((6, 0, 0))); app.update_pile()
+assert app.pile_depth[240, 320] == 3000 and abs(app.pile_fill() - 2 / (W * H)) < 1e-12, "a farther return never replaces a nearer one"
+app.on_key(32)                                                            # the snap key: one sample with everything that piled up
+assert app.writer.count == 1 and app.pile_points == 0 and np.count_nonzero(app.pile_depth) == 0, "a new pile starts after every sample"
+app.on_key(32); assert app.writer.count == 1, "a held-down key saves one sample, not thirty"
+app.snap_lock_until = 0.0; app.on_key(32); assert app.writer.count == 1 and "Nothing has piled up" in app.msg
+app.rx.put(lid((4, 0, 0))); app.on_key(32); assert app.writer.count == 2
+man_dir = app.writer.dir
+app.press("rec")                                                          # STOP
+assert not app.rec and app.writer is None and app.finishing
+join_saving(app)
+assert "Saved 2 samples" in app.msg and not app.finishing
+mrows = list(csv.DictReader(open(os.path.join(man_dir, "index.csv"))))
+assert [(int(r["lidar_points_total"]), int(r["depth_pixels"])) for r in mrows] == [(8, 2), (1, 1)], mrows
+d1, d2 = (cv2.imread(os.path.join(man_dir, r["depth"]), cv2.IMREAD_UNCHANGED) for r in mrows)
+assert d1[240, 320] == 3000 and d1[215, 370] == 4000 and np.count_nonzero(d1) == 2 and d2[240, 320] == 4000 and np.count_nonzero(d2) == 1
+assert [np.load(os.path.join(man_dir, r["lidar"]))["points"].shape for r in mrows] == [(8, 4), (1, 4)], "every raw point of the pile is kept, in range or not"
+mj = json.load(open(os.path.join(man_dir, "meta.json")))
+assert mj["sampling"]["mode"] == "manual" and [h["mode"] for h in mj["sampling_history"]] == ["manual"] and mj["depth_range_m"] == [0.2, 12.0]
+
+# the snap key is chosen by tapping SNAP KEY and pressing a key
+app.press("snapkey"); assert app.key_capture and app.label_for("snapkey")[0][1][0] == "press a key"
+app.on_key(ord("r")); assert app.key_capture and app.snap_key == 32 and "already used" in app.msg, "REC's own key cannot be the snap key"
+app._kx = 0xFF51; app.on_key(0x51); assert app.key_capture and "cannot be used" in app.msg, "an arrow key is not a letter"
+app._kx = ord("x"); app.on_key(ord("x")); assert not app.key_capture and app.snap_key == ord("x") and app.label_for("snapkey")[0][1][0] == "X"
+st = json.load(open(app.settings_path))
+assert st["snap_key"] == ord("x") and st["mode"] == "manual" and (st["range_min_m"], st["range_max_m"]) == (0.2, 12.0), st
+app.press("snapkey"); app.on_key(27); assert not app.key_capture and app.snap_key == ord("x"), "Esc keeps the old key"
+app.snap_lock_until = 0.0; app.msg = ""; app.on_key(ord("X")); assert "Press REC first" in app.msg, "capital letters count as the key too"
+app.msg = ""; app.on_key(32); assert app.msg == "", "the old key no longer saves"
+# a new dot range cuts what has piled up
+app.pile_clear(); app.rx.put(lid((4, 0, 0), (9, 0, 0))); app.update_pile(); assert app.pile_points == 2
+app.open_range_dialog(); app.edit["vals"] = ["0.2", "5"]; app.on_key(13)
+assert (app.rmin, app.rmax) == (0.2, 5.0) and app.pile_points == 1 and np.count_nonzero(app.pile_depth) == 1
+app.open_range_dialog(); app.edit["vals"] = ["0.2", "12"]; app.on_key(13); assert app.rmax == 12.0 and app.pile_points == 2
+app.pile_clear()
+
+# AUTO: Gap and Hang are typed in the timing dialog, are used, and are remembered
+app.press("mode"); assert app.smode == "auto" and app.keys() == app.live_auto_keys and "timing" in app.keys() and "snap" in app.keys()
+app.press("timing"); assert app.edit["kind"] == "timing" and app.edit["vals"] == ["0.333", "0.2"] and app.label_for("timing")[1] == gp.BTN_WARN
+app.on_key(ord("5")); app.on_key(9)                                       # typing replaces the old number; Tab switches to Hang
+for ch in "2.5": app.on_key(ord(ch))
+app.on_key(13)
+assert app.edit is None and (app.gap, app.hang) == (5.0, 2.5)
+assert [t for t, _s, _c in app.label_for("timing")[0]] == ["GAP 5 s", "HANG 2.5 s"] and app.label_for("mode")[0][1][0] == "AUTO"
+st = json.load(open(app.settings_path)); assert (st["gap_s"], st["hang_s"], st["mode"]) == (5.0, 2.5, "auto")
+app.press("timing"); app.on_key(9); app.on_key(ord("9")); app.on_key(ord("9")); app.on_key(13)
+assert app.edit is not None and app.hang == 2.5 and "Hang: 0.05 to 20 s" in app.msg, "a hang the LiDAR cannot keep is refused and the dialog stays open"
+app.on_key(27); assert app.edit is None
+app.frame_t = time.time(); app.press("snap"); assert app.rx.window == 2.5, "SNAP in AUTO takes the last HANG seconds"
+app.close_session(); join_saving(app)
+img = app.compose(app.frame); assert img.shape == (480, 800, 3)
+app2 = gp.App(gp.build_parser().parse_args(["--windowed"]))
+assert (app2.smode, app2.gap, app2.hang, app2.snap_key) == ("auto", 5.0, 2.5, ord("x")), "mode, gap, hang and snap key are remembered"
+app2 = gp.App(gp.build_parser().parse_args(["--windowed", "--mode", "manual", "--gap", "7", "--hang", "3"]))
+assert (app2.smode, app2.gap, app2.hang) == ("manual", 7.0, 3.0) and app2.live_keys == app2.live_manual_keys
+
+# STOP waits for every sample that was counted, and does not hold up the screen while it does
+slow = gp.depth_vis
+gp.depth_vis = lambda *a, **k: (time.sleep(0.1), slow(*a, **k))[1]
+zero_img, zero_depth = np.zeros((H, W, 3), np.uint8), np.zeros((H, W), np.uint16)
+wr = gp.SessionWriter(os.path.join(T, "drain"), {"x": 1}, True)
+for i in range(12): assert wr.add(0.0, zero_img, zero_depth, np.zeros((5, 4), np.float32), 0, 0.0)
+wr.close()
+assert (wr.written, wr.count, wr.failed) == (12, 12, 0) and len(os.listdir(os.path.join(wr.dir, "images"))) == 12
+assert len(list(csv.reader(open(os.path.join(wr.dir, "index.csv"))))) == 13, "every counted sample is a row in index.csv"
+w2, w3 = (gp.SessionWriter(os.path.join(T, "drain"), {}, False) for _ in range(2))
+assert w2.dir != w3.dir; w2.close(); w3.close()
+app = gp.App(gp.build_parser().parse_args(["--windowed", "--mode", "auto"]))
+app.rx, app.frame, app.frame_t = PileRx(), frames[0].copy(), time.time()
+app.press("rec")
+for i in range(12): app.take_sample(app.frame, app.frame_t)
+t0 = time.time(); app.press("rec"); assert time.time() - t0 < 0.5 and app.finishing and "saving 12 samples" in app.msg, "STOP returns at once"
+join_saving(app); assert "Saved 12 samples" in app.msg and app.finishing == []
+gp.depth_vis = slow
+
+# the whole thing on screen: MANUAL piles up dots for as long as it hangs, the snap key saves; AUTO samples every Gap
+gp.LidarReceiver = LiveRx
+app = gp.App(gp.build_parser().parse_args(["--windowed", "--mode", "manual"]))
+on_loop(app, [(0.8, lambda: app.press("rec")), (1.7, lambda: app.on_key(app.snap_key)), (2.2, lambda: shots.update(man=app.compose(app.frame))),
+              (2.7, lambda: app.on_key(app.snap_key)), (3.0, lambda: app.press("rec")), (3.6, lambda: setattr(app, "running", False))])
+app.run()
+new = sorted(set(os.listdir(DS)) - DS_BEFORE - {os.path.basename(man_dir)})
+live = [d for d in new if json.load(open(os.path.join(DS, d, "meta.json")))["sampling"]["mode"] == "manual"]
+assert len(live) == 1, new
+lrows = list(csv.DictReader(open(os.path.join(DS, live[0], "index.csv"))))
+assert len(lrows) == 2 and all(int(r["lidar_points_total"]) >= 2000 and int(r["depth_pixels"]) >= 500 for r in lrows), lrows
+assert shots["man"].shape == (480, 800, 3) and (shots["man"][:, :682] == np.array((52, 177, 242), np.uint8)).all(axis=2).any(), "the fill bar is drawn"
+app = gp.App(gp.build_parser().parse_args(["--windowed", "--mode", "auto", "--gap", "0.5", "--hang", "0.3"]))
+on_loop(app, [(0.8, lambda: app.press("rec")), (3.4, lambda: app.press("rec")), (3.8, lambda: setattr(app, "running", False))])
+app.run()
+new = sorted(set(os.listdir(DS)) - DS_BEFORE - {os.path.basename(man_dir)} - set(live))
+auto = [d for d in new if json.load(open(os.path.join(DS, d, "meta.json")))["sampling"]["mode"] == "auto"]
+assert len(auto) >= 1
+arows = list(csv.DictReader(open(os.path.join(DS, auto[-1], "index.csv"))))
+assert 4 <= len(arows) <= 7, f"a sample every 0.5 s for 2.6 s: {len(arows)}"
+assert json.load(open(os.path.join(DS, auto[-1], "meta.json")))["sampling"] == {"from_sample": 1, "mode": "auto", "gap_s": 0.5, "hang_s": 0.3}
+gp.LidarReceiver = FakeRx
+for d in set(os.listdir(DS)) - DS_BEFORE:
+    shutil.rmtree(os.path.join(DS, d))                                    # the drive holds what it did before this part: the start screen below counts recordings
+app = gp.App(gp.build_parser().parse_args(["--windowed", "--mode", "manual"])); app.save_settings()      # the settings now say MANUAL, 5 s, 2.5 s: Test model must not care
+
 # ---- Test model: a stand-in model that finds one box 4 m away; REC VIDEO records the picture and the predictions
 import gimble_detect as gd
 import onnx
@@ -178,6 +322,7 @@ def make(meta):
     return a
 app = make({"names": ["person"], "imgsz": 640, "round": 5})
 assert app.args.model == gpaths.MODEL_FILE and app.has_dist and app.model_label() == "round 5" and app.live_keys[0] == "rec"
+assert not app.sampling and app.smode == "auto" and app.hang == app.args.window and app.live_keys == ["rec", "dots", "range", "conf", "cam", "quit"], "Test model does not take on Record data's modes"
 assert app.label_for("rec")[0] == "REC VIDEO"
 direct(app, [(1.0, lambda: app.press("rec")), (1.3, lambda: shots.update(label=app.label_for("rec")[0])), (3.2, lambda: app.press("rec")),
              (3.6, lambda: setattr(app, "running", False))])

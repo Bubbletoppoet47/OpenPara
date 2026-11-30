@@ -81,5 +81,11 @@ class LidarReceiver:
             arrays = [a for t, a in self._chunks if t1 - w <= t <= t1]
         return np.concatenate(arrays, axis=0) if arrays else np.empty((0, 4))
 
+    def chunks_after(self, t_after):
+        """[(t_recv, (M,4) array), ...] for every packet that arrived after t_after, oldest first.
+        MANUAL mode uses this to pile up points for as long as the person holds still."""
+        with self._lock:
+            return [(t, a) for t, a in self._chunks if t > t_after]
+
     def alive(self, within=1.0):
         return (time.time() - self.last_packet_time) < within
