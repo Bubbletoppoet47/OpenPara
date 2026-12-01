@@ -68,7 +68,7 @@ off = lambda *keys: not any(A.rb[k].isEnabled() for k in keys)
 
 # ---- the tab, and what it swaps
 tabs = [R.tabText(i) for i in range(R.count())]
-ok(tabs == ["Annotate", "Data", "Models", "Analyse", "Setup"], f"the ribbon has an Analyse tab between Models and Setup: {tabs}")
+ok(tabs == ["Annotate", "Data", "Models", "Analyse", "Setup", "Backfill"], f"the ribbon has an Analyse tab between Models and Setup (and the Backfill tab last): {tabs}")
 ok(w.stack.currentIndex() == 0 and not w._mode_analyse and w.shortcuts and all(s.isEnabled() for s in w.shortcuts), "the annotating view is shown first, its hotkeys awake")
 R.show_page("Analyse"); pump(3)
 ok(w.stack.currentIndex() == 1 and w._mode_analyse and all(not s.isEnabled() for s in w.shortcuts), "the Analyse tab shows its own panel and picture, and the annotating hotkeys sleep")

@@ -166,6 +166,16 @@ run a model of the Annotator's list over it and see how its distance agrees with
 adjustable tolerance at an adjustable confidence), scrub the frames to judge the test by eye, and save a frame picture, a CSV or a one-page report. It was
 tested with made-up models (`test_annotator_analyse.py`); **not yet run with a real trained model**, which needs torch and ultralytics.
 
+**Backfill** (the Annotator's ribbon tab, `addons_src/annotator/app/annotator_backfill.py` + `bf_*.py`): raw Gimble recordings (what the Pi recorder
+writes: `udp.bin`, `frames.csv`, `meta.json`, `frames/`) wait in a saved queue of folders. Pick one to scrub or play it with the LiDAR dots as they were
+measured ("Today's dots") or moved to the moment of each picture ("Backfilled dots"), coloured by distance or by age, with a top-down wall check that says
+how much sharper the moved points are. The settings (camera delay, IMU mounting, turning point, speed) are found in the background from the recording
+itself; there is no settings page. *Export this one* / *Export all* write every picture with its depth (and, if ticked, the moved LiDAR points) straight
+into the open project, and the recording leaves the queue. **Not tested with real recordings**: `test_annotator_backfill_engine.py`,
+`test_annotator_backfill_queue.py` and `test_annotator_backfill.py` use simulated ones (`bf_sim.py`); how a long real recording behaves, how long it takes on a
+slow computer, and how the screen looks beside the approved mock-up still need a real recording and eyes. Left out of the Annotator's tab on purpose, compared
+with the R&D scrubber: the auto-range switch, Lock, dot size, nearest/farthest and the Advanced settings.
+
 **Trainer: two kinds of model, both from random weights** (`addons_src/trainer/`). "Classes + boxes" trains a stock YOLO model
 (`train_helper_job.py`, saved in `Models/Assist`). "Classes + boxes + distance" (`train_distance_job.py`, saved in `Models/Scratch`)
 trains two models one after the other: that same detector, then a separate small distance model (`annotator/app/distance_model.py`)

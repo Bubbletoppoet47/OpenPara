@@ -67,7 +67,7 @@ from PyQt6.QtWidgets import QToolButton
 QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value); pump(2)      # as in the real program: scheduled deletions happen
 R = w.ribbon
 assert w.menuWidget() is None, "no menu bar"
-assert [R.tabText(i) for i in range(R.count())] == ["Annotate", "Data", "Models", "Analyse", "Setup"]
+assert [R.tabText(i) for i in range(R.count())] == ["Annotate", "Data", "Models", "Analyse", "Setup", "Backfill"]
 def page_texts(name):
     return [b.text().replace("\n", " ").replace("&&", "&") for b in R.widget(R.page_index[name]).widget().findChildren(QToolButton)]
 assert page_texts("Annotate") == ["Confirm image", "Previous image", "Next image", "Fit to screen", "Rotate 90°", "Delete frame…", "LiDAR distance", "Clear distance", "Delete box", "Clear & retry AI"], page_texts("Annotate")

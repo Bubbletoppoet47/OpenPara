@@ -11,6 +11,9 @@ Rebuilt in Qt from the Tkinter program in the General-Classification-Annotator r
 - `app/annotator_icons.py`   the `ann_*` drawings in OpenPara's icon look (text-only buttons when the icon kit is not there)
 - `app/annotator_analysis.py` the Analyse tab's numbers (no toolkit): sessions, the LiDAR inside each box, the three comparisons, results, CSV, report, a made-up session
 - `app/annotator_analyse.py` the Analyse tab's screens: setup card, Results / Boxes / Frames, the picture with its verdict colours, the scrubber, the exports
+- `app/annotator_backfill.py` the Backfill tab: the saved queue of raw Gimble recordings, the picture (today's / backfilled / both), the wall check, Play, the clock, the background finder and the export into the open project
+- `app/bf_queue.py`          the queue's file (add, remove, the finder's state, the rig's settings; a damaged file is kept as `.bad`), finding recordings in a folder, thumbnails
+- `app/bf_*.py`              the Backfill engine, ported from the R&D scrubber (`gimble_rd/pc/rd_*.py`): `bf_format`, `bf_lidar`, `bf_rot`, `bf_session` (read a recording), `bf_engine` (move the points), `bf_delay`, `bf_auto` (find the settings), `bf_draw`, `bf_export`; `bf_sim` writes simulated recordings for the tests
 - `app/distance_geo.py`      reads a Trainer's distance-only model (`.opdm`) with numpy alone, and gives the Trainer's numbers
 - `app/distance_assist.py`   which LiDAR dot of a box the distance model's answer points to (numpy only)
 - `app/annotator_canvas.py`  the picture area (zoom, pan, boxes, LiDAR dots, distance hover, hint and frame number)
@@ -24,7 +27,19 @@ Import Gimble session; Models: load AI model, download models, AI confidence; Se
 What is not here on purpose: *File > Check for updates* and *Update folder location* (the old self-updater); OpenPara's add-on updates take
 its place. *Dataset location* reopens the new dataset in the same tab instead of restarting the program.
 Tests: `test_annotator_qt.py` (projects, zips, add-on buttons), `test_annotator_ribbon.py` (ribbon, side panel, thumbnails, stand-alone fallback),
-`test_annotator_analyse.py` (the Analyse tab), `test_distance_geo.py` and `test_annotator_distance_model_qt.py` (distance models), `test_distance_assist.py` and `test_annotator_distance_assist_qt.py` (distance assist).
+`test_annotator_analyse.py` (the Analyse tab), `test_annotator_backfill_engine.py`, `test_annotator_backfill_queue.py` and `test_annotator_backfill.py` (the Backfill tab: the engine, the queue file, the screen and the export, on simulated recordings), `test_distance_geo.py` and `test_annotator_distance_model_qt.py` (distance models), `test_distance_assist.py` and `test_annotator_distance_assist_qt.py` (distance assist).
+
+**Backfill tab: raw Gimble recordings into the project.** *Add recordings* takes a recording folder (or a folder that has several in it, which asks which; folders can also be
+dropped on the list) into a queue that is saved with the Annotator's settings (`backfill_queue.json`). A recording's folder is only read. Picking one reads it in the
+background and shows a picture with the LiDAR dots *backfilled* (the points of the second before the picture, each moved to where it would have been measured if the rig
+had stood still at that moment), *today's* (the points of the last 0.2 s as they are) or both, coloured by distance or by age, with *Play* (at the recording's own speed,
+0.1x to 4x) and a slider, and a top-down *wall check* of the same points as they were and as moved with how much sharper they are. *This recording* gives its length,
+LiDAR and IMU counts, losses and clock, and what the finder set (in numbers). The clock is *automatic* (the L2's own time stamps when they are good, else the arrival
+times), *sensor* or *arrival*. The settings are found in the background after a recording is added (the checkbox *Find the settings when a recording is added*;
+*Find now* asks again) and the row says *Settings found* / *Settings not found yet* / *Settings not found* with the reason. *Export this one* (every picture) and
+*Export all* write the recordings into the open project (a recording already there is skipped; a name already used gets `_2`), with the moved LiDAR points only when
+*Keep the LiDAR points too* is ticked; exported recordings leave the queue; *Stop* ends the job and discards the recording being written. Not in this tab, on purpose:
+thinning out (it stays in the Annotator), an export folder, advanced settings. **Not yet tried with a real recording**; the tests use simulated ones.
 
 **Analyse tab: how well does a model's distance agree with the LiDAR?** Open a recorded Gimble session folder (`images/`, `depth/`, `index.csv`; a dataset
 folder with several sessions asks which), pick a model of the Annotator's list and press *Run analysis*. The model runs once over every frame

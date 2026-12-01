@@ -68,6 +68,12 @@ ICONS = {
     "ann_tab_boxes": ('<rect class="a" x="3.5" y="4" width="7" height="5"/><path class="l" d="M13 6.5h8"/><rect class="b" x="3.5" y="10" width="7" height="5"/><path class="l" d="M13 12.5h8"/>'
                       '<rect class="p" x="3.5" y="16" width="7" height="5"/><path class="l" d="M13 18.5h8"/>', "feat"),
     "ann_tab_scrub": ('<rect class="p" x="3" y="6" width="18" height="12"/><path class="l" d="M3 9.5h18M3 14.5h18"/><path class="n" d="M12 3v18" stroke-width="2"/>', "ana"),
+    # ---- Backfill
+    "ann_bf_add": ('<path class="b" d="M3 6.5h6.5l2 2.5H21v11H3z"/><path class="l" d="M3 10.5h18"/><path class="n" d="M12 12.5v6M9 15.5h6" stroke-width="2"/>', "dat"),
+    "ann_bf_remove": ('<rect class="p" x="3.5" y="3.5" width="17" height="17"/><path class="n" d="M8 8l8 8M16 8l-8 8" stroke-width="2"/>', "cut"),
+    "ann_bf_export": ('<rect class="b" x="3" y="5" width="13" height="11"/><path class="a" d="M3 14l4-3.5 3 2.5 2.5-2 3.5 3v2H3z"/><path class="n" d="M14 18.5h7M18.2 15.5l3 3-3 3" stroke-width="2"/>', "dat"),
+    "ann_bf_export_all": ('<rect class="b" x="3" y="3" width="11" height="8"/><rect class="b" x="6" y="7" width="11" height="8"/><path class="a" d="M6 13l3-2.5 2.5 2 2-1.5 3.5 2.5v1H6z"/><path class="n" d="M12 19.5h9M17.2 16.5l3 3-3 3" stroke-width="2"/>', "dat"),
+    "ann_bf_find": ('<circle class="b" cx="10" cy="10" r="6.5"/><path class="l" d="M14.8 14.8L21 21" stroke-width="2.4"/><path class="a" d="M10 6.5l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1z"/>', "ana"),
     # ---- the Trainer window: the four kinds of model, and Start / Stop
     "trn_detector": ('<rect class="p" x="3.5" y="5" width="17" height="14" stroke-dasharray="2.5 1.8"/><rect class="a" x="3.5" y="5" width="7" height="3.6"/><path class="l" d="M7 13.5l3 3 5-6" stroke-width="2"/>', "ai"),
     "trn_detector_dist": ('<rect class="p" x="3.5" y="3.5" width="14" height="11" stroke-dasharray="2.5 1.8"/><rect class="a" x="3.5" y="3.5" width="6" height="3"/>'

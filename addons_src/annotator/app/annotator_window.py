@@ -34,6 +34,7 @@ except ImportError:
 
 import annotator_core as ac
 import annotator_analyse as ana
+import annotator_backfill as bfill
 import annotator_canvas as cv
 import annotator_dialogs as dlg
 import annotator_panel as pnl
@@ -237,8 +238,9 @@ class AnnotatorWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         self._mode_analyse = False                           # the Analyse tab is shown (its own panel and picture, its own status line)
+        self._mode_backfill = False                          # the Backfill tab is shown (the queue, the picture, the wall check)
         self.distance_model = None                           # a Trainer's distance-only model (distance_geo.GeoModel): what gives the distance of a box, apart from the detector
-        self._analyse_status = self._annotate_status = ""
+        self._analyse_status = self._annotate_status = self._backfill_status = ""
         self.ribbon = rib.Ribbon()
         outer.addWidget(self.ribbon)
         self.stack = QStackedWidget()
@@ -269,6 +271,8 @@ class AnnotatorWindow(QMainWindow):
         analyse_body.setStretchFactor(1, 1)
         analyse_body.setSizes([330, 900])
         self.stack.addWidget(analyse_body)
+        self.backfill = bfill.BackfillTab(self)              # the Backfill tab: raw Gimble recordings in a saved queue, exported into this project (annotator_backfill.py)
+        self.stack.addWidget(self.backfill.page)
         self._build_ribbon()
         # status line: what is open at the left, the AI model and any running job at the right
         self.status_label = QLabel("No project loaded")
@@ -387,6 +391,7 @@ class AnnotatorWindow(QMainWindow):
             B("hotkeys", "ann_hotkeys", "Hotkeys…", "Keys for classes and actions.", self.edit_hotkeys),
             B("my_name", "ann_name", "My name…", "Stamped on the data you export.", self.change_my_name),
         ])
+        self.backfill.bind_ribbon(R.add_page("Backfill", self.backfill.ribbon_items()))
         corner = QWidget()                                   # what this is and which project, beside the tabs
         cl = QHBoxLayout(corner)
         cl.setContentsMargins(0, 0, 8, 0)
@@ -400,31 +405,40 @@ class AnnotatorWindow(QMainWindow):
         R.currentChanged.connect(self._on_ribbon_tab)
 
     def _on_ribbon_tab(self, index):
-        """The Analyse tab swaps the side panel and the picture for its own; the annotating hotkeys sleep while it is shown."""
-        on = self.ribbon.tabText(index) == "Analyse"
-        if on == self._mode_analyse:
+        """The Analyse and Backfill tabs swap the side panel and the picture for their own; the annotating hotkeys sleep while either is shown."""
+        name = self.ribbon.tabText(index)
+        an, bf = name == "Analyse", name == "Backfill"
+        if an == self._mode_analyse and bf == self._mode_backfill:
             return
-        self._mode_analyse = on
-        self.stack.setCurrentIndex(1 if on else 0)
+        self._mode_analyse, self._mode_backfill = an, bf
+        self.stack.setCurrentIndex(1 if an else 2 if bf else 0)
         for sc in self.shortcuts:
-            sc.setEnabled(not on)
-        if on:
+            sc.setEnabled(not (an or bf))
+        if an:
             self.analyse.refresh_models()
             self.status_label.setText(self._analyse_status)
             self.analyse.view.canvas.setFocus()
+        elif bf:
+            self.status_label.setText(self._backfill_status)
+            self.backfill.activate()
         else:
             self.status_label.setText(self._annotate_status)
             self.canvas.setFocus()
 
     def _show_status(self, text):
-        """The annotating view's status line (kept, and shown unless the Analyse tab is up)."""
+        """The annotating view's status line (kept, and shown unless the Analyse or Backfill tab is up)."""
         self._annotate_status = text
-        if not self._mode_analyse:
+        if not (self._mode_analyse or self._mode_backfill):
             self.status_label.setText(text)
 
     def show_analyse_status(self, text):
         self._analyse_status = text
         if self._mode_analyse:
+            self.status_label.setText(text)
+
+    def show_backfill_status(self, text):
+        self._backfill_status = text
+        if self._mode_backfill:
             self.status_label.setText(text)
 
     def _refresh_bar(self):
@@ -773,6 +787,7 @@ class AnnotatorWindow(QMainWindow):
 
     def closeEvent(self, e):
         self.analyse.shutdown()
+        self.backfill.shutdown()
         w = self._web
         if w is not None:
             try:
@@ -860,7 +875,7 @@ class AnnotatorWindow(QMainWindow):
                 continue
             sc = QShortcut(qtk.to_qt_sequence(b), self)
             sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-            sc.setEnabled(not self._mode_analyse)
+            sc.setEnabled(not (self._mode_analyse or self._mode_backfill))
             if action.startswith("class:"):
                 sc.activated.connect(lambda i=int(action[6:]): self._set_active_class(i))
             else:

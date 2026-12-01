@@ -1070,7 +1070,7 @@ class Project:
                 counts[sid] = counts.get(sid, 0) + 1
         return sorted(counts.items())
 
-    def import_gimble_session(self, session_dir, stride=1, copy_lidar=True, progress_cb=None):
+    def import_gimble_session(self, session_dir, stride=1, copy_lidar=True, progress_cb=None, source_path=None, extra=None):
         """Imports a session folder written by gimble_pi.py: every `stride`-th sample becomes an
         image in images/unannotated/ with id "gim_<session>_<idx:06d>", and its LiDAR depth
         (depth/<id>.png, plus lidar/<id>.npz when copy_lidar) travels with it so the depth
@@ -1082,6 +1082,9 @@ class Project:
         sample you've already annotated is never touched. The session's meta.json / index.csv
         (camera matrix, distortion, camera<-LiDAR extrinsics, capture settings) are copied to
         sessions/<session>/.
+
+        source_path: what the set's record says it came from, when that is not `session_dir` itself (the Backfill tab builds the session in a
+        temporary folder and says the recording it was made from); extra: more keys for that record (a dict).
 
         Returns dict: new_ids, skipped_existing, missing (sample indices whose image file wasn't
         there), no_depth (indices imported without usable depth), session_id."""
@@ -1165,12 +1168,14 @@ class Project:
             new_ids.append(img_id)
 
         prev = self.manifest['sessions_imported'].get(session_id, {'samples_imported': 0})
-        self.manifest['sessions_imported'][session_id] = {
-            'path': session_dir,
+        record = {
+            'path': source_path or session_dir,
             'stride': stride,
             'samples_imported': prev['samples_imported'] + len(new_ids),
             'copied_lidar': bool(copy_lidar),
         }
+        record.update(extra or {})
+        self.manifest['sessions_imported'][session_id] = record
         self.save_manifest()
         return {'new_ids': new_ids, 'skipped_existing': skipped, 'missing': missing,
                 'no_depth': no_depth, 'session_id': session_id}
