@@ -1,11 +1,19 @@
 """lidar_net.py - the LiDAR network: a camera-only depth heat map.  Needs PyTorch (the Trainer's job imports it; the window and the tests of the data never do).
 
 The network is a small encoder-decoder (a U-Net) trained from scratch.  It is given the picture (resized to the size the model file says) and two channels that say where in the picture
-each pixel is (row and column, from -1 to 1: how high a thing sits in the picture is the strongest hint of how far it is), and answers with the natural log of the distance in metres for
-every pixel.  Five things are kept simple on purpose:
+each pixel is (row and column, from -1 to 1: how high a thing sits in the picture is the strongest hint of how far it is), and answers for every pixel with a distance in metres.  It has
+two ways to answer (the model file's "head" says which; every file made before the second existed has the first):
+
+    * one number per cell: the natural log of the distance, trained with a smooth L1 loss
+    * a spread of chances per cell over `bins` distance ranges (equal steps in ln distance, from dmin to the range), trained with the cross-entropy against a bell of credit around the
+      true distance (lidar_data.soft_target); the distance it shows is the median of the chances (lidar_data.median_ln), so a cell that is split between near and far shows the likelier
+      side and not the middle.  The maps, the scoring, predict() and the model file's other contents are the same for both: the viewer and Model testing only ever see a map in metres.
+
+Five things are kept simple on purpose:
 
     * the answer is held between ln(dmin) and ln(range): a thing at or beyond the maximum range is "range or more"
-    * the loss is only at real dots: the cells of the target (lidar_data.dots_to_grid) that hold a dot; a cell at the range asks only that the answer is not below it
+    * the loss is only at real dots: the cells of the target (lidar_data.dots_to_grid) that hold a dot; a cell at the range asks only that the answer is not below it (the one-number answer),
+      or has all of its credit in the last ranges (the bins answer)
     * a cell pulls as hard as it can be trusted (lidar_data.calibrate_weights: how many dots it holds and how well they agree), unless that is switched off; the held-out score and the choice
       of the best epoch never use the weights, so a run scores the same with them on or off
     * no zoom, crop or scale change in the training data: how far a thing is depends on how big it looks, so changing the scale changes the right answer.  What is changed:
@@ -38,23 +46,48 @@ def conv_block(cin, cout, stride=1):
                          nn.Conv2d(cout, cout, 3, 1, 1, bias=False), nn.BatchNorm2d(cout), nn.ReLU(inplace=True))
 
 
-class LidarNet(nn.Module):
-    """picture (B, 3, H, W) in 0 to 1  ->  ln distance (B, 1, H, W).  H and W are multiples of 16."""
+def soft_target_t(ln, lo, hi, bins, softness):
+    """lidar_data.soft_target for tensors: ln (n,) -> (n, bins) chances that add up to 1 along each row (the answer key of the bins answer)."""
+    v = ln.float().clamp(lo, hi)
+    e = lo + (hi - lo) * torch.arange(bins + 1, device=v.device, dtype=torch.float32) / bins
+    cdf = 0.5 * (1.0 + torch.erf((e[None, :] - v[:, None]) / (float(softness) * math.sqrt(2.0))))
+    mass = cdf[:, 1:] - cdf[:, :-1]
+    return mass / mass.sum(1, keepdim=True).clamp_min(1e-12)
 
-    def __init__(self, width=24, coords=True, dmin=ld.DMIN, range_m=30.0):
+
+def median_ln_t(logits, lo, hi):
+    """lidar_data.median_ln for tensors: raw scores (B, bins, H, W) -> the median of the chances as ln distance (B, 1, H, W).  A median in the last range is the range itself."""
+    p = torch.softmax(logits.float(), 1)
+    n = p.shape[1]
+    cdf = p.cumsum(1)
+    k = (cdf < 0.5).sum(1, keepdim=True).clamp(max=n - 1)
+    pk = p.gather(1, k)
+    prev = cdf.gather(1, k) - pk
+    frac = ((0.5 - prev) / pk.clamp_min(1e-12)).clamp(0.0, 1.0)
+    ln = lo + (k.to(p.dtype) + frac) * ((hi - lo) / n)
+    return torch.where(k == n - 1, torch.full_like(ln, hi), ln)
+
+
+class LidarNet(nn.Module):
+    """picture (B, 3, H, W) in 0 to 1  ->  ln distance (B, 1, H, W).  H and W are multiples of 16.
+    bins = 0: the head is one number per cell.  bins > 0: the head is `bins` scores per cell (logits() gives them), and forward() gives the median of the chances they stand for."""
+
+    def __init__(self, width=24, coords=True, dmin=ld.DMIN, range_m=30.0, bins=0):
         super().__init__()
         self.coords = bool(coords)
+        self.bins = max(0, int(bins))
         self.lo, self.hi = math.log(dmin), math.log(range_m)
-        self.mid = 0.5 * (self.lo + self.hi)                 # the answer starts in the middle of what is allowed
+        self.mid = 0.5 * (self.lo + self.hi)                 # the one-number answer starts in the middle of what is allowed
         c = int(width)
         chs = [c, 2 * c, 4 * c, 8 * c, 8 * c]
         self.enc = nn.ModuleList([conv_block(3 + 2 * int(self.coords), chs[0]), conv_block(chs[0], chs[1], 2), conv_block(chs[1], chs[2], 2),
                                   conv_block(chs[2], chs[3], 2), conv_block(chs[3], chs[4], 2)])
         self.ctx = nn.Sequential(nn.Linear(chs[4], chs[4]), nn.ReLU(inplace=True))        # what the whole picture is like, added to every place of the smallest map
         self.dec = nn.ModuleList([conv_block(chs[4] + chs[3], chs[3]), conv_block(chs[3] + chs[2], chs[2]), conv_block(chs[2] + chs[1], chs[1]), conv_block(chs[1] + chs[0], chs[0])])
-        self.head = nn.Conv2d(chs[0], 1, 1)
+        self.head = nn.Conv2d(chs[0], max(1, self.bins), 1)
 
-    def forward(self, x):
+    def features(self, x):
+        """The last layer of the decoder, (B, width, H, W): what both heads read."""
         x = (x - MEAN) / STD
         if self.coords:
             b, _c, h, w = x.shape
@@ -70,17 +103,28 @@ class LidarNet(nn.Module):
             skip = skips[3 - k]
             x = F.interpolate(x, size=skip.shape[-2:], mode="bilinear", align_corners=False)
             x = blk(torch.cat([x, skip], 1))
-        return self.mid + self.head(x)
+        return x
+
+    def logits(self, x):
+        """The raw scores of the bins head, (B, bins, H, W): a softmax over the second axis is the chance of each distance range."""
+        if not self.bins:
+            raise ValueError("this network answers with one number per cell: it has no scores per distance range")
+        return self.head(self.features(x))
+
+    def forward(self, x):
+        y = self.head(self.features(x))
+        return median_ln_t(y, self.lo, self.hi) if self.bins else self.mid + y
 
     def depth(self, x):
         """Metres (B, H, W), held between dmin and the range."""
         return torch.exp(self.forward(x).float().clamp(self.lo, self.hi)).squeeze(1)
 
 
-def build(size, coords=True, dmin=ld.DMIN, range_m=30.0):
+def build(size, coords=True, dmin=ld.DMIN, range_m=30.0, bins=0):
+    """bins: 0 = one number per cell; otherwise the number of distance ranges the network gives chances for."""
     if size not in WIDTHS:
         raise ValueError(f"unknown size {size!r}: use one of {', '.join(WIDTHS)}")
-    return LidarNet(WIDTHS[size], coords, dmin, range_m)
+    return LidarNet(WIDTHS[size], coords, dmin, range_m, bins)
 
 
 def count_params(model):
@@ -97,6 +141,18 @@ def masked_loss(pred, ln, mask, far, beta=0.2, weight=None):
     if weight is None:
         return F.smooth_l1_loss(eff[mask], ln[mask], beta=beta)
     per = F.smooth_l1_loss(eff[mask], ln[mask], beta=beta, reduction="none")
+    return (per * weight[mask].to(per.dtype)).sum() / mask.sum().to(per.dtype)
+
+
+def bins_loss(logits, ln, mask, lo, hi, softness, weight=None):
+    """The loss of the bins answer: at the cells that hold a dot, the cross-entropy between the network's chances (softmax of `logits`, (B, bins, H, W)) and the bell of credit around the
+    cell's true distance `ln` (soft_target_t; a cell at the range has the half bell below it, so its credit is all in the last ranges).  `weight`: as masked_loss."""
+    if not bool(mask.any()):
+        return logits.sum() * 0.0
+    sel = logits.float().permute(0, 2, 3, 1)[mask]
+    per = -(soft_target_t(ln[mask], lo, hi, sel.shape[1], softness) * F.log_softmax(sel, 1)).sum(1)
+    if weight is None:
+        return per.mean()
     return (per * weight[mask].to(per.dtype)).sum() / mask.sum().to(per.dtype)
 
 
@@ -186,7 +242,10 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     """Trains from scratch.  cfg: size, width (picture size across), height, range_m, epochs, batch, lr, seed, workers, patience (0 = never), weights (lidar_data.calibrate_weights, or
     None / missing: every cell that holds a dot pulls the same).  The weights only change how hard a cell pulls in training; the held-out score, the choice of the best epoch and the
     stop-early rule never use them.
-    -> {"state": best state_dict (cpu), "history": [per epoch dict], "best_epoch", "scores", "scores_hidden", "params", "device"}; on_best(epoch, state) is called at each new best."""
+    head: None / missing = one number per cell, or what lidar_data.clean_head gives for "bins" (the answer is a spread of chances over distance ranges: bins, softness).
+    probe: how many training frames (evenly spaced, at most; default lidar_data.PROBE_FRAMES, 0 = none) are scored after every epoch the way the held-out frames are (no mirror, no colour
+    change, the network in evaluation mode), so the log shows the error on frames the network trains on next to the error on frames it has not seen.
+    -> {"state": best state_dict (cpu), "history": [per epoch dict], "best_epoch", "scores", "scores_hidden", "params", "device", "head"}; on_best(epoch, state) is called at each new best."""
     seed = int(cfg.get("seed", 0))
     torch.manual_seed(seed)
     random.seed(seed)
@@ -194,8 +253,10 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     device = pick_device()
     amp = device.type == "cuda"
     w, h, range_m = int(cfg["width"]), int(cfg["height"]), float(cfg["range_m"])
-    model = build(cfg["size"], True, ld.DMIN, range_m).to(device)
+    head = ld.clean_head(cfg.get("head"))
+    model = build(cfg["size"], True, ld.DMIN, range_m, head["bins"] if head else 0).to(device)
     params = count_params(model)
+    probe = ld.evenly_spaced(rows_train, int(cfg.get("probe", ld.PROBE_FRAMES)))
     cal = cfg.get("weights") or None
     workers = int(cfg.get("workers", 0))
     batch = max(1, min(int(cfg.get("batch", 8)), len(rows_train)))
@@ -208,8 +269,12 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     scaler = make_scaler(amp)
     log(f"network {cfg['size']}: {params:,} parameters, picture {w} x {h}, range {range_m:g} m, {len(rows_train)} training frames, {len(rows_val)} held out, batch {batch}, "
         f"{epochs} epochs on {device.type}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else ""))
+    for line in ld.bins_text(head, range_m):
+        log(line)
     log("training loss: " + ("each cell pulls as hard as it can be trusted (few dots, or dots that disagree, pull less; average weight 1); the held-out score is not weighted" if cal
                              else "every cell that holds a dot pulls the same"))
+    if probe:
+        log(f"training error: after every epoch {len(probe)} training frames are scored the way the held-out frames are (no mirror or colour change), to show how well the network does on frames it trains on")
     patience = int(cfg.get("patience", 0))
     if patience:
         log(f"stops early after {patience} epochs without a better score, counted from epoch {ld.stop_counts_from(epochs)} (when the learning rate is down to half of its largest value); "
@@ -225,8 +290,11 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
         for img, ln, mask, far, wt in dl:
             img, ln, mask, far = img.to(device, non_blocking=True), ln.to(device), mask.to(device), far.to(device)
             with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
-                out = model(img)
-            loss = masked_loss(out.float().squeeze(1), ln, mask, far, weight=wt.to(device) if cal else None)
+                out = model.logits(img) if head else model(img)
+            if head:
+                loss = bins_loss(out, ln, mask, model.lo, model.hi, head["softness"], weight=wt.to(device) if cal else None)
+            else:
+                loss = masked_loss(out.float().squeeze(1), ln, mask, far, weight=wt.to(device) if cal else None)
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
@@ -237,16 +305,20 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
             total += float(loss)
             n += 1
         sc, sh = evaluate(model, rows_val, w, h, range_m, device, batch=max(1, min(16, batch * 2)), seed=seed, workers=0, amp=amp, cal=cal) if rows_val else (None, None)
+        tr = evaluate(model, probe, w, h, range_m, device, batch=max(1, min(16, batch * 2)), seed=seed, workers=0, amp=amp)[0] if probe else None
         row = {"epoch": epoch, "loss": total / max(1, n), "val_median_rel": sc["median_rel"] if sc else None, "val_within_20": sc["within_20"] if sc else None,
                "val_mae_m": sc["mae_m"] if sc else None, "seconds": time.time() - t0}
+        if tr and tr.get("n"):
+            row["train_median_rel"], row["train_within_20"], row["train_mae_m"] = tr["median_rel"], tr["within_20"], tr["mae_m"]
         trust = {t["name"]: t["median_rel"] for t in sc.get("by_trust", [])} if sc else {}
         if trust:
             row["val_by_trust"] = trust
         history.append(row)
         err = row["val_median_rel"]
         by_trust = ("  by trust (high / middle / low): " + " / ".join("-" if trust.get(k) is None else f"{100 * trust[k]:.1f}" for k in ("high", "middle", "low")) + " %") if trust else ""
+        on_train = f"  training frames: median error {100 * row['train_median_rel']:.1f} %, {100 * row['train_within_20']:.0f} % within 20 %" if "train_median_rel" in row else ""
         log(f"epoch {epoch}/{epochs}  loss {row['loss']:.4f}" + (f"  held out: median error {100 * err:.1f} %, {100 * row['val_within_20']:.0f} % within 20 %, mean {row['val_mae_m']:.2f} m"
-                                                                  if err is not None else "") + by_trust + f"  ({row['seconds']:.0f} s)")
+                                                                  if err is not None else "") + on_train + by_trust + f"  ({row['seconds']:.0f} s)")
         score = err if err is not None else row["loss"]
         improved = best is None or score < best
         if improved:
@@ -261,7 +333,8 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
             break
     if best_state is None:
         raise RuntimeError("training ended before the first epoch finished")
-    return {"state": best_state, "history": history, "best_epoch": best_epoch, "scores": best_scores[0], "scores_hidden": best_scores[1], "params": params, "device": device.type}
+    return {"state": best_state, "history": history, "best_epoch": best_epoch, "scores": best_scores[0], "scores_hidden": best_scores[1], "params": params, "device": device.type,
+            "head": head}
 
 
 # ---------------------------------------------------------------- files and predictions
@@ -277,7 +350,8 @@ def load(path, device=None):
     if h is None:
         raise ValueError(f"{os.path.basename(path)} is not a LiDAR network file")
     device = device or pick_device()
-    model = build(h["size"], h.get("coords", True), h["dmin"], h["range_m"])
+    head = ld.clean_head(h.get("head"))                          # a file made before the bins answer existed has no head: one number per cell
+    model = build(h["size"], h.get("coords", True), h["dmin"], h["range_m"], head["bins"] if head else 0)
     data = io.BytesIO(lm.read_weights(path))
     try:
         state = torch.load(data, map_location="cpu", weights_only=True)
@@ -288,9 +362,10 @@ def load(path, device=None):
     return model.to(device).eval(), h
 
 
-def from_state(size, range_m, state, device=None, coords=True):
-    """A network in eval mode from a state_dict held in memory (what train() returns), for predict() before the file is written."""
-    model = build(size, coords, ld.DMIN, range_m)
+def from_state(size, range_m, state, device=None, coords=True, head=None):
+    """A network in eval mode from a state_dict held in memory (what train() returns), for predict() before the file is written.  head: what train() returned under "head"."""
+    head = ld.clean_head(head)
+    model = build(size, coords, ld.DMIN, range_m, head["bins"] if head else 0)
     model.load_state_dict(state)
     return model.to(device or pick_device()).eval()
 

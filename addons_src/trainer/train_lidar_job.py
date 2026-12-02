@@ -8,7 +8,9 @@ What it does, in order:
     2  the plain baseline: a fifth of the dots of every held-out frame are hidden and filled in from the others by interpolation (nearest dot, the four nearest), given all of them,
        one in ten and one in a hundred.  This needs no PyTorch.  With size "baseline" the run ends here.
     3  the network, from scratch (lidar_net): the loss only at real dots, each cell pulling as hard as it can be trusted (how many dots it holds, how well they agree; the "weights"
-       setting, on unless switched off), no zoom or scale change, scored at the held-out dots after every epoch (not weighted); the best epoch is kept
+       setting, on unless switched off), no zoom or scale change, scored at the held-out dots after every epoch (not weighted), and at a sample of the training frames the same way
+       (the training error); the best epoch is kept.  The "head" setting says what the network answers with: "bins" (the default; a spread of chances over `bins` distance ranges, with
+       a bell of credit `softness` per cent wide around the true distance) or "number" (one number per cell, as before)
     4  the verdict: the network's error at the hidden dots next to the baseline's at the same dots, by distance range, and which shares of dots the baseline needs to do as well
     5  box by box (lidar_eval): the held-out boxes that have a confirmed distance, answered by the network (the middle half of the box on its map), by plain interpolation from the
        dots around the box, and by each geo model (.opdm) of the project; boxes.json in the run folder.  The plain-interpolation size does this too, without the network.
@@ -31,7 +33,7 @@ import lidar_data as ld  # noqa: E402
 import lidar_eval as le  # noqa: E402
 import lidar_model as lm  # noqa: E402
 
-DEFAULTS = {"range_m": None, "seed": 0, "lr": 2e-3, "patience": 0, "workers": None, "weights": True}
+DEFAULTS = {"range_m": None, "seed": 0, "lr": 2e-3, "patience": 0, "workers": None, "weights": True, "head": "bins", "bins": 64, "softness": 10}
 
 
 def fail(job, message):
@@ -148,8 +150,9 @@ def run(job, say=None):
         for line in ld.weights_text(None):
             say(line)
         say("")
+    head = ld.clean_head(P["head"], P["bins"], float(P["softness"]) / 100.0)             # the setting is in per cent of the distance; the network's own number is in ln distance
     cfg = {"size": size, "width": pw, "height": ph, "range_m": range_m, "epochs": int(job["epochs"]), "batch": int(job["batch"]), "lr": float(P["lr"]), "seed": seed,
-           "workers": int(workers), "patience": int(P["patience"]), "weights": cal}
+           "workers": int(workers), "patience": int(P["patience"]), "weights": cal, "head": head}
     best_pt = os.path.join(run_dir, "best_state.pt")
     res = lnet.train(train_rows, val_rows, cfg, log=lambda s: print(s, flush=True), on_best=lambda _e, st: torch.save(st, best_pt))
     sc, sh = res["scores"], res["scores_hidden"]
@@ -164,15 +167,18 @@ def run(job, say=None):
     for line in verdict(sh, base):
         say(line)
 
-    net = lnet.from_state(size, range_m, res["state"])
+    net = lnet.from_state(size, range_m, res["state"], head=res["head"])
     bx = box_report(lambda f: lnet.predict(net, {"input": [pw, ph]}, f.image))
     scores = {"dist_median_err": round(sh["median_rel"], 4), "dist_within_20": round(sh["within_20"], 4), "dist_mae_m": round(sh["mae_m"], 3)} if sh["n"] else {}
+    best_row = next((r for r in res["history"] if r["epoch"] == res["best_epoch"]), {})
     cam = {k: camera.get(k) for k in ("image_size", "camera_matrix", "warnings", "consistent")}
     trained = {"trainer": job.get("trainer"), "frames_train": len(train_rows), "frames_val": len(val_rows), "split": fr.get("split"), "seed": seed, "epochs": cfg["epochs"],
                "best_epoch": res["best_epoch"], "batch": cfg["batch"], "lr": cfg["lr"], "device": res["device"], "torch": torch.__version__, "hidden_dots": sh["n"],
                "held_out_dots": sc["n"] if sc else 0, "histogram": {k: stats.get(k) for k in ("edges", "counts", "percentiles", "dots", "frames")}, "boxes": le.compact(bx),
-               "cell_weights": cal, "by_trust": sc.get("by_trust") if sc else None}
-    header = lm.make_header(size, (pw, ph), (W, H), range_m, ld.DMIN, camera=cam, params=res["params"], scores=scores, by_range=sh["bins"], baseline=base_rows, trained=trained)
+               "cell_weights": cal, "by_trust": sc.get("by_trust") if sc else None, "head": res["head"], "train_median_rel": best_row.get("train_median_rel"),
+               "train_within_20": best_row.get("train_within_20")}
+    header = lm.make_header(size, (pw, ph), (W, H), range_m, ld.DMIN, camera=cam, params=res["params"], scores=scores, by_range=sh["bins"], baseline=base_rows, trained=trained,
+                            head=res["head"])
     model_path = lm.write(os.path.join(run_dir, "models", "lidar" + lm.EXT), header, lnet.state_bytes(res["state"]))
     saved = []
     mdirs = job.get("models_dirs") or []
@@ -191,7 +197,8 @@ def run(job, say=None):
         json.dump(res["history"], f, indent=1)
     jc.write_result(job, ok=True, kind="lidar_net", best=model_path, info=info, saved=saved, finished=time.time(), by_range=sh["bins"], baseline=base_rows, range_m=range_m,
                     history=res["history"], boxes=le.compact(bx), cell_weights=cal, by_trust=sc.get("by_trust") if sc else None)
-    say(f"\nDone. Best epoch {res['best_epoch']} of {cfg['epochs']}: median error {100 * sh['median_rel']:.1f} % at the hidden dots ({100 * sh['within_20']:.0f} % within 20 %).")
+    say(f"\nDone. Best epoch {res['best_epoch']} of {cfg['epochs']}: median error {100 * sh['median_rel']:.1f} % at the hidden dots ({100 * sh['within_20']:.0f} % within 20 %)."
+        + (f" At that epoch the training frames scored {100 * best_row['train_median_rel']:.1f} % ({100 * best_row['train_within_20']:.0f} % within 20 %)." if best_row.get("train_median_rel") is not None else ""))
     for p in saved:
         say(f"Saved as a new model: {p}")
     return 0

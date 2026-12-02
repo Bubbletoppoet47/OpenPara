@@ -414,6 +414,101 @@ def weights_text(cal):
     return out
 
 
+# ---------------------------------------------------------------- the distance ranges: an answer that is a spread of chances (the "bins" head)
+# The network's other answer is one number per cell.  This one splits the distance between DMIN and the maximum range into BINS ranges, each the same share wider than the one before
+# (equal steps in ln distance, so a range at 1 m is as wide in per cent as one at 20 m), and the network gives every cell a chance for each range.  The answer key is not one range: it is a
+# bell of credit around the true distance, so the ranges next to the right one are partly right too.  The distance that is shown is the median of the chances.
+BINS_DEFAULT = 64                            # how many distance ranges
+SOFT_DEFAULT = 0.10                          # how wide the bell of credit around the true distance is, in ln distance (0.10 is about 10 % of the distance)
+BINS_LIMITS = (8, 256)
+SOFT_LIMITS = (0.01, 0.5)
+PROBE_FRAMES = 300                           # the training frames the training error is read at (evenly spaced), the same number the weights are set from
+
+_erf = np.vectorize(math.erf, otypes=[float])
+
+
+def clean_head(head, bins=BINS_DEFAULT, softness=SOFT_DEFAULT):
+    """What the setting means: head "bins" -> {"type": "bins", "bins": n, "softness": s} (both held inside their limits), anything else -> None (one number per cell).
+    `head` may also be a dict like that (what a model file holds): its own bins and softness are used."""
+    if isinstance(head, dict):
+        if head.get("type") != "bins":
+            return None
+        bins, softness = head.get("bins", bins), head.get("softness", softness)
+    elif head != "bins":
+        return None
+    try:
+        n, s = int(round(float(bins))), float(softness)
+    except (TypeError, ValueError):
+        n, s = BINS_DEFAULT, SOFT_DEFAULT
+    return {"type": "bins", "bins": max(BINS_LIMITS[0], min(BINS_LIMITS[1], n)), "softness": max(SOFT_LIMITS[0], min(SOFT_LIMITS[1], s if math.isfinite(s) else SOFT_DEFAULT))}
+
+
+def bin_edges_ln(lo, hi, bins):
+    """The edges of the ranges in ln distance: bins + 1 values from lo to hi, equally spaced."""
+    return lo + (hi - lo) * np.arange(int(bins) + 1) / int(bins)
+
+
+def bin_edges_m(range_m, bins, dmin=DMIN):
+    """The edges of the ranges in metres (the first is dmin, the last the maximum range)."""
+    return np.exp(bin_edges_ln(math.log(dmin), math.log(range_m), bins))
+
+
+def soft_target(ln, lo, hi, bins, softness):
+    """The answer key for cells whose true distance is `ln` (ln metres, held between lo and hi): (n, bins) chances that add up to 1 along each row.
+    The chance of a range is how much of a bell (its spread `softness`, in ln distance, centred on the true distance) lies in the range, with what lies outside lo to hi taken away."""
+    v = np.clip(np.asarray(ln, float).reshape(-1), lo, hi)
+    e = bin_edges_ln(lo, hi, bins)
+    cdf = 0.5 * (1.0 + _erf((e[None, :] - v[:, None]) / (float(softness) * math.sqrt(2.0))))
+    mass = np.diff(cdf, axis=1)
+    return mass / np.maximum(mass.sum(1, keepdims=True), 1e-12)
+
+
+def median_ln(probs, lo, hi):
+    """The distance (ln metres) with half of the chances below it: `probs` (..., bins) add up to 1 along the last axis; inside a range the chance is taken as even.  A median that falls in the
+    last range ("the maximum range or more") is the maximum range itself, so a cell that is far gets exactly the range, as the one-number answer gives."""
+    p = np.asarray(probs, float)
+    n = p.shape[-1]
+    cdf = np.cumsum(p, axis=-1)
+    k = np.minimum((cdf < 0.5).sum(-1), n - 1)[..., None]
+    pk = np.take_along_axis(p, k, -1)[..., 0]
+    prev = np.take_along_axis(cdf, k, -1)[..., 0] - pk
+    frac = np.clip((0.5 - prev) / np.maximum(pk, 1e-12), 0.0, 1.0)
+    ln = lo + (k[..., 0] + frac) * (hi - lo) / n
+    return np.where(k[..., 0] == n - 1, hi, ln)
+
+
+def soft_floor(lo, hi, bins, softness):
+    """The lowest the cross-entropy of the bins answer can go: the spread of the answer key itself (in nats), for a true distance in the middle of the ranges.  A cell whose key is spread
+    over several ranges cannot be answered with a loss of 0, so the loss of this answer is not on the scale of the one-number answer's."""
+    t = soft_target([0.5 * (lo + hi)], lo, hi, bins, softness)[0]
+    t = t[t > 0]
+    return float(-(t * np.log(t)).sum())
+
+
+def bins_text(head, range_m, dmin=DMIN):
+    """Lines for the log: what the network answers with."""
+    if not head:
+        return ["the network answers with one number for every cell (the natural log of the distance)"]
+    n, s = int(head["bins"]), float(head["softness"])
+    lo, hi = math.log(dmin), math.log(range_m)
+    grow = math.exp((hi - lo) / n) - 1.0
+    out = [f"the network answers with a spread of chances over {n} distance ranges from {dmin:g} m to {range_m:g} m, each {100 * grow:.1f} % wider than the one before; the distance it shows is the median of the chances",
+           f"  the answer key is a bell of credit {100 * s:.0f} % wide around the true distance (the ranges next to the right one are partly right); the loss is the cross-entropy against it,",
+           f"  which cannot go below about {soft_floor(lo, hi, n, s):.2f} because the key is itself spread over several ranges: it is not on the scale of the one-number answer's loss"]
+    if s < 0.5 * (hi - lo) / n:
+        out.append(f"  warning: the bell is narrower than half a range ({100 * grow:.1f} % wide): the key is then nearly one range, and the distance shown can only be as exact as a range. "
+                   "Use more ranges or a wider bell.")
+    return out
+
+
+def evenly_spaced(items, n):
+    """At most n of the items, evenly spaced through the list, in order."""
+    items = list(items)
+    if n <= 0 or len(items) <= n:
+        return items if n > 0 else []
+    return [items[k] for k in np.unique(np.linspace(0, len(items) - 1, int(n)).round().astype(int))]
+
+
 # ---------------------------------------------------------------- the error by range
 def bins_for(range_m, edges=BIN_EDGES):
     """[(name, lo, hi)] for a range: the ranges of BIN_EDGES below it, then the one that ends at it, then "range or more" (hi = inf)."""

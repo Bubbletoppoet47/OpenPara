@@ -115,6 +115,23 @@ assert lm.camera_text(nothing) == "64 x 48 pixels, camera matrix not recorded", 
 assert lm.camera_text(None) == "an unknown picture size, camera matrix not recorded", lm.camera_text(None)
 ok("describe and camera_text say what a network is in a line, and claim no error that was never measured")
 
+# ---- the head: what the network answers with
+assert H["head"] is None and nothing["head"] is None, "a header made without a head says the network answers with one number per cell"
+bins_head = {"type": "bins", "bins": 48, "softness": 0.15}
+Hb = lm.make_header("s", (320, 180), (1280, 720), 40.0, 0.3, scores=SC, head=bins_head)
+assert Hb["head"] == bins_head
+json.dumps(Hb)
+pb = lm.write(os.path.join(TMP, "bins.oplm"), Hb, b"w")
+assert lm.read_header(pb)["head"] == bins_head, "the head is kept in the file and read back without the weights"
+assert lm.read_header(path)["head"] is None
+old_header = {k: v for k, v in H.items() if k != "head"}                              # a file made before the head existed has no such key at all
+assert "head" not in old_header
+po = lm.write(os.path.join(TMP, "old_style.oplm"), old_header, b"w")
+ho = lm.read_header(po)
+assert ho is not None and ho["head"] is None and set(ho) == set(lm.KEYS) and ho["size"] == "s" and ho["range_m"] == 40.0, "an old file is still a network file, with one number per cell"
+assert "distance ranges" not in lm.describe(ho) and "answers with 48 distance ranges" in lm.describe(lm.read_header(pb)), (lm.describe(ho), lm.describe(lm.read_header(pb)))
+ok("the head is None for every file made before it existed, and a bins head is kept in the file and named in the one-line description")
+
 # ---- the Trainer's list of distance models
 models = os.path.join(TMP, "models")
 dist = os.path.join(models, "Distance")

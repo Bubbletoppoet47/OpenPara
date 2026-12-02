@@ -111,6 +111,14 @@ HINTS.update({
                    "seeing through something), pulls less than a cell with several dots that agree, and never less than a fifth of it. The two limits are set from your own frames "
                    "and printed in the log. It changes how the network trains, not what it is or how it is scored: the held-out score counts every dot once, so a run compares directly "
                    "with one made without the weights. The log also shows the error split by how far the cells could be trusted. Unticked, every cell that holds a dot pulls the same.",
+    "lid_head": "What the network answers with for every cell. Distance ranges: a chance for each of a few dozen ranges of distance, trained against a bell of credit around the true distance "
+                "(the ranges next to the right one are partly right), so a wrong cell costs a limited amount and a cell that could be near or far can say so; the distance shown on the heat map is the "
+                "median of the chances. One number: the distance itself, as before. The heat map, Model testing and the score work the same with both. A file made with distance ranges "
+                "cannot be opened by an older Trainer.",
+    "lid_bins": "How many ranges the distance is split into, from the nearest the LiDAR answers to the maximum range. Each is the same per cent wider than the one before, so a range at 1 m is "
+                "as wide, in per cent, as one at 20 m. More ranges read finer; fewer train faster.",
+    "lid_soft": "How wide the bell of credit around the true distance is, in per cent of the distance: 10 means a range 10 % away still gets about 60 % of the credit of the right one. Wider is "
+                "more forgiving of a LiDAR dot that is a little off; narrower asks the network to be exact. Keep it near the width of one range or more.",
 })
 
 
@@ -624,6 +632,16 @@ class TrainerTab(QWidget):
         self.lid_lr = Num(0.002, 1e-6, 1.0)
         self.lid_lr.changed.connect(self._model_changed)
         row(LID, "Learning rate", self.lid_lr, "lid_lr")
+        self.lid_head = QComboBox()
+        for text, data in (("Distance ranges (a spread of chances)", "bins"), ("One number per cell", "number")):
+            self.lid_head.addItem(text, data)
+        self.lid_head.currentIndexChanged.connect(lambda _i: self._lid_head_changed())
+        row(LID, "Answer with", self.lid_head, "lid_head")
+        self.lid_bins = self._spinbox(8, 256, 64, "lid_bins")
+        row(LID, "Distance ranges", self.lid_bins, "lid_bins")
+        self.lid_soft = self._spinbox(1, 50, 10, "lid_soft")
+        self.lid_soft.setSuffix(" %")
+        row(LID, "Softness", self.lid_soft, "lid_soft")
         self.lid_weights = QCheckBox("Weight cells by how well their dots agree")
         self.lid_weights.setChecked(True)
         self.lid_weights.toggled.connect(lambda _c: self._model_changed())
@@ -1318,7 +1336,8 @@ class TrainerTab(QWidget):
         if kind == "lidar":
             return {"range_m": float(self.lid_range.value()) or None, "holdout": self.lid_hold.currentData(), "block": self.lid_block.value(), "gap": self.lid_gap.value(),
                     "share": self.lid_share.value(), "seed": self.lid_seed.value(), "lr": float(self.lid_lr.value()), "epochs": self.lid_epochs.value(), "batch": self.lid_batch.value(),
-                    "width": self.lid_width.value(), "patience": self.lid_patience.value(), "weights": self.lid_weights.isChecked()}
+                    "width": self.lid_width.value(), "patience": self.lid_patience.value(), "weights": self.lid_weights.isChecked(), "head": self.lid_head.currentData(),
+                    "bins": self.lid_bins.value(), "softness": self.lid_soft.value()}
         return {}
 
     @staticmethod
@@ -1369,6 +1388,10 @@ class TrainerTab(QWidget):
                 spin.setValue(int(p[key]))
             self.lid_lr.setValue(float(p["lr"]))
             self.lid_weights.setChecked(bool(p["weights"]))
+            self.lid_head.setCurrentIndex(max(0, self.lid_head.findData(p["head"])))
+            self.lid_bins.setValue(int(p["bins"]))
+            self.lid_soft.setValue(int(round(float(p["softness"]))))
+            self._lid_head_view()
 
     def _own_lrs_text(self):
         i = self.lrs_box.findData("own")
@@ -2007,6 +2030,16 @@ class TrainerTab(QWidget):
         self._continue_enable()
         self._model_changed()
         self._summary()
+
+    def _lid_head_view(self):
+        """The number of ranges and the softness only mean something when the network answers with distance ranges."""
+        on = self.lid_head.currentData() == "bins"
+        self.lid_bins.setEnabled(on)
+        self.lid_soft.setEnabled(on)
+
+    def _lid_head_changed(self):
+        self._lid_head_view()
+        self._model_changed()
 
     def _model_changed(self):
         if self._loading:

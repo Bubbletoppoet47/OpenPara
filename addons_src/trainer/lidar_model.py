@@ -10,6 +10,9 @@ channels when "coords" is true),  native_size [W, H] (the pictures it was traine
 "range_m or more"),  camera (the recordings' picture size and camera matrix, so a network is only used on the camera it knows),  params,  created,  scores (the keys of every
 distance model: dist_median_err, dist_within_20, dist_mae_m, at the held-out dots),  by_range (the same by distance range),  baseline (what plain interpolation scored at the same dots)
 and  trained (frames, hold-out, seed, epochs, ... ).
+It may also say  head:  null (or missing, as in every file made before the second answer existed) when the network answers with one number per cell, or
+{"type": "bins", "bins": n, "softness": s} when it answers with a spread of chances over n distance ranges.  The weights of the two differ only in the last layer, so a file is read with the
+head it says; a Trainer that does not know "head" cannot read a bins file (its network has the wrong last layer) and says the file could not be used.
 """
 import json
 import os
@@ -23,14 +26,16 @@ HEADER = "header.json"
 WEIGHTS = "weights.pt"
 SIZES = ("n", "s", "m", "l")
 SIZE_NAMES = {"baseline": "Plain interpolation only (no network, no GPU)", "n": "Nano", "s": "Small", "m": "Medium", "l": "Large"}
-KEYS = ("format", "family", "size", "input", "coords", "native_size", "range_m", "dmin", "camera", "params", "created", "scores", "by_range", "baseline", "trained", "id")
+KEYS = ("format", "family", "size", "input", "coords", "native_size", "range_m", "dmin", "camera", "params", "created", "scores", "by_range", "baseline", "trained", "head", "id")
 
 
-def make_header(size, input_wh, native_wh, range_m, dmin, camera=None, params=None, scores=None, by_range=None, baseline=None, trained=None, coords=True, created=None):
-    """The header of a file (a plain dict that json can write)."""
+def make_header(size, input_wh, native_wh, range_m, dmin, camera=None, params=None, scores=None, by_range=None, baseline=None, trained=None, coords=True, created=None, head=None):
+    """The header of a file (a plain dict that json can write).  head: None = the network answers with one number per cell (every file made before the other answer existed has none);
+    {"type": "bins", "bins": n, "softness": s} = it answers with a spread of chances over n distance ranges (lidar_data.clean_head)."""
     return {"format": FORMAT, "family": FAMILY, "size": str(size), "input": [int(input_wh[0]), int(input_wh[1])], "coords": bool(coords),
             "native_size": [int(native_wh[0]), int(native_wh[1])], "range_m": float(range_m), "dmin": float(dmin), "camera": camera, "params": None if params is None else int(params),
-            "created": float(created if created is not None else time.time()), "scores": scores or {}, "by_range": by_range or [], "baseline": baseline or [], "trained": trained or {}}
+            "created": float(created if created is not None else time.time()), "scores": scores or {}, "by_range": by_range or [], "baseline": baseline or [], "trained": trained or {},
+            "head": head or None}
 
 
 def write(path, header, weights_bytes):
@@ -80,7 +85,9 @@ def describe(h):
         return ""
     sc = h.get("scores") or {}
     err = sc.get("dist_median_err")
+    head = h.get("head") or {}
     return (f"LiDAR network {SIZE_NAMES.get(h.get('size'), h.get('size'))}, camera picture {h['input'][0]} x {h['input'][1]}, sees up to {h['range_m']:g} m"
+            + (f", answers with {head['bins']} distance ranges" if head.get("type") == "bins" and head.get("bins") else "")
             + (f", median error {100 * err:.1f} % at held-out dots" if err is not None else ""))
 
 
