@@ -5,6 +5,11 @@ share_zip.py - publishing annotated data to a shared folder, and collecting it a
 What travels: only ANNOTATED images (the ones that go into training, including confirmed images with no
 objects), with their boxes (by class NAME), per-box distance picks and the LiDAR depth picture of the frame.
 Recordings, videos, unannotated frames, distorted copies, models and every GUI setting stay local.
+
+One exception, and only for a dataset zip (dataset_zip.export_zip(everything=True)): it can also hold the pictures nobody has annotated, with their depth
+image and NO boxes.  Their entry says "annotated": false and has the state NONE_STATE; the zip's format is FORMAT_ALL, so a program that does not know
+these entries refuses the zip instead of reading them as 'confirmed, nothing in it'.  Importing one never marks a picture annotated and never takes
+away anything you annotated.  Publishing to the shared folder still sends annotated images only.
 Whether a set is for training or validation is NOT stored here - that is the training program's decision.
 
 Layout of the shared folder (every person only ever writes inside their own folder):
@@ -44,6 +49,8 @@ import shutil
 import annotator_core as ac
 
 FORMAT = "gimble-folder-v1"
+FORMAT_ALL = "gimble-folder-v2"      # a dataset zip that also holds pictures that are NOT annotated (their entries say "annotated": false)
+FORMATS = (FORMAT, FORMAT_ALL)
 INDEX = "index.json"
 
 CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".trash_annotator.json")
@@ -222,16 +229,21 @@ def _local_id_for(entry):
 TRAINER_ME = {"id": "trainer", "name": "trainer"}      # the training program is nobody: every set becomes 'Name.set'
 
 
-def _entry(project, img_id, me):
+def _entry(project, img_id, me, plain=False):
+    """The index entry of one picture.  plain=True: a picture that is not annotated (a dataset zip made with 'everything'): no boxes and no distances
+    (an AI draft stays where it is), the state NONE_STATE and "annotated": false.  An annotated picture's entry is as it always was."""
     info = project.manifest["images"][img_id]
     if not info.get("uid"):
         info["uid"] = new_id()
     if not info.get("owner_id"):
         info["owner_id"] = me["id"]
-    boxes = canon_boxes(project, img_id)
-    dists = canon_distances(project, img_id, len(boxes))
+    if plain:
+        boxes, dists = [], []
+    else:
+        boxes = canon_boxes(project, img_id)
+        dists = canon_distances(project, img_id, len(boxes))
     sha = image_sha1(project, img_id)
-    return {
+    e = {
         "uid": info["uid"], "owner_id": info["owner_id"],
         "set": info.get("set_name") or info.get("session_id"),
         "source": info.get("source"), "sample_index": info.get("sample_index"),
@@ -239,14 +251,28 @@ def _entry(project, img_id, me):
         "has_depth": project.has_depth(img_id), "depth_pixels": info.get("depth_pixels", 0),
         "sharpness": info.get("sharpness"), "quarter_turns_cw": info.get("quarter_turns_cw", 0),
         "size": os.path.getsize(project.image_path(img_id)),
-        "sha1": sha, "state": state_hash(sha, boxes, dists), "boxes": boxes, "distances": dists,
+        "sha1": sha, "state": NONE_STATE if plain else state_hash(sha, boxes, dists), "boxes": boxes, "distances": dists,
         "edited_by": info.get("edited_by"), "edited_at": info.get("edited_at"),
     }
+    if plain:
+        e["annotated"] = False
+    return e
 
 
 def shareable_ids(project):
     return [i for i in project.list_images()
             if project.is_annotated(i) and not project.is_ai_pending(i) and image_sha1(project, i)]
+
+
+def is_confirmed(project, img_id):
+    """Annotated and not an unreviewed AI draft: the pictures that go into a shared folder and into every dataset zip."""
+    return bool(project.is_annotated(img_id) and not project.is_ai_pending(img_id))
+
+
+def exportable_ids(project):
+    """Every picture whose file is on disk, annotated or not: what a dataset zip made with 'everything' holds.  Looks at no picture (the checksums
+    are made while the zip is written), so it is quick for tens of thousands of frames."""
+    return [i for i in project.list_images() if os.path.exists(project.image_path(i))]
 
 
 PACK_MARK = "packs-v1"
@@ -282,7 +308,7 @@ def _read_index(folder):
             d = json.load(f)
     except (OSError, ValueError):
         return None
-    return d if isinstance(d, dict) and d.get("format") == FORMAT and isinstance(d.get("images"), list) else None
+    return d if isinstance(d, dict) and d.get("format") in FORMATS and isinstance(d.get("images"), list) else None
 
 
 def person_dir(shared_dir, me):
@@ -503,6 +529,8 @@ def analyze_entries(project, entries, people, me, progress_cb=None):
         if local == inc:
             plan["same"] += 1
             plan["sync"].append((lid, e))
+        elif inc == NONE_STATE:
+            plan["kept_local"] += 1               # the zip has this picture without annotations and yours has some: they are never taken away
         elif local == NONE_STATE and base is None:
             plan["update"].append((e, lid))
         elif base is not None and local == base:
@@ -600,14 +628,16 @@ def _write_entry(project, z, e, local_id, me, people):
         info["has_depth"] = True
         info["depth_pixels"] = e.get("depth_pixels", 0)
 
-    idx = {n: i for i, n in enumerate(project.classes)}
-    boxes = [(idx[b[0]], b[1], b[2], b[3], b[4]) for b in e["boxes"]]
-    saved_editor = project.editor_id
-    project.editor_id = None                      # an import is not an edit by you
-    try:
-        project.set_boxes(local_id, boxes, distances=e["distances"] if e["distances"] else [])
-    finally:
-        project.editor_id = saved_editor
+    if e.get("annotated", True):
+        idx = {n: i for i, n in enumerate(project.classes)}
+        boxes = [(idx[b[0]], b[1], b[2], b[3], b[4]) for b in e["boxes"]]
+        saved_editor = project.editor_id
+        project.editor_id = None                  # an import is not an edit by you
+        try:
+            project.set_boxes(local_id, boxes, distances=e["distances"] if e["distances"] else [])
+        finally:
+            project.editor_id = saved_editor
+    # else: a picture nobody annotated: there is nothing to confirm, so it stays in the to-do list (images/unannotated), never 'annotated, nothing in it'
     info = project.manifest["images"][local_id]
     info["uid"] = uid
     info.setdefault("owner_id", e["owner_id"])
@@ -641,7 +671,7 @@ def apply_import(project, plan, choices, me, progress_cb=None):
 
     report = {"new": 0, "updated": 0, "took_theirs": 0, "kept_mine": 0, "same": plan["same"],
               "kept_local": plan["kept_local"], "duplicates": plan["duplicates"], "linked": len(plan["link"]),
-              "added_classes": list(plan["new_classes"]), "new_ids": [], "changed_ids": []}
+              "added_classes": list(plan["new_classes"]), "new_ids": [], "changed_ids": [], "new_unannotated": 0}
     work = [(e, None) for e in plan["new"]] + list(plan["update"])
     for c in plan["conflicts"]:
         if choices.get(c["uid"]) == "theirs":
@@ -661,6 +691,8 @@ def apply_import(project, plan, choices, me, progress_cb=None):
             if lid is None:
                 report["new"] += 1
                 report["new_ids"].append(local)
+                if not e.get("annotated", True):
+                    report["new_unannotated"] += 1
             else:
                 report["updated"] += 1
                 report["changed_ids"].append(local)

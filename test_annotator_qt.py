@@ -123,7 +123,14 @@ annotated = [i for i in ids if w.project.is_annotated(i)]
 assert len(annotated) == 6, len(annotated)
 zp = os.path.join(TMP, "share.zip")
 QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (zp, ""))
+from PyQt6.QtWidgets import QMessageBox
+scope_asked = []
+def fake_exec(self):                                                  # the export asks what goes in the zip when some pictures are not annotated: annotated only
+    scope_asked.append(self.text()); self._pick = next(b for b in self.buttons() if b.text().startswith("Annotated only"))
+QMessageBox.exec = fake_exec
+QMessageBox.clickedButton = lambda self: self._pick
 w.export_zip(); wait_job(w)
+assert scope_asked and "6 annotated and 6 not annotated" in scope_asked[0], scope_asked
 assert os.path.isfile(zp) and any("Exported 6" in t for _n, _t, t in INFO), INFO
 names = zipfile.ZipFile(zp).namelist()
 assert "index.json" in names and sum(1 for n in names if n.startswith("images/")) == 6 and not any("dist" in n for n in names)
@@ -152,9 +159,10 @@ w2.load_image(iid)
 w2.boxes = [(1, 0.5, 0.5, 0.2, 0.2)]; w2.box_dist = [None]; w2._save_current_boxes()
 INFO.clear(); w2.import_zip(); wait_job(w2); pump(4)            # the zip is the old version: mine changed, theirs did not
 assert [b[0] for b in w2.project.get_boxes(iid)] == [1], w2.project.get_boxes(iid)
-from PyQt6.QtWidgets import QMessageBox
 asked = []
 def fake_exec(self):
+    if "What goes in the zip" in self.text():                         # the export's own question: annotated only, as before
+        self._pick = next(b for b in self.buttons() if b.text().startswith("Annotated only")); return
     asked.append(self.text()); self._pick = next(b for b in self.buttons() if b.text() == "Take the zip's")
 QMessageBox.exec = fake_exec
 QMessageBox.clickedButton = lambda self: self._pick

@@ -372,7 +372,7 @@ class AnnotatorWindow(QMainWindow):
         R.add_page("Data", [
             B("import_video", "ann_import_video", "Import\nvideo…", "Cut a video into frames: one set per video.", self.import_video),
             B("import_zip", "ann_import_zip", "Import\nzip…", "Merge somebody's dataset zip into this project.", self.import_zip),
-            B("export_zip", "ann_export_zip", "Export\nzip…", "All annotated images, with boxes and distances, in one zip you can send.", self.export_zip),
+            B("export_zip", "ann_export_zip", "Export\nzip…", "Your pictures with their boxes, distances and LiDAR depth in one zip. When some are not annotated, it asks whether they go in too.", self.export_zip),
             B("tablet", "ann_tablet", "Tablet\nmode…", "Annotate from a tablet's browser.", self.open_in_browser),
             "|",
             B("sessions", "ann_sessions", "Sessions…", "Rename, delete or thin out the sets of frames.", self.manage_sessions),
@@ -1446,11 +1446,44 @@ class AnnotatorWindow(QMainWindow):
         qtk.error(self, title, str(err))
 
     # ---- the dataset as a zip: export it, or merge somebody's zip into this project
+    def _ask_export_scope(self, n_ann, n_un):
+        """What goes in the zip when some pictures are not annotated: 'all', 'annotated' or None (cancelled).  Everything is the default when nothing is annotated."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Export dataset as zip")
+        if n_ann:
+            box.setText(f"The project has {n_ann} annotated and {n_un} not annotated picture(s).\n\nWhat goes in the zip?")
+        else:
+            box.setText(f"None of the {n_un} picture(s) is annotated yet.\n\nPut them in the zip anyway, without boxes?")
+        everything = box.addButton(f"Everything ({n_ann + n_un})", QMessageBox.ButtonRole.AcceptRole)
+        only = box.addButton(f"Annotated only ({n_ann})", QMessageBox.ButtonRole.AcceptRole) if n_ann else None
+        cancel = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(only or everything)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is everything:
+            return "all"
+        if only is not None and clicked is only:
+            return "annotated"
+        return None
+
     def export_zip(self):
-        """All annotated images (with boxes, distances and depth) in ONE zip you can send to someone. Generated distortions are left out."""
+        """All annotated images (with boxes, distances and depth) in ONE zip you can send to someone. Generated distortions are left out.
+        When the project also holds pictures that are not annotated you choose: annotated only, or everything (a whole recorded dataset, saved or moved before it
+        is annotated; the pictures with no annotation go in without boxes)."""
         if self._bg_blocked():
             return
-        if not sz.shareable_ids(self.project):
+        imgs = self.project.manifest["images"]
+        n_all = len(imgs)
+        n_ann = sum(1 for i in imgs if sz.is_confirmed(self.project, i))
+        scope = "annotated"
+        if not n_all:
+            qtk.info(self, "Nothing to export", "There are no pictures in the project yet. Import some first.")
+            return
+        if n_ann < n_all:
+            scope = self._ask_export_scope(n_ann, n_all - n_ann)
+            if scope is None:
+                return
+        if scope == "annotated" and not sz.shareable_ids(self.project):
             qtk.info(self, "Nothing to export", "There are no annotated images yet. Annotate (or confirm) some images first.")
             return
         me = self._ensure_me()
@@ -1468,7 +1501,7 @@ class AnnotatorWindow(QMainWindow):
 
         def worker():
             try:
-                res = dz.export_zip(self.project, path, me, progress_cb=lambda d, t: self.post(lambda: self.set_progress(f"Exporting: {d}/{t}")))
+                res = dz.export_zip(self.project, path, me, progress_cb=lambda d, t: self.post(lambda: self.set_progress(f"Exporting: {d}/{t}")), everything=(scope == "all"))
             except Exception as e:  # noqa: BLE001
                 err = e
                 self.post(lambda: self._share_fail("Export failed", err))
@@ -1479,7 +1512,9 @@ class AnnotatorWindow(QMainWindow):
     def _export_done(self, res):
         self._bg_job = False
         self.set_progress("")
-        qtk.info(self, "Exported", f"Exported {res['count']} annotated image(s) ({res['with_depth']} with LiDAR depth) to\n{res['path']}\n\n"
+        what = (f"{res['count']} image(s): {res['annotated']} annotated and {res['unannotated']} without boxes" if res.get("unannotated")
+                else f"{res['count']} annotated image(s)")
+        qtk.info(self, "Exported", f"Exported {what} ({res['with_depth']} with LiDAR depth) to\n{res['path']}\n\n"
                  "Generated distorted copies are not included; they are made again where the zip is imported.")
 
     def import_zip(self):
@@ -1563,7 +1598,7 @@ class AnnotatorWindow(QMainWindow):
         self._update_status()
         parts = []
         if report['new']:
-            parts.append(f"{report['new']} new image(s)")
+            parts.append(f"{report['new']} new image(s)" + (f" ({report['new_unannotated']} without boxes: still to annotate)" if report.get('new_unannotated') else ""))
         if report['updated']:
             parts.append(f"{report['updated']} image(s) updated")
         if report['kept_mine'] or report['kept_local']:

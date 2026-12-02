@@ -176,6 +176,17 @@ into the open project, and the recording leaves the queue. **Not tested with rea
 slow computer, and how the screen looks beside the approved mock-up still need a real recording and eyes. Left out of the Annotator's tab on purpose, compared
 with the R&D scrubber: the auto-range switch, Lock, dot size, nearest/farthest and the Advanced settings.
 
+**Export zip** (the Annotator's Data tab, `addons_src/annotator/app/dataset_zip.py` + `share_zip.py`): the whole project in one zip, every set of it. With some pictures not annotated
+the button asks *Everything* or *Annotated only* (with nothing annotated, only *Everything* or Cancel). *Everything* also puts in the pictures nobody has annotated, each with its depth
+image and **no boxes**: that saves a whole recorded dataset before it is annotated, or thinned (the LiDAR network learns from the dots and needs no boxes), and it can be imported
+into any project or Trainer later. An AI draft is not exported (it is nobody's annotation). Such a zip has its own format marker, so an older OpenPara refuses it instead of reading the
+pictures as "confirmed, nothing in it"; a zip of annotated pictures only is as before and opens in every version. Importing adds the pictures as not annotated (they stay in the to-do list), the same
+picture is never added twice (so a full zip and a thinned one can both be imported), and it never changes or takes away what you annotated. **Left out on purpose**: the raw LiDAR
+point files and the recordings' camera records (the zip is the finished dataset: picture and depth image; the Trainer's "different focal lengths" warning reads that camera record, so it
+stays quiet for a project made from a zip); the drive it goes on must have room for the whole zip (checked first), and importing unpacks the zip first, so it needs the room again.
+**Not tried on real data**: `test_annotator_export_all.py` and `test_annotator_export_all_qt.py` use made-up pictures; a zip of tens of thousands of pictures and several GB (how long it takes, a zip
+over 4 GB opened by Windows) has not been made.
+
 **Trainer: two kinds of model, both from random weights** (`addons_src/trainer/`). "Classes + boxes" trains a stock YOLO model
 (`train_helper_job.py`, saved in `Models/Assist`). "Classes + boxes + distance" (`train_distance_job.py`, saved in `Models/Scratch`)
 trains two models one after the other: that same detector, then a separate small distance model (`annotator/app/distance_model.py`)
