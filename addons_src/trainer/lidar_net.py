@@ -2,10 +2,12 @@
 
 The network is a small encoder-decoder (a U-Net) trained from scratch.  It is given the picture (resized to the size the model file says) and two channels that say where in the picture
 each pixel is (row and column, from -1 to 1: how high a thing sits in the picture is the strongest hint of how far it is), and answers with the natural log of the distance in metres for
-every pixel.  Four things are kept simple on purpose:
+every pixel.  Five things are kept simple on purpose:
 
     * the answer is held between ln(dmin) and ln(range): a thing at or beyond the maximum range is "range or more"
     * the loss is only at real dots: the cells of the target (lidar_data.dots_to_grid) that hold a dot; a cell at the range asks only that the answer is not below it
+    * a cell pulls as hard as it can be trusted (lidar_data.calibrate_weights: how many dots it holds and how well they agree), unless that is switched off; the held-out score and the choice
+      of the best epoch never use the weights, so a run scores the same with them on or off
     * no zoom, crop or scale change in the training data: how far a thing is depends on how big it looks, so changing the scale changes the right answer.  What is changed:
       a mirror image (a mirrored scene has the same distances), and brightness, contrast and a small colour cast
     * the first layer's width is the size: n 16, s 24, m 32, l 48 channels, doubling at each of the four steps down
@@ -85,12 +87,17 @@ def count_params(model):
     return int(sum(p.numel() for p in model.parameters()))
 
 
-def masked_loss(pred, ln, mask, far, beta=0.2):
-    """Smooth L1 on ln distance at the cells that hold a dot.  At a far cell (the dots are at or beyond the range) an answer above the range's is right, so only a lower one costs."""
+def masked_loss(pred, ln, mask, far, beta=0.2, weight=None):
+    """Smooth L1 on ln distance at the cells that hold a dot.  At a far cell (the dots are at or beyond the range) an answer above the range's is right, so only a lower one costs.
+    `weight` (the same shape as the maps; lidar_data.weights_to_grid, an average of 1 over the cells that hold dots) makes a cell pull as hard as its weight: the sum of weight times error
+    over the number of cells that hold dots.  None: every cell pulls the same (the plain mean)."""
     if not bool(mask.any()):
         return pred.sum() * 0.0
     eff = torch.where(far & (pred > ln), ln, pred)
-    return F.smooth_l1_loss(eff[mask], ln[mask], beta=beta)
+    if weight is None:
+        return F.smooth_l1_loss(eff[mask], ln[mask], beta=beta)
+    per = F.smooth_l1_loss(eff[mask], ln[mask], beta=beta, reduction="none")
+    return (per * weight[mask].to(per.dtype)).sum() / mask.sum().to(per.dtype)
 
 
 # ---------------------------------------------------------------- the pictures
@@ -102,10 +109,11 @@ def load_picture(path, w, h):
 
 
 class Frames(torch.utils.data.Dataset):
-    """rows: [{"id", "image", "depth"}].  Gives (picture, ln target, mask, far) at the network's size.  train=True mirrors and changes brightness, contrast and colour; nothing else."""
+    """rows: [{"id", "image", "depth"}].  Gives (picture, ln target, mask, far, weight) at the network's size.  train=True mirrors and changes brightness, contrast and colour; nothing else.
+    weight: with `cal` (lidar_data.calibrate_weights) how far each cell can be trusted, scaled to an average of 1 over the cells that hold dots; without it 1 at every cell that holds a dot."""
 
-    def __init__(self, rows, w, h, range_m, train):
-        self.rows, self.w, self.h, self.range_m, self.train = list(rows), int(w), int(h), float(range_m), bool(train)
+    def __init__(self, rows, w, h, range_m, train, cal=None):
+        self.rows, self.w, self.h, self.range_m, self.train, self.cal = list(rows), int(w), int(h), float(range_m), bool(train), cal
 
     def __len__(self):
         return len(self.rows)
@@ -116,13 +124,14 @@ class Frames(torch.utils.data.Dataset):
         d = ld.read_depth_mm(r["depth"])
         u, v, z = ld.dots_of(d)
         ln, mask, far = ld.dots_to_grid(u, v, z, d.shape[1], d.shape[0], self.w, self.h, self.range_m)
+        wt = ld.weights_to_grid(u, v, z, d.shape[1], d.shape[0], self.w, self.h, self.range_m, self.cal) if self.cal else mask.astype(np.float32)
         if self.train:
             if random.random() < 0.5:
-                img, ln, mask, far = img[:, :, ::-1], ln[:, ::-1], mask[:, ::-1], far[:, ::-1]
+                img, ln, mask, far, wt = img[:, :, ::-1], ln[:, ::-1], mask[:, ::-1], far[:, ::-1], wt[:, ::-1]
             gain = np.array([random.uniform(0.92, 1.08) for _ in range(3)], np.float32)[:, None, None]
             img = np.clip((img * gain - 0.5) * random.uniform(0.8, 1.25) + 0.5 + random.uniform(-0.1, 0.1), 0.0, 1.0)
         return (torch.from_numpy(np.ascontiguousarray(img, dtype=np.float32)), torch.from_numpy(np.ascontiguousarray(ln)),
-                torch.from_numpy(np.ascontiguousarray(mask)), torch.from_numpy(np.ascontiguousarray(far)))
+                torch.from_numpy(np.ascontiguousarray(mask)), torch.from_numpy(np.ascontiguousarray(far)), torch.from_numpy(np.ascontiguousarray(wt, dtype=np.float32)))
 
 
 def make_scaler(enabled):
@@ -138,13 +147,15 @@ def pick_device():
 
 # ---------------------------------------------------------------- scoring at held-out dots
 @torch.no_grad()
-def evaluate(model, rows, w, h, range_m, device, batch=16, seed=0, workers=0, amp=False):
-    """The error of the network at the dots of held-out frames.  -> (scores at all dots, scores at the hidden dots the baseline was asked for), both as lidar_data.score_dots."""
+def evaluate(model, rows, w, h, range_m, device, batch=16, seed=0, workers=0, amp=False, cal=None):
+    """The error of the network at the dots of held-out frames.  -> (scores at all dots, scores at the hidden dots the baseline was asked for), both as lidar_data.score_dots.
+    With `cal` (lidar_data.calibrate_weights) both also hold "by_trust": the error at the dots of well supported cells, middle ones and poorly supported ones (lidar_data.trust_scores).
+    Nothing here is weighted: every dot counts once, so the score is the same with the weights on or off."""
     model.eval()
     dl = torch.utils.data.DataLoader(Frames(rows, w, h, range_m, False), batch_size=batch, shuffle=False, num_workers=workers)
-    pa, ta, ph, th = [], [], [], []
+    pa, ta, ph, th, la, lh = [], [], [], [], [], []
     k = 0
-    for img, _ln, _m, _f in dl:
+    for img, _ln, _m, _f, _w in dl:
         with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
             maps = model.depth(img.to(device)).cpu().numpy()
         for j in range(maps.shape[0]):
@@ -158,13 +169,23 @@ def evaluate(model, rows, w, h, range_m, device, batch=16, seed=0, workers=0, am
             hide = ld.hidden_dots(r["id"], len(z), seed)
             ph.append(p[hide])
             th.append(z[hide])
-    cat = lambda xs: np.concatenate(xs) if xs else np.zeros(0)       # noqa: E731
-    return ld.score_dots(cat(pa), cat(ta), range_m), ld.score_dots(cat(ph), cat(th), range_m)
+            if cal:
+                lv = ld.dot_levels(u, v, z, d.shape[1], d.shape[0], w, h, range_m, cal)
+                la.append(lv)
+                lh.append(lv[hide])
+    cat = lambda xs, dt=float: np.concatenate(xs) if xs else np.zeros(0, dt)       # noqa: E731
+    sc, sh = ld.score_dots(cat(pa), cat(ta), range_m), ld.score_dots(cat(ph), cat(th), range_m)
+    if cal:
+        sc["by_trust"] = ld.trust_scores(cat(pa), cat(ta), cat(la, np.int64), range_m)
+        sh["by_trust"] = ld.trust_scores(cat(ph), cat(th), cat(lh, np.int64), range_m)
+    return sc, sh
 
 
 # ---------------------------------------------------------------- training
 def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
-    """Trains from scratch.  cfg: size, width (picture size across), height, range_m, epochs, batch, lr, seed, workers, patience (0 = never).
+    """Trains from scratch.  cfg: size, width (picture size across), height, range_m, epochs, batch, lr, seed, workers, patience (0 = never), weights (lidar_data.calibrate_weights, or
+    None / missing: every cell that holds a dot pulls the same).  The weights only change how hard a cell pulls in training; the held-out score, the choice of the best epoch and the
+    stop-early rule never use them.
     -> {"state": best state_dict (cpu), "history": [per epoch dict], "best_epoch", "scores", "scores_hidden", "params", "device"}; on_best(epoch, state) is called at each new best."""
     seed = int(cfg.get("seed", 0))
     torch.manual_seed(seed)
@@ -175,9 +196,10 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     w, h, range_m = int(cfg["width"]), int(cfg["height"]), float(cfg["range_m"])
     model = build(cfg["size"], True, ld.DMIN, range_m).to(device)
     params = count_params(model)
+    cal = cfg.get("weights") or None
     workers = int(cfg.get("workers", 0))
     batch = max(1, min(int(cfg.get("batch", 8)), len(rows_train)))
-    dl = torch.utils.data.DataLoader(Frames(rows_train, w, h, range_m, True), batch_size=batch, shuffle=True, num_workers=workers, drop_last=len(rows_train) > batch,
+    dl = torch.utils.data.DataLoader(Frames(rows_train, w, h, range_m, True, cal), batch_size=batch, shuffle=True, num_workers=workers, drop_last=len(rows_train) > batch,
                                      pin_memory=device.type == "cuda", persistent_workers=workers > 0)
     epochs = int(cfg.get("epochs", 30))
     steps = max(1, len(dl)) * epochs
@@ -186,6 +208,8 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     scaler = make_scaler(amp)
     log(f"network {cfg['size']}: {params:,} parameters, picture {w} x {h}, range {range_m:g} m, {len(rows_train)} training frames, {len(rows_val)} held out, batch {batch}, "
         f"{epochs} epochs on {device.type}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else ""))
+    log("training loss: " + ("each cell pulls as hard as it can be trusted (few dots, or dots that disagree, pull less; average weight 1); the held-out score is not weighted" if cal
+                             else "every cell that holds a dot pulls the same"))
     patience = int(cfg.get("patience", 0))
     if patience:
         log(f"stops early after {patience} epochs without a better score, counted from epoch {ld.stop_counts_from(epochs)} (when the learning rate is down to half of its largest value); "
@@ -198,11 +222,11 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
         t0 = time.time()
         model.train()
         total, n = 0.0, 0
-        for img, ln, mask, far in dl:
+        for img, ln, mask, far, wt in dl:
             img, ln, mask, far = img.to(device, non_blocking=True), ln.to(device), mask.to(device), far.to(device)
             with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
                 out = model(img)
-            loss = masked_loss(out.float().squeeze(1), ln, mask, far)
+            loss = masked_loss(out.float().squeeze(1), ln, mask, far, weight=wt.to(device) if cal else None)
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
@@ -212,13 +236,17 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
             sched.step()
             total += float(loss)
             n += 1
-        sc, sh = evaluate(model, rows_val, w, h, range_m, device, batch=max(1, min(16, batch * 2)), seed=seed, workers=0, amp=amp) if rows_val else (None, None)
+        sc, sh = evaluate(model, rows_val, w, h, range_m, device, batch=max(1, min(16, batch * 2)), seed=seed, workers=0, amp=amp, cal=cal) if rows_val else (None, None)
         row = {"epoch": epoch, "loss": total / max(1, n), "val_median_rel": sc["median_rel"] if sc else None, "val_within_20": sc["within_20"] if sc else None,
                "val_mae_m": sc["mae_m"] if sc else None, "seconds": time.time() - t0}
+        trust = {t["name"]: t["median_rel"] for t in sc.get("by_trust", [])} if sc else {}
+        if trust:
+            row["val_by_trust"] = trust
         history.append(row)
         err = row["val_median_rel"]
+        by_trust = ("  by trust (high / middle / low): " + " / ".join("-" if trust.get(k) is None else f"{100 * trust[k]:.1f}" for k in ("high", "middle", "low")) + " %") if trust else ""
         log(f"epoch {epoch}/{epochs}  loss {row['loss']:.4f}" + (f"  held out: median error {100 * err:.1f} %, {100 * row['val_within_20']:.0f} % within 20 %, mean {row['val_mae_m']:.2f} m"
-                                                                  if err is not None else "") + f"  ({row['seconds']:.0f} s)")
+                                                                  if err is not None else "") + by_trust + f"  ({row['seconds']:.0f} s)")
         score = err if err is not None else row["loss"]
         improved = best is None or score < best
         if improved:

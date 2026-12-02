@@ -194,5 +194,7 @@ if not HAVE_TORCH:
 else:
     assert p.returncode == 0 and "SELF TEST OK" in out, out
     assert "Held-out dots by distance range" in out and "the network, given no dots" in out, "the self test goes through the same path as a real run, verdict included"
+    assert "cell weights are on" in out and "count: a cell with" in out and "(setting the weights took" in out and "training loss: each cell pulls as hard as it can be trusted" in out, "the weights are on by default and the log says how they were set"
+    assert "by trust (high / middle / low)" in out and "All held-out dots by how far their cell can be trusted" in out and "high trust" in out and "low trust" in out, "the error is split by trust in the epoch lines and at the end"
     ok("--selftest trains three epochs on a made-up ground plane, writes a model file, reads it back and gets a map of the right shape and range")
 print("lidar job ok")

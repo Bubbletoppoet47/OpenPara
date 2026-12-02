@@ -8,7 +8,9 @@ same for the same seed, never leaving nothing to train on; the histogram of dot 
 the network's size keeps the picture's shape in multiples of 16; the target at the network's size holds the lower median of the dots in a cell, held between 0.3 m and the range, and marks the
 far ones; the error by range is worked out by hand (both numbers held to the range first, the range-or-more bin, within 10 % and 20 % with the rounding of the arithmetic allowed for);
 interpolation gives the nearest dot, an inverse-distance mean of the four nearest, the same with and without scipy, and nothing when it has no dots; the hidden dots are the same for the same
-picture and seed; the baseline on a smooth made-up scene gets worse as it is given fewer dots; the camera of the recordings is read from meta.json and differences are warned about.
+picture and seed; the baseline on a smooth made-up scene gets worse as it is given fewer dots; the camera of the recordings is read from meta.json and differences are warned about;
+the weights of the cells of a made-up picture worked out by hand (dots per cell, spread of their distances, the count gate times the spread modulator, the floor, the scale that makes the
+average 1, the trust level of each dot, the error split by trust, the lines for the log).
 python test_lidar_data.py"""
 import json
 import math
@@ -289,6 +291,90 @@ ok(run_rule(late, 100, 10) == 80, f"a best at epoch 70 then flat: stops 10 epoch
 ok(ld.early_stop_step(5, True, 90, 100, 3) == (0, False), "a better score resets the count")
 ok(ld.early_stop_step(2, False, 10, 100, 3) == (2, False), "an epoch before the count starts adds nothing")
 ok(ld.early_stop_step(2, False, 58, 100, 3) == (3, True), "from epoch 58 of 100 it adds, and reaching the patience stops")
+
+# ---------------------------------------------------------------- the weights: how far a cell can be trusted
+# A 40 x 20 picture at network size 4 x 2 (cells of 10 x 10 pixels), four cells with dots:
+#   cell 0 (col 0, row 0): three dots at 5.0, 5.1, 5.2 m   -> count 3, median 5.1, spread (5.2 - 5.0) / 5.1 = 0.03922
+#   cell 1 (col 1, row 0): one dot at 10 m                  -> count 1, spread 0
+#   cell 2 (col 2, row 0): two dots at 3 m and 9 m          -> count 2, the lower median is 3, spread (9 - 3) / 3 = 2
+#   cell 7 (col 3, row 1): four dots at 50 m, range 30 m    -> count 4, all held to 30 m, spread 0
+memw = {"A": np.zeros((20, 40), np.uint16)}
+for uu, vv, zm in [(1, 1, 5000), (2, 1, 5100), (3, 1, 5200), (15, 1, 10000), (21, 1, 3000), (22, 1, 9000), (31, 11, 50000), (32, 11, 50000), (33, 11, 50000), (34, 11, 50000)]:
+    memw["A"][vv, uu] = zm
+FW = ld.Frame("A", "s", 0, "", "A", 40, 20, 0, False)
+du, dv, dz = ld.dots_of(memw["A"])
+order_w = np.lexsort((du, dv))                                    # the dots in the order they were written above
+cells, cnt, spr = ld.cell_stats(du, dv, dz, 40, 20, 4, 2, 30.0)
+ok(list(cells) == [0, 1, 2, 7] and list(cnt) == [3, 1, 2, 4], f"the cells that hold dots, and how many dots each holds: {list(cells)}, {list(cnt)}")
+ok(np.allclose(spr, [0.2 / 5.1, 0.0, 2.0, 0.0], atol=1e-4), f"the spread of a cell is (farthest - nearest) / median, the distances held to the range first: {np.round(spr, 4)}")
+e_c, e_n, e_s = ld.cell_stats([], [], [], 40, 20, 4, 2, 30.0)
+ok(len(e_c) == len(e_n) == len(e_s) == 0, "no dots: no cells")
+
+cal = ld.calibrate_weights([FW], 4, 2, 30.0, reader=lambda p: memw[p])
+ok(cal["count_full"] == 4, f"full trust from the 75th percentile of the dots per cell, (1, 2, 3, 4) -> 3.25 -> 4 dots: {cal['count_full']}")
+ok(abs(cal["spread_lo"] - 0.2 / 5.1) < 1e-6 and abs(cal["spread_hi"] - (0.2 / 5.1 + 0.9 * (2.0 - 0.2 / 5.1))) < 1e-6,
+   f"the spread ramp runs from the median (0.0392) to the 95th percentile (1.804) of the cells that hold two dots or more: {cal['spread_lo']:.4f} to {cal['spread_hi']:.4f}")
+raw = ld.raw_weights(cnt, spr, cal)
+ok(np.allclose(raw, [0.75, 0.25, 0.2, 1.0], atol=1e-6), f"trust = count gate x spread modulator, never below the floor: 3/4 x 1, 1/4 x 1, 2/4 x 0 -> the floor 0.2, 4/4 x 1: {np.round(raw, 3)}")
+ok(abs(cal["scale"] - 1 / 0.55) < 1e-6 and cal["cells"] == 4 and cal["frames"] == 1, f"the weights are scaled so that their average over the cells with dots is 1 (1 / 0.55 = {1 / 0.55:.4f}): {cal['scale']:.4f}")
+ok(cal["levels"] == [2, 0, 2], f"cells by trust (low, middle, high): two low (0.25, 0.2), none in the middle, two high (0.75, 1.0): {cal['levels']}")
+gw = ld.weights_to_grid(du, dv, dz, 40, 20, 4, 2, 30.0, cal)
+ok(gw.shape == (2, 4) and gw.dtype == np.float32, f"the weights are a map at the network's size: {gw.shape} {gw.dtype}")
+want_w = np.zeros(8)
+want_w[[0, 1, 2, 7]] = np.array([0.75, 0.25, 0.2, 1.0]) / 0.55
+ok(np.allclose(gw.reshape(-1), want_w, atol=1e-5), f"a cell's weight is its trust times the scale, and 0 where there are no dots: {np.round(gw.reshape(-1), 3)}")
+ok(abs(gw[gw > 0].mean() - 1.0) < 1e-5, f"the average weight over the cells with dots is 1: {gw[gw > 0].mean():.6f}")
+lv = ld.dot_levels(du, dv, dz, 40, 20, 4, 2, 30.0, cal)
+by_cell = {int(c): int(l) for c, l in zip((dv // 10) * 4 + du // 10, lv)}
+ok(by_cell == {0: 2, 1: 0, 2: 0, 7: 2}, f"every dot takes the trust level of its cell (0 low, 2 high): {by_cell}")
+ok(len(ld.dot_levels([], [], [], 40, 20, 4, 2, 30.0, cal)) == 0, "no dots, no levels")
+rw = ld.raw_weights([1, 2, 4, 8, 1], [0, 0, 0, 0, 0], {"count_full": 4, "floor": 0.2, "spread_lo": None, "spread_hi": None})
+ok(np.allclose(rw, [0.25, 0.5, 1.0, 1.0, 0.25]), f"without a spread to go by only the count counts, and the count gate stops at 1: {rw}")
+rw = ld.raw_weights([1], [0], {"count_full": 10, "floor": 0.2, "spread_lo": 0.1, "spread_hi": 0.5})
+ok(abs(float(rw[0]) - 0.2) < 1e-9, "a cell that would fall below the floor is held at it (1 dot of 10 asked for: 0.1 -> 0.2)")
+rw = ld.raw_weights([10, 10, 10, 10], [0.0, 0.1, 0.3, 0.9], {"count_full": 10, "floor": 0.2, "spread_lo": 0.1, "spread_hi": 0.5})
+ok(np.allclose(rw, [1.0, 1.0, 0.5, 0.2]), f"the spread modulator is 1 up to its low end, falls in a straight line, and is gone at the high end: {rw}")
+
+# the single-dot picture: no cell holds two dots, so no spread is used and only the count counts
+one = {"B": np.zeros((20, 40), np.uint16)}
+for uu, vv in [(1, 1), (15, 1), (25, 11)]:
+    one["B"][vv, uu] = 5000
+c1 = ld.calibrate_weights([ld.Frame("B", "s", 0, "", "B", 40, 20, 0, False)], 4, 2, 30.0, reader=lambda p: one[p])
+ok(c1["spread_lo"] is None and c1["count_full"] == 2 and abs(c1["scale"] - 2.0) < 1e-9, f"cells of one dot each: no spread, full trust from 2 dots, every cell 0.5, scale 2: {c1['count_full']}, {c1['scale']}")
+ok(ld.calibrate_weights([], 4, 2, 30.0)["scale"] == 1.0 and ld.calibrate_weights([], 4, 2, 30.0)["cells"] == 0, "no frames: nothing counted, scale 1")
+
+
+def broken(_p):
+    raise OSError("gone")
+
+
+ok(ld.calibrate_weights([FW], 4, 2, 30.0, reader=broken)["frames"] == 0, "a depth image that cannot be read is skipped, not fatal")
+many = [ld.Frame(f"M{k}", "s", k, "", "A", 40, 20, 0, False) for k in range(50)]
+c5 = ld.calibrate_weights(many, 4, 2, 30.0, max_frames=10, reader=lambda p: memw["A"])
+ok(c5["frames"] == 10 and c5["cells"] == 40 and c5["count_full"] == 4, f"at most max_frames frames are looked at, spread evenly: {c5['frames']} frames, {c5['cells']} cells")
+
+# the error by trust, worked out by hand: high-trust dots are the three of cell 0 (answered 10 % too far: 5.5, 5.61, 5.72) and the four of the far cell (answered 30 m: right),
+# low-trust dots are cell 1 (answered 12 m for 10: 20 %) and cell 2 (answered 4.5 m for 3 and for 9: 50 % each)
+pred_w = np.zeros(len(dz))
+true_w = np.asarray(dz, float)
+for k, c in enumerate((dv // 10) * 4 + du // 10):
+    pred_w[k] = {0: true_w[k] * 1.1, 1: 12.0, 2: 4.5, 7: 30.0}[int(c)]
+ts = ld.trust_scores(pred_w, true_w, lv, 30.0)
+byn = {r["name"]: r for r in ts}
+ok([r["name"] for r in ts] == ["low", "middle", "high"] and [r["n"] for r in ts] == [3, 0, 7], f"error by trust: low, middle, high, with 3, 0 and 7 dots: {[r['n'] for r in ts]}")
+ok(abs(byn["high"]["share"] - 0.7) < 1e-9 and abs(byn["low"]["share"] - 0.3) < 1e-9 and byn["middle"]["median_rel"] is None, "the share of all dots, and nothing to say for a level without dots")
+ok(abs(byn["high"]["median_rel"] - 0.0) < 1e-9 and abs(byn["high"]["within_20"] - 1.0) < 1e-9 and abs(byn["high"]["mae_m"] - 1.53 / 7) < 1e-4,
+   f"high trust: median 0 % (four of seven are right), all within 20 %, mean {byn['high']['mae_m']:.4f} m (1.53 / 7)")
+ok(abs(byn["low"]["median_rel"] - 0.5) < 1e-9 and abs(byn["low"]["within_20"] - 1 / 3) < 1e-9 and abs(byn["low"]["mae_m"] - 8 / 3) < 1e-9,
+   f"low trust: median 50 %, one in three within 20 %, mean {byn['low']['mae_m']:.4f} m (8 / 3)")
+tt = ld.trust_text(ts, "  ")
+ok(len(tt) == 3 and tt[0].lstrip().startswith("high trust") and "7 dots (70 %)" in tt[0] and tt[1].lstrip().startswith("middle trust") and "no dots" in tt[1] and tt[2].lstrip().startswith("low trust")
+   and "median error 50.0 %" in tt[2], f"the lines for the log: {tt}")
+wt = ld.weights_text(cal)
+ok("weights are on" in wt[0] and "4 dots or more" in wt[1] and "one dot: 0.25" in wt[1] and "3.9 %" in wt[2] and "180.4 %" in wt[2] and "floor 0.2" in wt[3] and "high trust 2 (50 %), middle 0 (0 %), low 2 (50 %)" in wt[4],
+   f"the lines for the log say what the weights are: {wt}")
+ok("off" in ld.weights_text(None)[0] and len(ld.weights_text(None)) == 1, "weights off: one line that says so")
+ok("no cell holds two dots" in " ".join(ld.weights_text(c1)), "with no spread to go by, the log says so")
 
 print("FAILED: " + "; ".join(FAILS) if FAILS else "lidar data: all passed")
 shutil.rmtree(TMP, ignore_errors=True)

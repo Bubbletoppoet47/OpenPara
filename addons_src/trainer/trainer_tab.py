@@ -107,6 +107,10 @@ HINTS.update({
     "lid_batch": "How many pictures the GPU handles at once. If training runs out of memory, lower it.",
     "lid_width": "How many pixels across the network sees the picture (the height follows the picture's shape, in multiples of 16). Smaller is faster; the network cannot see what is smaller than a pixel of it.",
     "lid_lr": "The largest learning rate of the cycle (it rises, then falls to nearly nothing).",
+    "lid_weights": "Ticked, a cell of the target pulls on the training as hard as it can be trusted: a cell with one dot, or with dots that lie far apart in distance (an edge, or the LiDAR "
+                   "seeing through something), pulls less than a cell with several dots that agree, and never less than a fifth of it. The two limits are set from your own frames "
+                   "and printed in the log. It changes how the network trains, not what it is or how it is scored: the held-out score counts every dot once, so a run compares directly "
+                   "with one made without the weights. The log also shows the error split by how far the cells could be trusted. Unticked, every cell that holds a dot pulls the same.",
 })
 
 
@@ -620,6 +624,10 @@ class TrainerTab(QWidget):
         self.lid_lr = Num(0.002, 1e-6, 1.0)
         self.lid_lr.changed.connect(self._model_changed)
         row(LID, "Learning rate", self.lid_lr, "lid_lr")
+        self.lid_weights = QCheckBox("Weight cells by how well their dots agree")
+        self.lid_weights.setChecked(True)
+        self.lid_weights.toggled.connect(lambda _c: self._model_changed())
+        row(LID, None, self.lid_weights, "lid_weights")
         self.lid_seed = self._spinbox(0, 999999, 0, "lid_seed")
         row(LID, "Seed", self.lid_seed, "lid_seed")
         # -- what every trained kind has
@@ -1310,7 +1318,7 @@ class TrainerTab(QWidget):
         if kind == "lidar":
             return {"range_m": float(self.lid_range.value()) or None, "holdout": self.lid_hold.currentData(), "block": self.lid_block.value(), "gap": self.lid_gap.value(),
                     "share": self.lid_share.value(), "seed": self.lid_seed.value(), "lr": float(self.lid_lr.value()), "epochs": self.lid_epochs.value(), "batch": self.lid_batch.value(),
-                    "width": self.lid_width.value(), "patience": self.lid_patience.value()}
+                    "width": self.lid_width.value(), "patience": self.lid_patience.value(), "weights": self.lid_weights.isChecked()}
         return {}
 
     @staticmethod
@@ -1360,6 +1368,7 @@ class TrainerTab(QWidget):
                               (self.lid_width, "width"), (self.lid_patience, "patience")):
                 spin.setValue(int(p[key]))
             self.lid_lr.setValue(float(p["lr"]))
+            self.lid_weights.setChecked(bool(p["weights"]))
 
     def _own_lrs_text(self):
         i = self.lrs_box.findData("own")

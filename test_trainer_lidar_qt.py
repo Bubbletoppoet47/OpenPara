@@ -114,14 +114,16 @@ assert w.size_box.currentData() == "s", w.size_box.currentData()
 ok("the LiDAR network is the fifth type, with its own ribbon button, its own right-hand page, and five sizes (plain interpolation first, Small chosen)")
 
 # ---- its rows are its own
-mine = [w.lid_range, w.lid_hold, w.lid_block, w.lid_gap, w.lid_share, w.lid_epochs, w.lid_patience, w.lid_batch, w.lid_width, w.lid_lr, w.lid_seed]
+mine = [w.lid_range, w.lid_hold, w.lid_block, w.lid_gap, w.lid_share, w.lid_epochs, w.lid_patience, w.lid_batch, w.lid_width, w.lid_lr, w.lid_weights, w.lid_seed]
 assert not any(x.isHidden() for x in mine), [i for i, x in enumerate(mine) if x.isHidden()]
 assert not w.seeds.isEnabled() and not w.lrs_box.isEnabled() and not w.cont_on.isEnabled(), "no seeds-and-rates, no continuing from a model"
 assert w.lid_range.value() == 0 and w.lid_range.specialValueText() == "from the dots" and w.lid_hold.currentData() == "blocks"
 assert (w.lid_block.value(), w.lid_gap.value(), w.lid_share.value(), w.lid_epochs.value(), w.lid_batch.value(), w.lid_width.value(), w.lid_seed.value()) == (100, 10, 20, 40, 8, 320, 0)
 assert [w.lid_hold.itemData(i) for i in range(w.lid_hold.count())] == ["blocks", "recordings"]
 assert w.lid_patience.value() == 0 and w.lid_patience.specialValueText() == "never", "stopping early is off ('never') until it is asked for"
-for k in ("lid_range", "lid_hold", "lid_block", "lid_gap", "lid_share", "lid_epochs", "lid_patience", "lid_batch", "lid_width", "lid_lr", "lid_seed"):
+assert w.lid_weights.isChecked() and w.lid_weights.text() == "Weight cells by how well their dots agree", "the cell weights are on until they are switched off"
+assert "held-out score counts every dot once" in w.lid_weights.toolTip() and "fifth" in w.lid_weights.toolTip(), w.lid_weights.toolTip()
+for k in ("lid_range", "lid_hold", "lid_block", "lid_gap", "lid_share", "lid_epochs", "lid_patience", "lid_batch", "lid_width", "lid_lr", "lid_weights", "lid_seed"):
     assert tt.HINTS.get(k), f"the row {k} has a hint"
 w.type_box.setCurrentIndex(w.type_box.findData("yolo")); app.processEvents()
 assert all(x.isHidden() for x in mine) and w.kind_stack.currentIndex() == 1, "the rows of the LiDAR network are not shown for a detector"
@@ -165,11 +167,13 @@ ok("one click sets the suggested range, a typed range changes the histogram and 
 w.lid_hold.setCurrentIndex(w.lid_hold.findData("recordings"))
 w.lid_block.setValue(7); w.lid_gap.setValue(2); w.lid_share.setValue(33); w.lid_seed.setValue(5); w.lid_epochs.setValue(3); w.lid_batch.setValue(2); w.lid_width.setValue(128)
 w.lid_patience.setValue(12)
+w.lid_weights.setChecked(False)
 w.lid_lr.setText("0.005"); w.lid_lr.editingFinished.emit(); app.processEvents()               # (typed: the box tells the window only then)
 wait(lambda: not getattr(w, "_lid_busy", False))
 saved = w.tp.settings["model"]["params"]
-assert saved == {"range_m": None, "holdout": "recordings", "block": 7, "gap": 2, "share": 33, "seed": 5, "lr": 0.005, "epochs": 3, "batch": 2, "width": 128, "patience": 12}, saved
-assert w.tp.lidar_params()["patience"] == 12
+assert saved == {"range_m": None, "holdout": "recordings", "block": 7, "gap": 2, "share": 33, "seed": 5, "lr": 0.005, "epochs": 3, "batch": 2, "width": 128, "patience": 12, "weights": False}, saved
+assert w.tp.lidar_params()["patience"] == 12 and w.tp.lidar_params()["weights"] is False
+assert w.tp.lidar_params({"epochs": 5})["weights"] is True and tc.LIDAR_DEFAULTS["weights"] is True, "settings saved before the tick box existed train with the weights, like a new project"
 plan = w.tp.lidar_plan()
 assert plan["split"]["mode_used"] == "recordings" and plan["split"]["val"] == 30 and plan["split"]["train"] == 60 and len(plan["split"]["val_sessions"]) == 1, plan["split"]
 assert f"{plan['split']['train']:,} train, {plan['split']['val']:,} held out" in w.lid_info.text() and "gap" not in w.lid_info.text().split("\n")[0], w.lid_info.text()
@@ -180,6 +184,7 @@ wait(lambda: w.env is not None)
 assert w.type_box.currentData() == "lidar_net" and w.lid_hold.currentData() == "recordings"
 assert (w.lid_block.value(), w.lid_gap.value(), w.lid_share.value(), w.lid_seed.value(), w.lid_epochs.value(), w.lid_batch.value(), w.lid_width.value()) == (7, 2, 33, 5, 3, 2, 128)
 assert w.lid_patience.value() == 12, "the stop-early setting is kept in the project too"
+assert not w.lid_weights.isChecked(), "and so is the cell-weights tick box"
 assert abs(w.lid_lr.value() - 0.005) < 1e-12 and w.lid_range.value() == 0
 ok("the hold-out and training settings are kept in the project: a window opened on it later has them (whole recordings: one of three held out, 60 train and 30 held out)")
 w.lid_hold.setCurrentIndex(w.lid_hold.findData("blocks")); w.lid_block.setValue(10); w.lid_gap.setValue(3); w.lid_share.setValue(20); app.processEvents()
@@ -234,6 +239,7 @@ assert nval > 0 and len(fr["boxes"]) == nval and {b["frame"] for b in fr["boxes"
 assert json.load(open(os.path.join(run, "job.json")))["geo_models"] == [pin], "the geo models of the project go to the job, a LiDAR network does not"
 jb = json.load(open(os.path.join(run, "job.json")))
 assert jb["patience"] == 12 and jb["params"]["patience"] == 12, "the stop-early setting of the window goes to the training job"
+assert jb["params"]["weights"] is False, "so does the cell-weights tick box"
 bx = json.load(open(os.path.join(run, "result.json")))["boxes"]
 assert bx["n_boxes"] == nval and [m["name"] for m in bx["methods"]] == ["dots around the box", "pinhole_test"] and all(m["n"] == nval for m in bx["methods"]), bx
 assert abs(bx["methods"][1]["median_rel"]) < 1e-9 and bx["methods"][0]["median_rel"] is not None, "the geo model made for these boxes is exactly right; the dots around the box say something"

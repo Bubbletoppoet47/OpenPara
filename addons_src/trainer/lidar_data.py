@@ -8,6 +8,8 @@ the Trainer's job (which needs PyTorch) and the tests (which do not) read the sa
     split_frames(...)             which of them are training and which are held out: whole recordings, or blocks of consecutive pictures with a gap beside them
     range_stats / suggest_range   how far the dots are (a histogram), and the maximum range the network is asked for: a dot at or beyond it counts as "range or more"
     dots_to_grid                  the dots of a picture as a target at the network's size: ln distance per cell (the median of the dots in it), where there is one
+    calibrate_weights / weights_to_grid / dot_levels / trust_scores
+                                  how far each cell of the target can be trusted (how many dots it holds and how well they agree), the weight it pulls with in training, and the error by trust
     score_dots / bins_for         the error at dots by distance range: median relative error, share within 10 % and 20 %, mean error in metres
     baseline_eval                 the plain interpolation baseline: hide some dots, fill them in from the others (nearest dot, or the 4 nearest weighted), at several shares kept
     camera_of                     the camera of the recordings (size and matrix from each session's meta.json) and whether they agree
@@ -31,6 +33,11 @@ KEEP_SHARES = (1.0, 0.1, 0.01)               # the baseline is given this share 
 TEST_SHARE = 0.2                             # the share of the dots of a held-out picture that are hidden and asked for
 BLOCK, GAP = 100, 10                         # consecutive pictures in a block, and the pictures taken out of the training side beside a held-out block
 ONECYCLE_PCT = 0.15                          # the share of a LiDAR run in which the learning rate rises to its largest value (it then falls to nearly nothing)
+WEIGHT_FLOOR = 0.2                           # the least a cell that holds a dot pulls on the training (a cell that is trusted fully pulls 1)
+COUNT_PERCENTILE = 75.0                      # the dots per cell that count as "well supported": this percentile of the cells that hold dots (never fewer than 2)
+SPREAD_PERCENTILES = (50.0, 95.0)            # of the cells with two dots or more: the spread at which trust starts to fall, and the spread at which it is down to the floor
+TRUST_EDGES = (1.0 / 3.0, 2.0 / 3.0)         # the trust (0 to 1) of a cell is "low" below the first, "high" from the second, "middle" between
+TRUST_NAMES = ("low", "middle", "high")
 
 
 def stop_counts_from(epochs):
@@ -268,6 +275,143 @@ def sample_map(m, u, v, W, H):
     h, w = m.shape[:2]
     cu, cv = cell_of(u, v, W, H, w, h)
     return np.asarray(m)[cv, cu]
+
+
+# ---------------------------------------------------------------- the weights: how far a cell can be trusted
+# A cell that holds one dot is one measurement; a cell whose dots lie close together (a flat surface) is a measurement that agrees with itself; a cell whose nearest and farthest dot are far
+# apart sits on an edge (or the LiDAR saw through something), and its median is a guess.  The network is asked for the median of every cell the same way, but the cells it can be sure of should
+# pull harder on it.  The trust of a cell is the count gate times the spread modulator (multiplied: a cell must be supported AND agree), never less than the floor, and the weight is the
+# trust scaled so that the average weight over the cells with dots is 1.  The two ramps are set from the training frames themselves (percentiles), so they follow the rig and the
+# picture size.  The score of a run is never weighted.
+def cell_stats(u, v, z, W, H, w, h, range_m, dmin=DMIN):
+    """The cells of a W x H picture that hold dots, at network size (w, h): -> (cell, count, spread), one entry per cell, cell ascending.
+    cell = row * w + column; count = the dots in it; spread = (farthest dot - nearest dot) / median distance of the cell, the distances held between dmin and range_m first
+    (as dots_to_grid holds them), so a cell of dots that are all at or beyond the range has spread 0; a cell of one dot has spread 0."""
+    z = np.asarray(z, np.float64)
+    if z.size == 0:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64)
+    z = np.clip(z, dmin, range_m)
+    cu, cv = cell_of(u, v, W, H, w, h)
+    cell = cv * w + cu
+    order = np.lexsort((z, cell))
+    cs, zs = cell[order], z[order]
+    start = np.flatnonzero(np.r_[True, cs[1:] != cs[:-1]])
+    end = np.r_[start[1:], len(cs)]
+    med = zs[(start + end - 1) // 2]                                   # the same (lower) median as dots_to_grid
+    return cs[start], (end - start).astype(np.int64), (zs[end - 1] - zs[start]) / med
+
+
+def raw_weights(count, spread, cal):
+    """The trust (floor to 1) of cells from their dot counts and spreads, by the calibration `cal` (calibrate_weights): the count gate (count / cal["count_full"], at most 1) times the spread
+    modulator (1 up to cal["spread_lo"], a straight fall to 0 at cal["spread_hi"]; 1 everywhere when there is no spread to go by), and never below cal["floor"]."""
+    count, spread = np.asarray(count, np.float64), np.asarray(spread, np.float64)
+    gate = np.minimum(count / float(cal["count_full"]), 1.0)
+    lo, hi = cal.get("spread_lo"), cal.get("spread_hi")
+    mod = np.ones_like(gate) if lo is None or hi is None else 1.0 - np.clip((spread - lo) / max(float(hi) - float(lo), 1e-9), 0.0, 1.0)
+    return np.clip(gate * mod, float(cal["floor"]), 1.0)
+
+
+def trust_level(raw):
+    """0 = low, 1 = middle, 2 = high (TRUST_NAMES) for the trust of cells."""
+    return np.digitize(np.asarray(raw, np.float64), TRUST_EDGES).astype(np.int64)
+
+
+def calibrate_weights(frames, w, h, range_m, max_frames=300, reader=read_depth_mm, floor=WEIGHT_FLOOR):
+    """Sets the ramps of the weights from the training `frames` (at most max_frames, evenly spaced) at network size (w, h).
+    -> {"floor", "count_full", "spread_lo", "spread_hi", "scale", "frames", "cells", "levels": [cells low, middle, high], "count_percentile", "spread_percentiles"}
+    count_full = the COUNT_PERCENTILE of the dots per cell, at least 2 (a cell with that many dots or more passes the count gate fully); spread_lo and spread_hi = the SPREAD_PERCENTILES of the
+    spread of the cells with two dots or more (None when no cell has two); scale = 1 / the average trust, so the average weight over the cells with dots is 1.  No dots: scale 1, nothing counted."""
+    fr = list(frames)
+    if len(fr) > max_frames:
+        fr = [fr[k] for k in np.unique(np.linspace(0, len(fr) - 1, max_frames).round().astype(int))]
+    counts, spreads = [], []
+    for f in fr:
+        try:
+            d = reader(f.depth)
+        except Exception:
+            continue
+        u, v, z = dots_of(d)
+        _c, n, s = cell_stats(u, v, z, d.shape[1], d.shape[0], w, h, range_m)
+        counts.append(n)
+        spreads.append(s)
+    cal = {"floor": float(floor), "count_full": 2, "spread_lo": None, "spread_hi": None, "scale": 1.0, "frames": len(counts), "cells": 0, "levels": [0, 0, 0],
+           "count_percentile": COUNT_PERCENTILE, "spread_percentiles": list(SPREAD_PERCENTILES)}
+    n = np.concatenate(counts) if counts else np.zeros(0, np.int64)
+    s = np.concatenate(spreads) if spreads else np.zeros(0)
+    if n.size == 0:
+        return cal
+    cal["count_full"] = int(max(2, math.ceil(float(np.percentile(n, COUNT_PERCENTILE)) - 1e-9)))
+    multi = s[n >= 2]
+    if multi.size:
+        lo, hi = (float(x) for x in np.percentile(multi, SPREAD_PERCENTILES))
+        cal["spread_lo"], cal["spread_hi"] = lo, max(hi, lo + 1e-6)
+    raw = raw_weights(n, s, cal)
+    cal["scale"] = float(1.0 / raw.mean())
+    cal["cells"] = int(n.size)
+    cal["levels"] = [int(c) for c in np.bincount(trust_level(raw), minlength=3)[:3]]
+    return cal
+
+
+def weights_to_grid(u, v, z, W, H, w, h, range_m, cal):
+    """The weight of every cell of a picture's target at size (w, h): (h, w) float32, the trust of the cell times cal["scale"] where the cell holds dots, 0 where it holds none."""
+    out = np.zeros(h * w, np.float32)
+    cells, n, s = cell_stats(u, v, z, W, H, w, h, range_m)
+    if cells.size:
+        out[cells] = (raw_weights(n, s, cal) * float(cal["scale"])).astype(np.float32)
+    return out.reshape(h, w)
+
+
+def dot_levels(u, v, z, W, H, w, h, range_m, cal):
+    """The trust level (0 low, 1 middle, 2 high) of the cell each dot of a picture falls in: an int array, one per dot."""
+    if len(z) == 0:
+        return np.zeros(0, np.int64)
+    cells, n, s = cell_stats(u, v, z, W, H, w, h, range_m)
+    level = trust_level(raw_weights(n, s, cal))
+    cu, cv = cell_of(u, v, W, H, w, h)
+    return level[np.searchsorted(cells, cv * w + cu)]
+
+
+def trust_scores(pred, true, levels, range_m):
+    """The error at dots split by how far their cell can be trusted: -> [{"name", "n", "share", "median_rel", "within_20", "mae_m"}] for TRUST_NAMES (low, middle, high); share = of all the dots."""
+    pred, true, levels = np.asarray(pred, float), np.asarray(true, float), np.asarray(levels, np.int64)
+    good = np.isfinite(pred) & np.isfinite(true) & (true > 0)
+    total = int(good.sum())
+    out = []
+    for k, name in enumerate(TRUST_NAMES):
+        sel = good & (levels == k)
+        s = score_dots(pred[sel], true[sel], range_m, edges=())
+        out.append({"name": name, "n": s["n"], "share": s["n"] / max(1, total), "median_rel": s["median_rel"], "within_20": s["within_20"], "mae_m": s["mae_m"]})
+    return out
+
+
+def trust_text(rows, label=""):
+    """Lines for the log: the error at the dots of the well supported cells, then the middle, then the low."""
+    out = []
+    for r in reversed(rows):
+        if r["n"]:
+            out.append(f"{label}{r['name'] + ' trust':<13}{r['n']:>10,} dots ({100 * r['share']:.0f} %): median error {100 * r['median_rel']:.1f} %, {100 * r['within_20']:.0f} % within 20 %, mean {r['mae_m']:.2f} m")
+        else:
+            out.append(f"{label}{r['name'] + ' trust':<13}{'no dots':>10}")
+    return out
+
+
+def weights_text(cal):
+    """Lines for the log: what the weights are and how many cells of each trust level the training frames have."""
+    if not cal:
+        return ["cell weights are off: every cell that holds a dot pulls equally on the training"]
+    out = ["cell weights are on: a cell with few dots, or dots that disagree, pulls less on the training (the held-out score is not weighted)"]
+    full = int(cal["count_full"])
+    out.append(f"  count: a cell with {full} dots or more is trusted fully, one with fewer in proportion (a cell with one dot: {1.0 / full:.2f})")
+    if cal.get("spread_lo") is None:
+        out.append("  spread: no cell holds two dots, so how well dots agree is not used")
+    else:
+        out.append(f"  spread (farthest dot minus nearest, over the median of the cell): trust starts to fall above {100 * cal['spread_lo']:.1f} % and is down to the floor at {100 * cal['spread_hi']:.1f} %")
+    out.append(f"  floor {cal['floor']:g}: a cell with a dot never pulls less than {cal['floor']:g} of a fully trusted one; the weights are scaled so that their average is 1")
+    if cal.get("cells"):
+        lo, mid, hi = cal["levels"]
+        tot = max(1, cal["cells"])
+        out.append(f"  the {cal['cells']:,} cells with dots in {cal['frames']} training frame{'s' if cal['frames'] != 1 else ''}: high trust {hi:,} ({100 * hi / tot:.0f} %), middle {mid:,} ({100 * mid / tot:.0f} %), low {lo:,} ({100 * lo / tot:.0f} %)")
+    return out
 
 
 # ---------------------------------------------------------------- the error by range
