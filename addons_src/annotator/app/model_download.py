@@ -20,6 +20,11 @@ import urllib.request
 
 import model_library as ml
 
+try:
+    import netsafe                    # the program's shared download routine: Windows' certificate list plus the bundled one
+except ImportError:                   # this add-on running on its own: the plain download
+    netsafe = None
+
 GITHUB_REPO = "Bubbletoppoet47/General-Classification-Annotator"
 MODELS_TAG = "models"
 MODELS_PAGE = f"https://github.com/{GITHUB_REPO}/releases/tag/{MODELS_TAG}"
@@ -37,6 +42,8 @@ def check_url(url):
 
 def _open(url, timeout):
     req = urllib.request.Request(check_url(url), headers=_HEADERS)
+    if netsafe is not None:
+        return netsafe.urlopen(req, timeout=timeout)
     return urllib.request.urlopen(req, timeout=timeout)
 
 

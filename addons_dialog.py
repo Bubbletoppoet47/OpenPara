@@ -4,10 +4,16 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel,
                              QWidget)
 
 import addons
+import ui_kit
+
+
+last_failed = False         # after a False from install_with_progress: True when the install failed, False when the person cancelled it
 
 
 def install_with_progress(parent, aid):
     """Install / update an add-on with a progress window that can be cancelled. True when it is installed afterwards."""
+    global last_failed
+    last_failed = False
     name = addons.info(aid)["name"]
     dlg = QProgressDialog(f"Installing '{name}' ...", "Cancel", 0, 0, parent)
     dlg.setWindowTitle("Add-ons")
@@ -32,6 +38,7 @@ def install_with_progress(parent, aid):
     except addons.Cancelled:
         return False
     except Exception as ex:
+        last_failed = True
         QMessageBox.warning(parent, "Add-ons", f"Could not install '{name}':\n\n{ex}")
         return False
     finally:
@@ -52,6 +59,23 @@ class AddonsDialog(QDialog):
                        "Your own files are never deleted.")
         intro.setWordWrap(True)
         self.box.addWidget(intro)
+        self.hint_info = None                   # {"count": n, "button": the button's text} when a Playground in Testing mode hides add-ons, else None
+        self.hint_button = None
+        hidden = addons.hidden_in_testing()
+        if hidden:
+            frame = QFrame()
+            frame.setStyleSheet(f"QFrame {{ background:{ui_kit.BG}; border:1px solid {ui_kit.LINE}; border-radius:4px; }}")
+            row = QHBoxLayout(frame)
+            note = QLabel(f"{len(hidden)} more add-ons are hidden while the Playground is in Testing mode (it shows only what the next release would have): "
+                          + ", ".join(addons.hidden_name(a) for a in hidden) + ".")
+            note.setWordWrap(True)
+            note.setStyleSheet(f"border:none; color:{ui_kit.INK};")
+            row.addWidget(note, 1)
+            self.hint_button = QPushButton("Show them (Full dev mode)")
+            self.hint_button.clicked.connect(self.show_hidden)
+            row.addWidget(self.hint_button)
+            self.box.addWidget(frame)
+            self.hint_info = {"count": len(hidden), "button": self.hint_button.text(), "ids": list(hidden)}
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -66,6 +90,11 @@ class AddonsDialog(QDialog):
         self.box.addWidget(close)
         self.row_info = {}                      # add-on id -> {"text": label text, "buttons": [button texts]} (what the row shows)
         self.fill()
+
+    def show_hidden(self):
+        """The button of the hint: switches the Playground to Full dev mode (the window asks to restart)."""
+        self.accept()
+        self.shell.set_playground_mode("full")
 
     @staticmethod
     def row_text(aid):

@@ -20,6 +20,11 @@ import shutil
 import urllib.error
 import urllib.request
 
+try:
+    import netsafe                    # the program's shared download routine: Windows' certificate list plus the bundled one
+except ImportError:                   # this add-on running on its own: the plain download
+    netsafe = None
+
 import pe_deps
 
 HUB = "https://huggingface.co/"
@@ -112,7 +117,7 @@ def hub_url(repo, path):
 
 def head_meta(url):
     """{"size": int or None, "sha256": hex or None} as the Hub states them for this file; NotFound when there is no such file."""
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = netsafe.build_opener(_NoRedirect) if netsafe is not None else urllib.request.build_opener(_NoRedirect)
     req = urllib.request.Request(url, method="HEAD", headers=UA)
     try:
         r = opener.open(req, timeout=30)
@@ -144,7 +149,7 @@ def fetch(url, dest, progress=None, cancel=None, size=None):
     if have:
         headers["Range"] = f"bytes={have}-"
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with (netsafe.urlopen if netsafe is not None else urllib.request.urlopen)(req, timeout=30) as r:
         if have and r.status != 206:
             have = 0                                   # the server sent everything again: start over
         length = int(r.headers.get("Content-Length") or 0)

@@ -30,6 +30,29 @@ def mark_first_run_done():
     channel.save_state(first_run_done=True)
 
 
+def settings_offer_pending():
+    """The offer to copy the OpenPara settings is made once, whatever the answer (the add-on offer may be made again)."""
+    return not channel.state().get("first_run_settings_asked")
+
+
+def mark_settings_offered():
+    channel.save_state(first_run_settings_asked=True)
+
+
+def last_offer_failed():
+    """The add-on offer was accepted last time but an install did not work: the Playground asks again at the next start."""
+    return bool(channel.state().get("first_run_failed"))
+
+
+def record_addon_offer(finished):
+    """The add-on offer was answered.  finished: it was declined, cancelled, there was nothing to offer, or every install worked -> the first run is done.
+    Not finished (an install failed): it stays pending, with a note, so the offer is made again and a new user is not left with no add-ons."""
+    if finished:
+        channel.save_state(first_run_done=True, first_run_failed=False)
+    else:
+        channel.save_state(first_run_failed=True)
+
+
 def copyable_settings():
     """Names of the files in the normal OpenPara's data folder that this Playground does not have yet (settings, material library ...)."""
     src, dst = normal_user_dir(), paths.user_dir()

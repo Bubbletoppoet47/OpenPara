@@ -78,7 +78,13 @@ sh.updates.set_auto(True)
 msgs = []
 from PyQt6.QtWidgets import QMessageBox
 QMessageBox.information = staticmethod(lambda *a, **k: msgs.append(a[2]))
-sh.updates.manual = True; sh.updates.checked(None); assert msgs and "Could not reach" in msgs[-1]
+import updater as _u
+_u.last_error, _u.last_error_short = "", ""                                                          # (an earlier step of this test left a reason behind)
+sh.updates.manual = True; sh.updates.checked(None); assert msgs and "Could not reach" in msgs[-1], msgs            # (no reason known: the plain message)
+_u.last_error, _u.last_error_short = "This PC does not trust GitHub's security certificate.", "This PC does not trust GitHub's certificate."
+sh.updates.checked(None); assert "Could not look for updates" in msgs[-1] and "does not trust GitHub's security certificate" in msgs[-1], msgs[-1]
+sh.updates.manual = False; sh.updates.checked(None); assert "does not trust GitHub's certificate" in sh.statusBar().currentMessage(), sh.statusBar().currentMessage()
+_u.last_error, _u.last_error_short = "", ""; sh.updates.manual = True
 sh.updates.checked({"version": version.__version__, "notes": "", "page": "", "app": None, "setup": None}); assert "newest" in msgs[-1]
 offered = []; sh.updates.offer = lambda rel: offered.append(rel)
 sh.updates.checked({"version": "99.0.0", "notes": "", "page": "", "app": None, "setup": None}); assert offered

@@ -17,6 +17,7 @@ import urllib.request
 import zipfile
 
 import channel
+import netsafe
 import paths
 import version
 
@@ -64,11 +65,20 @@ class _NoAuthOnRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _open(req, timeout):
-    return urllib.request.build_opener(_NoAuthOnRedirect).open(req, timeout=timeout)
+    return netsafe.build_opener(_NoAuthOnRedirect).open(req, timeout=timeout)       # netsafe: Windows' certificate list plus the bundled one
 
 
 def _vkey(v):
     return tuple(int(p) if p.isdigit() else 0 for p in str(v).replace("-", ".").split("."))
+
+
+last_error = ""            # why the last fetch_latest() gave nothing, in plain words ("" when it worked or when there is simply no release); the update window shows it
+last_error_short = ""      # the same without the technical text in brackets (for the status bar)
+
+
+def _failed(ex):
+    global last_error, last_error_short
+    last_error, last_error_short = netsafe.explain(ex), netsafe.explain(ex, detail=False)
 
 
 def fetch_latest(url=None, tok=None, timeout=8, cache=None):
@@ -76,6 +86,8 @@ def fetch_latest(url=None, tok=None, timeout=8, cache=None):
 
     cache: a dict kept by the caller ({"etag", "rel"}).  With it the request is a conditional one: when nothing changed GitHub answers 304 (and does not
     count it against the rate limit), and the release from the last answer is returned."""
+    global last_error, last_error_short
+    last_error = last_error_short = ""
     tok = tok or token()
     req = _request(url or feed_url(), "application/vnd.github+json", tok)
     if cache is not None and cache.get("etag") and cache.get("rel") is not None:
@@ -88,8 +100,13 @@ def fetch_latest(url=None, tok=None, timeout=8, cache=None):
     except urllib.error.HTTPError as ex:
         if ex.code == 304 and cache is not None and cache.get("rel") is not None:
             return cache["rel"]
+        _failed(ex)
         return None
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError) as ex:
+        _failed(ex)
+        return None
+    except ValueError:
+        last_error = last_error_short = "GitHub's answer could not be read."
         return None
     if isinstance(rel, list):                       # the playground feed is a list of releases, newest first: take the newest dev build
         devs = [x for x in rel if isinstance(x, dict) and not x.get("draft") and str(x.get("tag_name", "")).startswith(channel.DEV_PREFIX)]

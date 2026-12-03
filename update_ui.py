@@ -180,12 +180,13 @@ class UpdateController(QObject):
                 return                                  # the watch says nothing about a failed look; the next one tries again
             if not self.manual:
                 try:
-                    self.shell.statusBar().showMessage("Could not check for updates (no internet connection?).", 8000)
+                    self.shell.statusBar().showMessage(("Could not check for updates. " + updater.last_error_short) if updater.last_error_short
+                                                       else "Could not check for updates (no internet connection?).", 12000)
                 except Exception:
                     pass
             if self.manual:
-                QMessageBox.information(self.shell, "Updates", "Could not reach GitHub to look for updates (no internet, or the project is private "
-                                        "and no access token is set).")
+                QMessageBox.information(self.shell, "Updates", ("Could not look for updates.\n\n" + updater.last_error) if updater.last_error
+                                        else "Could not reach GitHub to look for updates (no internet, or the project is private and no access token is set).")
             return
         if not updater.is_newer(rel["version"]):
             if self.manual:

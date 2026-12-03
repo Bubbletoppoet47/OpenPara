@@ -872,13 +872,14 @@ class AppShell(QMainWindow):
 
     def offer_first_run(self):
         """First start of a Playground: offer to bring over the OpenPara settings and to install the add-ons OpenPara offers, so it behaves like OpenPara.
-        Asked once; the add-ons can always be installed later in File > Add-ons."""
+        The settings are asked about once; the add-on offer is made again at the next start when an install did not work (it is done once the add-ons are
+        installed or the offer is declined).  The add-ons can always be installed later in File > Add-ons."""
         import playground
         if os.environ.get("OPARA_NO_UPDATE") or not playground.first_run_pending():
             return
-        playground.mark_first_run_done()                      # asked once, whatever the answers
         copied = []
-        names = playground.copyable_settings()
+        names = playground.copyable_settings() if playground.settings_offer_pending() else []
+        playground.mark_settings_offered()                    # the settings are asked about once, whatever the answer
         if names:
             r = QMessageBox.question(self, "Welcome to the Playground",
                                      "This is a separate copy of OpenPara for trying the next version, with its own settings.\n\nCopy your settings and material "
@@ -887,19 +888,28 @@ class AppShell(QMainWindow):
                 copied = playground.copy_settings()
         todo = playground.addons_to_offer()
         installed = False
-        if todo:
+        if not todo:
+            playground.record_addon_offer(True)
+        else:
             lst = ", ".join(addons.info(a)["name"] for a in todo)
+            again = ("Last time the download did not work, so this is offered again. (If it keeps failing, File > Add-ons shows the reason.)\n\n"
+                     if playground.last_offer_failed() else "")
             r = QMessageBox.question(self, "Add-ons",
-                                     f"OpenPara offers these add-ons: {lst}.\n\nInstall them here too, so the Playground can do the same things? This downloads them "
+                                     again + f"OpenPara offers these add-ons: {lst}.\n\nInstall them here too, so the Playground can do the same things? This downloads them "
                                      "from GitHub (the Annotator brings the AI packages and is a few hundred MB, so it may take a few minutes) and needs an internet "
                                      "connection.\n\nIf you choose No, you can install them later in File > Add-ons.")
             if r == QMessageBox.StandardButton.Yes:
                 import addons_dialog
+                finished = True
                 for a in todo:
                     if not addons_dialog.install_with_progress(self, a):
+                        finished = not addons_dialog.last_failed      # a cancel is an answer; a failure is not: the offer comes back at the next start
                         break
                     installed = True
                 self.addons_changed()
+                playground.record_addon_offer(finished)
+            else:
+                playground.record_addon_offer(True)
         if copied:
             r = QMessageBox.question(self, "Settings copied", "Restart now so the copied settings are used?")
             if r == QMessageBox.StandardButton.Yes:
@@ -1460,6 +1470,11 @@ def main():
         from PyQt6.QtGui import QIcon
         app.setWindowIcon(QIcon(ico))
     install_excepthook()
+    try:
+        import netsafe
+        netsafe.install()                                  # every download of this program (an add-on's own too) trusts Windows' certificate list plus the bundled one
+    except Exception:                                      # noqa: BLE001 - never a reason not to start
+        pass
     try:
         import updater
         updater.seed_tool()                                # an install updated inside the program gets the OpenPara Updater from the program folder

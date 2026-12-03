@@ -29,6 +29,7 @@ import urllib.request
 import zipfile
 
 import channel
+import netsafe
 import paths
 
 SRC_DIR = os.path.join(paths.CODE_DIR, "addons_src")
@@ -201,6 +202,29 @@ def dev_ids():
 
 def is_dev(aid):
     return aid in dev_ids()
+
+
+def hidden_in_testing():
+    """Ids of the add-ons that this Playground build has but hides because it is in Testing mode: the ones that sit only in its dev_addons folder (used where they
+    are) and the catalog's unreleased ones.  Empty for the normal program, in Full dev mode and in a safe start.  The Add-ons window says how many there are and
+    offers Full dev mode, so a new user who does not see (say) the Workbench is told why."""
+    if not channel.is_playground() or channel.is_full_dev() or channel.safe_start():
+        return []
+    out = [a for a in NOT_RELEASED if a in CATALOG]
+    d = os.path.join(channel.HERE, "dev_addons")
+    if os.path.isdir(d):
+        for n in sorted(os.listdir(d)):
+            if n not in RETIRED and n != "dev_host" and n not in out and _manifest(os.path.join(d, n)) is not None:
+                out.append(n)
+    return sorted(out)
+
+
+def hidden_name(aid):
+    """The name of an add-on that hidden_in_testing() lists (from the catalog, or from the manifest in the Playground's dev_addons folder)."""
+    if aid in CATALOG:
+        return CATALOG[aid]["name"]
+    m = _manifest(os.path.join(channel.HERE, "dev_addons", aid))
+    return (m or {}).get("name") or aid
 
 
 def released(aid):
@@ -518,7 +542,16 @@ def release_base():
 
 def _open(url, timeout=30):
     req = urllib.request.Request(url, headers={"User-Agent": "OpenPara"})
-    return urllib.request.urlopen(req, timeout=timeout)
+    return netsafe.urlopen(req, timeout=timeout)         # checks the certificate against Windows' list and the bundled one
+
+
+def _why(ex):
+    """Why a download failed, in plain words.  A missing or unreadable network says that the add-ons need the internet; a certificate or rate-limit
+    problem says what it is instead (the internet works there, so "needs an internet connection" would only mislead)."""
+    why = netsafe.explain(ex)
+    if netsafe.classify(ex) in ("offline", "timeout", "refused", "other"):
+        why = why.rstrip(".") + ". Add-ons are downloaded from GitHub, so this needs an internet connection."
+    return why
 
 
 def _say(progress, text, frac=None):
@@ -541,7 +574,7 @@ def _download(url, dest, progress, label):
     except Cancelled:
         raise
     except Exception as ex:
-        raise AddonError(f"Could not download {label.lower()} ({url}): {ex}. Add-ons are downloaded from GitHub, so this needs an internet connection.")
+        raise AddonError(f"Could not download {label.lower()} ({url}): {_why(ex)}")
 
 
 def _safe_extract(zpath, dest):

@@ -21,6 +21,8 @@ import json
 import os
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -197,8 +199,92 @@ def _request(url, accept=None):
     return urllib.request.Request(url, headers=h)
 
 
+# A small copy of netsafe.py (the program's own module): this tool must work when the program is broken, so it cannot import it.  test_netsafe.py checks that
+# both give the same answers.  Why: Python on a freshly set-up Windows may not have the certificate authority that github.com needs yet ("unable to get local
+# issuer certificate"); the tool trusts Windows' list AND the bundled one (certifi), with the check fully on.
+_CTX = None
+
+
+def _bundle_path():
+    for name in ("certifi", "pip._vendor.certifi"):
+        try:
+            p = __import__(name, fromlist=["where"]).where()
+            if p and os.path.isfile(p):
+                return p
+        except Exception:
+            continue
+    return None
+
+
+def make_context():
+    ctx = ssl.create_default_context()
+    for path in (_bundle_path(), os.environ.get("OPARA_CA_BUNDLE")):
+        if path:
+            try:
+                ctx.load_verify_locations(cafile=path)
+            except (ssl.SSLError, OSError):
+                pass
+    return ctx
+
+
+def context():
+    global _CTX
+    if _CTX is None:
+        _CTX = make_context()
+    return _CTX
+
+
+def classify(ex):
+    e = getattr(ex, "reason", None)
+    if not isinstance(e, BaseException):
+        e = ex
+    text = str(e)
+    if isinstance(ex, urllib.error.HTTPError):
+        if ex.code in (403, 429):
+            return "rate_limit"
+        if ex.code == 404:
+            return "not_found"
+        return "other"
+    if isinstance(e, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in text:
+        return "certificate"
+    if isinstance(e, socket.gaierror) or any(s in text for s in ("getaddrinfo", "Name or service not known", "Temporary failure in name resolution", "Name resolution")):
+        return "offline"
+    if isinstance(e, (socket.timeout, TimeoutError)) or "timed out" in text:
+        return "timeout"
+    if isinstance(e, ConnectionError):
+        return "refused"
+    return "other"
+
+
+def explain(ex, detail=True):
+    kind = classify(ex)
+    e = getattr(ex, "reason", None)
+    if not isinstance(e, BaseException):
+        e = ex
+    raw = str(e) if not isinstance(ex, urllib.error.HTTPError) else f"HTTP {ex.code}"
+    if kind == "certificate":
+        if "expired" in raw or "not yet valid" in raw:
+            s = "The security certificate looks expired or not valid yet. Check that this PC's date and time are right."
+        else:
+            s = ("This PC does not trust GitHub's security certificate. On a PC that was set up recently Windows may not have every certificate yet "
+                 "(run Windows Update and try again); a network or program that inspects secure traffic can cause it too.")
+    elif kind == "rate_limit":
+        s = "GitHub is limiting the requests from this network (it allows only a few an hour without a sign-in). Try again later or from another network."
+    elif kind == "not_found":
+        s = "GitHub could not find it (404). If the project is private, an access token is needed (the OPARA_GITHUB_TOKEN setting)."
+    elif kind == "offline":
+        s = "There is no internet connection (the address of GitHub could not be looked up)."
+    elif kind == "timeout":
+        s = "GitHub did not answer in time."
+    elif kind == "refused":
+        s = "The connection was refused or interrupted."
+    else:
+        return raw or type(e).__name__
+    return f"{s} ({raw[:200]})" if detail and raw else s
+
+
 def _open(req, timeout):
-    return urllib.request.build_opener(_NoAuthOnRedirect).open(req, timeout=timeout)
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=context()), _NoAuthOnRedirect).open(req, timeout=timeout)
 
 
 def _build_of(inst, r):
@@ -237,7 +323,8 @@ def list_builds(inst, timeout=20, max_pages=10):
             hint = " (GitHub allows only a few requests an hour without a sign-in; try again later)" if ex.code in (403, 429) else ""
             raise UpdaterError(f"GitHub answered {ex.code} when the list of builds was asked for{hint}.")
         except (urllib.error.URLError, OSError, ValueError) as ex:
-            raise UpdaterError(f"Could not reach GitHub to get the list of builds ({ex}). Check the internet connection.")
+            tail = " Check the internet connection." if classify(ex) in ("offline", "timeout", "refused", "other") else ""
+            raise UpdaterError(f"Could not reach GitHub to get the list of builds ({explain(ex)}).{tail}")
         if not isinstance(data, list) or not data:
             break
         for r in data:
@@ -280,7 +367,7 @@ def download(asset, dest, progress=None, cancel=None, timeout=30):
         raise
     except (urllib.error.URLError, OSError) as ex:
         _remove(part)
-        raise UpdaterError(f"The download of {asset.get('name', 'the file')} failed ({ex}).")
+        raise UpdaterError(f"The download of {asset.get('name', 'the file')} failed ({explain(ex)}).")
     want = str(asset.get("digest") or "")
     if want.startswith("sha256:") and want[7:].lower() != h.hexdigest():
         _remove(part)

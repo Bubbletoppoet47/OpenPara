@@ -83,6 +83,57 @@ assert os.path.exists(os.path.join(paths.user_dir(), "gpd_materials.json"))
 asked.clear(); done.clear()
 gpd_app.AppShell.offer_first_run(shell)                        # only once
 assert not asked and not done
+
+# ---- the first start when the download does not work (a new PC that does not trust GitHub's certificate yet): not marked done, asked again, the settings only once
+def fresh_start():
+    channel.save_state(first_run_done=False, first_run_settings_asked=False, first_run_failed=False)
+    if os.path.exists(os.path.join(paths.user_dir(), "gpd_materials.json")):
+        os.remove(os.path.join(paths.user_dir(), "gpd_materials.json"))             # so that there is something to copy
+    asked.clear(); done.clear()
+offered_ids = [a for a in addons.CATALOG if addons.offered(a)]
+tries = []
+def failing(parent, aid):
+    tries.append(aid); addons_dialog.last_failed = True; return False
+def cancelling(parent, aid):
+    tries.append(aid); addons_dialog.last_failed = False; return False
+def working(parent, aid):
+    tries.append(aid); addons_dialog.last_failed = False; return True
+fresh_start(); tries.clear()
+answers["Welcome"] = QMessageBox.StandardButton.No
+addons_dialog.install_with_progress = failing
+gpd_app.AppShell.offer_first_run(shell)
+assert [t for t, _ in asked] == ["Welcome to the Playground", "Add-ons"], asked                    # the settings were declined: nothing to restart for
+assert "did not work" not in asked[1][1]                                                       # the first time there is no note
+assert tries == offered_ids[:1], tries                                                         # it stops at the first failure
+assert playground.first_run_pending() and playground.last_offer_failed() and done == ["changed"], (done, playground.first_run_pending())
+asked.clear(); done.clear(); tries.clear()
+gpd_app.AppShell.offer_first_run(shell)                                                        # the next start: asked again, the settings are not
+assert [t for t, _ in asked] == ["Add-ons"] and "did not work" in asked[0][1] and "File > Add-ons" in asked[0][1], asked
+assert playground.first_run_pending() and playground.last_offer_failed()
+asked.clear(); done.clear(); tries.clear()
+addons_dialog.install_with_progress = working                                                   # then the network is fine: everything is installed and it is done
+gpd_app.AppShell.offer_first_run(shell)
+assert [t for t, _ in asked] == ["Add-ons"] and tries == offered_ids, (asked, tries)
+assert not playground.first_run_pending() and not playground.last_offer_failed()
+fresh_start(); tries.clear()                                                                   # a cancel is an answer: it is not asked again
+answers["Welcome"] = QMessageBox.StandardButton.No
+addons_dialog.install_with_progress = cancelling
+gpd_app.AppShell.offer_first_run(shell)
+assert tries == offered_ids[:1] and not playground.first_run_pending() and not playground.last_offer_failed()
+fresh_start(); tries.clear()                                                                   # "No" to the add-ons is an answer too
+answers["Add-ons"] = QMessageBox.StandardButton.No
+gpd_app.AppShell.offer_first_run(shell)
+assert [t for t, _ in asked] == ["Welcome to the Playground", "Add-ons"] and not tries and not playground.first_run_pending()
+answers["Add-ons"] = QMessageBox.StandardButton.Yes
+fresh_start(); tries.clear()                                                                   # nothing left to offer: done, no question about add-ons
+real_offer = playground.addons_to_offer
+playground.addons_to_offer = lambda: []
+gpd_app.AppShell.offer_first_run(shell)
+playground.addons_to_offer = real_offer
+assert [t for t, _ in asked] == ["Welcome to the Playground"] and not playground.first_run_pending()
+answers["Welcome"] = QMessageBox.StandardButton.Yes
+addons_dialog.install_with_progress = lambda parent, aid: (done.append(aid), True)[1]
+asked.clear(); done.clear()
 # mode switch asks to restart; "Yes" restarts
 answers["Playground mode"] = QMessageBox.StandardButton.Yes
 gpd_app.AppShell.set_playground_mode(shell, "full")
@@ -105,4 +156,31 @@ assert gpd_app.AppShell.open_project_folder(shell, f) is None
 assert asked and "Trainer" in asked[0][1] and "not installed" in asked[0][1] and not done, asked
 asked.clear()
 assert gpd_app.AppShell.open_project_folder(shell, g) is None and asked[0][0] == "info"        # nobody can open it: the plain message
+# ---- Testing mode hides add-ons: the Add-ons window says how many and offers Full dev mode (so a new PC that does not show the Workbench says why)
+from PyQt6.QtWidgets import QLabel, QWidget
+hid = addons.hidden_in_testing()
+assert channel.mode() == "testing" and "workbench" in hid and "fea3d" in hid and "render" in hid, hid
+assert "dev_host" not in hid and "page_break" not in hid and hid == sorted(hid) and len(hid) == len(set(hid))
+assert addons.hidden_name("workbench") != "workbench" and addons.hidden_name("render") == addons.CATALOG["render"]["name"]
+class FakeShell(QWidget):
+    def __init__(self):
+        super().__init__(); self.modes = []
+    def set_playground_mode(self, m): self.modes.append(m)
+    def addons_changed(self): pass
+fs = FakeShell()
+dlg = addons_dialog.AddonsDialog(fs)
+assert dlg.hint_info == {"count": len(hid), "button": "Show them (Full dev mode)", "ids": hid}, dlg.hint_info
+txt = [l.text() for l in dlg.findChildren(QLabel) if "hidden while the Playground is in Testing mode" in l.text()]
+assert len(txt) == 1 and txt[0].startswith(f"{len(hid)} more add-ons") and addons.hidden_name("workbench") in txt[0], txt
+dlg.hint_button.click()
+assert fs.modes == ["full"], fs.modes
+channel.set_mode("full")                                          # Full dev: nothing is hidden, no hint
+assert addons.hidden_in_testing() == [] and addons_dialog.AddonsDialog(FakeShell()).hint_info is None
+channel.set_mode("testing")
+os.environ["OPARA_SAFE_START"] = "1"                              # a safe start has no hint either (it changes nothing)
+assert addons.hidden_in_testing() == []
+del os.environ["OPARA_SAFE_START"]
+os.environ["OPARA_CHANNEL"] = "release"                           # the normal program has none
+assert addons.hidden_in_testing() == [] and addons_dialog.AddonsDialog(FakeShell()).hint_info is None
+os.environ["OPARA_CHANNEL"] = "playground"
 print("playground modes OK")
