@@ -104,7 +104,7 @@ def distance_info(path):
     fam = h.get("family")
     rung = (h.get("info") or {}).get("rung")
     return {"format": "opara-distance-model-v1", "kind": "distance", "size": f"network, rung {rung}" if fam == "mlp" else FAMILY_TEXT.get(fam, fam or "distance model"),
-            "created": h.get("created") or os.path.getmtime(path), "trainer": tr.get("trainer"), "classes": h.get("names") or tr.get("classes"), "scores": h.get("scores"),
+            "created": h.get("created") or os.path.getmtime(path), "trainer": tr.get("trainer"), "name": tr.get("name"), "classes": h.get("names") or tr.get("classes"), "scores": h.get("scores"),
             "based_on": None, "family": fam, "pickled": bool(h.get("pickled"))}
 
 
@@ -117,7 +117,7 @@ def lidar_info(path):
         raise ValueError(f"{os.path.basename(path)} is not an OpenPara LiDAR network file.")
     tr = h.get("trained") or {}
     return {"format": lm.FORMAT, "kind": "distance", "size": f"LiDAR network, {lm.SIZE_NAMES.get(h.get('size'), h.get('size'))}", "created": h.get("created") or os.path.getmtime(path),
-            "trainer": tr.get("trainer"), "classes": None, "scores": h.get("scores"), "based_on": None, "family": lm.FAMILY, "pickled": False, "range_m": h.get("range_m")}
+            "trainer": tr.get("trainer"), "name": tr.get("name"), "classes": None, "scores": h.get("scores"), "based_on": None, "family": lm.FAMILY, "pickled": False, "range_m": h.get("range_m")}
 
 
 def info_of(path, key):
@@ -223,7 +223,7 @@ def describe(entry, node=None, source="", origin="own"):
     sc = info.get("scores") or {}
     key = entry.get("key") or info.get("kind") or "assist"
     return {"id": f"{node.id if node is not None else 'shared'}:{key}:{entry['file']}", "node": node.id if node is not None else "", "file": entry["file"],
-            "name": entry.get("name") or os.path.splitext(entry["file"])[0], "key": key, "kind": KIND_TEXT.get(key, key), "size": info.get("size") or "",
+            "name": entry.get("name") or info.get("name") or os.path.splitext(entry["file"])[0], "key": key, "kind": KIND_TEXT.get(key, key), "size": info.get("size") or "",
             "size_text": size_text(info.get("size")), "created": info.get("created") or 0, "classes": info.get("classes") or [], "scores": sc, "trainer": info.get("trainer") or "",
             "based_on": info.get("based_on") or "", "stored": entry.get("stored", "inside"), "bytes": entry.get("bytes") or 0, "from": source, "origin": origin, "entry": entry}
 

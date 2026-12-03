@@ -239,9 +239,13 @@ w.env = dict(BASE_ENV)
 w._update_env_view()
 w.size_box.setCurrentIndex(w.size_box.findData("baseline"))
 w.lid_range.setValue(30)
-w.lid_hold.setCurrentIndex(w.lid_hold.findData("blocks"))
-w.lid_block.setValue(10)
-w.lid_gap.setValue(2)
+# the Data page lists the recordings the run reads: the wired Annotator's own (the Trainer's project has no pictures), and a mark by hand is kept
+names = [w.sets_table.item(r, 0).text() for r in range(w.sets_table.rowCount())]
+ok(len(names) == 3 and not w.sets_table.isColumnHidden(4) and imgs() == 0 and not w.tp.data.manifest["images"],
+   f"the table lists the Annotator's 3 recordings with their pictures ({names}; {[w.sets_table.item(r, 1).text() for r in range(3)]}) while the Trainer's own project holds none")
+ok(sum(int(w.sets_table.item(r, 1).text()) for r in range(3)) == 90 and all(w.sets_table.cellWidget(r, 3).currentData() == "auto" for r in range(3)), "90 pictures between them, all left to the share")
+w.sets_table.cellWidget(1, 3).setCurrentIndex(2)                                                 # the second recording is Validation, by hand
+ok(w.tp.lidar_pins() == {names[1]: "val"} and "Validation" in w.sets_table.item(1, 4).text(), f"marked by name: {w.tp.lidar_pins()}, now '{w.sets_table.item(1, 4).text()}'")
 wait(lambda: not getattr(w, "_lid_busy", False))
 MSGS.clear()
 w.btn_train.click()
@@ -254,6 +258,7 @@ ok(len(runs) == 1 and runs[0].endswith("_lidar_net_baseline") and "Traceback" no
 run = os.path.join(w.tp.runs_dir, runs[0])
 fr = json.load(open(os.path.join(run, "lidar", "frames.json"), encoding="utf-8"))
 rows = fr["train"] + fr["val"]
+ok(fr["split"]["val_sessions"] == [names[1]] and {r["session"] for r in fr["val"]} == {names[1]} and not {r["session"] for r in fr["train"]} & {names[1]}, "the recording marked Validation is the held-out side of the run, whole")
 ok(len(rows) + fr["split"].get("gap", 0) == 90, f"the run used all of the frames: {len(fr['train'])} train, {len(fr['val'])} held out, {fr['split'].get('gap', 0)} left out between ({len(rows)} copied)")
 ok(len([r for r in rows if not r["annotated"]]) >= 50, f"most of them were not annotated ({len([r for r in rows if not r['annotated']])} of {len(rows)}): the network needs no boxes")
 ok(all(os.path.isfile(r["image"]) and os.path.isfile(r["depth"]) and r["image"].startswith(run) for r in rows), "and the run holds its own copy of each picture and depth image")

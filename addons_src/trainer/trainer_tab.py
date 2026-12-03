@@ -94,11 +94,11 @@ def hint(key_or_text):
 HINTS.update({
     "lid_range": "The farthest distance the network is asked for. A dot at or beyond it counts as \"range or more\" (an answer of the range is right for it). Leave it at the first setting and the "
                  "range is taken from the dots: the distance that 99 dots in 100 are within, rounded up to 5 m. The histogram on the right shows where it falls.",
-    "lid_hold": "How the frames that are not trained on are chosen. Blocks: runs of consecutive pictures, with a gap taken out of the training side beside each. Whole recordings: the recordings marked "
-                "Validation, or chosen by the seed when none is. Neighbouring pictures are nearly the same picture, so a held-out picture next to a training one proves nothing.",
-    "lid_block": "How many pictures in a row make one block (Blocks only). With fewer than five blocks' worth of pictures the blocks are made smaller.",
-    "lid_gap": "How many pictures of the training side next to a held-out block are left out of both (Blocks only).",
-    "lid_share": "About how much of the frames to hold out, in per cent.",
+    "lid_share": "About how much of the pictures to hold out, in per cent. Whole recordings are held out (the table on the Data page says which), so the share can only come close: "
+                 "the window says what it got. A recording you mark Training or Validation there is not moved by it.",
+    "lid_stride_train": "Of each recording that trains, use the 1st picture, then every Nth one (1 = every picture, 11 = one in eleven, ten left out between two used ones). "
+                        "Neighbouring pictures are nearly the same picture, so thinning them out costs little and the run is many times shorter. Nothing is deleted.",
+    "lid_stride_val": "The same for the recordings that are held out: only every Nth picture is scored. It can be larger than the one for training, since scoring needs fewer pictures.",
     "lid_seed": "The seed for choosing what is held out, for the order of the pictures and for the weights the network starts from. The same seed gives the same run.",
     "lid_epochs": "How many times the network goes through all the training frames.",
     "lid_patience": "The run ends early when the held-out score has not improved for this many epochs, and the best epoch is kept as the model. Epochs only count once the learning rate has come "
@@ -432,14 +432,16 @@ class TrainerTab(QWidget):
         h.setContentsMargins(6, 6, 6, 4)
         h.setSpacing(6)
         left, gv = self._pane("Data")
-        self.sets_table = QTableWidget(0, 4)
-        self.sets_table.setHorizontalHeaderLabels(["Set", "Pictures", "Annotated", "Use as"])
+        self.sets_table = QTableWidget(0, 5)
+        self.sets_table.setHorizontalHeaderLabels(["Set", "Pictures", "Annotated", "Use as", "Now"])
         hh = self.sets_table.horizontalHeader()                    # the set's name takes what is left; "Use as" is never cut off
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for c in (1, 2):
             hh.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
         self.sets_table.setColumnWidth(3, 140)
+        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.sets_table.setColumnHidden(4, True)                  # (the LiDAR network only: what the settings make of each recording)
         self.sets_table.verticalHeader().setVisible(False)
         self.sets_table.setMinimumHeight(120)
         gv.addWidget(self.sets_table, 1)
@@ -611,18 +613,17 @@ class TrainerTab(QWidget):
         self.lid_range.setSpecialValueText("from the dots")
         self.lid_range.setSuffix(" m")
         row(LID, "Maximum range", self.lid_range, "lid_range")
-        self.lid_hold = QComboBox()
-        for text, data in (("Blocks of pictures", "blocks"), ("Whole recordings", "recordings")):
-            self.lid_hold.addItem(text, data)
-        self.lid_hold.currentIndexChanged.connect(lambda _i: self._model_changed())
-        row(LID, "Hold out", self.lid_hold, "lid_hold")
-        self.lid_block = self._spinbox(1, 100000, 100, "lid_block")
-        row(LID, "Block (pictures)", self.lid_block, "lid_block")
-        self.lid_gap = self._spinbox(0, 10000, 10, "lid_gap")
-        row(LID, "Gap (pictures)", self.lid_gap, "lid_gap")
         self.lid_share = self._spinbox(1, 90, 20, "lid_share")
         self.lid_share.setSuffix(" %")
-        row(LID, "Held out", self.lid_share, "lid_share")
+        row(LID, "Held out (recordings)", self.lid_share, "lid_share")
+        self.lid_stride_train = self._spinbox(1, 100000, 1, "lid_stride_train")
+        self.lid_stride_train.setPrefix("one in ")
+        self.lid_stride_train.setSpecialValueText("every picture")
+        row(LID, "Train on", self.lid_stride_train, "lid_stride_train")
+        self.lid_stride_val = self._spinbox(1, 100000, 1, "lid_stride_val")
+        self.lid_stride_val.setPrefix("one in ")
+        self.lid_stride_val.setSpecialValueText("every picture")
+        row(LID, "Score on", self.lid_stride_val, "lid_stride_val")
         self.lid_epochs = self._spinbox(1, 5000, 40, "lid_epochs")
         row(LID, "Epochs", self.lid_epochs, "lid_epochs")
         self.lid_patience = self._spinbox(0, 1000, 0, "lid_patience")
@@ -1340,8 +1341,8 @@ class TrainerTab(QWidget):
                 out["boosting_depths"] = depths
             return out
         if kind == "lidar":
-            return {"range_m": float(self.lid_range.value()) or None, "holdout": self.lid_hold.currentData(), "block": self.lid_block.value(), "gap": self.lid_gap.value(),
-                    "share": self.lid_share.value(), "seed": self.lid_seed.value(), "lr": float(self.lid_lr.value()), "epochs": self.lid_epochs.value(), "batch": self.lid_batch.value(),
+            return {"range_m": float(self.lid_range.value()) or None, "share": self.lid_share.value(), "stride_train": self.lid_stride_train.value(),
+                    "stride_val": self.lid_stride_val.value(), "seed": self.lid_seed.value(), "lr": float(self.lid_lr.value()), "epochs": self.lid_epochs.value(), "batch": self.lid_batch.value(),
                     "width": self.lid_width.value(), "patience": self.lid_patience.value(), "weights": self.lid_weights.isChecked(), "head": self.lid_head.currentData(),
                     "bins": self.lid_bins.value(), "softness": self.lid_soft.value()}
         return {}
@@ -1387,10 +1388,8 @@ class TrainerTab(QWidget):
         elif kind == "lidar":
             p = dict(tc.LIDAR_DEFAULTS, **{k: v for k, v in (prm or {}).items() if v is not None})
             self.lid_range.setValue(int(round(p["range_m"] or 0)))
-            i = self.lid_hold.findData(p["holdout"])
-            self.lid_hold.setCurrentIndex(max(0, i))
-            for spin, key in ((self.lid_block, "block"), (self.lid_gap, "gap"), (self.lid_share, "share"), (self.lid_seed, "seed"), (self.lid_epochs, "epochs"), (self.lid_batch, "batch"),
-                              (self.lid_width, "width"), (self.lid_patience, "patience")):
+            for spin, key in ((self.lid_share, "share"), (self.lid_stride_train, "stride_train"), (self.lid_stride_val, "stride_val"), (self.lid_seed, "seed"), (self.lid_epochs, "epochs"),
+                              (self.lid_batch, "batch"), (self.lid_width, "width"), (self.lid_patience, "patience")):
                 spin.setValue(int(p[key]))
             self.lid_lr.setValue(float(p["lr"]))
             self.lid_weights.setChecked(bool(p["weights"]))
@@ -1685,20 +1684,34 @@ class TrainerTab(QWidget):
         try:
             data = self.tp.data
             self.sets_table.setRowCount(0)
-            rows = self.tp.sets()
+            lid = self._kind() == "lidar"
+            self.sets_table.setColumnHidden(4, not lid)
+            self.sets_table.setHorizontalHeaderLabels(["Recording" if lid else "Set", "Pictures", "Annotated", "Use as", "Now"])
+            if lid:
+                rows, _alloc = self.tp.lidar_sets(self._params())                  # (the recordings the run reads, from the manifest: where there is a wired Annotator, its own)
+            else:
+                rows = self.tp.sets()
             self.sets_table.setRowCount(len(rows))
             for r, row in enumerate(rows):
-                for c, v in enumerate((row["session_id"], row["samples"], row["annotated"])):
+                for c, v in enumerate((row["session_id"], row["samples"], row["annotated"], "")[:3 if not lid else 4]):
                     it = QTableWidgetItem(str(v))
                     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                    self.sets_table.setItem(r, c, it)
+                    self.sets_table.setItem(r, c if c < 3 else 4, it)
                 box = QComboBox()
-                box.addItem("Training", "train")
-                box.addItem("Validation", "val")
-                box.addItem("Split in blocks", "split")
-                box.setItemData(2, "Cut the set into blocks of pictures in a row and give each block to training or validation, balanced (Auto split...).", Qt.ItemDataRole.ToolTipRole)
-                box.setCurrentIndex({"train": 0, "val": 1, "split": 2}.get(row["role"], 0))
-                box.currentIndexChanged.connect(lambda _i, sid=row["session_id"], b=box: self._role_changed(sid, b.currentData()))
+                if lid:
+                    box.addItem("Automatic", "auto")
+                    box.addItem("Training", "train")
+                    box.addItem("Validation", "val")
+                    box.setItemData(0, "Left to the share held out (the Now column says where it went).", Qt.ItemDataRole.ToolTipRole)
+                    box.setCurrentIndex({"auto": 0, "train": 1, "val": 2}.get(row["role"], 0))
+                    box.currentIndexChanged.connect(lambda _i, sid=row["session_id"], b=box: self._lid_role_changed(sid, b.currentData()))
+                else:
+                    box.addItem("Training", "train")
+                    box.addItem("Validation", "val")
+                    box.addItem("Split in blocks", "split")
+                    box.setItemData(2, "Cut the set into blocks of pictures in a row and give each block to training or validation, balanced (Auto split...).", Qt.ItemDataRole.ToolTipRole)
+                    box.setCurrentIndex({"train": 0, "val": 1, "split": 2}.get(row["role"], 0))
+                    box.currentIndexChanged.connect(lambda _i, sid=row["session_id"], b=box: self._role_changed(sid, b.currentData()))
                 self.sets_table.setCellWidget(r, 3, box)
             sel = self._chosen_classes()
             saved = self.tp.settings["model"].get("classes")
@@ -1781,10 +1794,8 @@ class TrainerTab(QWidget):
                 self.lid_info.setText(text)
                 self.data_info.setText(text)
             else:
-                lines = [f"{n:,} frames with LiDAR in {sess} recording{'s' if sess != 1 else ''} ({sum(1 for f in plan['frames'] if f.annotated):,} annotated; the network needs no boxes): "
-                         f"{sp.get('train', 0):,} train, {sp.get('val', 0):,} held out" + (f", {sp['gap']:,} left out between them" if sp.get("gap") else "") + "."]
-                if sp.get("note"):
-                    lines.append(sp["note"][0].upper() + sp["note"][1:] + ".")
+                lines = [f"{n:,} frames with LiDAR in {sess} recording{'s' if sess != 1 else ''} ({sum(1 for f in plan['frames'] if f.annotated):,} annotated; the network needs no boxes). "
+                         + ld.allocation_text(sp)]
                 lines += ld.hist_text(stats, self._lidar_range())
                 lines += ["Warning: " + w for w in cam.get("warnings", [])]
                 self.lid_info.setText("\n".join(lines))
@@ -1802,7 +1813,7 @@ class TrainerTab(QWidget):
         return ("No picture in the Annotator has a LiDAR depth image. Import a Gimble recording there (Data > Import session)." if self.tp.lidar_data_project() is not self.tp.data else
                 "No picture has a LiDAR depth image. Import a Gimble recording in the Annotator (Data > Import session) and take the data again here.")
 
-    def _lidar_uncounted(self):
+    def _lidar_uncounted(self, alloc=None):
         """The LiDAR page before Count: the manifest's numbers only (no frame's file is looked at, no histogram)."""
         c = self.tp.lidar_counts()
         self._lid_stats = None
@@ -1810,8 +1821,11 @@ class TrainerTab(QWidget):
             text = self._lidar_none_text()
         else:
             r = c["recordings"]
+            if alloc is None:
+                rows, alloc = self.tp.lidar_sets(self._params())
+                self._lidar_table_update(rows, alloc)
             text = (f"{c['frames']:,} frames with LiDAR in {r} recording{'s' if r != 1 else ''} ({c['annotated']:,} annotated; the network needs no boxes). "
-                    "The split and the range histogram are worked out when you press Count on the Data page.")
+                    + tc.lidar_data().allocation_text(alloc) + " The range histogram, and the pictures' files, are looked at when you press Count on the Data page.")
         self.lid_info.setText(text)
         self.data_info.setText(text)
         self._lidar_view()
@@ -2026,6 +2040,31 @@ class TrainerTab(QWidget):
         if role == "val" and removed:
             self.status.setText(f"{removed} distorted copies of that set were removed.")
 
+    def _lid_role_changed(self, sid, role):
+        """The LiDAR network: a recording marked by hand (Training or Validation) or given back to the share (Automatic).  Kept with the settings, by name."""
+        if self._loading:
+            return
+        self.tp.set_lidar_pin(sid, role)
+        self._lidar_after_change()
+
+    def _lidar_after_change(self):
+        """What the settings or a mark make of the recordings: the Now column and the words, at once (manifest only); the counted numbers follow in the background."""
+        rows, alloc = self.tp.lidar_sets(self._params())
+        self._lidar_table_update(rows, alloc)
+        if self._counted:
+            self._lidar_refresh()
+        else:
+            self._lidar_uncounted(alloc)
+
+    def _lidar_table_update(self, rows, alloc):
+        ld = tc.lidar_data()
+        by = {r["session_id"]: r for r in rows}
+        for r in range(self.sets_table.rowCount()):
+            name = self.sets_table.item(r, 0)
+            it = self.sets_table.item(r, 4)
+            if name is not None and it is not None and name.text() in by:
+                it.setText(ld.recording_now_text(by[name.text()], alloc))
+
     def open_split(self, preselect=()):
         """The Auto split window (trainer_split.SplitDialog); the Data page is refreshed afterwards."""
         try:
@@ -2097,7 +2136,7 @@ class TrainerTab(QWidget):
             self._net_recipe_reset()
         self._continue_enable()
         self._model_changed()
-        self._summary()
+        self.refresh_data()                                       # (the table lists the recordings the LiDAR network reads, or the sets of the project)
 
     def _lid_head_view(self):
         """The number of ranges and the softness only mean something when the network answers with distance ranges."""
@@ -2121,8 +2160,8 @@ class TrainerTab(QWidget):
         self.tp.set_settings({"model": m})
         self._update_env_view()
         self._model_view_update()
-        if self._kind() == "lidar" and self._counted:           # (before Count nothing is read: the split is worked out when Count is pressed or the run starts)
-            self._lidar_refresh()
+        if self._kind() == "lidar":                             # (before Count no file is read: the words and the Now column come from the manifest, the files are looked at when Count is pressed or the run starts)
+            self._lidar_after_change()
 
     def _fill_continue(self, want=None):
         was = self._loading

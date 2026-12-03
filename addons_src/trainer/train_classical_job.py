@@ -196,7 +196,7 @@ def main():
         scores = {"dist_median_err": round(m["median_rel_err"], 4), "dist_within_20": round(m["within20"], 4), "dist_mae_m": round(m["mae_m"], 3)}
         path = model.save(os.path.join(models_out, v + dmod.EXT), scores=scores,
                           extra={"error_bands": bands, "trained": {"rows": len(train), "val_rows": len(val), "seconds": round(res["train_seconds"], 3), "seed": seed, "classes": train.names,
-                                             "ci95_median_rel_err": res["ci95"]["median_rel_err"], "trainer": job.get("trainer"), "run": os.path.basename(run)}})
+                                             "ci95_median_rel_err": res["ci95"]["median_rel_err"], "trainer": job.get("trainer"), "name": job.get("model_name") or None, "run": os.path.basename(run)}})
         results[v], models[v], preds[v] = res, path, pred
     if not results:
         return fail(job, "No distance model could be made: " + "; ".join(f"{k}: {v}" for k, v in failed.items()))

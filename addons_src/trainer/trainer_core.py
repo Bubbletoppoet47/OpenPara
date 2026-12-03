@@ -1250,9 +1250,40 @@ class TrainingProject:
         ld = lidar_data()
         prm = self.lidar_params(params)
         frames = ld.frames_of(self.lidar_data_project())
-        roles = sorted(s for s, r in (self.data.manifest.get("session_roles") or {}).items() if r == "val")
-        assign, info = ld.split_frames(frames, prm["holdout"], float(prm["share"]) / 100.0, int(prm["block"]), int(prm["gap"]), int(prm["seed"]), val_sessions=roles or None)
+        assign, info = ld.allocate_frames(frames, float(prm["share"]) / 100.0, int(prm["seed"]), prm["stride_train"], prm["stride_val"], pins=self.lidar_pins())
+        info["pins"] = self.lidar_pins()
         return {"frames": frames, "assign": assign, "split": info, "params": prm}
+
+    def lidar_pins(self):
+        """The recordings the person marked by hand for the LiDAR network: {recording: "train" | "val"}.  A recording that is not here (or was set back to "auto") is left to the share.
+        They are kept with the project's settings (a Workbench block keeps those), by the recording's name: nothing is written into the Annotator's folder."""
+        pins = self.settings.get("lidar_pins") or {}
+        return {k: v for k, v in pins.items() if v in ("train", "val")}
+
+    def set_lidar_pin(self, recording, role):
+        """role "train" | "val" marks the recording; "auto" gives it back to the share."""
+        if role not in ("train", "val", "auto"):
+            raise ValueError("role must be 'train', 'val' or 'auto'")
+        self.set_settings({"lidar_pins": {str(recording): role}})
+
+    def lidar_listed(self):
+        """The LiDAR frames the manifest lists, no file looked for (cheap, also with tens of thousands of pictures)."""
+        return lidar_data().listed_frames(self.lidar_data_project())
+
+    def lidar_sets(self, params=None):
+        """One row per recording for the Data page of a LiDAR run, from the manifest alone: {"session_id", "samples", "annotated", "role": "auto" | "train" | "val",
+        "goes": what the settings make of it now: "train" | "val"}, and the allocation (info of lidar_data.allocate_frames) as the second value."""
+        ld = lidar_data()
+        frames = self.lidar_listed()
+        prm = self.lidar_params(params)
+        pins = self.lidar_pins()
+        _assign, info = ld.allocate_frames(frames, float(prm["share"]) / 100.0, int(prm["seed"]), prm["stride_train"], prm["stride_val"], pins=pins)
+        held = set(info.get("val_sessions") or [])
+        rows = []
+        for r in ld.recordings_of(frames):
+            rows.append({"session_id": r["session"], "samples": r["frames"], "annotated": r["annotated"], "role": pins.get(r["session"], "auto"),
+                         "goes": "val" if r["session"] in held else "train"})
+        return rows, info
 
     def freeze_lidar(self, dest, plan, progress_cb=None, stop=None):
         """The frames of a LiDAR run into dest/lidar (pictures and depth images hard-linked or copied) and dest/lidar/frames.json: the rows of the frames that train and of the frames that
@@ -1296,9 +1327,9 @@ class TrainingProject:
                               "(Data > Import session), then take the data again here."))
         info = plan["split"]
         if info.get("train", 0) == 0:
-            raise ValueError("There are no training frames. Hold out fewer of the recordings or blocks.")
+            raise ValueError("There are no training frames. Hold out a smaller share, or mark fewer recordings Validation.")
         if info.get("val", 0) == 0:
-            raise ValueError("There are no held-out frames, so nothing could say how good the network is.\n\nWith one recording, choose blocks; with a few pictures, use a smaller block.")
+            raise ValueError("There are no held-out frames, so nothing could say how good the network is.\n\nRaise the share held out, or mark a recording Validation (with one recording, the last part of it is held out).")
         run_id = time.strftime("%Y%m%d_%H%M%S") + f"_{m['type']}_{m['size']}"
         run_dir, n = os.path.join(self.runs_dir, run_id), 1
         while os.path.exists(run_dir):
@@ -1313,7 +1344,7 @@ class TrainingProject:
         job = {"data_yaml": None, "run_dir": run_dir, "type": m["type"], "size": m["size"], "epochs": int(prm["epochs"]), "patience": int(prm["patience"]), "batch": int(prm["batch"]),
                "imgsz": int(prm["width"]), "workers": 2, "device": None, "classes": [], "counts": {"train": out["train"], "val": out["val"]}, "distance": True, "dist_counts": {"train": 0, "val": 0},
                "lr": None, "start_weights": None, "based_on": None, "distance_only": True, "models_key": spec["models_key"],
-               "models_dirs": [self.models_dir] + ([annotator_models_dir()] if self.publish_shared else []), "trainer": (m.get("name") or "").strip() or me_name or "trainer",
+               "models_dirs": [self.models_dir] + ([annotator_models_dir()] if self.publish_shared else []), "trainer": (m.get("name") or "").strip() or me_name or "trainer", "model_name": (m.get("name") or "").strip(),
                "lib_dir": ANNOTATOR_APP, "params": {k: v for k, v in prm.items() if k in ("range_m", "seed", "lr", "patience", "weights", "head", "bins", "softness")},
                "geo_models": [v["path"] for v in self.list_distance_models() if v.get("family") != lidar_model().FAMILY and str(v["path"]).lower().endswith(DISTANCE_EXT)]}
         with open(os.path.join(run_dir, "job.json"), "w", encoding="utf-8") as f:
@@ -1406,7 +1437,7 @@ class TrainingProject:
                "distance_only": bool(prev and spec.get("distance") and m.get("distance_only", True)),
                "cfg": spec.get("cfg", "yolo26{size}.yaml"), "fallback": spec.get("fallback", "yolo11{size}.yaml"),
                "models_key": spec["models_key"], "models_dirs": [self.models_dir] + ([annotator_models_dir()] if self.publish_shared else []),
-               "trainer": (m.get("name") or "").strip() or me_name or "trainer", "lib_dir": ANNOTATOR_APP,
+               "trainer": (m.get("name") or "").strip() or me_name or "trainer", "model_name": (m.get("name") or "").strip(), "lib_dir": ANNOTATOR_APP,
                "params": {k: v for k, v in (m.get("params") or {}).items() if v is not None}}
         with open(os.path.join(run_dir, "job.json"), "w", encoding="utf-8") as f:
             json.dump(job, f, indent=2)
@@ -1417,7 +1448,7 @@ class TrainingProject:
         return Job.start(run_dir, spec["script"], python, cwd=self.cache_dir)
 
 
-LIDAR_DEFAULTS = {"range_m": None, "holdout": "blocks", "block": 100, "gap": 10, "share": 20, "seed": 0, "lr": 0.002, "epochs": 40, "batch": 8, "width": 320, "patience": 0, "weights": True,
+LIDAR_DEFAULTS = {"range_m": None, "share": 20, "stride_train": 1, "stride_val": 1, "seed": 0, "lr": 0.002, "epochs": 40, "batch": 8, "width": 320, "patience": 0, "weights": True,
                   "head": "bins", "bins": 64, "softness": 10}      # head: "bins" = a spread of chances over `bins` distance ranges (softness in per cent of the distance), "number" = one number per cell
 
 

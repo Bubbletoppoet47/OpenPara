@@ -44,6 +44,7 @@ import annotator_tab as at
 import lidar_data as ld
 import trainer_core as tc
 import trainer_tab as tt
+tt.TrainerTab._ask_download = lambda self, text, choices: None          # (the scan for a Python may end while a window is open and then offers a download in a modal box: the test never answers it)
 
 N, SESS, ANNOTATED = 2400, 6, 120
 pic = os.path.join(TMP, "one.jpg")
@@ -356,9 +357,9 @@ try:
     assert not t.lid_suggest.isEnabled() and not t.lid_view.isEnabled()
     t.count_data()
     deadline = time.time() + 60
-    while "train," not in t.lid_info.text() and time.time() < deadline:
+    while "dots in" not in t.lid_info.text() and time.time() < deadline:
         pump(2, 0.05)
-    assert f"{N:,} frames with LiDAR in {SESS} recordings" in t.lid_info.text() and " train," in t.lid_info.text() and "held out" in t.lid_info.text(), t.lid_info.text()
+    assert f"{N:,} frames with LiDAR in {SESS} recordings" in t.lid_info.text() and " to train on" in t.lid_info.text() and "recordings held out" in t.lid_info.text(), t.lid_info.text()
     ok("the LiDAR page shows the manifest's frame count until Count; Count works out the split and the histogram")
     t.close()
 finally:

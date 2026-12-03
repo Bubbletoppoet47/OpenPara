@@ -90,6 +90,7 @@ def run(job, say=None):
     seed = int(P["seed"])
     size = job["size"]
     say(f"{len(train_rows)} training frames, {len(val_rows)} held out" + (f", {fr['split'].get('gap', 0)} left out between them" if fr.get("split", {}).get("gap") else "")
+        + (f", {fr['split']['skip']:,} skipped by the strides (one in {fr['split'].get('train_stride', 1)} trains, one in {fr['split'].get('val_stride', 1)} is scored)" if fr.get("split", {}).get("skip") else "")
         + f" ({fr['split'].get('mode_used', fr['split'].get('mode', '?'))}" + (f"; {fr['split']['note']}" if fr["split"].get("note") else "") + ")")
     for line in ld.hist_text(stats, range_m):
         say(line)
@@ -172,7 +173,7 @@ def run(job, say=None):
     scores = {"dist_median_err": round(sh["median_rel"], 4), "dist_within_20": round(sh["within_20"], 4), "dist_mae_m": round(sh["mae_m"], 3)} if sh["n"] else {}
     best_row = next((r for r in res["history"] if r["epoch"] == res["best_epoch"]), {})
     cam = {k: camera.get(k) for k in ("image_size", "camera_matrix", "warnings", "consistent")}
-    trained = {"trainer": job.get("trainer"), "frames_train": len(train_rows), "frames_val": len(val_rows), "split": fr.get("split"), "seed": seed, "epochs": cfg["epochs"],
+    trained = {"trainer": job.get("trainer"), "name": job.get("model_name") or None, "frames_train": len(train_rows), "frames_val": len(val_rows), "split": fr.get("split"), "seed": seed, "epochs": cfg["epochs"],
                "best_epoch": res["best_epoch"], "batch": cfg["batch"], "lr": cfg["lr"], "device": res["device"], "torch": torch.__version__, "hidden_dots": sh["n"],
                "held_out_dots": sc["n"] if sc else 0, "histogram": {k: stats.get(k) for k in ("edges", "counts", "percentiles", "dots", "frames")}, "boxes": le.compact(bx),
                "cell_weights": cal, "by_trust": sc.get("by_trust") if sc else None, "head": res["head"], "train_median_rel": best_row.get("train_median_rel"),

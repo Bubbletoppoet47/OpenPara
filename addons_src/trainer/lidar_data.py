@@ -5,7 +5,9 @@ A LiDAR network looks at the picture and nothing else, and says for every pixel 
 the Trainer's job (which needs PyTorch) and the tests (which do not) read the same numbers:
 
     frames_of(project)            every picture of the project that has a depth image, annotated or not (the network needs no boxes)
-    split_frames(...)             which of them are training and which are held out: whole recordings, or blocks of consecutive pictures with a gap beside them
+    allocate_frames(...)          which of them train and which are held out: whole recordings (chosen by a share, pinned by hand), then every Nth picture of each side
+    listed_frames(project)        the same frames as the manifest lists them, with no file looked for (the table of recordings and the preview use it)
+    split_frames(...)             the earlier way: whole recordings, or blocks of consecutive pictures with a gap beside them (kept for the tests and old runs)
     range_stats / suggest_range   how far the dots are (a histogram), and the maximum range the network is asked for: a dot at or beyond it counts as "range or more"
     dots_to_grid                  the dots of a picture as a target at the network's size: ln distance per cell (the median of the dots in it), where there is one
     calibrate_weights / weights_to_grid / dot_levels / trust_scores
@@ -172,6 +174,158 @@ def split_frames(frames, mode="blocks", val_share=0.2, block=BLOCK, gap=GAP, see
     for key in ("train", "val", "gap"):
         info[key] = sum(1 for v in assign.values() if v == key)
     return assign, info
+
+
+def listed_frames(data):
+    """The LiDAR frames the manifest of the project `data` lists (those flagged as having a depth image), without looking for a single file: the paths are empty.  The table of
+    recordings and the preview of the split use it; frames_of (every file looked for) is what a run uses."""
+    out = []
+    for i, m in data.manifest["images"].items():
+        if m.get("has_depth"):
+            out.append(Frame(i, str(m.get("session_id") or m.get("source_name") or ""), int(m.get("sample_index") or 0), "", "", int(m.get("width") or 0), int(m.get("height") or 0),
+                             int(m.get("quarter_turns_cw") or 0), bool(m.get("annotated"))))
+    out.sort(key=lambda f: (f.session, f.index, f.id))
+    return out
+
+
+def recordings_of(frames):
+    """One row per recording, by name: {"session", "frames", "annotated"}."""
+    out = []
+    for name, fr in sorted(sessions_of(frames).items()):
+        out.append({"session": name, "frames": len(fr), "annotated": sum(1 for f in fr if f.annotated)})
+    return out
+
+
+def stride_of(value):
+    """A stride as a whole number from 1 up: 1 uses every picture, 11 every eleventh (ten left out between two used ones).  Nonsense is 1."""
+    try:
+        return max(1, min(100000, int(round(float(value)))))
+    except (TypeError, ValueError):
+        return 1
+
+
+def allocate_frames(frames, share=0.2, seed=0, stride_train=1, stride_val=1, pins=None, gap=GAP):
+    """Which frames train and which are held out, in two steps.  -> ({id: "train" | "val" | "gap" | "skip"}, info)
+    1. WHICH RECORDINGS: whole recordings are held out so that about `share` of the pictures is held out.  `pins` = {recording: "train" | "val"} are decided by hand (anything else,
+       "auto" too, is left to the share).  Of the rest the recordings that come closest to the share are taken, by trying many orders from `seed` (the same seed on the same data gives
+       the same choice).  At least one recording trains and, with a share asked for, one is held out.  A single recording cannot be held out whole: the last part of it is, with `gap`
+       pictures before it left out of both ("gap"), and info["note"] says so.
+    2. WHICH PICTURES: of each recording of a side, the 1st, then every stride-th picture (in the order they were recorded) is used; the others are "skip".  A stride of 11 uses one
+       picture in eleven.  The two sides have a stride each.  Pictures of the recordings that are held out are never among those that train.
+    info: mode_used "recordings" | "blocks" (the single recording), val_sessions, train_sessions, share asked and got (of the pictures before the strides), the strides, the counts
+    train / val / gap / skip, and note (in words, empty when there is nothing to say)."""
+    sess = {k: sorted(v, key=lambda f: (f.index, f.id)) for k, v in sessions_of(frames).items()}
+    names = sorted(sess)
+    n = len(frames)
+    st_t, st_v = stride_of(stride_train), stride_of(stride_val)
+    share = min(max(float(share), 0.0), 0.9)
+    info = {"mode": "recordings", "mode_used": "recordings", "val_share": share, "seed": int(seed), "train_stride": st_t, "val_stride": st_v, "note": "", "val_sessions": [],
+            "train_sessions": [], "share_got": 0.0, "train": 0, "val": 0, "gap": 0, "skip": 0, "frames": n, "recordings": len(names)}
+    if n == 0:
+        return {}, info
+    notes = []
+    pins = {k: v for k, v in (pins or {}).items() if k in sess and v in ("train", "val")}
+    side = {}                                                           # frame id -> "train" | "val" | "gap"
+    if len(names) < 2:
+        fr = sess[names[0]]
+        held = min(max(1, int(round(n * share))), n - 1) if n > 1 else 0
+        g = max(0, int(gap))
+        cut = n - held
+        for k, f in enumerate(fr):
+            side[f.id] = "val" if k >= cut else ("gap" if cut - g <= k < cut and cut - g >= 1 else "train")
+        info["mode_used"] = "blocks"
+        if held:
+            notes.append(f"there is only one recording, so its last {held:,} pictures are held out, with {sum(1 for v in side.values() if v == 'gap')} left out before them")
+        info["train_sessions"] = list(names)
+    else:
+        want = int(round(n * share))
+        sizes = {s: len(sess[s]) for s in names}
+        base_val = [s for s in names if pins.get(s) == "val"]
+        free = [s for s in names if s not in pins]
+        base_count = sum(sizes[s] for s in base_val)
+        best, best_gap = (list(base_val), base_count), abs(base_count - want)
+        rng = np.random.default_rng(int(seed))
+        if free and base_count < want:
+            for _t in range(200):
+                val, count = list(base_val), base_count
+                for k in rng.permutation(len(free)):
+                    s = free[int(k)]
+                    if abs(count + sizes[s] - want) < abs(count - want):
+                        val.append(s)
+                        count += sizes[s]
+                if abs(count - want) < best_gap or (abs(count - want) == best_gap and len(val) < len(best[0])):
+                    best, best_gap = (val, count), abs(count - want)
+                if best_gap == 0:
+                    break
+        val = best[0]
+        if not val and want > 0 and free:                               # a share was asked for: something must be held out
+            small = min(free, key=lambda x: (sizes[x], x))
+            val = [small]
+            notes.append(f"the smallest recording, {small}, is already more than the {share * 100:g} % asked for")
+        if len(val) >= len(names):                                      # one recording must train
+            val = [s for s in val if pins.get(s) == "val"] if any(pins.get(s) != "val" for s in val) else val
+            if len(val) >= len(names):
+                val = val[:-1]
+                notes.append("every recording was marked Validation: the last one trains anyway")
+        valset = set(val)
+        for s in names:
+            for f in sess[s]:
+                side[f.id] = "val" if s in valset else "train"
+        info["val_sessions"] = sorted(valset)
+        info["train_sessions"] = [s for s in names if s not in valset]
+        got = sum(sizes[s] for s in valset) / n
+        info["share_got"] = got
+        if abs(got - share) > 0.05:
+            notes.append(f"asked for {share * 100:g} % held out, got {got * 100:.1f} %: the recordings are of different lengths (mark a recording Training or Validation, or change the seed)")
+    assign = {}
+    for s in names:
+        k_t = k_v = 0
+        for f in sess[s]:
+            kind = side[f.id]
+            if kind == "train":
+                assign[f.id] = "train" if k_t % st_t == 0 else "skip"
+                k_t += 1
+            elif kind == "val":
+                assign[f.id] = "val" if k_v % st_v == 0 else "skip"
+                k_v += 1
+            else:
+                assign[f.id] = "gap"
+    if not any(v == "train" for v in assign.values()):                  # (cannot happen with a stride of 1 or more and a recording left to train: a first picture always counts)
+        first = next(f for f in frames if side[f.id] == "train")
+        assign[first.id] = "train"
+    info["note"] = "; ".join(notes)
+    for key in ("train", "val", "gap", "skip"):
+        info[key] = sum(1 for v in assign.values() if v == key)
+    return assign, info
+
+
+def _every(k):
+    return "every picture" if int(k) <= 1 else f"one picture in {int(k)}"
+
+
+def allocation_text(info):
+    """The allocation of allocate_frames as words for the window: how many recordings are held out and how much of the pictures that is, what is used of each side, and the note."""
+    if not info or not info.get("frames"):
+        return ""
+    out = []
+    if info.get("mode_used") == "recordings":
+        held = len(info.get("val_sessions") or [])
+        out.append(f"{held} of {info.get('recordings', 0)} recordings held out ({100 * info.get('share_got', 0.0):.1f} % of the pictures).")
+    out.append(f"Used: {info.get('train', 0):,} to train on ({_every(info.get('train_stride', 1))}) and {info.get('val', 0):,} to score on ({_every(info.get('val_stride', 1))})"
+               + (f"; {info['gap']:,} left out between them" if info.get("gap") else "") + ".")
+    if info.get("note"):
+        out.append(info["note"][0].upper() + info["note"][1:] + ".")
+    return " ".join(out)
+
+
+def recording_now_text(row, info):
+    """What the settings make of one recording (a row of Project.lidar_sets), for the table: where it goes and how many of its pictures are used."""
+    if info.get("mode_used") == "blocks":
+        return "Trains; the last part is held out"
+    side = row.get("goes")
+    k = info.get("val_stride", 1) if side == "val" else info.get("train_stride", 1)
+    used = -(-int(row.get("samples", 0)) // max(1, int(k)))
+    return ("Validation" if side == "val" else "Training") + f": {used:,} used"
 
 
 # ---------------------------------------------------------------- the dots

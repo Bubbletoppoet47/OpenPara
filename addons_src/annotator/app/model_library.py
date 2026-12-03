@@ -194,7 +194,7 @@ def version_stem(size, ts, trainer):
     return f"{mr.SIZE_NAMES.get(size, size)}_{time.strftime('%Y-%m-%d_%H%M', time.localtime(ts))}_{_safe(trainer)}"
 
 
-def save_version(models_dir, key, src_pt, size, trainer, classes=None, scores=None, based_on=None, ts=None):
+def save_version(models_dir, key, src_pt, size, trainer, classes=None, scores=None, based_on=None, ts=None, name=None):
     """Adds src_pt as a new version. Never creates the Models/Assist/Scratch folders (returns None if one is
     missing) and never overwrites: a taken name gets _2, _3 ... Returns the new .pt path."""
     if missing_folders(models_dir, key):
@@ -210,9 +210,12 @@ def save_version(models_dir, key, src_pt, size, trainer, classes=None, scores=No
     tmp = dest + ".part"
     shutil.copyfile(src_pt, tmp)
     os.replace(tmp, dest)
-    _write_json_atomic(info_path(dest), {"format": FORMAT, "kind": key, "size": size, "created": ts, "trainer": trainer,
-                                          "classes": list(classes) if classes else None, "scores": scores,
-                                          "based_on": based_on, "pasted": False})            # info goes last
+    info = {"format": FORMAT, "kind": key, "size": size, "created": ts, "trainer": trainer,
+            "classes": list(classes) if classes else None, "scores": scores,
+            "based_on": based_on, "pasted": False}
+    if name:                                                                                  # the name the person gave the model (kept apart from who trained it)
+        info["name"] = str(name)
+    _write_json_atomic(info_path(dest), info)                                                 # info goes last
     return dest
 
 

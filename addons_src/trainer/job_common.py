@@ -75,7 +75,7 @@ def publish(job, best_pt, scores=None):
         try:
             os.makedirs(ml.folder_path(d, key), exist_ok=True)
             p = ml.save_version(d, key, best_pt, job["size"], job.get("trainer") or "trainer", classes=job.get("classes"),
-                                scores=scores, based_on=job.get("based_on"), ts=time.time())
+                                scores=scores, based_on=job.get("based_on"), ts=time.time(), name=job.get("model_name") or None)
             if p:
                 saved.append(p)
         except OSError as e:
