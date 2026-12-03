@@ -352,7 +352,7 @@ class TrainerAdapter(nodes.Adapter):
             hit = st.get("source")
             if hit is None or hit[0] != stamp:
                 tc = trainer_core()
-                hit = st["source"] = (stamp, tc.libs()[0].Project(src))
+                hit = st["source"] = (stamp, tc.open_data_project(tc.libs()[0], src))      # (read in place: no file lookup per picture, and nothing of the Annotator's folder is cleaned up from here)
             return hit[1]
 
     def changed_in_window(self, tab):

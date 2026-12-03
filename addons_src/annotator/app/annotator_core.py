@@ -323,8 +323,11 @@ class Project:
     ANNOTATED_SUBDIR = 'annotated'
     UNANNOTATED_SUBDIR = 'unannotated'
 
-    def __init__(self, root_dir, default_classes=None):
-        """default_classes: what to bootstrap classes.txt with if this
+    def __init__(self, root_dir, default_classes=None, reconcile=True):
+        """reconcile: look at every picture of the manifest for a file that was deleted outside the app and forget it (one file lookup per picture: with
+        tens of thousands of pictures that is the slowest part of opening).  The Annotator window and the Trainer open with reconcile=False and catch up on
+        request ("Sync deleted files") or when a picture's file turns out to be missing; everything else keeps the old behaviour.
+        default_classes: what to bootstrap classes.txt with if this
         project doesn't have one yet (brand-new project). Defaults to
         FIXED_CLASSES - the normal case. Tests pass their own list (or []
         + explicit add_class calls) to exercise class-list mechanics in
@@ -363,7 +366,7 @@ class Project:
         # delete never leaves the app pointing at a file that's gone -
         # see reconcile_deleted_images. Stored so the GUI can tell the
         # user what got cleaned up right after opening a project.
-        self.startup_reconciled = self.reconcile_deleted_images()
+        self.startup_reconciled = self.reconcile_deleted_images() if reconcile else []
 
     # -- persistence -----------------------------------------------------
 
@@ -736,6 +739,10 @@ class Project:
     def list_images(self):
         return sorted(self.manifest['images'])
 
+    def image_count(self):
+        """How many pictures the project has (no sorting, no list: what a status line asks on every click)."""
+        return len(self.manifest['images'])
+
     def image_path(self, img_id):
         subdir = self.ANNOTATED_SUBDIR if self.is_annotated(img_id) else self.UNANNOTATED_SUBDIR
         return os.path.join(self.images_dir, subdir, f"{img_id}.jpg")
@@ -1034,30 +1041,43 @@ class Project:
         forgotten: its label file, any distorted variants (images and
         labels) generated from it, and its manifest entries all get
         cleaned up together, so a manual delete never leaves the app
-        pointing at something that's gone. Runs automatically every time a
-        Project is opened (see __init__); safe and cheap to call again
-        anytime (e.g. mid-session, without restarting the app). Returns
-        the list of image ids that were removed this way."""
+        pointing at something that's gone. Runs when a Project is opened
+        with reconcile=True (see __init__; the Annotator window and the
+        Trainer open without it, because it looks at every picture's file),
+        and on request ("Sync deleted files"). Returns the list of image
+        ids that were removed this way."""
         removed = []
         for img_id in list(self.manifest['images']):
             if os.path.exists(self.image_path(img_id)):
                 continue
             removed.append(img_id)
-            lp = self.label_path(img_id)
-            if os.path.exists(lp):
-                os.remove(lp)
-            for sp in self._sidecar_paths(img_id):
-                if os.path.exists(sp):
-                    os.remove(sp)
-            for variant_id in self.manifest.get('distortions', {}).pop(img_id, []):
-                for p in (os.path.join(self.dist_images_dir, f"{variant_id}.jpg"),
-                          os.path.join(self.dist_labels_dir, f"{variant_id}.txt")):
-                    if os.path.exists(p):
-                        os.remove(p)
-            del self.manifest['images'][img_id]
+            self._forget_image_files(img_id)
         if removed:
             self.save_manifest()
         return removed
+
+    def _forget_image_files(self, img_id):
+        """Cleans up everything kept for a picture whose image file is gone (label, sidecars, distorted copies) and drops it from the manifest (the caller saves it)."""
+        lp = self.label_path(img_id)
+        if os.path.exists(lp):
+            os.remove(lp)
+        for sp in self._sidecar_paths(img_id):
+            if os.path.exists(sp):
+                os.remove(sp)
+        for variant_id in self.manifest.get('distortions', {}).pop(img_id, []):
+            for p in (os.path.join(self.dist_images_dir, f"{variant_id}.jpg"),
+                      os.path.join(self.dist_labels_dir, f"{variant_id}.txt")):
+                if os.path.exists(p):
+                    os.remove(p)
+        self.manifest['images'].pop(img_id, None)
+
+    def forget_if_missing(self, img_id):
+        """One picture's file check, for the picture about to be shown: True when its file is gone (it is forgotten and the manifest saved), False when all is well."""
+        if img_id not in self.manifest['images'] or os.path.exists(self.image_path(img_id)):
+            return False
+        self._forget_image_files(img_id)
+        self.save_manifest()
+        return True
 
     # -- Gimble session import ------------------------------------------------
 
@@ -1324,9 +1344,11 @@ class Project:
             self.save_manifest()
         return n
 
-    def session_summary(self):
+    def session_summary(self, check_files=True):
         """One dict per Gimble session that has samples in the project, sorted by name:
-        session_id, samples, annotated, with_depth, boxes_with_distance, source_path."""
+        session_id, samples, annotated, with_depth, boxes_with_distance, source_path.
+        check_files=False counts with_depth from the manifest's own flag instead of looking for each depth file (no file is touched: what a window that only
+        shows the numbers uses)."""
         out = {}
         for img_id, info in self.manifest['images'].items():
             sid = info.get('session_id')
@@ -1337,7 +1359,7 @@ class Project:
                                        'role': self.session_role(sid)})
             row['samples'] += 1
             row['annotated'] += 1 if info.get('annotated') else 0
-            row['with_depth'] += 1 if self.has_depth(img_id) else 0
+            row['with_depth'] += 1 if (self.has_depth(img_id) if check_files else info.get('has_depth')) else 0
         for sid, row in out.items():
             row['source_path'] = self.manifest['sessions_imported'].get(sid, {}).get('path', '')
         return [out[k] for k in sorted(out)]

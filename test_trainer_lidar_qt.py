@@ -142,7 +142,9 @@ assert not any(x.isHidden() for x in mine)
 assert w.size_box.currentData() == "s", "a detector's Large is not carried into the LiDAR network: it starts at Small"
 ok("the LiDAR rows (range, hold-out, block, gap, share, epochs, batch, width, rate, seed) show for this type and for no other, each with a hint")
 
-# ---- the data: frames, the split, the histogram of the dots
+# ---- the data: frames, the split, the histogram of the dots (the frame count shows at once; the rest is worked out when Count is pressed)
+assert "90 frames with LiDAR in 3 recordings" in w.lid_info.text() and "press Count" in w.lid_info.text() and w._lid_stats is None and not w.lid_suggest.isEnabled(), w.lid_info.text()
+w.count_data()
 wait(lambda: not getattr(w, "_lid_busy", False) and getattr(w, "_lid_stats", None) is not None)
 plan = w.tp.lidar_plan(w._params())
 assert len(plan["frames"]) == 90 and plan["split"]["train"] + plan["split"]["val"] + plan["split"].get("gap", 0) == 90, plan["split"]
@@ -199,6 +201,7 @@ assert w.lid_patience.value() == 12, "the stop-early setting is kept in the proj
 assert not w.lid_weights.isChecked(), "and so is the cell-weights tick box"
 assert w.lid_head.currentData() == "bins" and (w.lid_bins.value(), w.lid_soft.value()) == (48, 15), "and so are the distance ranges and the softness"
 assert abs(w.lid_lr.value() - 0.005) < 1e-12 and w.lid_range.value() == 0
+w.count_data()
 ok("the hold-out and training settings are kept in the project: a window opened on it later has them (whole recordings: one of three held out, 60 train and 30 held out)")
 w.lid_hold.setCurrentIndex(w.lid_hold.findData("blocks")); w.lid_block.setValue(10); w.lid_gap.setValue(3); w.lid_share.setValue(20); app.processEvents()
 wait(lambda: not getattr(w, "_lid_busy", False))

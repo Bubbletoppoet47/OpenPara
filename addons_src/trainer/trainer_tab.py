@@ -227,6 +227,8 @@ class TrainerTab(QWidget):
         self._prep = None                                      # while a run is being prepared: {'stop', 'stage', 'done', 'total', 't0', ...}
         self._closed = False
         self._distort_pictures = 0
+        self._counted = False                                  # the boxes (and the LiDAR split) are counted only when "Count" is pressed or a run takes its pictures: reading every label file is what makes a big project slow to open
+        self._count_cache = {}                                 # {picture id: [(class id, has a distance), ...]} so a click that changes the sides does not read the files again
         self._loading = False
         self.workbench_block = None                            # set by the Workbench block that opened this window (set_workbench_block)
         self.ac, self.dz, self.sz, self.ml = tc.libs()
@@ -237,7 +239,9 @@ class TrainerTab(QWidget):
         self._build()
         self._loading = False
         self._infos = {}
+        t0 = time.perf_counter()
         self.refresh_all()
+        self._opened_note(time.perf_counter() - t0)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(500)
@@ -921,13 +925,15 @@ class TrainerTab(QWidget):
             B("take", "ann_sync", "Take from\nAnnotator", "Takes the annotated pictures, boxes and distances of the Annotator wired into this block now (Start training does it by itself, for the models that need them; the Workbench's Refresh does the same).", self.take_from_annotator),
             B("save_as", "ann_export_zip", "Save project\nas...", "Gives the project a .training folder of its own (or copies it to a new one).", lambda: self.save(True)),
             "|",
+            B("count", "ann_an_check", "Count\nboxes", "Counts the boxes per class, the boxes with a distance and the distorted copies the next start makes (it reads every label file once). For the LiDAR network it also looks at every frame's files and works out the split and the range histogram. Nothing is read until you press it, so a big project opens quickly; Start training does not need it.", self.count_data),
+            "|",
             B("split", "ann_sessions", "Auto split\ntrain / val...", "Cuts sets into blocks of pictures in a row and gives each block to training or validation, balanced on pictures, boxes, distances and distance ranges.", lambda: self.open_split()),
             "|",
             B("clear_dist", "ann_clear_dist", "Delete distorted\ncopies", "Deletes the distorted copies of the training pictures (they are made again when training starts).", self.clear_distortions),
         ])
         self.take_btn, self.save_as_btn = made["take"], made["save_as"]
         self.take_btn.setVisible(False)                      # only a block that has an Annotator wired into it
-        self.bar_buttons = [made["import_zip"], made["take"], made["save_as"], made["split"], made["clear_dist"]]
+        self.bar_buttons = [made["import_zip"], made["take"], made["save_as"], made["count"], made["split"], made["clear_dist"]]
         # Model: the kind of model, what the network comes to, and Start / Stop
         items = []
         for i in range(self.type_box.count()):
@@ -1434,7 +1440,7 @@ class TrainerTab(QWidget):
         boxes = sum(s["boxes"]["train"]) + sum(s["boxes"]["val"]) if total else 0
         vals = (s["train"] + s["val"], boxes, s["dist"]["train"], s["dist"]["val"])
         for c, v in enumerate(vals):
-            self.data_table.setItem(0, c, self._right_item(f"{v:,}"))
+            self.data_table.setItem(0, c, self._right_item(f"{v:,}" if c == 0 or s.get("counted", True) else "-"))      # (the boxes wait for Count)
 
     def _models_menu(self, pos):
         from PyQt6.QtWidgets import QMenu
@@ -1572,7 +1578,36 @@ class TrainerTab(QWidget):
         self.now_table.item(3, 1).setText(str(reached) if reached else "not yet")
 
     # ------------------------------------------------------------------ showing the project
+    def _data_changed(self):
+        """The pictures or their labels changed (opened, imported, taken from the Annotator): what was counted is no longer known."""
+        self._counted = False
+        self._count_cache = {}
+        self._lid_stats = None
+
+    def _opened_note(self, seconds):
+        """The time the window took to show the project, in the status line (so a big project's wait can be read, and compared after a change)."""
+        try:
+            n = len(self.tp.data.manifest["images"])
+            self.status.setText(f"Showed {n:,} pictures in {seconds:.1f} s." if n else "")
+        except (AttributeError, RuntimeError):
+            pass
+
+    def count_data(self):
+        """Count: reads the label and distance files once (and, for the LiDAR network, looks at every frame's files and works out the split and the range histogram)."""
+        if self._bg or self.preparing():
+            return
+        self._counted = True
+        t0 = time.perf_counter()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self.refresh_data()
+        finally:
+            QApplication.restoreOverrideCursor()
+        if self._kind() != "lidar":                             # (the LiDAR numbers arrive from the background thread)
+            self.status.setText(f"Counted in {time.perf_counter() - t0:.1f} s.")
+
     def refresh_all(self):
+        self._data_changed()
         self._loading = True
         try:
             st = self.tp.settings
@@ -1742,8 +1777,7 @@ class TrainerTab(QWidget):
             sp = plan["split"]
             sess = len({f.session for f in plan["frames"]})
             if not n:
-                text = ("No picture in the Annotator has a LiDAR depth image. Import a Gimble recording there (Data > Import session)." if self.tp.lidar_data_project() is not self.tp.data else
-                        "No picture has a LiDAR depth image. Import a Gimble recording in the Annotator (Data > Import session) and take the data again here.")
+                text = self._lidar_none_text()
                 self.lid_info.setText(text)
                 self.data_info.setText(text)
             else:
@@ -1764,21 +1798,52 @@ class TrainerTab(QWidget):
             return None
         return [self.class_list.item(i).text() for i in range(self.class_list.count()) if self.class_list.item(i).checkState() == Qt.CheckState.Checked]
 
+    def _lidar_none_text(self):
+        return ("No picture in the Annotator has a LiDAR depth image. Import a Gimble recording there (Data > Import session)." if self.tp.lidar_data_project() is not self.tp.data else
+                "No picture has a LiDAR depth image. Import a Gimble recording in the Annotator (Data > Import session) and take the data again here.")
+
+    def _lidar_uncounted(self):
+        """The LiDAR page before Count: the manifest's numbers only (no frame's file is looked at, no histogram)."""
+        c = self.tp.lidar_counts()
+        self._lid_stats = None
+        if not c["frames"]:
+            text = self._lidar_none_text()
+        else:
+            r = c["recordings"]
+            text = (f"{c['frames']:,} frames with LiDAR in {r} recording{'s' if r != 1 else ''} ({c['annotated']:,} annotated; the network needs no boxes). "
+                    "The split and the range histogram are worked out when you press Count on the Data page.")
+        self.lid_info.setText(text)
+        self.data_info.setText(text)
+        self._lidar_view()
+
     def _summary(self):
         chosen = self._chosen_classes()
-        s = self.tp.summary(chosen)
-        total = len(self.tp.annotated_ids())
+        counted = self._counted
+        s = self.tp.summary(chosen, count=counted, cache=self._count_cache if counted else None)
+        total = s["train"] + s["val"] + s["unused"]                         # (every annotated picture is on one side or in the gap)
         self._distort_pictures = s["distort_pictures"]
         self._data_table_fill(s, total)
         self._dist_note()
         if self._kind() == "lidar":
-            self._lidar_refresh()
+            if counted:
+                self._lidar_refresh()
+            else:
+                self._lidar_uncounted()
             self.refresh_bar()
             return
         if not total:
             wb = self.workbench_block or {}
             self.data_info.setText((f"No pictures here yet. They are taken from {wb['annotator']} when you press Start training (Take from Annotator above does it now)." if wb.get("annotator") and callable(wb.get("supply"))
                                     else "No pictures yet. Import a dataset zip made by the Annotator (or another Trainer): Import dataset zip... above."))
+            self.refresh_bar()
+            return
+        if not counted:                                                     # the pictures per side are known from the manifest; the boxes are counted on request
+            left = f", {s['unused']} left out as gaps" if s["unused"] else ""
+            warn = ("\nNo validation pictures: mark at least one set as Validation, or split a set in blocks (Auto split...)." if s["val"] == 0 else
+                    "\nNo training pictures: keep at least one set as Training." if s["train"] == 0 else "")
+            pend = f"\n{s['pending']} annotated pictures of the split sets are not in a block yet (they train): open Auto split... and Apply to decide them." if s["pending"] else ""
+            self.data_info.setText(f"{s['train']} training and {s['val']} validation pictures{left}.\nThe boxes, the boxes with a distance and the distorted copies are not counted yet: press Count above "
+                                   f"(reading every label file is slow with many pictures; Start training does not need it).{warn}{pend}")
             self.refresh_bar()
             return
         tr = ", ".join(f"{n}: {c}" for n, c in zip(s["classes"], s["boxes"]["train"]))
@@ -1877,6 +1942,7 @@ class TrainerTab(QWidget):
         if err:
             QMessageBox.warning(self, "Take from Annotator", err)
         else:
+            self._data_changed()
             self.refresh_data()
 
     def _chosen_model(self):
@@ -2005,6 +2071,8 @@ class TrainerTab(QWidget):
         p = self.tp.distortion_plan(self._distort_pictures)
         if (self._spec().get("numpy_only") or self._spec().get("lidar")) and p["enabled"]:
             self.dist_note.setText("This model type learns from the original pictures' boxes: no distorted copies are made for it, whatever is set here. (They are made again for a YOLO type.)")
+        elif p["enabled"] and not self._counted:
+            self.dist_note.setText("Press Count on the Data page to see how many distorted copies the next start makes.")
         elif not p["enabled"] or not p["pictures"]:
             self.dist_note.setText("")
         elif p["to_make"] == 0:
@@ -2053,7 +2121,7 @@ class TrainerTab(QWidget):
         self.tp.set_settings({"model": m})
         self._update_env_view()
         self._model_view_update()
-        if self._kind() == "lidar":
+        if self._kind() == "lidar" and self._counted:           # (before Count nothing is read: the split is worked out when Count is pressed or the run starts)
             self._lidar_refresh()
 
     def _fill_continue(self, want=None):
@@ -2233,6 +2301,7 @@ class TrainerTab(QWidget):
 
     def _imports_done(self, report):
         self.status.setText("")
+        self._data_changed()
         self.refresh_data()
         if report:
             lines = []
@@ -2515,6 +2584,8 @@ class TrainerTab(QWidget):
             self._prep_failed(prep, ValueError(err))
             return False
         if kind == "boxes":
+            self._data_changed()
+            self._counted = True                               # (the run just took them: the numbers are counted now, as before)
             self.refresh_data()                                # (the pictures are here now: the Data page, the classes and the numbers)
         return True
 

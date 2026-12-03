@@ -60,9 +60,22 @@ Frame = namedtuple("Frame", "id session index image depth width height turns ann
 
 
 # ---------------------------------------------------------------- the frames
+def counts_of(data):
+    """What the manifest says about the LiDAR frames of the project `data`, without looking at a single file: {"frames": pictures with a depth image, "annotated": of them
+    annotated, "recordings": how many recordings they come from}.  (frames_of looks for each file; this is what the window shows until the frames are counted.)"""
+    n = a = 0
+    sess = set()
+    for m in data.manifest["images"].values():
+        if m.get("has_depth"):
+            n += 1
+            a += bool(m.get("annotated"))
+            sess.add(str(m.get("session_id") or m.get("source_name") or ""))
+    return {"frames": n, "annotated": a, "recordings": len(sess)}
+
+
 def frames_of(data):
     """Every picture of the project `data` (annotator_core.Project) that has a depth image on disk, annotated or not, in the order of (recording, sample number).
-    A picture the Annotator turned by a quarter turn is listed with `turns` (the depth image turned with it)."""
+    A picture the Annotator turned by a quarter turn is listed with `turns` (the depth image turned with it).  Looks for every picture's files: see counts_of for the cheap count."""
     out = []
     for i, m in data.manifest["images"].items():
         if not data.has_depth(i):

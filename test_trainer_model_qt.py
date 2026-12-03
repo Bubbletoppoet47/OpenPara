@@ -239,6 +239,8 @@ ok("a detector shows what it is, its size, epochs, batch and picture size, and n
 
 # ---- the data table
 assert [w.data_table.horizontalHeaderItem(c).text() for c in range(4)] == ["Pictures", "Boxes", "Distance boxes", "Validation distance boxes"]
+assert w.data_table.item(0, 0).text() == "16" and [w.data_table.item(0, c).text() for c in (1, 2, 3)] == ["-", "-", "-"], "the pictures show at once, the boxes wait for Count"
+w.count_data()
 assert all(w.data_table.item(0, c) is not None and w.data_table.item(0, c).text() not in ("", "-") for c in range(4)), [w.data_table.item(0, c).text() for c in range(4)]
 assert int(w.data_table.item(0, 0).text().replace(",", "")) == 16 and int(w.data_table.item(0, 1).text().replace(",", "")) == 32
 ok("the Model page's data table counts the pictures, the boxes and the boxes with a distance")

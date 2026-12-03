@@ -227,6 +227,8 @@ ok(callable(w.workbench_block.get("supply")) and callable(w.workbench_block.get(
 # ============================================================================================================================ the LiDAR network: every picture with depth, read where it is
 print("--- the LiDAR network")
 w._kind_buttons["lidar_net"].click()
+ok("90 frames with LiDAR in 3 recordings (30 annotated" in w.lid_info.text() and "press Count" in w.lid_info.text() and w._lid_stats is None, f"the LiDAR page shows the Annotator's frame count at once and reads nothing more until Count ({w.lid_info.text().splitlines()[0]})")
+w.count_data()
 wait(lambda: not getattr(w, "_lid_busy", False) and getattr(w, "_lid_stats", None) is not None)
 ok("90 frames with LiDAR in 3 recordings (30 annotated" in w.lid_info.text(), f"the LiDAR page counts the Annotator's frames before any copy ({w.lid_info.text().splitlines()[0]})")
 plan = w.tp.lidar_plan()

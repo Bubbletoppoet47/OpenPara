@@ -862,6 +862,15 @@ def _merge(base, new):
     return out
 
 
+def open_data_project(ac, folder):
+    """An Annotator project (annotator_core.Project) on `folder` for reading its numbers: without the file lookup per picture that looks for files deleted outside the
+    program (with tens of thousands of pictures that is most of the wait).  An older Annotator add-on that does not know the option is opened the old way."""
+    try:
+        return ac.Project(folder, reconcile=False)
+    except TypeError:
+        return ac.Project(folder)
+
+
 class TrainingProject:
     def __init__(self, root):
         self.ac, self.dz, self.sz, self.ml = libs()
@@ -884,7 +893,7 @@ class TrainingProject:
         self.meta.setdefault("imports", [])
         for d in (self.data_dir, self.runs_dir, self.cache_dir):
             os.makedirs(d, exist_ok=True)
-        self.data = self.ac.Project(self.data_dir)
+        self.data = open_data_project(self.ac, self.data_dir)
         self.save()
 
     def save(self):
@@ -939,7 +948,11 @@ class TrainingProject:
 
     # ---- sets and classes
     def sets(self):
-        return self.data.session_summary()
+        """One row per set (recording): its name, pictures, annotated pictures and role.  Read from the manifest only: no picture's file is looked at."""
+        try:
+            return self.data.session_summary(check_files=False)
+        except TypeError:                                            # (an older Annotator add-on)
+            return self.data.session_summary()
 
     def set_role(self, session_id, role):
         """role 'train', 'val' (the whole set) or 'split' (in the automatic split, see split_plan / apply_split)."""
@@ -961,27 +974,37 @@ class TrainingProject:
     def annotated_ids(self):
         return [i for i in self.data.list_images() if self.data.is_annotated(i)]
 
-    def summary(self, classes=None):
+    def summary(self, classes=None, count=True, cache=None):
         """Counts for the window: pictures and boxes per class on each side, for the chosen classes (None = all).
         'dist' is how many of those boxes carry a LiDAR distance (what a classes + boxes + distance model learns distance from);
-        'distort_pictures' is how many training pictures have a box of any class (those get distorted copies)."""
+        'distort_pictures' is how many training pictures have a box of any class (those get distorted copies).
+        count=False counts only the pictures on each side (from the manifest: no label or distance file is opened, whatever the number of pictures); the box numbers
+        are then 0 and out['counted'] is False.  `cache` ({picture id: [(class id, has a distance), ...]}) keeps each picture's files from being read again when the
+        numbers are worked out again (a set's role changed, a class ticked); the caller empties it when the data changed."""
         names = list(self.data.classes)
         use = [c for c in names if classes is None or c in classes]
         idx = {names.index(c): n for n, c in enumerate(use)}
         out = {"classes": use, "train": 0, "val": 0, "unsplit": 0, "unused": 0, "pending": self.data.split_pending(), "boxes": {"train": [0] * len(use), "val": [0] * len(use)},
-               "dist": {"train": 0, "val": 0}, "distort_pictures": 0}
+               "dist": {"train": 0, "val": 0}, "distort_pictures": 0, "counted": bool(count)}
         for i in self.annotated_ids():
             side = self.data.split_side(i)
             if side == "unused":                                            # the gap beside a validation block: in neither
                 out["unused"] += 1
                 continue
             out[side] += 1
-            boxes = self.data.get_boxes(i)
-            out["distort_pictures"] += side == "train" and bool(boxes)      # the pictures that get distorted copies (distortion_plan)
-            for b, pk in zip(boxes, self.data.get_distances(i, len(boxes))):
-                if b[0] in idx:
-                    out["boxes"][side][idx[b[0]]] += 1
-                    out["dist"][side] += _pick_m(pk) is not None
+            if not count:
+                continue
+            feats = cache.get(i) if cache is not None else None
+            if feats is None:
+                boxes = self.data.get_boxes(i)
+                feats = [(b[0], _pick_m(pk) is not None) for b, pk in zip(boxes, self.data.get_distances(i, len(boxes)))]
+                if cache is not None:
+                    cache[i] = feats
+            out["distort_pictures"] += side == "train" and bool(feats)      # the pictures that get distorted copies (distortion_plan)
+            for cid, has_distance in feats:
+                if cid in idx:
+                    out["boxes"][side][idx[cid]] += 1
+                    out["dist"][side] += has_distance
         return out
 
     # ---- distortions (training pictures only)
@@ -1217,8 +1240,13 @@ class TrainingProject:
                 return p
         return self.data
 
+    def lidar_counts(self):
+        """The LiDAR frames the project has, from the manifest alone (see lidar_data.counts_of): what the window shows before the frames are counted."""
+        return lidar_data().counts_of(self.lidar_data_project())
+
     def lidar_plan(self, params=None):
-        """What a LiDAR run would use, without making anything: -> {"frames": [...], "assign": {id: side}, "split": info, "camera": ..., "params": ...}.  The window shows it."""
+        """What a LiDAR run would use, without making anything: -> {"frames": [...], "assign": {id: side}, "split": info, "camera": ..., "params": ...}.  The window shows it.
+        Every frame's files are looked at (a run needs them to be there), so with many frames this takes a while: the window asks for it only when the frames are counted or a run starts."""
         ld = lidar_data()
         prm = self.lidar_params(params)
         frames = ld.frames_of(self.lidar_data_project())

@@ -13,6 +13,7 @@ and share_zip.py and is toolkit-free; this file is the visual layer: it shows th
 It does the same things the older Tkinter window (annotator_gui.py in the General-Classification-Annotator repository) did.
 """
 
+import bisect
 import contextlib
 import html
 import json
@@ -20,6 +21,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 
 import numpy as np
 from PIL import Image
@@ -186,7 +188,10 @@ class AnnotatorWindow(QMainWindow):
 
     # ------------------------------------------------------------------ a project is opened (the old Dataset location command is gone)
     def open_project(self, root):
-        self.project = ac.Project(root)
+        t_open = time.perf_counter()
+        self.project = ac.Project(root, reconcile=False)        # (no file lookup per picture at open: "Sync deleted files" does it on request, a missing picture is found when it is opened)
+        self._list_ids = None                                    # the ids the frame list holds, while it can be kept up to date without rebuilding it (see _list_follow)
+        self._list_state = None
         self.path = None if (self.temp_root and same_path(root, self.temp_root)) else root
         self.current_image_id = None
         self.current_pil_image = None
@@ -223,6 +228,7 @@ class AnnotatorWindow(QMainWindow):
         self._refresh_class_list()
         self._refresh_image_list()
         self.canvas.redraw()
+        self._open_note = f"opened in {time.perf_counter() - t_open:.1f} s"      # (said once, in the status line: so a big project's wait can be read)
         self._update_status()
         if self.project.startup_reconciled:
             qtk.info(self, "Cleaned up deleted files",
@@ -376,7 +382,7 @@ class AnnotatorWindow(QMainWindow):
             B("tablet", "ann_tablet", "Tablet\nmode…", "Annotate from a tablet's browser.", self.open_in_browser),
             "|",
             B("sessions", "ann_sessions", "Sessions…", "Rename, delete or thin out the sets of frames.", self.manage_sessions),
-            B("sync", "ann_sync", "Sync deleted\nfiles", "Catch up with images deleted outside the annotator.", self.sync_deleted_files),
+            B("sync", "ann_sync", "Sync deleted\nfiles", "Look at every picture's file and forget the ones deleted outside the annotator (not done when a project opens: it is slow with many frames).", self.sync_deleted_files),
         ] + (["|"] + addon["data"] if addon["data"] else []))
         R.add_page("Models", [
             B("load_model", "ann_model_load", "Load AI\nmodel", "Pick the model that pre-labels: one downloaded from GitHub, or one you trained.", menu=self.model_menu),
@@ -446,7 +452,7 @@ class AnnotatorWindow(QMainWindow):
         if lb is None:
             return
         try:
-            n = len(self.project.list_images())
+            n = self.project.image_count()
             name = self.title() if self.path else "A new project (not saved yet)"
             lb.setText(f"<b>{name}</b> · {n} image{'s' if n != 1 else ''}")
         except Exception:
@@ -779,6 +785,7 @@ class AnnotatorWindow(QMainWindow):
         return bool(busy)
 
     def _clear_current(self):
+        self._list_ids = None                                    # (no open picture: the next one opened has the list worked out again)
         self.current_image_id = None
         self.current_pil_image = None
         self._set_boxes([])
@@ -1094,25 +1101,85 @@ class AnnotatorWindow(QMainWindow):
         if self.current_image_id in ids:
             self.image_list.setCurrentRow(ids.index(self.current_image_id))
         self.image_list.blockSignals(False)
+        self._list_ids, self._list_state = ids, self._list_key()        # (from here the list is kept up to date row by row: _list_follow, _list_row_changed)
         if self.current_image_id is None and ids:
             self.load_image(ids[0])
+
+    # ---- the frame list is built once and then followed, not rebuilt: with tens of thousands of frames a rebuild on every click is what made the program slow
+    def _list_key(self):
+        """What the list's contents depend on besides the pictures themselves: when this changes the list is worked out again."""
+        return (self.active_session, self.panel.show_all(), bool(self.me), len(self.access_people))
+
+    def _list_valid(self):
+        return getattr(self, "_list_ids", None) is not None and self._list_state == self._list_key()
+
+    def _ids_now(self):
+        """The ids the list shows: the list's own copy while it is known to be right, else worked out from the manifest."""
+        return self._list_ids if self._list_valid() else self._visible_image_ids()
+
+    def _row_of(self, img_id):
+        """The row of a picture in the list (the ids are in sorted order, so this is a bisection), or None."""
+        ids = self._list_ids
+        i = bisect.bisect_left(ids, img_id)
+        return i if i < len(ids) and ids[i] == img_id else None
+
+    def _list_follow(self, prev, new):
+        """The open picture changed from `prev` to `new`: the new row is selected and the old one leaves the list when it is done (the list is a work queue),
+        without clearing and filling the whole list.  Falls back to the full rebuild when the list cannot be followed."""
+        if not self._list_valid():
+            self._refresh_image_list()
+            return
+        row = self._row_of(new)
+        if row is None:                                          # opened from somewhere the list does not show
+            self._refresh_image_list()
+            return
+        self.image_list.blockSignals(True)
+        if prev is not None and prev != new and not self.panel.show_all() and self.project.is_annotated(prev):
+            r = self._row_of(prev)
+            if r is not None:
+                self.image_list.takeItem(r)
+                del self._list_ids[r]
+                if r < row:
+                    row -= 1
+        self.image_list.setCurrentRow(row)
+        self.image_list.blockSignals(False)
+
+    def _list_row_changed(self, img_id, was_annotated=None):
+        """The marks of one picture changed (boxes drawn, confirmed, an AI draft made or cleared): its row is brought up to date and the set counts are
+        written again when it became annotated or stopped being; the rest of the list is left alone.  Falls back to the full rebuild."""
+        if not self._list_valid():
+            self._refresh_image_list()
+            return
+        row = self._row_of(img_id)
+        if row is None:
+            self._refresh_image_list()
+            return
+        state = "done" if self.project.is_annotated(img_id) else ("ai" if self.project.is_ai_pending(img_id) else "todo")
+        it = self.image_list.item(row)
+        it.setText(f"[{ {'done': '✓', 'ai': '?', 'todo': ' '}[state] }] {img_id}")
+        it.setData(pnl.ROLE_STATE, state)
+        self._note_cache.pop(img_id, None)
+        self.image_list.viewport().update()
+        if was_annotated is not None and was_annotated != self.project.is_annotated(img_id):
+            self._refresh_session_combo()
 
     def _on_image_select(self, row):
         if row < 0:
             return
-        ids = self._visible_image_ids()
-        if row < len(ids) and ids[row] != self.current_image_id:
-            self.load_image(ids[row])
+        it = self.image_list.item(row)
+        img_id = it.data(pnl.ROLE_ID) if it is not None else None
+        if img_id and img_id != self.current_image_id:
+            self.load_image(img_id)
 
     def prev_image(self):
-        ids = self._visible_image_ids()
+        ids = self._ids_now()
         if ids and self.current_image_id in ids:
             i = ids.index(self.current_image_id)
             if i > 0:
                 self.load_image(ids[i - 1])
 
     def next_image(self):
-        ids = self._visible_image_ids()
+        ids = self._ids_now()
         if ids and self.current_image_id in ids:
             i = ids.index(self.current_image_id)
             if i < len(ids) - 1:
@@ -1145,7 +1212,7 @@ class AnnotatorWindow(QMainWindow):
             detail += f" ({len(self.boxes)} box(es), {status})"
         if not qtk.yesno(self, "Delete this frame?", f"Delete {detail} and its files? This can't be undone."):
             return
-        ids = self._visible_image_ids()
+        ids = self._ids_now()
         pos = ids.index(img_id) if img_id in ids else None
         self.project.delete_image(img_id)
         self.panel.thumbs.forget(img_id)
@@ -1159,12 +1226,20 @@ class AnnotatorWindow(QMainWindow):
             self._update_status()
 
     def load_image(self, img_id):
+        if self.project.forget_if_missing(img_id):               # (the pictures' files are not all looked at when a project opens: one deleted outside the app is found here)
+            self._clear_current()
+            self._refresh_image_list()                           # (it opens the first picture that is left)
+            self.canvas.redraw()
+            self._update_status()
+            qtk.info(self, "Frame missing", f"The picture '{img_id}' was deleted outside the app. It and its labels were forgotten.")
+            return
+        prev = self.current_image_id
         self.current_image_id = img_id
         self.zoom, self.view_center = 1.0, None
         self.current_pil_image = Image.open(self.project.image_path(img_id)).convert("RGB")
         self._set_boxes(self.project.get_boxes(img_id), self.project.get_distances(img_id))
         self.selected_box_index = None
-        self._refresh_image_list()
+        self._list_follow(prev, img_id)
         self.canvas.redraw()
         self._update_status()
         self._trigger_live_predict(img_id)
@@ -1293,8 +1368,9 @@ class AnnotatorWindow(QMainWindow):
         if self.current_image_id is None:
             return
         self._fit_dist()
+        was = self.project.is_annotated(self.current_image_id)
         self.project.set_boxes(self.current_image_id, self.boxes, distances=self.box_dist)
-        self._refresh_image_list()          # the checkmark is now right; the open image stays pinned in the list
+        self._list_row_changed(self.current_image_id, was)          # the checkmark is now right; the open image stays pinned in the list
         self._update_status()
 
     def _set_boxes(self, boxes, dists=None):
@@ -1680,7 +1756,8 @@ class AnnotatorWindow(QMainWindow):
         threading.Thread(target=worker, daemon=True).start()
 
     def sync_deleted_files(self):
-        """Also runs every time a project is opened; this is for catching up without reopening."""
+        """Looks at every picture's file and forgets the ones deleted outside the app.  It no longer runs when a project is opened (that is one file lookup per picture,
+        slow with tens of thousands of them); a missing picture is also found when it is opened."""
         removed = self.project.reconcile_deleted_images()
         if removed:
             if self.current_image_id in removed:
@@ -1848,7 +1925,7 @@ class AnnotatorWindow(QMainWindow):
                     self.selected_box_index = None
                     self.canvas.redraw()
                     self._update_status()
-                self._refresh_image_list()
+                self._list_row_changed(img_id)
             self._advance_predict_queue()
             return
         self._predict_busy = True
@@ -1878,7 +1955,7 @@ class AnnotatorWindow(QMainWindow):
                         self.selected_box_index = None
                         self.canvas.redraw()
                         self._update_status()
-                    self._refresh_image_list()
+                    self._list_row_changed(img_id)
                 self._advance_predict_queue()
             self.post(done)
         threading.Thread(target=worker, daemon=True).start()
@@ -1894,7 +1971,8 @@ class AnnotatorWindow(QMainWindow):
         img_id = self.current_image_id
         if img_id is None:
             return
-        if self.project.is_annotated(img_id):
+        was = self.project.is_annotated(img_id)
+        if was:
             if not qtk.yesno(self, "Clear confirmed annotation?", f"'{img_id}' is confirmed annotated with {len(self.boxes)} box(es). "
                              "Clear it and send it back for a fresh AI pass? This can't be undone."):
                 return
@@ -1904,7 +1982,7 @@ class AnnotatorWindow(QMainWindow):
         self._set_boxes([])
         self.selected_box_index = None
         self.canvas.redraw()
-        self._refresh_image_list()
+        self._list_row_changed(img_id, was)
         self._update_status()
         self._trigger_live_predict(img_id)
 
@@ -1916,21 +1994,25 @@ class AnnotatorWindow(QMainWindow):
         self.canvas.redraw()
 
     # ------------------------------------------------------------------ status
+    def _take_open_note(self):
+        note, self._open_note = getattr(self, "_open_note", ""), ""
+        return f"  |  {note}" if note else ""
+
     def _update_status(self):
         self._refresh_bar()
         self.canvas.update_empty()
-        ids = self._visible_image_ids() if self.current_image_id is not None else []
+        ids = self._ids_now() if self.current_image_id is not None else []
         pos = ids.index(self.current_image_id) if self.current_image_id in ids else None
         self.frame_text = f"Frame {pos + 1} of {len(ids)}" if pos is not None else ""
         self._refresh_enabled(ids, pos)
         self._refresh_class_counts()
         self.canvas.update()
         if self.current_image_id is None:
-            n = len(self.project.list_images())
+            n = self.project.image_count()
             hint = "" if n else "  |  empty - Data tab: Import video... or Import Gimble session..."
             if n and self.active_session is not None:
                 hint = f"  |  set {self.active_session}: nothing to show"
-            self._show_status(f"Project: {self.project.root}  |  {n} image(s){hint}")
+            self._show_status(f"Project: {self.project.root}  |  {n} image(s){hint}" + self._take_open_note())
             return
         if self.project.is_annotated(self.current_image_id):
             status = "annotated"
@@ -1938,9 +2020,9 @@ class AnnotatorWindow(QMainWindow):
             status = "AI pre-labeled - needs review"
         else:
             status = "not yet annotated"
-        n_box, n_img = len(self.boxes), len(self.project.list_images())
+        n_box, n_img = len(self.boxes), self.project.image_count()
         parts = [self.current_image_id, f"{n_box} box{'' if n_box == 1 else 'es'} ({sum(1 for d in self.box_dist if d)} with distance)", status]
         if not self.project.has_depth(self.current_image_id):
             parts.append("no LiDAR depth")                      # (with depth the picture's caption says how many points)
         parts.append(f"{n_img} image{'' if n_img == 1 else 's'} in project")
-        self._show_status("  |  ".join(parts))
+        self._show_status("  |  ".join(parts) + self._take_open_note())

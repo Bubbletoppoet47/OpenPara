@@ -151,7 +151,10 @@ m = w.tp.settings["model"]; assert m["type"] == "fake" and m["size"] == "n" and 
 
 # ---- train: the window stays usable, the log fills, the model is saved and the annotator's list gets it
 os.environ["FAKE_SLEEP"] = "0.3"; os.environ["FAKE_EPOCHS"] = "3"
-# before the start, the Distortions step says how much the start has to make
+# before the start, the Distortions step says how much the start has to make (once the boxes are counted: until then it says to press Count)
+assert "Press Count" in w.dist_note.text() and w.data_table.item(0, 1).text() == "-" and "not counted yet" in w.data_info.text(), (w.dist_note.text(), w.data_info.text())
+w.count_data()
+assert "Boxes in training" in w.data_info.text(), w.data_info.text()
 assert "The next training first makes 8 copies (4 training pictures x 2)" in w.dist_note.text(), w.dist_note.text()
 w.start()
 # the run is prepared in the background (distorted copies, the run's copy of the data): the window is not blocked, it shows a bar,
