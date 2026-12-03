@@ -21,6 +21,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -44,6 +45,20 @@ os.environ["OPARA_UPDATER_NO_REFRESH"] = "1"
 os.environ["OPARA_NO_STARTUP_BOX"] = "1"
 os.environ.pop("OPARA_START_TOKEN", None)
 os.environ.pop("OPARA_SAFE_START", None)
+
+
+def tool_files_hash(folder):
+    """A fingerprint of every .py file of the tool (line ends do not count)."""
+    h = hashlib.sha256()
+    for n in sorted(os.listdir(folder)):
+        if n.endswith(".py"):
+            h.update(n.encode("utf-8"))
+            with open(os.path.join(folder, n), "rb") as f:
+                h.update(f.read().replace(b"\r\n", b"\n"))
+    return h.hexdigest()
+
+
+TOOL_HASH = {2: "dd96166c5ecb2a144ae7231cff168bc4ebfbcc4d6a21627c2bcd60ca6137c11d"}                 # TOOL_VERSION -> fingerprint of updater_tool\\ at that version (see section 7)
 
 
 # ====================================================================================================== a fake GitHub
@@ -603,16 +618,27 @@ def main():
     assert rc == 0 and rinst.version == "0.8.5", out
 
     # ============================================================================================== 7. the tool refreshes itself
+    # The code and its version number belong together: an installed updater replaces itself only when the program's copy has a HIGHER number, so a change
+    # of any file in updater_tool\\ without a new number never reaches a PC (0.8.6.190 fixed the certificates, 191-193 still ran the old updater).
+    tool_now = tool.tool_version_of(TOOL)
+    assert tool_now >= 2, "the certificate fix (netsafe copy in ou_core) shipped as version 1: installed updaters need a higher number to take it"
+    assert TOOL_HASH.get(tool_now) == tool_files_hash(TOOL), \
+        (f"updater_tool\\ changed: raise TOOL_VERSION in ou_core.py (now {tool_now}) and record the new hash in TOOL_HASH in this test: {tool_files_hash(TOOL)}")
+
+    def set_version(folder, version):
+        p = os.path.join(folder, "ou_core.py")
+        text = re.sub(r"^TOOL_VERSION\s*=\s*\d+", f"TOOL_VERSION = {version}", read(p), flags=re.M)        # read BEFORE open(..., "w") empties the file
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
     tdir = os.path.join(WORK, "tool_a", "updater_tool")
     shutil.copytree(TOOL, tdir, ignore=shutil.ignore_patterns("__pycache__"))
+    set_version(tdir, 1)                                              # the updater that is installed on a PC: the first version
     app_tool = os.path.join(WORK, "tool_a", "app", "updater_tool")
 
     def make_app_tool(version, break_with=None):
         shutil.rmtree(app_tool, ignore_errors=True)
         shutil.copytree(TOOL, app_tool, ignore=shutil.ignore_patterns("__pycache__"))
-        p = os.path.join(app_tool, "ou_core.py")
-        t = read(p).replace("TOOL_VERSION = 1", f"TOOL_VERSION = {version}")
-        open(p, "w", encoding="utf-8").write(t)
+        set_version(app_tool, version)
         if break_with == "syntax":
             open(os.path.join(app_tool, "ou_window.py"), "a").write("\ndef broken(:\n")
         elif break_with == "import":
@@ -637,9 +663,8 @@ def main():
     inst_b, user_b = make_install("0.8.6.106")
     shutil.copytree(TOOL, os.path.join(inst_b.root, "updater_tool"), ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(TOOL, os.path.join(inst_b.app, "updater_tool"), ignore=shutil.ignore_patterns("__pycache__"))
-    p = os.path.join(inst_b.app, "updater_tool", "ou_core.py")
-    text = read(p).replace("TOOL_VERSION = 1", "TOOL_VERSION = 3")
-    open(p, "w", encoding="utf-8").write(text)
+    set_version(os.path.join(inst_b.root, "updater_tool"), 1)
+    set_version(os.path.join(inst_b.app, "updater_tool"), 3)
     e = env_for(inst_b, user_b)
     e.pop("OPARA_UPDATER_NO_REFRESH")
     r = subprocess.run([sys.executable, os.path.join(inst_b.root, "updater_tool", "openpara_updater.py"), "--cli", "--report"], env=e, capture_output=True, text=True, timeout=120)

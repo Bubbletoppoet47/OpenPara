@@ -31,7 +31,10 @@ import urllib.error
 import urllib.request
 import zipfile
 
-TOOL_VERSION = 1
+# Raise this number whenever ANY file in updater_tool\ changes.  An installed updater replaces itself with the program's copy (app\updater_tool\) only when
+# that copy has a higher number; without it the old code keeps running on every PC (that is how the certificate fix of 0.8.6.190 stayed unused).
+# test_updater_tool.py compares the files with a recorded hash and fails until the number and the hash there are both updated.
+TOOL_VERSION = 2
 REPO = "Bubbletoppoet47/OpenPara"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases"
 API = os.environ.get("OPARA_UPDATER_API") or f"https://api.github.com/repos/{REPO}/releases"      # the tests point it at a local fake server
