@@ -1,0 +1,28 @@
+{
+ "name": "Documents",
+ "order": 8,
+ "status": "workshopping",
+ "description": "A Word-style document tab. Reads a PDF into flowing, editable text (headings, paragraphs, lists, tables, pictures, equations kept as pictures) with an import check that shows what it was unsure of next to the original page, then saves as an .opdoc file or as a PDF. Formatting, lists, tables, pictures, page breaks, find and an outline pane. First version: no exact page layout, no zoom, no scanned-page text recognition, no .docx.",
+ "requires": [
+  {
+   "pip": "pymupdf>=1.24",
+   "import": "pymupdf"
+  }
+ ],
+ "tabs": [
+  {
+   "kind": "documents",
+   "label": "Document",
+   "short": "Doc",
+   "module": "dc_tab",
+   "factory": "make_tab",
+   "args": [
+    "path"
+   ],
+   "set_host": true,
+   "file_types": [
+    ".opdoc"
+   ]
+  }
+ ]
+}
