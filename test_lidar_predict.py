@@ -70,6 +70,24 @@ if not HAVE_TORCH:
     p = subprocess.run([sys.executable, script, model, os.path.join(TMP, "out"), "@" + lst], capture_output=True, text=True)
     ok(p.returncode == 2 and p.stdout.startswith("PyTorch is not installed in this Python"), "a list file that is there is read before PyTorch is asked for: the usual answer without it")
 
+# ---- OpenPara's own Python ignores PYTHONPATH: the PyTorch the Trainer downloaded for it is handed over in OPARA_TRAIN_SITE.  The training jobs and the Trainer's check of a Python put that
+# folder on the path; this script did not, so Model testing said "PyTorch is not installed" on a PC where a network had just been trained (the card said PyTorch 2.6 with the GPU).
+if True:
+    site = os.path.join(TMP, "site")
+    os.makedirs(os.path.join(site, "torch"))
+    open(os.path.join(site, "torch", "__init__.py"), "w").write("__version__ = 'stand-in'\n")
+    hide = os.path.join(TMP, "hide")                                  # (a PyTorch that cannot be loaded, first on the ordinary path: this computer's own PyTorch, if any, is out of the way)
+    os.makedirs(os.path.join(hide, "torch"))
+    open(os.path.join(hide, "torch", "__init__.py"), "w").write("raise ImportError(\"No module named 'torch' (hidden by the test)\")\n")
+    env_with = dict(os.environ, OPARA_TRAIN_SITE=site, PYTHONPATH=hide)
+    env_without = {k: v for k, v in os.environ.items() if k != "OPARA_TRAIN_SITE"}
+    env_without["PYTHONPATH"] = hide
+    p = subprocess.run([sys.executable, script, model, os.path.join(TMP, "out"), picture], capture_output=True, text=True, env=env_with)
+    ok(p.returncode != 2 and "PyTorch is not installed" not in p.stdout and "hidden by the test" not in p.stdout + p.stderr,
+       "a PyTorch that is only in the folder named by OPARA_TRAIN_SITE is found (the stand-in is not a real one, so the run ends later: " + (p.stdout + p.stderr).strip().splitlines()[-1][:90] + ")")
+    p = subprocess.run([sys.executable, script, model, os.path.join(TMP, "out"), picture], capture_output=True, text=True, env=env_without)
+    ok(p.returncode == 2 and p.stdout.startswith("PyTorch is not installed in this Python"), "without that variable the folder is not looked at: the usual answer")
+
 # ---- the helper, with stand-in scripts
 good = stub("good.py", """
     import json, os, sys

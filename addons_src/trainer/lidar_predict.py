@@ -16,6 +16,9 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 
+import job_common  # noqa: E402,F401 - OpenPara's own Python ignores PYTHONPATH: importing it puts the PyTorch the Trainer downloaded (OPARA_TRAIN_SITE) on the path, as the training jobs do
+
+
 def pictures_of(args):
     """The pictures the command line names: a plain argument is one, an argument that starts with @ is a file with one path on each line (blank lines are skipped)."""
     out = []
