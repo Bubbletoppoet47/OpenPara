@@ -17,7 +17,8 @@ Five things are kept simple on purpose:
     * a cell pulls as hard as it can be trusted (lidar_data.calibrate_weights: how many dots it holds and how well they agree), unless that is switched off; the held-out score and the choice
       of the best epoch never use the weights, so a run scores the same with them on or off
     * no zoom, crop or scale change in the training data: how far a thing is depends on how big it looks, so changing the scale changes the right answer.  What is changed:
-      a mirror image (a mirrored scene has the same distances), and brightness, contrast and a small colour cast
+      a mirror image (a mirrored scene has the same distances), and brightness, contrast and a small colour cast; with the Trainer's distortions on, these are replaced by lidar_distort's
+      (the same photometric changes as the YOLO types, haze, and a small vertical shift of the picture with its dots)
     * the first layer's width is the size: n 16, s 24, m 32, l 48 channels, doubling at each of the four steps down
 
 Everything the job does with it is here: build, train, evaluate at held-out dots, save and load a .oplm file (lidar_model), and predict a map for one picture.
@@ -35,6 +36,7 @@ import torch.nn.functional as F
 from PIL import Image
 
 import lidar_data as ld
+import lidar_distort as lx
 import lidar_model as lm
 
 WIDTHS = {"n": 16, "s": 24, "m": 32, "l": 48}
@@ -165,11 +167,15 @@ def load_picture(path, w, h):
 
 
 class Frames(torch.utils.data.Dataset):
-    """rows: [{"id", "image", "depth"}].  Gives (picture, ln target, mask, far, weight) at the network's size.  train=True mirrors and changes brightness, contrast and colour; nothing else.
+    """rows: [{"id", "image", "depth"}].  Gives (picture, ln target, mask, far, weight) at the network's size.  train=True mirrors the picture half of the time and, by default, changes
+    brightness, contrast and colour a little; with `distort` (lidar_distort.clean's answer, or the raw settings) those small changes are replaced by the Trainer's distortions, new ones
+    every time a picture is loaded (seeded by `seed` and the worker, so a run is the same on every start with one worker).
     weight: with `cal` (lidar_data.calibrate_weights) how far each cell can be trusted, scaled to an average of 1 over the cells that hold dots; without it 1 at every cell that holds a dot."""
 
-    def __init__(self, rows, w, h, range_m, train, cal=None):
+    def __init__(self, rows, w, h, range_m, train, cal=None, distort=None, seed=0):
         self.rows, self.w, self.h, self.range_m, self.train, self.cal = list(rows), int(w), int(h), float(range_m), bool(train), cal
+        self.distort = lx.clean(distort) if train and distort else None
+        self.seed, self._rng = int(seed), None
 
     def __len__(self):
         return len(self.rows)
@@ -184,8 +190,13 @@ class Frames(torch.utils.data.Dataset):
         if self.train:
             if random.random() < 0.5:
                 img, ln, mask, far, wt = img[:, :, ::-1], ln[:, ::-1], mask[:, ::-1], far[:, ::-1], wt[:, ::-1]
-            gain = np.array([random.uniform(0.92, 1.08) for _ in range(3)], np.float32)[:, None, None]
-            img = np.clip((img * gain - 0.5) * random.uniform(0.8, 1.25) + 0.5 + random.uniform(-0.1, 0.1), 0.0, 1.0)
+            if self.distort is not None:
+                if self._rng is None:                                # made in the worker that uses it, from the torch seed it was given, so no two workers make the same changes
+                    self._rng = np.random.default_rng([self.seed % (2 ** 32), torch.initial_seed() % (2 ** 32)])
+                img, (ln, mask, far, wt), _rows = lx.apply(self.distort, self._rng, np.ascontiguousarray(img, np.float32), (ln, mask, far, wt))
+            else:
+                gain = np.array([random.uniform(0.92, 1.08) for _ in range(3)], np.float32)[:, None, None]
+                img = np.clip((img * gain - 0.5) * random.uniform(0.8, 1.25) + 0.5 + random.uniform(-0.1, 0.1), 0.0, 1.0)
         return (torch.from_numpy(np.ascontiguousarray(img, dtype=np.float32)), torch.from_numpy(np.ascontiguousarray(ln)),
                 torch.from_numpy(np.ascontiguousarray(mask)), torch.from_numpy(np.ascontiguousarray(far)), torch.from_numpy(np.ascontiguousarray(wt, dtype=np.float32)))
 
@@ -243,6 +254,7 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     None / missing: every cell that holds a dot pulls the same).  The weights only change how hard a cell pulls in training; the held-out score, the choice of the best epoch and the
     stop-early rule never use them.
     head: None / missing = one number per cell, or what lidar_data.clean_head gives for "bins" (the answer is a spread of chances over distance ranges: bins, softness).
+    distortions: None / missing = the built-in small colour change, else what lidar_distort.clean takes (share, ranges, haze, shift): see lidar_distort for what is done to a training picture.
     probe: how many training frames (evenly spaced, at most; default lidar_data.PROBE_FRAMES, 0 = none) are scored after every epoch the way the held-out frames are (no mirror, no colour
     change, the network in evaluation mode), so the log shows the error on frames the network trains on next to the error on frames it has not seen.
     -> {"state": best state_dict (cpu), "history": [per epoch dict], "best_epoch", "scores", "scores_hidden", "params", "device", "head"}; on_best(epoch, state) is called at each new best."""
@@ -260,7 +272,8 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     cal = cfg.get("weights") or None
     workers = int(cfg.get("workers", 0))
     batch = max(1, min(int(cfg.get("batch", 8)), len(rows_train)))
-    dl = torch.utils.data.DataLoader(Frames(rows_train, w, h, range_m, True, cal), batch_size=batch, shuffle=True, num_workers=workers, drop_last=len(rows_train) > batch,
+    distort = lx.clean(cfg.get("distortions"))
+    dl = torch.utils.data.DataLoader(Frames(rows_train, w, h, range_m, True, cal, distort, seed), batch_size=batch, shuffle=True, num_workers=workers, drop_last=len(rows_train) > batch,
                                      pin_memory=device.type == "cuda", persistent_workers=workers > 0)
     epochs = int(cfg.get("epochs", 30))
     steps = max(1, len(dl)) * epochs
@@ -273,6 +286,8 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
         log(line)
     log("training loss: " + ("each cell pulls as hard as it can be trusted (few dots, or dots that disagree, pull less; average weight 1); the held-out score is not weighted" if cal
                              else "every cell that holds a dot pulls the same"))
+    for line in lx.describe(distort):
+        log(line)
     if probe:
         log(f"training error: after every epoch {len(probe)} training frames are scored the way the held-out frames are (no mirror or colour change), to show how well the network does on frames it trains on")
     patience = int(cfg.get("patience", 0))

@@ -59,7 +59,8 @@ DISTORTION_TYPES = [   # key, label, range key, low limit, high limit, decimals,
 ]
 
 DEFAULTS = {
-    "distortions": {"enabled": False, "count": 5, "types": {t[0]: True for t in DISTORTION_TYPES}, "ranges": {}, "blur_chance": 0.5},
+    "distortions": {"enabled": False, "count": 5, "types": dict({t[0]: True for t in DISTORTION_TYPES}, haze=False, shift=False), "ranges": {}, "blur_chance": 0.5,
+                    "share": 0.6},      # haze, shift and share are the LiDAR network's (lidar_distort): its distortions are made as each picture is loaded, not as copies
     "model": {"type": "yolo", "size": "m", "epochs": 100, "patience": 30, "batch": 16, "imgsz": 640, "classes": None,
               "continue_from": None, "distance_only": True, "name": "", "params": {}},
     "python": "",
@@ -119,7 +120,7 @@ def model_types():
                                                  "boosting": "Gradient boosting", "gp": "Gaussian process"}),
            "nn_ladder": dict(numeric, label="Distance only: neural network", script=NN_SCRIPT,
                              sizes=("6", "ladder") + tuple(str(k) for k in (0, 1, 2, 3, 4, 5, 7, 8)) + ("demo_sigmoid", "demo_relu_he", "demo_bn"), default_size="6", size_names=rung_names)}
-    out["lidar_net"] = dict(numeric, label="Distance: LiDAR network (the picture only)", script=LIDAR_SCRIPT, numpy_only=False, torch_only=True, lidar=True, distance=False, optional_packages=[],
+    out["lidar_net"] = dict(numeric, label="Distance: LiDAR network (the picture only)", script=LIDAR_SCRIPT, numpy_only=False, torch_only=True, lidar=True, live_distortions=True, distance=False, optional_packages=[],
                           sizes=("baseline", "n", "s", "m", "l"), default_size="s",
                           size_names={"baseline": "Plain interpolation only (no network)", "n": "Nano (16 channels)", "s": "Small (24)", "m": "Medium (32)", "l": "Large (48)"})
     try:
@@ -179,6 +180,14 @@ def lidar_data():
         sys.path.insert(0, HERE)
     import lidar_data as ld
     return ld
+
+
+def lidar_distort():
+    """The lidar_distort module (numpy and Pillow; it lives beside this file): what the LiDAR network's training does to a training picture, and the Trainer's sample window."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import lidar_distort as lx
+    return lx
 
 
 LIDAR_PREDICT_SCRIPT = os.path.join(HERE, "lidar_predict.py")
@@ -843,6 +852,30 @@ def distortion_ranges(d):
     return r
 
 
+def lidar_distortions(d):
+    """What the LiDAR network's training does to the training pictures, from the distortion settings `d`: None when distortions are off, else {"share", "ranges", "haze", "shift"}
+    (lidar_distort.clean takes it).  A type that is ticked off gets its no-change value; haze and shift are off unless ticked."""
+    if not d.get("enabled"):
+        return None
+    lx = lidar_distort()
+    out = {"share": float(d.get("share", lx.DEFAULT_SHARE)), "ranges": distortion_ranges(d)}
+    for key, _label, rk, _lo, _hi, _dec, neutral in lx.TYPES:
+        on = bool((d.get("types") or {}).get(key, False))
+        out[rk] = tuple((d.get("ranges") or {}).get(key, lx.DEFAULT_RANGES[rk])) if on else neutral
+    return out
+
+
+def distortion_preview_config(d, lidar):
+    """What the Trainer's sample window shows for the distortion settings `d`, as if they were switched on (lidar_distort.clean's answer): the LiDAR network's changes, or, for another type,
+    only the changes its distorted copies have (no haze, no shift)."""
+    lx = lidar_distort()
+    c = lidar_distortions(dict(d, enabled=True))
+    if not lidar:
+        for key, _label, rk, _lo, _hi, _dec, neutral in lx.TYPES:
+            c[rk] = neutral
+    return lx.clean(c)
+
+
 def _pick_m(pk):
     """The distance in metres of a per-box pick ({"distance_m", "u", "v"} or None), or None when it has none."""
     try:
@@ -1346,6 +1379,7 @@ class TrainingProject:
                "lr": None, "start_weights": None, "based_on": None, "distance_only": True, "models_key": spec["models_key"],
                "models_dirs": [self.models_dir] + ([annotator_models_dir()] if self.publish_shared else []), "trainer": (m.get("name") or "").strip() or me_name or "trainer", "model_name": (m.get("name") or "").strip(),
                "lib_dir": ANNOTATOR_APP, "params": {k: v for k, v in prm.items() if k in ("range_m", "seed", "lr", "patience", "weights", "head", "bins", "softness")},
+               "distortions": lidar_distortions(self.settings["distortions"]),
                "geo_models": [v["path"] for v in self.list_distance_models() if v.get("family") != lidar_model().FAMILY and str(v["path"]).lower().endswith(DISTANCE_EXT)]}
         with open(os.path.join(run_dir, "job.json"), "w", encoding="utf-8") as f:
             json.dump(job, f, indent=2)

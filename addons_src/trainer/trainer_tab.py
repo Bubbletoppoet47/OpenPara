@@ -23,6 +23,7 @@ if HERE not in sys.path:
 import chart_data as cd  # noqa: E402
 import trainer_charts as tch  # noqa: E402
 import trainer_core as tc  # noqa: E402
+import trainer_preview as tpv  # noqa: E402
 import ui_kit  # noqa: E402
 
 
@@ -33,6 +34,10 @@ HINTS = {
     "blur": "Randomly softens pictures, like a camera that is slightly out of focus. Radius is in pixels; chance is how often it is applied (0 to 1).",
     "noise": "Adds random grain, like a camera in low light. Higher numbers are grainier.",
     "jpeg": "Re-saves the picture at lower JPEG quality so it picks up compression blocks. Lower numbers look worse (100 = no loss).",
+    "haze": "Blends the picture toward a light grey-blue, like fog or a dirty window: 0 changes nothing, 1 is all grey. One even wash over the whole picture (real fog gets thicker with distance).",
+    "shift": "Moves the picture and its LiDAR dots up or down together by a share of the picture's height (0.05 = 5 %), as if the camera were tilted a little. The network then cannot lean on the "
+             "row alone to tell how far a thing is. The rows that come in at the edge have no dots. Keep it small: a large tilt makes the dots' distances a little wrong.",
+    "share": "How many of the training pictures are changed each time they are used (0 to 1). The rest are left as they are, so the network still sees pictures like the ones it is scored on.",
     "count": "How many distorted versions are made of each training picture. 3 copies means about 4 times as many training pictures, and every epoch takes about 4 times as long.",
     "type": "Distance only: no boxes are found. The model is told a box (where it is and how big) and answers how far away it is. A formula and four regressors "
             "(k / height, log-linear, nearest neighbours, gradient boosting, Gaussian process), or a small neural network on a ladder of recipes from 1986 to today. "
@@ -458,18 +463,28 @@ class TrainerTab(QWidget):
         right, rv = self._pane("Distortions")
         sc, dv = self._scrolled()
         rv.addWidget(sc, 1)
-        dv.addWidget(ui_kit.note("Extra, slightly changed copies of the training pictures (lighter, blurred, noisy ...), so the model copes with pictures that are not perfect."))
-        self.dist_on = QCheckBox("Train on distorted copies of the training pictures")
+        self.dist_intro = ui_kit.note("")
+        dv.addWidget(self.dist_intro)
+        self.dist_on = QCheckBox("")
         self.dist_on.toggled.connect(lambda _c: self._dist_changed())
         dv.addWidget(self.dist_on)
         self.dist_box = QWidget()
         form = QFormLayout(self.dist_box)
-        self.dist_checks, self.dist_spins = {}, {}
-        for key, label, rk, lo, hi, dec, _neutral in tc.DISTORTION_TYPES:
+        self.dist_checks, self.dist_spins, self.dist_rows = {}, {}, {}
+        lx = tc.lidar_distort()
+        self._lidar_keys = tuple(t[0] for t in lx.TYPES)                       # haze and shift: the LiDAR network's own
+        for key, label, rk, lo, hi, dec, _neutral in tuple(tc.DISTORTION_TYPES) + tuple(lx.TYPES):
+            holder = QWidget()
+            hv = QVBoxLayout(holder)
+            hv.setContentsMargins(0, 0, 0, 0)
+            hv.setSpacing(2)
             row = QHBoxLayout()
             cb = QCheckBox(label)
             cb.toggled.connect(lambda _c: self._dist_changed())
             lo_s, hi_s = self._spin(lo, hi, dec), self._spin(lo, hi, dec)
+            if key in self._lidar_keys:
+                lo_s.setSingleStep(0.01)
+                hi_s.setSingleStep(0.01)
             lo_s.valueChanged.connect(lambda _v: self._dist_changed())
             hi_s.valueChanged.connect(lambda _v: self._dist_changed())
             row.addWidget(cb, 1)
@@ -485,24 +500,57 @@ class TrainerTab(QWidget):
                 self.dist_spins["blur_chance"] = ch
             for wdg in (cb, lo_s, hi_s):
                 wdg.setToolTip(HINTS[key])
-            form.addRow(row)
-            form.addRow(hint(key))
+            hv.addLayout(row)
+            hv.addWidget(hint(key))
+            form.addRow(holder)
             self.dist_checks[key] = cb
             self.dist_spins[key] = (lo_s, hi_s)
+            self.dist_rows[key] = holder
+        self.dist_share_w = QWidget()                                          # the LiDAR network: how many of the pictures are changed
+        sv = QVBoxLayout(self.dist_share_w)
+        sv.setContentsMargins(0, 0, 0, 0)
+        sv.setSpacing(2)
+        srow = QHBoxLayout()
+        srow.addWidget(QLabel("Share of the pictures changed:"), 1)
+        self.dist_share = self._spin(0.0, 1.0, 2)
+        self.dist_share.valueChanged.connect(lambda _v: self._dist_changed())
+        srow.addWidget(self.dist_share)
+        sv.addLayout(srow)
+        sv.addWidget(hint("share"))
+        tip(self.dist_share, "share")
+        form.addRow(self.dist_share_w)
+        self.dist_count_w = QWidget()                                          # the other types: copies made once, before the training
+        cv = QVBoxLayout(self.dist_count_w)
+        cv.setContentsMargins(0, 0, 0, 0)
+        cv.setSpacing(2)
+        crow = QHBoxLayout()
+        crow.addWidget(QLabel("Copies per training picture:"), 1)
         self.dist_count = QSpinBox()
         self.dist_count.setRange(1, 30)
         self.dist_count.valueChanged.connect(lambda _v: self._dist_changed())
         tip(self.dist_count, "count")
-        form.addRow("Copies per training picture:", self.dist_count)
-        form.addRow(hint("count"))
-        dv.addWidget(self.dist_box)
-        dv.addWidget(ui_kit.note("Copies are made when training starts (and again if you change these settings). Validation pictures are never distorted."))
+        crow.addWidget(self.dist_count)
+        cv.addLayout(crow)
+        cv.addWidget(hint("count"))
+        form.addRow(self.dist_count_w)
+        self.dist_preview = tpv.DistortionPreview()
+        self._prev_timer = QTimer(self)
+        self._prev_timer.setSingleShot(True)
+        self._prev_timer.setInterval(150)
+        self._prev_timer.timeout.connect(self._dist_preview_now)
+        side = QHBoxLayout()
+        side.setSpacing(10)
+        side.addWidget(self.dist_box, 1)
+        side.addWidget(self.dist_preview, 0, Qt.AlignmentFlag.AlignTop)
+        dv.addLayout(side)
+        self.dist_foot = ui_kit.note("")
+        dv.addWidget(self.dist_foot)
         self.dist_note = QLabel("")                            # how much work the next start has: the copies still to make
         self.dist_note.setWordWrap(True)
         dv.addWidget(self.dist_note)
-        btn = QPushButton("Delete the distorted copies")
-        btn.clicked.connect(self.clear_distortions)
-        dv.addWidget(btn)
+        self.dist_clear = QPushButton("Delete the distorted copies")
+        self.dist_clear.clicked.connect(self.clear_distortions)
+        dv.addWidget(self.dist_clear)
         dv.addStretch(1)
         h.addWidget(left, 1)
         h.addWidget(right, 1)
@@ -1612,13 +1660,17 @@ class TrainerTab(QWidget):
             st = self.tp.settings
             d, m = st["distortions"], st["model"]
             self.dist_on.setChecked(d["enabled"])
+            lx = tc.lidar_distort()
             for key, *_r in tc.DISTORTION_TYPES:
                 self.dist_checks[key].setChecked(d["types"].get(key, True))
-            ac_ranges = dict(self.ac.DEFAULT_DISTORTION_RANGES)
-            for key, _l, rk, _lo, _hi, _dec, _n in tc.DISTORTION_TYPES:
+            for key, *_r in lx.TYPES:
+                self.dist_checks[key].setChecked(d["types"].get(key, False))
+            ac_ranges = dict(self.ac.DEFAULT_DISTORTION_RANGES, **lx.DEFAULT_RANGES)
+            for key, _l, rk, _lo, _hi, _dec, _n in tuple(tc.DISTORTION_TYPES) + tuple(lx.TYPES):
                 lo, hi = d["ranges"].get(key, ac_ranges[rk])
                 self.dist_spins[key][0].setValue(lo)
                 self.dist_spins[key][1].setValue(hi)
+            self.dist_share.setValue(d.get("share", lx.DEFAULT_SHARE))
             self.dist_spins["blur_chance"].setValue(d.get("blur_chance", 0.5))
             self.dist_count.setValue(d["count"])
             self.dist_box.setEnabled(d["enabled"])
@@ -2098,17 +2150,50 @@ class TrainerTab(QWidget):
     def _dist_changed(self):
         if self._loading:
             return
-        ranges = {k: [self.dist_spins[k][0].value(), self.dist_spins[k][1].value()] for k, *_r in tc.DISTORTION_TYPES}
+        ranges = {k: [self.dist_spins[k][0].value(), self.dist_spins[k][1].value()] for k in self.dist_checks}
         self.dist_box.setEnabled(self.dist_on.isChecked())
         self.tp.set_settings({"distortions": {"enabled": self.dist_on.isChecked(), "count": self.dist_count.value(), "ranges": ranges,
-                                              "blur_chance": self.dist_spins["blur_chance"].value(),
+                                              "blur_chance": self.dist_spins["blur_chance"].value(), "share": self.dist_share.value(),
                                               "types": {k: c.isChecked() for k, c in self.dist_checks.items()}}})
         self._dist_note()
 
+    LIDAR_INTRO = ("Each time a training picture is loaded it is changed at random within these ranges (lighter, blurred, noisy, hazy, moved up or down ...), with new changes in every epoch, "
+                   "so the network copes with pictures that are not perfect. Nothing is stored. Unticked, the network still gets a small built-in change of brightness, contrast and colour.")
+    LIDAR_FOOT = ("Held-out pictures, and the training pictures that are scored after every epoch, are never changed. The picture is mirrored half of the time whatever is set here. "
+                  "The sample shows a made-up scene, not your pictures; the dots of a shifted picture move with it.")
+
+    def _dist_view(self):
+        """What the distortion page shows for the chosen kind: the LiDAR network changes pictures as it loads them (haze and shift, a share changed, no copies), the others make copies."""
+        if getattr(self, "type_box", None) is None or getattr(self, "dist_preview", None) is None:
+            return
+        lidar = self._kind() == "lidar"
+        self.dist_intro.setText(self.LIDAR_INTRO if lidar else "Extra, slightly changed copies of the training pictures (lighter, blurred, noisy ...), so the model copes with pictures that are not perfect.")
+        self.dist_on.setText("Distort the training pictures as they are loaded" if lidar else "Train on distorted copies of the training pictures")
+        for key in self._lidar_keys:
+            self.dist_rows[key].setVisible(lidar)
+        self.dist_share_w.setVisible(lidar)
+        self.dist_count_w.setVisible(not lidar)
+        self.dist_clear.setVisible(not lidar)
+        self.dist_foot.setText(self.LIDAR_FOOT if lidar else "Copies are made when training starts (and again if you change these settings). Validation pictures are never distorted.")
+        self._prev_timer.start()
+
+    def _dist_preview_now(self):
+        """Draws the sample window again from the settings as they are."""
+        try:
+            d = self.tp.settings["distortions"]
+            lidar = self._kind() == "lidar"
+            cfg = tc.distortion_preview_config(d, lidar) if d["enabled"] else None
+            self.dist_preview.set_config(cfg, "" if cfg else "Tick the box above to see what the changes do.")
+        except Exception as e:  # noqa: BLE001 - a sample that cannot be drawn must not stop the page
+            self.dist_preview.set_config(None, f"No sample: {e}")
+
     def _dist_note(self):
         """Says what the next start has to make, so a long wait is known before Start training is pressed."""
+        self._dist_view()
         p = self.tp.distortion_plan(self._distort_pictures)
-        if (self._spec().get("numpy_only") or self._spec().get("lidar")) and p["enabled"]:
+        if self._spec().get("lidar"):
+            self.dist_note.setText("The LiDAR network is changed as its pictures are loaded: no copies are made or stored." if p["enabled"] else "")
+        elif self._spec().get("numpy_only") and p["enabled"]:
             self.dist_note.setText("This model type learns from the original pictures' boxes: no distorted copies are made for it, whatever is set here. (They are made again for a YOLO type.)")
         elif p["enabled"] and not self._counted:
             self.dist_note.setText("Press Count on the Data page to see how many distorted copies the next start makes.")
@@ -2132,6 +2217,7 @@ class TrainerTab(QWidget):
         self._fill_sizes(None if mixed else self.size_box.currentData())          # (a size is kept from type to type, but a detector's "m" is not a LiDAR network's "m": that one starts at its own default)
         self._sizes_type = now
         self._show_kind_rows()
+        self._dist_view()
         if self._kind() == "net":
             self._net_recipe_reset()
         self._continue_enable()
