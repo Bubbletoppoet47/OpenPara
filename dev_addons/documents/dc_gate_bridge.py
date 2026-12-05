@@ -7,12 +7,14 @@ itself, so the client connects even while OpenPara is not running; a tool call t
 
     python dc_gate_bridge.py --door <the file the program writes while the door is open>
 
-(The Connect dialog of the Documents add-on writes the exact line for this computer.)
+(The Connect dialog of the Documents add-on writes the exact line for this computer.)  The same bridge, written for Node.js, is dc_gate_bridge.js: it is what the Claude Desktop
+extension (dc_gate_mcpb.py) runs, because Claude Desktop brings Node.js along and needs no Python on the computer.  The two must answer alike; test_documents_mcpb.py checks it.
 """
 import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -20,15 +22,24 @@ import dc_gate_specs as S                                              # noqa: E
 
 LATEST = "2025-11-25"
 SUPPORTED = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
+SERVER_NAME = "openpara-documents-bridge"
+SERVER_VERSION = "1"
 SHUT = ("OpenPara's door is shut. In OpenPara open a document in the Documents tab, open the File tab and set 'Claude may' to 'Can read' or 'Can read and edit'; then try again. "
         "(The door is shut while no document is open to Claude, and while OpenPara is not running.)")
 
 
 def door_info(path):
+    """(url, token) from the door file, or None when there is no door (no file, not what OpenPara writes, or an address that is not on this computer: the token goes nowhere else)."""
     try:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
-        return d["url"], d["token"]
+        url, token = d["url"], d["token"]
+        if not isinstance(url, str) or not isinstance(token, str):
+            return None
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "localhost"):
+            return None
+        return url, token
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -51,8 +62,11 @@ def forward(msg, door):
     if info is None:
         return tool_text(msg.get("id"), SHUT)
     url, token = info
-    req = urllib.request.Request(url, data=json.dumps(msg).encode("utf-8"), method="POST",
-                                 headers={"Content-Type": "application/json", "Accept": "application/json", "Authorization": "Bearer " + token})
+    try:
+        req = urllib.request.Request(url, data=json.dumps(msg).encode("utf-8"), method="POST",
+                                     headers={"Content-Type": "application/json", "Accept": "application/json", "Authorization": "Bearer " + token})
+    except ValueError:
+        return tool_text(msg.get("id"), SHUT)
     try:
         with urllib.request.urlopen(req, timeout=40) as r:
             body = r.read()
@@ -61,6 +75,8 @@ def forward(msg, door):
         try:
             out = json.loads(body.decode("utf-8"))
             if isinstance(out, dict) and ("error" in out or "result" in out):
+                if out.get("id") is None:                              # the door answers a refusal (a wrong token) without knowing the id: the client waits for ITS id
+                    out["id"] = msg.get("id")
                 return out
         except ValueError:
             pass
@@ -80,11 +96,13 @@ def handle(msg, door):
     method, rid = msg["method"], msg.get("id")
     if rid is None:
         return None                                                    # a notification
-    params = msg.get("params") or {}
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        params = {}
     if method == "initialize":
         want = params.get("protocolVersion")
         return reply(rid, {"protocolVersion": want if want in SUPPORTED else LATEST, "capabilities": {"tools": {"listChanged": False}},
-                           "serverInfo": {"name": "openpara-documents-bridge", "version": "1"}, "instructions": S.INSTRUCTIONS})
+                           "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION}, "instructions": S.INSTRUCTIONS})
     if method == "ping":
         return reply(rid, {})
     if method == "tools/list":
