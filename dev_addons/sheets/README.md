@@ -19,6 +19,18 @@ A spreadsheet tab. Playground only; nothing in the core program changes.
   bottom has a play button and a scrubber, and the panel has a Loop tick. Nothing is opened or decoded until the first click, so a sheet full of videos opens as fast as one without.
   There is no sound output. Export media saves the MP4. In an `.xlsx` a video is written as its first frame with a note (Excel has no embedded video that round-trips); Ctrl+C on a video
   copies the first frame only, and Ctrl+X is refused (use Copy media). Converting needs ffmpeg (the `imageio-ffmpeg` package, installed with the add-on, or a copy downloaded once on first use).
+- **Claude can work in an open workbook** (needs the Documents add-on: the door lives there). The **Claude** tab has a **Claude may** box per Sheets tab (*Off* by default, *Can read*, *Can read and edit*) and **Connect...**
+  (the same window as in Documents). A workbook is `book1`, `book2`...; Claude Code or Claude Desktop on this computer lists it with `list_documents` and uses `read_workbook` and `edit_workbook` (`sh_gate.py`).
+  * **Read**: the sheets (used range), names, charts as editable fields; a range as rows (`row 3: Nut | 20 | =B3*C3 -> 2`; a formatted number `0.10 [0.1]` = shown and exact; text that looks like a number keeps its `'`);
+    `formats: true` adds the look (number format, bold, italic, colours, alignment, column widths, row heights); a long range comes in parts and says where to read on.
+  * **Edit** (one call = one undo step, labelled `Claude: N changes`; at most 100 edits, 50,000 cells each; all checked before any is applied; a call that fails half way puts everything back, also the undo steps and the version):
+    `set_cells` (typed like the person types: `=...` formula, `12` number, `'12` text, `""` clears, `null` leaves alone, `12%` percent), `clear` (contents, formats or all), `format` (number format, bold, italic, text colour, fill, align),
+    `fill` (like the fill handle: next to the source and in line with it), `insert_rows` / `delete_rows` / `insert_cols` / `delete_cols`, `resize`, `add_sheet`, `rename_sheet` (formulas follow), `define_name` / `delete_name`,
+    `style_table` (header row, banded rows, column number formats), `add_chart` / `change_chart` / `delete_chart` (line, scatter, column, bar, area, step; axes, log, limits, zones, notes, size, place at a cell; needs matplotlib).
+  * **Version guard**: an edit is refused when the workbook changed since Claude read it (a cell, a format, a sheet, a chart - also one that was only moved), when Claude has not read it yet, or while the person types in a cell.
+    The version that an edit hands back can be used for the next edit. The cells that Claude changed are shaded for a few seconds.
+  * **Not offered / limits**: no pie chart (Sheets has none), no borders, no cell font or size (Sheets cells have none), no Table object (a table is a styled range), a sheet cannot be deleted, no freeze panes.
+    The shading shows on the sheet that is on screen. A cloud Claude session cannot reach this computer's door. Tests: `test_sheets_gate.py`.
 - **Import CSV**: Import tab > Import CSV brings a `.csv` / `.tsv` / `.txt` file onto the sheet, at the selected cell or on a new sheet named after the file. A window shows the
   start of the file first: the separator (comma, semicolon, tab or pipe; guessed from the first lines), "first row holds column names" (made bold; guessed), and "numbers are
   written with a decimal comma" (guessed). UTF-8 (with or without a BOM), UTF-16 and Windows-1252 files are read; quoted fields with separators and line breaks work.

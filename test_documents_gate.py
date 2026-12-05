@@ -126,7 +126,7 @@ ok(st == 202 and body is None, "a notification is accepted with 202 and no body"
 ok(post(port, rpc("ping"))[1]["result"] == {}, "ping")
 st, body, _ = post(port, rpc("tools/list"))
 names = [t["name"] for t in body["result"]["tools"]]
-ok(names == ["list_documents", "read_document", "edit_document"] and all(t["inputSchema"]["type"] == "object" for t in body["result"]["tools"]), f"tools/list has the three tools ({names})")
+ok(names == ["list_documents", "read_document", "edit_document", "read_workbook", "edit_workbook"] and all(t["inputSchema"]["type"] == "object" for t in body["result"]["tools"]), f"tools/list has the five tools ({names})")
 ok(body["result"]["tools"][0]["annotations"]["readOnlyHint"] and not body["result"]["tools"][2]["annotations"]["readOnlyHint"], "and says which ones only read")
 st, body, _ = post(port, rpc("tools/call", {"name": "list_documents", "arguments": {}}))
 ok(body["result"]["isError"] is False and body["result"]["content"][0]["text"] == "one document" and body["result"]["structuredContent"] == {"documents": [1]}, "a tool call gives text and structured content")
@@ -624,7 +624,7 @@ if have_sdk:
     except (ValueError, IndexError):
         res = {}
         print(se[-1500:])
-    ok(rc == 0 and res.get("tools") == ["edit_document", "list_documents", "read_document"] and res.get("list", "").startswith(DID + ":") and ("Document " + DID) in res.get("read", "") and res.get("bad", [0])[0] is True,
+    ok(rc == 0 and res.get("tools") == ["edit_document", "edit_workbook", "list_documents", "read_document", "read_workbook"] and res.get("list", "").startswith(DID + ":") and ("Document " + DID) in res.get("read", "") and res.get("bad", [0])[0] is True,
        f"the real MCP client library connects (discover is refused, initialize is used), lists the tools and calls them ({res})")
 else:
     print("(the MCP client library is not installed here: its test is skipped)")
@@ -642,7 +642,7 @@ def bridge_session(messages, door):
 msgs = [rpc("initialize", {"protocolVersion": "2025-06-18"}, 1), rpc("notifications/initialized", rid=None), rpc("tools/list", rid=2), rpc("tools/call", {"name": "list_documents", "arguments": {}}, 3),
         rpc("nonsense", rid=4)]
 out = bridge_session(msgs, os.path.join(UD, "no_such_door.json"))
-ok([m["id"] for m in out] == [1, 2, 3, 4] and out[0]["result"]["protocolVersion"] == "2025-06-18" and len(out[1]["result"]["tools"]) == 3, "the bridge answers the handshake and the tool list itself (OpenPara need not be running)")
+ok([m["id"] for m in out] == [1, 2, 3, 4] and out[0]["result"]["protocolVersion"] == "2025-06-18" and len(out[1]["result"]["tools"]) == 5, "the bridge answers the handshake and the tool list itself (OpenPara need not be running)")
 ok(out[2]["result"]["isError"] and "door is shut" in out[2]["result"]["content"][0]["text"] and out[3]["error"]["code"] == -32601, "a call while the door is shut says so; an unknown method is an error")
 out = pump(lambda: bridge_session(msgs[:1] + msgs[3:4], door_file))
 ok(out[1]["result"]["isError"] is False and DID in out[1]["result"]["content"][0]["text"], "with the door open the bridge forwards the call and gives the answer from the live page")

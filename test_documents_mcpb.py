@@ -3,7 +3,7 @@ test_documents_mcpb.py - the Claude Desktop extension of the Documents add-on (d
 runs offscreen.  The parts that run the Node bridge need `node` (they are skipped without it); the check by Anthropic's own `mcpb` tool runs when that tool is on the PATH.
 
   the file:     a zip with manifest.json, server/index.js (the bridge), server/spec.json, an optional icon; the same bytes every time; written whole or not at all; the manifest says what Claude Desktop needs
-                (a Node server, the door file of this computer, the three tools, Windows and macOS) and a path that Claude Desktop would take for a variable is refused
+                (a Node server, the door file of this computer, the five tools, Windows and macOS) and a path that Claude Desktop would take for a variable is refused
   the bridge:   the Node bridge answers exactly like the Python one (handshake, tool list, a shut door, bad input), forwards calls to a door and reports a refused or a lost door in words
   the whole way: Node bridge -> the real door -> a real open document: list, read, edit (ONE undo step); a new token does not stop it
   the dialog:   the button makes the file next to the discovery file and opens it; the line under it says Waiting, then Connected when Claude has used the door; the other ways are one click away
@@ -98,8 +98,8 @@ srv = m["server"]
 ok(srv["type"] == "node" and srv["entry_point"] == "server/index.js" and srv["mcp_config"]["command"] == "node", "it runs a Node program (Claude Desktop brings Node along: nothing to install)")
 ok(srv["mcp_config"]["args"] == ["${__dirname}/server/index.js", "--door", DOOR] and srv["mcp_config"]["env"] == {"OPARA_GATE_FILE": DOOR},
    "the program is told where this computer's door file is, in its arguments and (if a wrapper drops those) in its environment - no token or port in the extension")
-ok(m["version"] == MC.VERSION == "1.1.0" and json.loads(parts["server/package.json"])["version"] == MC.VERSION, "the version is the one of this bridge (Claude Desktop sees an update, not the same extension again)")
-ok([t["name"] for t in m["tools"]] == [t["name"] for t in S.TOOLS] and all(t["description"] for t in m["tools"]) and m["tools_generated"] is False, "it lists the three tools of the door")
+ok(m["version"] == MC.VERSION == "1.2.0" and json.loads(parts["server/package.json"])["version"] == MC.VERSION, "the version is the one of this bridge (Claude Desktop sees an update, not the same extension again)")
+ok([t["name"] for t in m["tools"]] == [t["name"] for t in S.TOOLS] and all(t["description"] for t in m["tools"]) and m["tools_generated"] is False, "it lists the five tools of the door")
 ok(m["compatibility"]["platforms"] == ["darwin", "win32"] and "icon" not in m and "icon.png" not in parts, "Windows and macOS; no picture unless one is given")
 ok(parts["server/index.js"] == open(os.path.join(DOCS, "dc_gate_bridge.js"), "rb").read(), "the program in it is dc_gate_bridge.js, byte for byte")
 sp = json.loads(parts["server/spec.json"])
@@ -237,7 +237,7 @@ for name, (out, rc) in outs.items():
     ids = sorted(str(x["id"]) for x in out)
     byid = {x["id"]: x for x in out}
     ok(rc == 0 and ids == sorted(["1", "2", "3", "4", "5", "6", "7", "0", "str-id", "probe"]), f"{name}: every request got an answer; notifications, blank lines and rubbish got none and did no harm ({ids})")
-    ok(byid[1]["result"]["protocolVersion"] == "2025-06-18" and byid[6]["result"]["protocolVersion"] == B.LATEST and len(byid[2]["result"]["tools"]) == 3 and byid["str-id"]["result"]["serverInfo"]["name"] == B.SERVER_NAME,
+    ok(byid[1]["result"]["protocolVersion"] == "2025-06-18" and byid[6]["result"]["protocolVersion"] == B.LATEST and len(byid[2]["result"]["tools"]) == 5 and byid["str-id"]["result"]["serverInfo"]["name"] == B.SERVER_NAME,
        f"{name}: speaks the version the client asked for, or the newest it knows, and lists the tools (even while OpenPara is not running)")
     ok(byid[4]["result"]["isError"] is True and "door is shut" in byid[4]["result"]["content"][0]["text"] and byid[5]["error"]["code"] == -32601 and "'nonsense'" in byid[5]["error"]["message"],
        f"{name}: a call while OpenPara is not running says that the door is shut; an unknown method is an error")

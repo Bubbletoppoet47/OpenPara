@@ -33,6 +33,8 @@ HEAD_BG, HEAD_SEL, HEAD_INK = QColor("#eef1f6"), QColor("#d3e2fa"), QColor("#4b5
 SEL_FILL, ACCENT = QColor(43, 125, 233, 38), QColor("#2b7de9")
 ERR_INK, WARN_INK, LINK_INK = QColor("#b00020"), QColor("#e8590c"), QColor("#0e7f86")
 INK = QColor("#1f2a3c")
+FLASH_FILL = QColor(ACCENT)
+FLASH_FILL.setAlpha(80)
 
 
 class Axis:
@@ -257,6 +259,7 @@ class Grid(QAbstractScrollArea):
         self.views = {}                       # sheet name -> (r, c, er, ec, x0, y0)
         self.copied = None                    # (sheet, [rects], cut) shown with a dashed border
         self.edit = None                      # {"sheet", "r", "c"} while a cell is being edited
+        self.flash = {}                        # {sheet name: [rectangles]} that Claude changed a moment ago: shaded for a few seconds (sh_gate.py)
         self.frames = {}
         self.sel_chart = None
         self._sel_picture = None
@@ -339,6 +342,11 @@ class Grid(QAbstractScrollArea):
 
     def sheet_obj(self):
         return self.wb.get_sheet(self.sheet)
+
+    def set_flash(self, by_sheet):
+        """Shades the given blocks ({sheet name: [(r1, c1, r2, c2)]}) until it is called again with {}; display only."""
+        self.flash = dict(by_sheet)
+        self.viewport().update()
 
     @property
     def sel_picture(self):
@@ -608,6 +616,11 @@ class Grid(QAbstractScrollArea):
             rr = self.block_rect(r0, c0, r0 + max(0, ln.get("rows", 0)), c0 + max(1, ln.get("cols", 1)) - 1)
             if rr.intersects(QRect(0, 0, vw, vh)):
                 p.drawRect(rr.adjusted(0, 0, -1, -1))
+        # the cells that Claude changed a moment ago (display only)
+        for rect in self.flash.get(sheet, ()):
+            fr = self.block_rect(*rect)
+            if fr.intersects(QRect(0, 0, vw, vh)):
+                p.fillRect(fr, FLASH_FILL)
         # the selection
         sel = self.block_rect(sr1, sc1, sr2, sc2)
         for a in self.areas:                              # blocks kept with Ctrl: shaded, with a thinner border

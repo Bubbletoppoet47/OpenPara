@@ -61,6 +61,7 @@ SHEETS = {
     "s_ribbon_size": ('<path class="k" fill-rule="evenodd" d="M8 3.500l6 14h-2.400l-1.100-2.700H5.500L4.400 17.500H2zM8 8.500l-1.800 4.400h3.600z"/><circle class="l" stroke-width="1.800" cx="17.500" cy="15" r="3"/><path class="l" stroke-width="1.800" d="M20.500 12v6.500"/>', "cfg"),
     "s_pick_range": ('<rect class="p" x="3" y="3" width="18" height="18"/><path class="l" d="M3 9h18M3 15h18M9 3v18M15 3v18"/><rect class="n" stroke-width="2" stroke-dasharray="3 2" x="9" y="9" width="12" height="12"/>', "feat"),
     "s_remove": ('<path class="n" stroke-width="2.600" d="M6 6l12 12M18 6L6 18"/>', "cut"),
+    "s_claude": ('<rect class="p" x="9" y="3" width="12" height="18" rx="1"/><path class="l" d="M9 9h12M9 15h12M15 3v18"/><path class="n" stroke-width="2.200" d="M2 12h8M6.500 8.500L10 12l-3.500 3.500"/>', "ana"),
     "s_more": ('<circle class="d" cx="5" cy="12" r="2.200"/><circle class="d" cx="12" cy="12" r="2.200"/><circle class="d" cx="19" cy="12" r="2.200"/>', "cfg"),
 }
 icon_kit.register(SHEETS)

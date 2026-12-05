@@ -1,8 +1,10 @@
 """
-dc_gate_tools.py - what the three tools of the door (dc_gate_specs) do to the Documents tabs that are open, and the controller that opens and shuts the door.
+dc_gate_tools.py - what the tools of the door (dc_gate_specs) do to the Documents tabs that are open, and the controller that opens and shuts the door.
 
     GATE                      the one controller of the program: GATE.set_access(tab, "off" | "read" | "edit"), GATE.access(tab), GATE.status(), GATE.configure(port=, token_path=, discovery_path=)
                               The server (dc_gate.Gate) runs only while at least one tab is set to read or edit; a tab that closes is taken off.
+                              The door has two kinds of tab: documents (this file) and workbooks (the Sheets add-on, sh_gate.py: it registers itself with GATE.register_kind("workbook", ...) and
+                              opens a tab with GATE.set_access(tab, level, "workbook")).  One door, one token, one list_documents.
     snapshot(tab) / render(snap, ...) / edit(tab, snap, edits)     the pieces, for the tests
 
 How a document is addressed.  read_document reads the live page (dc_qt.to_model with `units`, so that every model block is paired with its Qt block or table) and remembers that snapshot with the
@@ -1002,19 +1004,31 @@ class DocTools:
             return self.read_document(args)
         if name == "edit_document":
             return self.edit_document(args)
+        if name in ("read_workbook", "edit_workbook"):
+            handler = self.ctl.kinds.get("workbook")
+            if handler is None:
+                raise G.ToolError("No workbook is open to you. In OpenPara, set the 'Claude may' box of a Sheets tab (its Claude tab) to 'Can read' or 'Can read and edit'.")
+            return handler.call(name, args)
         raise G.ToolError(f"There is no tool called {name!r}.")
 
     def list_documents(self):
-        rows = []
+        rows, lines = [], []
         for did, tab, mode in self.ctl.shared():
             snap = snapshot(tab)
             rows.append({"id": did, "title": tab.title(), "where": self.ctl.where(tab), "blocks": len(snap.blocks), "words": M.word_count(snap.model), "version": snap.rev,
                          "unsaved": bool(tab.is_dirty()), "access": mode})
-        if not rows:
-            return G.ToolResult("No document is open to you. In OpenPara, open the Claude group of a document's File tab and set its access to 'Can read' or 'Can read and edit'.", {"documents": []})
         lines = [f"{r['id']}: \"{r['title']}\" ({r['where']}), {r['blocks']} blocks, {r['words']} words, version {r['version']}, "
                  f"{'unsaved changes' if r['unsaved'] else 'saved'}, access: {r['access']}" for r in rows]
-        return G.ToolResult("\n".join(lines), {"documents": rows})
+        extra = {}
+        for kind, handler in self.ctl.kinds.items():
+            krows, klines = handler.list_rows()
+            if krows:
+                extra[handler.key] = krows
+                lines += klines
+        if not rows and not extra:
+            return G.ToolResult("No document is open to you. In OpenPara, open the Claude group of a document's File tab (or the Claude tab of a workbook) and set its access to 'Can read' or 'Can read and edit'.",
+                                {"documents": []})
+        return G.ToolResult("\n".join(lines), {"documents": rows, **extra})
 
     def read_document(self, args):
         tab, mode = self.ctl.resolve(args.get("document"))
@@ -1089,8 +1103,10 @@ class _Main(QObject):
 
 class Controller:
     def __init__(self):
-        self.tabs = {}                                              # id -> [weakref to the tab, level]
+        self.tabs = {}                                              # id -> [weakref to the tab, level, kind]  (kind: "document" or "workbook")
         self.counter = 0
+        self.book_counter = 0
+        self.kinds = {}                                             # kind -> the handler of the other kinds of tab (the Sheets add-on registers "workbook")
         self.gate = None
         self.main = None
         self.port = G.DEFAULT_PORT
@@ -1132,62 +1148,94 @@ class Controller:
         return self.token
 
     # ---------------------------------------------------------------------------------------- who is open
+    def register_kind(self, kind, handler):
+        """Another add-on's kind of tab (the Sheets add-on: "workbook").  The handler has: key (the name of its list in list_documents' data), list_rows() -> (rows, text lines),
+        call(tool name, arguments), clear_flash(tab), where(tab)."""
+        self.kinds[kind] = handler
+
     def id_of(self, tab):
-        for did, (ref, _lv) in self.tabs.items():
-            if ref() is tab:
+        for did, ent in self.tabs.items():
+            if ent[0]() is tab:
                 return did
         return ""
 
     def access(self, tab):
-        for did, (ref, lv) in self.tabs.items():
-            if ref() is tab:
-                return lv
+        for did, ent in self.tabs.items():
+            if ent[0]() is tab:
+                return ent[1]
         return "off"
 
-    def shared(self):
-        """[(id, tab, level)] of the tabs that are open to Claude (a tab that has been deleted is forgotten)."""
+    def kind_of(self, tab):
+        for did, ent in self.tabs.items():
+            if ent[0]() is tab:
+                return ent[2]
+        return ""
+
+    def shared_all(self):
+        """[(id, tab, level, kind)] of every tab that is open to Claude, whatever it is (a tab that has been deleted is forgotten)."""
         out = []
         for did in list(self.tabs):
-            ref, lv = self.tabs[did]
+            ref, lv, kind = self.tabs[did]
             t = ref()
             if t is None or sip.isdeleted(t):
                 del self.tabs[did]
                 continue
-            out.append((did, t, lv))
+            out.append((did, t, lv, kind))
         return out
+
+    def shared(self, kind="document"):
+        """[(id, tab, level)] of the tabs of one kind that are open to Claude (documents unless another kind is asked for)."""
+        return [(d, t, lv) for d, t, lv, k in self.shared_all() if k == kind]
 
     def forget(self, *_args):
         """A tab that is deleted (without being shut first) leaves the door; the door shuts with the last one."""
-        self.shared()
+        self.shared_all()
         self.reconcile()
 
-    def resolve(self, did):
-        for d, t, lv in self.shared():
+    def resolve(self, did, kind="document"):
+        for d, t, lv in self.shared(kind):
             if d == did:
                 return t, lv
-        known = ", ".join(d for d, _t, _l in self.shared()) or "none"
-        raise G.ToolError(f"There is no document '{did}' open to you (open to you now: {known}). list_documents shows them.")
+        for d, t, lv, k in self.shared_all():
+            if d == did:                                                # (a workbook asked for as a document, or the other way round)
+                if kind == "document":
+                    raise G.ToolError(f"{did} is a workbook, not a document: use read_workbook and edit_workbook for it.")
+                raise G.ToolError(f"{did} is a document, not a workbook: use read_document and edit_document for it.")
+        known = ", ".join(d for d, _t, _l in self.shared(kind)) or "none"
+        what = "document" if kind == "document" else "workbook"
+        raise G.ToolError(f"There is no {what} '{did}' open to you (open to you now: {known}). list_documents shows them.")
 
     def where(self, tab):
+        k = self.kinds.get(self.kind_of(tab))
+        if k is not None:
+            return k.where(tab)
         bf = getattr(tab, "block_file", None)
         if bf:
             return f"the block '{os.path.splitext(os.path.basename(bf))[0]}' of a Workbench project"
         return os.path.basename(tab.path) if tab.path else "not saved yet"
 
-    def set_access(self, tab, level):
+    def set_access(self, tab, level, kind="document"):
         if level not in LEVELS:
             raise ValueError(level)
         did = self.id_of(tab)
         if level == "off":
+            kind = self.kind_of(tab) or kind
             if did:
                 del self.tabs[did]
                 tab._gate_snap = None
-            self.clear_flash(tab)
+            if kind in self.kinds:
+                self.kinds[kind].clear_flash(tab)
+            else:
+                self.clear_flash(tab)
         else:
             if not did:
-                self.counter += 1
-                did = f"doc{self.counter}"
-            self.tabs[did] = [weakref.ref(tab), level]
+                if kind == "workbook":
+                    self.book_counter += 1
+                    did = f"book{self.book_counter}"
+                else:
+                    self.counter += 1
+                    did = f"doc{self.counter}"
+            self.tabs[did] = [weakref.ref(tab), level, kind]
             if not getattr(tab, "_gate_hooked", False):
                 tab._gate_hooked = True
                 tab.destroyed.connect(self.forget)
@@ -1195,14 +1243,14 @@ class Controller:
         return level
 
     def status(self):
-        n = len(self.shared())
+        n = len(self.shared_all())
         return {"running": self.gate is not None and self.gate.running(), "url": self.gate.url if self.gate else "", "documents": n,
                 "calls": self.gate.calls if self.gate else 0}
 
     # ---------------------------------------------------------------------------------------- the door
     def reconcile(self):
         """The door is open exactly while a document is open to Claude."""
-        want = bool(self.shared())
+        want = bool(self.shared_all())
         if want and self.gate is None:
             self.start()
         elif not want and self.gate is not None:
@@ -1224,7 +1272,7 @@ class Controller:
 
     def shutdown(self):
         for did in list(self.tabs):
-            ref, _ = self.tabs.pop(did)
+            self.tabs.pop(did)
         self.stop()
 
     def run_on_main(self, fn):

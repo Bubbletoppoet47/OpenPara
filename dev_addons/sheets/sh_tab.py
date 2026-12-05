@@ -9,7 +9,7 @@ import re
 import threading
 
 from PyQt6.QtCore import QSize, Qt, QTimer
-from PyQt6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QProgressDialog,
+from PyQt6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QProgressDialog,
                              QPushButton, QScrollArea, QSizePolicy, QSplitter, QTabBar, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 import sh_book as B
@@ -20,6 +20,7 @@ import sh_edit
 import sh_engine as E
 import sh_fmt
 import sh_csv
+import sh_gate
 import sh_grid
 import sh_media
 import sh_picture
@@ -208,7 +209,24 @@ class SheetsTab(QWidget):
                ("Standards", self.standard_items()),
                ("Browse", [("std_select", "s_std_select", "Standard\nselect", "Browse every installed standard", lambda: self.standards(None))])]
         view = [("Ribbon", [("ribbon_size", "s_ribbon_size", "Ribbon\nsize", "Icon size and text size of the ribbon", self.ribbon_size_dialog)])]
-        for title, groups in (("Home", home), ("Data", data), ("Charts", charts), ("Media", images), ("Import", imports), ("Engineering", eng), ("View", view)):
+        pages = [("Home", home), ("Data", data), ("Charts", charts), ("Media", images), ("Import", imports), ("Engineering", eng), ("View", view)]
+        self.gate_box = None
+        if sh_gate.available():                                     # (the door is the Documents add-on's: without it there is nothing to switch on)
+            self.gate_box = QComboBox()
+            for lv in sh_gate.LEVELS:
+                self.gate_box.addItem(sh_gate.LABELS[lv], lv)
+            self.gate_box.setToolTip("Lets Claude read this workbook, or read and change it, while it is open here. Off by default; it is for this workbook only.")
+            self.gate_box.activated.connect(lambda _i: self.set_gate_level(self.gate_box.currentData()))
+            holder = QWidget()
+            hv = QVBoxLayout(holder)
+            hv.setContentsMargins(4, 2, 4, 0)
+            hv.setSpacing(2)
+            hv.addWidget(QLabel("Claude may"))
+            hv.addWidget(self.gate_box)
+            hv.addStretch(1)
+            pages.append(("Claude", [("Claude", [("widget", None, "", "", holder),
+                                                 ("claude", "s_claude", "Connect...", "How to let Claude Code or Claude Desktop use this workbook (and the open documents)", self.connect_dialog)])]))
+        for title, groups in pages:
             tabs.addTab(self.ribbon_page(groups), title)
         QTimer.singleShot(0, self.apply_ribbon_sizes)
         return tabs
@@ -242,6 +260,9 @@ class SheetsTab(QWidget):
             row = QHBoxLayout()
             row.setSpacing(2)
             for key, icon_key, text, tip, fn in items:
+                if key == "widget":                      # a box that is not a button (the 'Claude may' box)
+                    row.addWidget(fn)
+                    continue
                 b = sh_ribbon.RibbonButton(icon_key, text, icon_pt, text_pt)
                 b.setToolTip(tip or text.replace("\n", " "))
                 b.setAutoRaise(True)
@@ -1500,7 +1521,41 @@ class SheetsTab(QWidget):
             return g.commit_edit()
         return True
 
+    # ------------------------------------------------------------------ Claude (the live door of the Documents add-on)
+    def set_gate_level(self, level):
+        """The Claude tab: what Claude may do with THIS workbook ("off", "read", "edit").  The door opens with the first document or workbook that is open to Claude and shuts with the last."""
+        if self.gate_box is None:
+            return False
+        if self.grid.edit is not None:
+            self.grid.finish_edit(commit=True)
+        try:
+            sh_gate.set_level(self, level)
+        except OSError as ex:
+            self.gate_box.setCurrentIndex(0)
+            self.status.say(f"The door could not be opened: {ex}", "bad")
+            return False
+        i = self.gate_box.findData(level)
+        if i >= 0:
+            self.gate_box.setCurrentIndex(i)
+        url = sh_gate.controller().GATE.status()["url"]
+        self.status.say({"off": "Claude can no longer see this workbook.", "read": f"Claude can read this workbook ({url}).",
+                         "edit": f"Claude can read and change this workbook; each change is one undo step ({url})."}[level], "warn" if level != "off" else "good")
+        return True
+
+    def connect_dialog(self):
+        import dc_gate_dialog as GD
+        dlg = GD.GateDialog(self)
+        self.dialogs.append(dlg)
+        dlg.finished.connect(lambda _r, d=dlg: self.dialogs.remove(d) if d in self.dialogs else None)
+        dlg.show()
+        return dlg
+
     def shutdown(self):
+        if self.gate_box is not None:
+            try:
+                sh_gate.set_level(self, "off")
+            except OSError:
+                pass
         sh_prefs.off_change(self.prefs_changed)
         if self.panel is not None:
             self.panel.stop_pick()

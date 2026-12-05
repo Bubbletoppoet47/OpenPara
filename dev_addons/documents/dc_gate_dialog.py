@@ -69,7 +69,7 @@ def icon_png(px=512):
 class GateDialog(QDialog):
     def __init__(self, tab=None):
         super().__init__(tab)
-        self.setWindowTitle("Let Claude use the open documents")
+        self.setWindowTitle("Let Claude use the open documents and workbooks")
         self.resize(720, 430)
         self.mcpb_file = None
         self.calls0 = GT.GATE.status()["calls"]
@@ -77,7 +77,7 @@ class GateDialog(QDialog):
         self.state = QLabel("")
         self.state.setWordWrap(True)
         v.addWidget(self.state)
-        info = QLabel("Only programs on this computer can reach the door, and only with the token. A document is visible to Claude only while its 'Claude may' box (File tab) says "
+        info = QLabel("Only programs on this computer can reach the door, and only with the token. A document or workbook is visible to Claude only while its 'Claude may' box (File tab of a document, Claude tab of a workbook) says "
                       "'Can read' or 'Can read and edit'. Claude's changes are one undo step each (Ctrl+Z).")
         info.setWordWrap(True)
         info.setStyleSheet(f"color:{ui_kit.MUTED};")
@@ -87,7 +87,7 @@ class GateDialog(QDialog):
         v.addWidget(head)
         steps = QLabel("1. Click the button. Claude Desktop opens its install window: click Install (once).<br>"
                        "2. Open a chat in Claude Desktop and ask: <i>Can you see my document?</i><br>"
-                       "Claude Desktop signs in with your own Claude account; OpenPara never sees it. It works while OpenPara is running and a document is open to Claude.")
+                       "Claude Desktop signs in with your own Claude account; OpenPara never sees it. It works while OpenPara is running and a document or workbook is open to Claude.")
         steps.setWordWrap(True)
         v.addWidget(steps)
         row = QHBoxLayout()
@@ -166,18 +166,18 @@ class GateDialog(QDialog):
         """The door's state and the line under the button (every second while the dialog is shown)."""
         st = GT.GATE.status()
         if st["running"]:
-            self.state.setText(f"The door is OPEN at {st['url']}: {st['documents']} document(s) are open to Claude; {st['calls']} request(s) answered since it opened.")
+            self.state.setText(f"The door is OPEN at {st['url']}: {st['documents']} document(s) and workbook(s) are open to Claude; {st['calls']} request(s) answered since it opened.")
         else:
-            self.state.setText("The door is SHUT: no document is open to Claude. Set a document's 'Claude may' box to 'Can read' or 'Can read and edit' to open it. "
+            self.state.setText("The door is SHUT: no document or workbook is open to Claude. Set its 'Claude may' box to 'Can read' or 'Can read and edit' to open it. "
                                "The lines below are the same either way.")
         calls = st["calls"]
         if calls < self.calls0:                                       # the door was shut and opened again: its count started again
             self.calls0 = 0
         n = calls - self.calls0
         if not st["running"]:
-            text, colour = "Waiting for Claude. The door is shut: set a document's 'Claude may' box (File tab) to 'Can read' first.", ui_kit.WARN
+            text, colour = "Waiting for Claude. The door is shut: set a document's or workbook's 'Claude may' box (File tab or Claude tab) to 'Can read' first.", ui_kit.WARN
         elif n <= 0:
-            text, colour = "Waiting for Claude… Once the extension is installed, ask Claude in a chat: \"Can you see my document?\"", ui_kit.MUTED
+            text, colour = "Waiting for Claude… Once the extension is installed, ask Claude in a chat: \"Can you see my document?\" (or \"my workbook\")", ui_kit.MUTED
         else:
             text, colour = f"Connected: Claude has used the door {n} time(s).", ui_kit.GOOD
         self.ext_status.setText(text)

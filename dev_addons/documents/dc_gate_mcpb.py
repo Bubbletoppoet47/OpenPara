@@ -12,7 +12,7 @@ account; OpenPara never sees a Claude credential.
 
 The extension is made on the person's computer, when they ask for it, because the path of the discovery file on this computer is in it.  Bump VERSION when the bridge, the manifest OR THE TOOLS
 (dc_gate_specs: the bridge answers tools/list from its own copy, server/spec.json) change, so that Claude Desktop sees an update and not the same extension again (1.0.1: the bridge starts itself
-whenever it is loaded - 1.0.0 waited to be "the main program" and stayed silent when Claude Desktop loaded it through a wrapper; 1.1.0: edit_document can change how the document looks).
+whenever it is loaded - 1.0.0 waited to be "the main program" and stayed silent when Claude Desktop loaded it through a wrapper; 1.1.0: edit_document can change how the document looks; 1.2.0: read_workbook and edit_workbook for the Sheets tabs).
 """
 import json
 import os
@@ -22,14 +22,16 @@ import dc_gate_bridge as B
 import dc_gate_specs as S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 NAME = "openpara-documents"
 FILE_NAME = "openpara-documents.mcpb"
 MANIFEST_VERSION = "0.2"                                 # the version that every Claude Desktop that knows extensions reads
 
-SHORT = {"list_documents": "Lists the documents that are open in OpenPara and that you have opened to Claude.",
+SHORT = {"list_documents": "Lists the documents and workbooks that are open in OpenPara and that you have opened to Claude.",
          "read_document": "Reads one of those documents as text, block by block.",
-         "edit_document": "Changes a document that you allowed Claude to edit: one undo step (Ctrl+Z) per call."}
+         "edit_document": "Changes a document that you allowed Claude to edit: one undo step (Ctrl+Z) per call.",
+         "read_workbook": "Reads one of those Sheets workbooks: its sheets, the cells of a range (values and formulas), its charts and names.",
+         "edit_workbook": "Changes a workbook that you allowed Claude to edit: cells, formulas, formats, rows and columns, sheets, tables and charts - one undo step (Ctrl+Z) per call."}
 
 
 def bridge_js():
@@ -51,13 +53,13 @@ def manifest(door_file, icon=False):
         "name": NAME,
         "display_name": "OpenPara Documents",
         "version": VERSION,
-        "description": "Lets Claude read and edit the documents that are open in OpenPara - only the ones you open to Claude.",
-        "long_description": ("OpenPara is a program on this computer. In its Documents tab, each open document has a 'Claude may' box (Off, Can read, Can read and edit). "
-                             "This extension lets Claude in Claude Desktop see the documents that are not Off, read them, and change the ones you allowed it to change. "
+        "description": "Lets Claude read and edit the documents and spreadsheets that are open in OpenPara - only the ones you open to Claude.",
+        "long_description": ("OpenPara is a program on this computer. In its Documents and Sheets tabs, each open document or workbook has a 'Claude may' box (Off, Can read, Can read and edit). "
+                             "This extension lets Claude in Claude Desktop see the ones that are not Off, read them, and change the ones you allowed it to change. "
                              "Every change Claude makes is one undo step in OpenPara (Ctrl+Z). Nothing leaves this computer except what Claude reads or writes in your chat. "
-                             "It works only while OpenPara is running and a document is open to Claude."),
+                             "It works only while OpenPara is running and a document or workbook is open to Claude."),
         "author": {"name": "OpenPara"},
-        "keywords": ["openpara", "documents", "editing"],
+        "keywords": ["openpara", "documents", "spreadsheets", "editing"],
         "server": {"type": "node", "entry_point": "server/index.js",
                    "mcp_config": {"command": "node", "args": ["${__dirname}/server/index.js", "--door", door_file], "env": {"OPARA_GATE_FILE": door_file}}},
         "tools": [{"name": t["name"], "description": SHORT[t["name"]]} for t in S.TOOLS],
