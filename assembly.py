@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDi
                              QListWidget, QMainWindow, QMenu, QMessageBox, QPushButton, QRadioButton, QButtonGroup, QTabWidget,
                              QSizePolicy, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QInputDialog, QTableWidget, QTableWidgetItem, QHeaderView, QComboBox)
 
+import asm_links as al
 import asm_measure
 import asm_model as am
 import asm_refs
@@ -33,6 +34,7 @@ import mate_icons
 import icon_set
 import pm_model as pm
 import settings
+import ui_kit
 import unitctl
 import pm_app
 import part_refgeo
@@ -202,6 +204,9 @@ class DragHook(QObject):
 
 class AssemblyWindow(QMainWindow):
     embed = False                     # True (the Workbench sets it): a component that is inserted is COPIED into the assembly, and an old file with paths is read as copies
+    link_hook = None                  # the place that holds the originals of linked copies (the Workbench sets it; asm_links.py): sources(win, fresh) -> {id: JSON of the original wired
+                                      # to this assembly}, edit(win, id) -> the editor of the original, describe(win, id) -> its name, pulled(win) -> the copies were renewed
+    links_on_rebuild = True           # the Rebuild button renews the linked copies without asking (coming back to the tab asks first)
     ribbon_page = pm_app.MainWindow.ribbon_page
     add_render = pm_app.MainWindow.add_render
     make_menu = pm_app.MainWindow.make_menu
@@ -235,6 +240,7 @@ class AssemblyWindow(QMainWindow):
         self.hover_key, self.hover_actor = None, None
         self.mesh_cache = {}              # (part path, id(solid)) -> (mesh, edge polylines, local bbox centre)
         self.embed_edit = {}              # embedded part key -> the temporary file it is being edited in (Edit Component), see sync_embedded
+        self._link_declined = None        # what the originals were when the person answered "Not now" to the rebuild question: the same changes are not asked again
         self.embed_dir = None
         self.part_cache = {}              # absolute path -> (mtime, Document)
         self.doc_memo = {}                # (part path, configuration) -> Document, cleared when parts may have changed
@@ -659,7 +665,7 @@ class AssemblyWindow(QMainWindow):
         import asm_embed
         try:
             if isinstance(item, dict):
-                vpath = self.asm.embed_part(item["name"], item["kind"], json.loads(item["text"]))
+                vpath = self.asm.embed_part(item["name"], item["kind"], json.loads(item["text"]), link=item.get("link"))
             else:
                 vpath, warns = asm_embed.embed_file(self.asm, item)
                 if warns:
@@ -1134,6 +1140,23 @@ class AssemblyWindow(QMainWindow):
                 self.meas_actors.append(a)
 
     # ------------------------------------------------------------------ the tree
+    def link_tag(self, c, src, stale):
+        """(the text after a component's name in the tree, its tooltip) for a component that follows a part: linked, linked with a changed part waiting, or the link lost."""
+        if c.get("derived") or not am.is_embedded(c["path"]) or self.link_hook is None:
+            return "", ""
+        key = am.embed_key(c["path"])
+        ent = self.asm.parts.get(key) or {}
+        lid = ent.get("link")
+        if not lid:
+            return "", ""
+        if lid not in src:
+            return "  (link lost)", "The part this component followed is not wired to this assembly any more (or was deleted). The component keeps its last copy; wire the part in again to follow it."
+        try:
+            name = self.link_hook.describe(self, lid)
+        except Exception:                                        # noqa: BLE001
+            name = str(ent.get("name") or lid)
+        return ("  (linked, part changed)" if key in stale else "  (linked)"), f"Follows {name}. " + ("The part changed: Rebuild brings the new version in." if key in stale else "Edit Component edits the part itself.")
+
     def refresh_tree(self):
         self.busy = True
         self.tree.clear()
@@ -1165,6 +1188,8 @@ class AssemblyWindow(QMainWindow):
                     except am.MateError as ex:
                         it.setForeground(0, QBrush(QColor("#c00000")))
                         it.setToolTip(0, str(ex))
+        link_src = self.link_sources(fresh=False)
+        link_stale = set(al.stale(a.parts, link_src)) if link_src else set()
         comps = QTreeWidgetItem(root, [f"▣  Components ({len(a.components)})"])
         comps.setExpanded(True)
         for c in a.components:
@@ -1173,7 +1198,12 @@ class AssemblyWindow(QMainWindow):
                 tag = "(suppressed)"
             if c.get("derived"):
                 tag = "(pattern)" if c["derived"].get("kind") != "mirror" else "(mirror)"
-            it = QTreeWidgetItem(comps, [f"{tag + ' ' if tag else ''}{c['name']}{'  (hidden)' if c.get('hidden') else ''}"])
+            lt = self.link_tag(c, link_src, link_stale)
+            it = QTreeWidgetItem(comps, [f"{tag + ' ' if tag else ''}{c['name']}{'  (hidden)' if c.get('hidden') else ''}{lt[0]}"])
+            if lt[0]:
+                it.setToolTip(0, lt[1])
+                if "(linked)" not in lt[0]:                              # a lost link, or a part that changed: it needs a look
+                    it.setForeground(0, QBrush(QColor(ui_kit.WARN)))
             it.setData(0, Qt.ItemDataRole.UserRole, ("comp", c["id"]))
             if c.get("suppressed"):
                 self.mark_suppressed(it, c)
@@ -1653,8 +1683,101 @@ class AssemblyWindow(QMainWindow):
             self.say("Edit Component works inside the full program window.")
             return
         if am.is_embedded(c["path"]):
+            ent = self.asm.parts.get(am.embed_key(c["path"])) or {}
+            if ent.get("link") and ent["link"] in self.link_sources(fresh=False):
+                return self.edit_linked(ent["link"])
+            if ent.get("link"):
+                self.say("The part this component followed is not wired to this assembly any more, so this is a plain copy: wire the part in again to follow it. You are editing the copy.")
             return self.edit_embedded(c)
         self.shell.open_part(self.abs(c["path"]))
+
+    # ------------------------------------------------------------------ components that follow a part kept somewhere else (asm_links.py)
+    def link_sources(self, fresh=True):
+        """{link id: the JSON of the original} of the originals that are wired to this assembly; {} when nothing in it is linked or nothing holds originals.  fresh: the places
+        where originals are edited are read first (not needed just to draw the tree)."""
+        h = self.link_hook
+        if h is None or not al.linked(self.asm.parts):
+            return {}
+        try:
+            return h.sources(self, fresh) or {}
+        except Exception as ex:                                  # noqa: BLE001
+            self.say(f"The linked parts could not be looked at: {ex}")
+            return {}
+
+    def edit_linked(self, lid):
+        """Edit Component on a component that follows an original: the original's own editor opens (changing it changes every assembly that follows it)."""
+        try:
+            w = self.link_hook.edit(self, lid)
+        except Exception as ex:                                  # noqa: BLE001
+            self.say(f"The part could not be opened: {ex}")
+            return None
+        if w is None:
+            self.say("The part could not be opened.")
+        else:
+            self.say("This component follows the part: you are editing the part itself. Come back to the assembly to rebuild it with the change.")
+        return w
+
+    def ask_rebuild(self, names):
+        """The question when a linked part changed.  -> True to rebuild.  (Replaced in the tests.)"""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Rebuild the assembly")
+        what = f"The linked part {names[0]} changed." if len(names) == 1 else "These linked parts changed: " + ", ".join(names) + "."
+        box.setText(what + "\n\nRebuild the assembly with the new version?")
+        box.setInformativeText("A mate that used something the change took away can break. Undo brings the old version back.")
+        yes = box.addButton("Rebuild", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Not now", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(yes)
+        box.exec()
+        return box.clickedButton() is yes
+
+    def link_rebuild(self, ask=True):
+        """Renews the copies of the linked parts that changed.  ask: ask first (coming back to the tab); a "Not now" is remembered, so the same change is not asked about again.
+        One undo step.  -> True when the copies were renewed."""
+        parts = self.asm.parts
+        src = self.link_sources()
+        keys = al.stale(parts, src)
+        if not keys:
+            self._link_declined = None
+            return False
+        sig = al.signature(parts, src, keys)
+        if ask:
+            if self._link_declined == sig:
+                return False
+            if not self.ask_rebuild([str(parts[k].get("name") or k) for k in keys]):
+                self._link_declined = sig
+                return False
+        self.snapshot()
+        done = al.pull(parts, src)
+        self._link_declined = None
+        self.doc_memo.clear()
+        self.mesh_cache.clear()
+        self.part_cache = {k: v for k, v in self.part_cache.items() if not (isinstance(k, tuple) and k and k[0] == "embedded")}
+        replaced = self.close_copy_edits(done)
+        try:
+            self.link_hook.pulled(self)
+        except Exception:                                        # noqa: BLE001
+            pass
+        self.say("Rebuilt with the new version of " + ", ".join(str(parts[k].get("name") or k) for k in done) + "." + (" The copy that was open for editing was replaced." if replaced else ""))
+        return True
+
+    def close_copy_edits(self, keys):
+        """A copy that was being edited in its own tab (Edit Component, while its link was lost) and is renewed from its part: the tab would win over the new copy, so it is closed (what was
+        edited in it is replaced, as the person asked for the rebuild).  -> True when a tab was closed."""
+        out = False
+        for k in keys:
+            tmp = self.embed_edit.pop(k, None)
+            i = self.shell.find_tab(tmp) if tmp and self.shell is not None else None
+            if i is None:
+                continue
+            w = self.shell.tabs.widget(i)
+            try:
+                if w.is_dirty():
+                    w.save()                                     # (a temporary file: the tab can then close without a question)
+            except Exception:                                    # noqa: BLE001
+                pass
+            out = self.shell.close_tab(i) or out
+        return out
 
     def edit_embedded(self, c):
         """Edit Component on a copy that lives inside this assembly: the copy is written to a temporary file and opened in a tab of its own; the assembly sees the edits at once
@@ -1687,8 +1810,10 @@ class AssemblyWindow(QMainWindow):
                 w.embed = True                               # an assembly copy edited in its own window keeps its parts inside it too
         return w
 
-    def refresh_parts(self):
-        """Called when this tab is shown again: pick up edited parts."""
+    def refresh_parts(self, manual=False):
+        """Called when this tab is shown again (and by the Rebuild button, manual=True): pick up edited parts.  The linked parts that changed are renewed first: coming back to the tab
+        asks, the Rebuild button does not."""
+        self.link_rebuild(ask=not manual)
         self.sync_embedded()
         self.asm._cache.clear()
         self.doc_memo.clear()

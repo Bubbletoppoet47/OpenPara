@@ -4,13 +4,18 @@ A PART block holds one part (the JSON of a .gpd file).  Double-click: the part i
 is edited there is read back into the block (when the project is saved, when the Workbench tab is shown again, before Update Project).  The block is READY when the part has a solid.
 
 An ASSEMBLY block holds one assembly (the JSON of a .gpa file) with its own COPY of every part in it (core/asm_embed.py), so its data is self-contained.  Double-click opens the usual
-assembly window in embed mode: Insert Component offers the Part blocks of the project (and "Browse for a file...") and puts a copy in the assembly; Edit Component edits that copy only.
-There is no link from a Part block to an assembly: changing the part afterwards does not change the assembly (that comes later).  Both kinds can be saved out as a .gpd / .gpa file of their
-own (self-contained), and such a file can be imported as a block (wb_import).
+assembly window in embed mode.  Its Parts cell takes the Part (and Assembly) blocks that are WIRED into it; the wire only OFFERS them: Insert Component lists them first and inserts
+each as a LINKED component (the copy in the assembly remembers which block it follows, core/asm_links.py).  The other parts of the project, and "Browse for a file...", are inserted as
+plain COPIES that nothing follows.  When a wired part changed, the Parts cell says refresh; coming back to the assembly's tab (or opening it) asks "Rebuild?" (Rebuild / Not now), the
+Rebuild button renews the copies without asking, and Refresh Project does too; all of it is one undo step in the open assembly.  Edit Component on a linked component opens the Part
+block's own editor.  A link whose block was deleted or unwired is "lost": the component keeps its last copy, and wiring the block in again follows it again.  Both kinds can be saved
+out as a .gpd / .gpa file of their own (self-contained, with no links), and such a file can be imported as a block (wb_import).
 """
+import copy
 import json
 import os
 
+import asm_links as al
 import wb_nodes as nodes
 import wb_project as wp
 
@@ -221,9 +226,59 @@ class AssemblyAdapter(DocAdapter):
         h = tab.host
         w = assembly.AssemblyWindow(None, shell=h)
         w.embed = True                                           # inserted parts are copied in; an old file with paths is read as copies
+        w.link_hook = LinkHook(tab, node)                        # the parts wired into the Parts cell: what linked components follow
         w.open_file(path)
         w.insert_hook = lambda win, t=tab, n=node: choose_and_insert(t, n, win)
         return w
+
+    def open_cell(self, tab, node, key):
+        w = super().open_cell(tab, node, key)
+        if w is not None and hasattr(w, "link_rebuild"):
+            w.link_rebuild(ask=True)                             # a wired part changed since the assembly was last here: "Rebuild?"
+            w.refresh_tree()
+        return w
+
+    def relink(self, tab, node):
+        """A wire was made or removed (or anything else was edited in the schematic): a Parts cell that says refresh with nothing waiting is brought up to date (wiring a part in only
+        OFFERS it)."""
+        prj = tab.project
+        if prj.status(node.id, "parts") != wp.REFRESH:
+            return
+        obj = node.data.get(self.key) or {}
+        if not al.stale(obj.get("parts") or {}, link_sources_of(tab, node)):
+            prj.mark_refreshed(node.id, "parts")
+
+    def refresh(self, tab, node, key):
+        """The Parts cell: the linked components take the new version of their parts (Refresh Project, or the cell's own refresh).  An open assembly renews them in its window (one undo
+        step); a closed one in its data."""
+        if key != "parts":
+            return None
+        w = tab.editor_of(node.id)
+        if w is not None and hasattr(w, "link_rebuild"):
+            w.link_rebuild(ask=False)
+            return None
+        tab.sync_editors(skip={node.id})
+        obj = node.data.get(self.key)
+        if obj is None:
+            return None
+        if al.pull(obj.get("parts") or {}, link_sources_of(tab, node)):
+            st = tab.node_state.get(node.id)
+            if st and "base" in st:                              # it was opened once: its file and the state it was read at are what the data is now (else the next reading takes the old file)
+                self.materialize(tab, node)
+                st["base"] = copy.deepcopy(obj)
+            tab.project.touch(node.id, "geometry")
+            tab.project.set_ready(node.id, "geometry", bool(self.ready_of(tab, node, None, obj)))
+        return None
+
+    def export(self, tab, node, folder):
+        """The assembly as a .gpa of its own: the links point into THIS project, so a file written out has none."""
+        if node.data.get(self.key) is None:
+            raise ValueError(f"'{node.title}' is empty: there is nothing to save yet.")
+        obj = copy.deepcopy(node.data[self.key])
+        al.strip(obj.get("parts") or {})
+        p = unique_path(folder, nodes.safe_stem(node.title), self.ext)
+        write_text(p, json.dumps(obj, indent=1))
+        return p
 
     def live_text(self, w):
         w.sync_embedded()
@@ -242,10 +297,56 @@ class AssemblyAdapter(DocAdapter):
         return bool(obj.get("components"))
 
 
+# ---------------------------------------------------------------------------------------------------------------------------- linked components
+def wired_into(tab, node):
+    """The ids of the Part and Assembly blocks wired into the Parts cell of an assembly block."""
+    return [k.a for k in tab.project.incoming_all(node.id, "parts")]
+
+
+def link_sources_of(tab, node):
+    """{block id: the JSON of its part / assembly as the project has it now} of the blocks wired into the assembly's Parts cell (a block with no content is left out)."""
+    out = {}
+    for nid in wired_into(tab, node):
+        n = tab.project.nodes.get(nid)
+        if n is None or n.kind not in ("part", "assembly"):
+            continue
+        obj = n.data.get("doc" if n.kind == "part" else "asm")
+        if obj is not None:
+            out[nid] = obj
+    return out
+
+
+class LinkHook:
+    """What an assembly window in the workbench asks about the parts that its linked components follow (assembly.AssemblyWindow.link_hook)."""
+    def __init__(self, tab, node):
+        self.tab, self.node = tab, node
+
+    def sources(self, win, fresh=True):
+        if fresh:
+            self.tab.sync_editors(skip={self.node.id})            # a part edited in its own tab goes into the project first
+        return link_sources_of(self.tab, self.node)
+
+    def edit(self, win, lid):
+        return self.tab.open_cell(lid, "geometry")
+
+    def describe(self, win, lid):
+        n = self.tab.project.nodes.get(lid)
+        return f"{n.label} {n.title}" if n is not None else lid
+
+    def pulled(self, win):
+        """The copies were renewed in the window: the Parts cell is up to date (the geometry cell follows when the project reads the window back)."""
+        prj = self.tab.project
+        if self.node.id in prj.nodes:
+            prj.mark_refreshed(self.node.id, "parts")
+            self.tab.scene.refresh()
+
+
 # ---------------------------------------------------------------------------------------------------------------------------- Insert Component from the project
 def project_sources(tab, exclude=None):
-    """[{"name", "kind": "part" | "assembly", "text", "node": id}] of the Part and Assembly blocks of the project that have content, newest state (editors are read back first)."""
+    """[{"name", "kind": "part" | "assembly", "text", "node": id, "linked": wired into the assembly that asks}] of the Part and Assembly blocks of the project that have content, newest
+    state (editors are read back first); the ones wired into the assembly come first."""
     tab.sync_editors(skip={exclude} if exclude else ())            # (not the assembly that is being worked on: it is the one asking)
+    wired = set(wired_into(tab, tab.project.nodes[exclude])) if exclude in tab.project.nodes else set()
     out = []
     for n in tab.project.nodes.values():
         if n.id == exclude or n.kind not in ("part", "assembly"):
@@ -253,20 +354,28 @@ def project_sources(tab, exclude=None):
         key = "doc" if n.kind == "part" else "asm"
         if n.data.get(key) is None:
             continue
-        out.append({"name": nodes.safe_stem(n.title), "kind": n.kind, "text": json.dumps(n.data[key]), "node": n.id})
-    return out
+        out.append({"name": nodes.safe_stem(n.title), "kind": n.kind, "text": json.dumps(n.data[key]), "node": n.id, "linked": n.id in wired})
+    return sorted(out, key=lambda it: not it["linked"])
 
 
 def choose_sources(tab, items, parent=None):
     """Asks which of the project's parts to insert.  -> ("project", [items chosen]) | ("browse", None) | (None, None) for Cancel.  (Replaced in the tests.)"""
+    from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import QAbstractItemView, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout
     d = QDialog(parent)
     d.setWindowTitle("Insert Component")
     v = QVBoxLayout(d)
-    v.addWidget(QLabel("Parts and assemblies of this project. Each one is COPIED into the assembly:\nchanging the copy does not change the block, and the other way round."))
+    v.addWidget(QLabel("Parts and assemblies of this project.\nThe ones wired into this assembly are inserted LINKED: they follow the part when it changes.\nThe others are COPIED: nothing follows them."))
     lst = QListWidget()
     lst.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+    heads = {True: "Wired into this assembly (linked)", False: "Other parts of the project (copies)"}
+    last = None
     for it in items:
+        if it.get("linked", False) != last:                      # a heading that cannot be picked starts each group
+            last = it.get("linked", False)
+            hd = QListWidgetItem(heads[last])
+            hd.setFlags(Qt.ItemFlag.NoItemFlags)
+            lst.addItem(hd)
         li = QListWidgetItem(f"{tab.project.nodes[it['node']].label}  {it['name']}   ({'part' if it['kind'] == 'part' else 'assembly'})")
         li.setData(0x100, it)
         lst.addItem(li)
@@ -284,7 +393,7 @@ def choose_sources(tab, items, parent=None):
     d.resize(460, 340)
     d.exec()
     if res["how"] == "project":
-        return "project", [lst.item(i).data(0x100) for i in range(lst.count()) if lst.item(i).isSelected()]
+        return "project", [lst.item(i).data(0x100) for i in range(lst.count()) if lst.item(i).isSelected() and lst.item(i).data(0x100) is not None]
     return (res["how"], None)
 
 
@@ -297,7 +406,7 @@ def choose_and_insert(tab, node, win):
     if how == "browse":
         return False
     if how == "project" and chosen:
-        win.insert_files([{"name": it["name"], "kind": it["kind"], "text": it["text"]} for it in chosen])
+        win.insert_files([{"name": it["name"], "kind": it["kind"], "text": it["text"], "link": it["node"] if it.get("linked") else None} for it in chosen])
     return True
 
 

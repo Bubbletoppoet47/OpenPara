@@ -732,7 +732,10 @@ class AppShell(QMainWindow):
         if w is None:
             return
         if hasattr(w, "refresh_parts"):
-            w.refresh_parts()
+            if getattr(w, "links_on_rebuild", False):
+                w.refresh_parts(manual=True)                # the Rebuild button: the linked parts are renewed without a question
+            else:
+                w.refresh_parts()
         else:
             w.update_all()
 

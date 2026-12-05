@@ -99,8 +99,11 @@ def spec_of(kind):
 # Geometry: a part gives its solid (to 3D analyses) and its sketches (to 2D / 1D analyses); an assembly gives its solid.
 register("part", "Part", "Geometry", [("geometry", "Part", "data", ("geometry", "sketch", "profile", "dimensions"))],
          "One parametric part: sketches, features and profile sketches; its dimensions can be varied by a Parametric Study", ".gpd")
-register("assembly", "Assembly", "Geometry", [("geometry", "Assembly", "data", ("geometry",))],
-         "Parts put together with mates; its components are its own copies", ".gpa")
+# An assembly takes the Parts and Assemblies wired into its Parts cell (any number, none is fine).  The wire does not put them in: it OFFERS them to Insert Components, which inserts them
+# as LINKED components that follow the part (a copy inside the assembly that is renewed when the part changed: Rebuild).  Anything else inserted is a plain copy.
+register("assembly", "Assembly", "Geometry",
+         [CellSpec("parts", "Parts", "import", (), ("geometry",), False, True, (), True), ("geometry", "Assembly", "data", ("geometry",))],
+         "Parts put together with mates; the parts wired into it can be inserted as linked components that follow the part, anything else is its own copy", ".gpa")
 # Analysis systems: the first cell takes the geometry (a link, or imported inside the analysis), then the setup, the solution and the results.
 # The geometry of an analysis comes ONLY from a wire (needs_link): without one the cell says incomplete and the window is empty.  A 1D Beam / Truss also takes any number of Parts
 # as the source of its profile sketches (cross-sections).
