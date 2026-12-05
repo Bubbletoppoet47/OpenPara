@@ -10,9 +10,9 @@ account; OpenPara never sees a Claude credential.
     manifest(door_file, icon=False)         the manifest.json as a dict
     files(door_file, icon_png=None)         {name in the zip: bytes}
 
-The extension is made on the person's computer, when they ask for it, because the path of the discovery file on this computer is in it.  Bump VERSION when the bridge or the manifest changes,
-so that Claude Desktop sees an update and not the same extension again (1.0.1: the bridge starts itself whenever it is loaded - 1.0.0 waited to be "the main program" and stayed silent
-when Claude Desktop loaded it through a wrapper).
+The extension is made on the person's computer, when they ask for it, because the path of the discovery file on this computer is in it.  Bump VERSION when the bridge, the manifest OR THE TOOLS
+(dc_gate_specs: the bridge answers tools/list from its own copy, server/spec.json) change, so that Claude Desktop sees an update and not the same extension again (1.0.1: the bridge starts itself
+whenever it is loaded - 1.0.0 waited to be "the main program" and stayed silent when Claude Desktop loaded it through a wrapper; 1.1.0: edit_document can change how the document looks).
 """
 import json
 import os
@@ -22,7 +22,7 @@ import dc_gate_bridge as B
 import dc_gate_specs as S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 NAME = "openpara-documents"
 FILE_NAME = "openpara-documents.mcpb"
 MANIFEST_VERSION = "0.2"                                 # the version that every Claude Desktop that knows extensions reads

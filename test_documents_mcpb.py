@@ -98,7 +98,7 @@ srv = m["server"]
 ok(srv["type"] == "node" and srv["entry_point"] == "server/index.js" and srv["mcp_config"]["command"] == "node", "it runs a Node program (Claude Desktop brings Node along: nothing to install)")
 ok(srv["mcp_config"]["args"] == ["${__dirname}/server/index.js", "--door", DOOR] and srv["mcp_config"]["env"] == {"OPARA_GATE_FILE": DOOR},
    "the program is told where this computer's door file is, in its arguments and (if a wrapper drops those) in its environment - no token or port in the extension")
-ok(m["version"] == MC.VERSION == "1.0.1" and json.loads(parts["server/package.json"])["version"] == MC.VERSION, "the version is the one of this bridge (Claude Desktop sees an update, not the same extension again)")
+ok(m["version"] == MC.VERSION == "1.1.0" and json.loads(parts["server/package.json"])["version"] == MC.VERSION, "the version is the one of this bridge (Claude Desktop sees an update, not the same extension again)")
 ok([t["name"] for t in m["tools"]] == [t["name"] for t in S.TOOLS] and all(t["description"] for t in m["tools"]) and m["tools_generated"] is False, "it lists the three tools of the door")
 ok(m["compatibility"]["platforms"] == ["darwin", "win32"] and "icon" not in m and "icon.png" not in parts, "Windows and macOS; no picture unless one is given")
 ok(parts["server/index.js"] == open(os.path.join(DOCS, "dc_gate_bridge.js"), "rb").read(), "the program in it is dc_gate_bridge.js, byte for byte")

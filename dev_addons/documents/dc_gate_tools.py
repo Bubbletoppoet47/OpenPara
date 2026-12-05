@@ -17,7 +17,7 @@ import threading
 import weakref
 
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QColor, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument
+from PyQt6.QtGui import QBrush, QColor, QFont, QFontDatabase, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextListFormat
 from PyQt6 import sip
 from PyQt6.QtWidgets import QApplication, QTextEdit
 
@@ -74,13 +74,82 @@ def kind_label(b):
     return k.replace("_", " ")
 
 
-def render(tab, snap, start=1, max_chars=60000):
-    """-> (the text of the document from block number `start`, the number of the first block left out or None)."""
+RUN_FLAGS = ("b", "i", "u", "sup", "sub", "math")
+CLIP = 70
+
+
+def run_tag(r):
+    """{b, i, size=14, color=#d6453d}: what a run has beyond plain text, in the names the 'format' edit uses; "" for plain text."""
+    bits = [k for k in RUN_FLAGS if r.get(k)]
+    for k in ("font", "size", "color", "hl"):
+        v = r.get(k)
+        if v not in (None, ""):
+            bits.append(f"{k}={v:g}" if k == "size" else f"{k}={v}")
+    return "{" + ", ".join(bits) + "}" if bits else ""
+
+
+def _clip(text):
+    text = text.replace("\n", " ")
+    return text if len(text) <= CLIP else text[:CLIP - 1] + "\u2026"
+
+
+def formatted_runs(runs, limit=12):
+    """'"The bracket" {b}; "steel" {i, color=#d6453d}' for the runs that are not plain text ('' when all are plain)."""
+    parts = [f'"{_clip(r["text"])}" {run_tag(r)}' for r in runs or [] if run_tag(r) and r.get("text", "").strip()]
+    if len(parts) > limit:
+        parts = parts[:limit] + [f"(and {len(parts) - limit} more)"]
+    return "; ".join(parts)
+
+
+def look_lines(b):
+    """The extra lines of read_document(formats=true) for one block: alignment, indent, formatted text, table cells with a fill, an alignment or formatted text."""
+    out = []
+    if b["kind"] in M.TEXT_KINDS:
+        default = "center" if b["kind"] == "title" else "left"
+        bits = []
+        if b.get("align", default) != default:
+            bits.append(f"align {b['align']}")
+        if b.get("indent"):
+            bits.append(f"indent {b['indent']:g} pt")
+        fr = formatted_runs(b.get("runs"))
+        if bits:
+            out.append("     look: " + ", ".join(bits))
+        if fr:
+            out.append("     formatted: " + fr)
+    elif b["kind"] == "table":
+        for c in b.get("cells", []):
+            bits = []
+            if c.get("fill"):
+                bits.append(f"fill {c['fill']}")
+            if c.get("align", "left") != "left":
+                bits.append(f"align {c['align']}")
+            fr = formatted_runs(c.get("runs"), 4)
+            if b.get("header") and c["r"] == 0:
+                fr = ""                                                 # (the header row is bold by the table's own setting)
+            if bits or fr:
+                out.append(f"     r{c['r']}c{c['c']}: " + ", ".join(bits) + ("; " if bits and fr else "") + fr)
+        if len(out) > 40:
+            out = out[:40] + [f"     (and {len(out) - 40} more cells with their own look)"]
+    return out
+
+
+def page_line(snap):
+    pg = snap.model.get("page", {})
+    return (f"Page: {str(pg.get('size', 'letter')).upper()}, margins {float(pg.get('margin_pt', 72)):g} pt. Text is Arial 11 pt unless a piece says otherwise (the title is 22 pt, headings 18/14/12/11/11/10, "
+            f"captions 10, table cells 10); the title and headings are bold by their style.")
+
+
+def render(tab, snap, start=1, max_chars=60000, formats=False):
+    """-> (the text of the document from block number `start`, the number of the first block left out or None).  formats=True adds how it looks (see look_lines)."""
     mode = GATE.access(tab)
     words = M.word_count(snap.model)
     head = (f"Document {GATE.id_of(tab)}: \"{tab.title()}\"  -  version {snap.rev}, {len(snap.blocks)} blocks, {words} words, "
             f"{'has unsaved changes' if tab.is_dirty() else 'saved'}.  Your access: {LABELS.get(mode, mode).lower()}.")
     lines, used, nxt = [head, ""], len(head), None
+    if formats:
+        lines.insert(1, page_line(snap))
+        used += len(lines[1])
+    base = len(lines)                                               # (the lines before the first block: a block is never left out when it would be the first)
     for n, b in enumerate(snap.blocks, 1):
         if n < start:
             continue
@@ -94,7 +163,11 @@ def render(tab, snap, start=1, max_chars=60000):
             body = f"{n}. [{b['id']}] {kind_label(b)}" + (f": {b.get('alt')}" if b.get("alt") else "")
         else:
             body = f"{n}. [{b['id']}] {kind_label(b)}"
-        if used + len(body) > max_chars and lines[2:]:
+        if formats:
+            extra = look_lines(b)
+            if extra:
+                body += "\n" + "\n".join(extra)
+        if used + len(body) > max_chars and len(lines) > base:
             nxt = n
             break
         lines.append(body)
@@ -108,7 +181,15 @@ def render(tab, snap, start=1, max_chars=60000):
 
 # ---------------------------------------------------------------------------------------------------- editing
 TEXT_OK = M.TEXT_KINDS
-INSERT_KINDS = ("paragraph", "heading", "title", "caption", "list_item")
+INSERT_KINDS = ("paragraph", "heading", "title", "caption", "list_item")          # what set_kind can make
+INSERT_KINDS_NEW = INSERT_KINDS + ("page_break",)                                  # what insert can add
+BOOL_KEYS = ("b", "i", "u", "sup", "sub")
+COLOUR_KEYS = ("color", "hl")
+FORMAT_KEYS = BOOL_KEYS + COLOUR_KEYS + ("font", "size")
+MAX_NEW_ROWS, MAX_NEW_COLS = 200, 30
+TABLE_OPS = ("add_rows", "delete_rows", "add_cols", "delete_cols")
+CELL_PT = 10.0                                                                     # the size of text in table cells (dc_qt)
+_FAMILIES = {}
 
 
 def _text_arg(e, key, where, required=True):
@@ -119,9 +200,60 @@ def _text_arg(e, key, where, required=True):
         return None
     if not isinstance(v, str):
         raise Refuse(f"{where}: '{key}' must be text.")
-    if "\n" in v or "\r" in v or "\u2028" in v or "\u2029" in v:
+    if "\n" in v or "\r" in v or " " in v or " " in v:
         raise Refuse(f"{where}: '{key}' has a line break. One block holds one paragraph: use one 'insert' edit for each paragraph.")
     return v
+
+
+def _int_arg(e, key, where, lo, hi, default=None):
+    v = e.get(key, default)
+    if v is None:
+        raise Refuse(f"{where}: '{key}' is missing.")
+    if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+        raise Refuse(f"{where}: '{key}' must be a whole number from {lo} to {hi}.")
+    return v
+
+
+def format_props(e, where, need=False):
+    """{'b': True, 'color': '#d6453d' or None (= none), 'size': 14.0, ...}: the look an edit asks for, checked.  Raises Refuse."""
+    props = {}
+    for k in BOOL_KEYS:
+        if k in e:
+            if not isinstance(e[k], bool):
+                raise Refuse(f"{where}: '{k}' must be true or false.")
+            props[k] = e[k]
+    for k in COLOUR_KEYS:
+        if k in e:
+            v = e[k]
+            if v is None or (isinstance(v, str) and v.strip().lower() == "none"):
+                props[k] = None
+            elif isinstance(v, str) and M.HEX.match(v.strip()):
+                props[k] = v.strip().lower()
+            else:
+                raise Refuse(f"{where}: '{k}' must be a colour like '#d6453d', or 'none'.")
+    if "font" in e:
+        v = e["font"]
+        if not (isinstance(v, str) and 0 < len(v.strip()) <= 80 and v.strip().isprintable()):
+            raise Refuse(f"{where}: 'font' must be the name of a font, like 'Times New Roman'.")
+        props["font"] = v.strip()
+    if "size" in e:
+        v = e["size"]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 4 <= v <= 400:
+            raise Refuse(f"{where}: 'size' must be a number of points from 4 to 400.")
+        props["size"] = float(v)
+    if props.get("sup") and props.get("sub"):
+        raise Refuse(f"{where}: text cannot be a superscript and a subscript at once.")
+    if need and not props:
+        raise Refuse(f"{where}: give at least one of {', '.join(FORMAT_KEYS)}.")
+    return props
+
+
+def _dims(snap, cache, bid):
+    """[rows, cols, has merged cells] of a table as the edits of this call have left it so far."""
+    if bid not in cache:
+        b = snap.by_id[bid][0]
+        cache[bid] = [b["rows"], b["cols"], any(c.get("rs", 1) > 1 or c.get("cs", 1) > 1 for c in b.get("cells", []))]
+    return cache[bid]
 
 
 def check_edits(snap, edits):
@@ -130,7 +262,7 @@ def check_edits(snap, edits):
         raise Refuse("'edits' must be a list with at least one edit.")
     if len(edits) > 200:
         raise Refuse("At most 200 edits in one call.")
-    total, gone = 0, set()
+    total, gone, dims = 0, set(), {}
     for i, e in enumerate(edits, 1):
         where = f"Edit {i}"
         if not isinstance(e, dict) or e.get("op") not in S.EDIT_OPS:
@@ -139,6 +271,8 @@ def check_edits(snap, edits):
         for k in ("text", "find", "with"):
             if isinstance(e.get(k), str):
                 total += len(e[k])
+        if op == "insert_table" and isinstance(e.get("cells"), list):
+            total += sum(len(t) for row in e["cells"] if isinstance(row, list) for t in row if isinstance(t, str))
         if total > MAX_EDIT_CHARS:
             raise Refuse("The edits carry more than a million characters.")
 
@@ -152,6 +286,24 @@ def check_edits(snap, edits):
             if kinds is not None and b["kind"] not in kinds:
                 raise Refuse(f"{where}: block {bid} is a {kind_label(b)}, and '{op}' works on {'/'.join(kinds)}.")
             return b
+
+        def cell_args(b, required=False):
+            """row / col of a table edit (both, one of them or neither), against the size the table has at this point of the call."""
+            rows, cols, _m = _dims(snap, dims, e["block"])
+            r, c = e.get("row"), e.get("col")
+            for key, v, n in (("row", r, rows), ("col", c, cols)):
+                if v is not None and not (isinstance(v, int) and not isinstance(v, bool) and 0 <= v < n):
+                    raise Refuse(f"{where}: the table {e['block']} has rows 0..{rows - 1} and columns 0..{cols - 1} ('{key}' is {v!r}).")
+            if required and (r is None or c is None):
+                raise Refuse(f"{where}: give both 'row' and 'col'.")
+            return r, c
+
+        def level_check():
+            if e["kind"] == "heading" and not 1 <= int(e.get("level", 1)) <= M.MAX_LEVEL:
+                raise Refuse(f"{where}: a heading's level is 1 to {M.MAX_LEVEL}.")
+            if e["kind"] == "list_item" and not 0 <= int(e.get("depth", 0)) <= M.MAX_DEPTH:
+                raise Refuse(f"{where}: a list item's depth is 0 to {M.MAX_DEPTH}.")
+
         if op == "set_text":
             need(kinds=TEXT_OK)
             _text_arg(e, "text", where)
@@ -165,28 +317,126 @@ def check_edits(snap, edits):
         elif op == "insert":
             if e.get("after") != "start":
                 need("after")
-            if e.get("kind") not in INSERT_KINDS:
-                raise Refuse(f"{where}: 'kind' must be one of {', '.join(INSERT_KINDS)}.")
-            _text_arg(e, "text", where)
-            if e["kind"] == "heading" and not 1 <= int(e.get("level", 1)) <= M.MAX_LEVEL:
-                raise Refuse(f"{where}: a heading's level is 1 to {M.MAX_LEVEL}.")
-            if e["kind"] == "list_item" and not 0 <= int(e.get("depth", 0)) <= M.MAX_DEPTH:
-                raise Refuse(f"{where}: a list item's depth is 0 to {M.MAX_DEPTH}.")
+            if e.get("kind") not in INSERT_KINDS_NEW:
+                raise Refuse(f"{where}: 'kind' must be one of {', '.join(INSERT_KINDS_NEW)}.")
+            if e["kind"] == "page_break":
+                if e.get("text"):
+                    raise Refuse(f"{where}: a page break has no text.")
+            else:
+                _text_arg(e, "text", where)
+            level_check()
+            if "align" in e and e["align"] not in S.ALIGNS:
+                raise Refuse(f"{where}: 'align' must be one of {', '.join(S.ALIGNS)}.")
+            props = format_props(e, where)
+            if props and e["kind"] == "page_break":
+                raise Refuse(f"{where}: a page break has no text to format.")
         elif op == "delete":
             b = need(kinds=TEXT_OK + ("figure", "page_break"))
             gone.add(e["block"])
         elif op == "set_cell":
             b = need(kinds=("table",))
-            r, c = e.get("row"), e.get("col")
-            if not (isinstance(r, int) and isinstance(c, int) and 0 <= r < b["rows"] and 0 <= c < b["cols"]):
-                raise Refuse(f"{where}: the table {e['block']} has rows 0..{b['rows'] - 1} and columns 0..{b['cols'] - 1}.")
+            r, c = cell_args(b, required=True)
             _text_arg(e, "text", where)
         elif op == "set_kind":
             need(kinds=TEXT_OK)
             if e.get("kind") not in INSERT_KINDS:
                 raise Refuse(f"{where}: 'kind' must be one of {', '.join(INSERT_KINDS)}.")
-            if e["kind"] == "heading" and not 1 <= int(e.get("level", 1)) <= M.MAX_LEVEL:
-                raise Refuse(f"{where}: a heading's level is 1 to {M.MAX_LEVEL}.")
+            level_check()
+        elif op == "format":
+            props = format_props(e, where, need=True)
+            if e.get("find") is not None:
+                _text_arg(e, "find", where)
+                if not e["find"]:
+                    raise Refuse(f"{where}: 'find' must be some text.")
+                if e.get("block") is not None:
+                    b = need(kinds=TEXT_OK + ("table",))
+                    if b["kind"] == "table":
+                        cell_args(b)
+                    elif e.get("row") is not None or e.get("col") is not None:
+                        raise Refuse(f"{where}: 'row' and 'col' are for tables; block {e['block']} is a {kind_label(b)}.")
+                elif e.get("row") is not None or e.get("col") is not None:
+                    raise Refuse(f"{where}: 'row' and 'col' need the 'block' of a table.")
+            else:
+                b = need(kinds=TEXT_OK + ("table",))
+                if b["kind"] == "table":
+                    cell_args(b)
+                elif e.get("row") is not None or e.get("col") is not None:
+                    raise Refuse(f"{where}: 'row' and 'col' are for tables; block {e['block']} is a {kind_label(b)}.")
+        elif op == "align":
+            b = need(kinds=TEXT_OK + ("table",))
+            if e.get("align") not in S.ALIGNS:
+                raise Refuse(f"{where}: 'align' must be one of {', '.join(S.ALIGNS)}.")
+            if b["kind"] == "table":
+                cell_args(b)
+            elif e.get("row") is not None or e.get("col") is not None:
+                raise Refuse(f"{where}: 'row' and 'col' are for tables; block {e['block']} is a {kind_label(b)}.")
+        elif op == "indent":
+            need(kinds=("paragraph",))
+            v = e.get("points")
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 108:
+                raise Refuse(f"{where}: 'points' must be from 0 to 108 (the first-line indent of a paragraph).")
+        elif op == "set_list":
+            need(kinds=("paragraph", "list_item"))
+            if "ordered" in e and not isinstance(e["ordered"], bool):
+                raise Refuse(f"{where}: 'ordered' must be true or false.")
+            if "depth" in e:
+                _int_arg(e, "depth", where, 0, M.MAX_DEPTH)
+        elif op == "insert_table":
+            if e.get("after") != "start":
+                b = need("after")
+                if b["kind"] == "table":
+                    raise Refuse(f"{where}: a table cannot follow a table directly. Insert a paragraph after {e['after']} first, then the table after that paragraph.")
+            rows = _int_arg(e, "rows", where, 1, MAX_NEW_ROWS)
+            cols = _int_arg(e, "cols", where, 1, MAX_NEW_COLS)
+            if "header" in e and not isinstance(e["header"], bool):
+                raise Refuse(f"{where}: 'header' must be true or false.")
+            cells = e.get("cells")
+            if cells is not None:
+                if not isinstance(cells, list) or len(cells) > rows or not all(isinstance(r, list) and len(r) <= cols and all(isinstance(t, str) for t in r) for r in cells):
+                    raise Refuse(f"{where}: 'cells' must be a list of at most {rows} rows, each a list of at most {cols} texts.")
+                for r in cells:
+                    for t in r:
+                        _text_arg({"t": t}, "t", where + " (a cell)")
+        elif op in TABLE_OPS:
+            b = need(kinds=("table",))
+            rows, cols, merged = _dims(snap, dims, e["block"])
+            if merged:
+                raise Refuse(f"{where}: the table {e['block']} has merged cells, which keep their shape here: add or delete its rows and columns in OpenPara.")
+            by_rows = op.endswith("rows")
+            n_now, n_max = (rows, 500) if by_rows else (cols, 60)
+            what = "row" if by_rows else "column"
+            count = _int_arg(e, "count", where, 1, 100, default=1)
+            if op.startswith("add"):
+                at = _int_arg(e, "at", where, 0, n_now, default=n_now)
+                if n_now + count > n_max:
+                    raise Refuse(f"{where}: a table has at most {n_max} {what}s.")
+                dims[e["block"]][0 if by_rows else 1] = n_now + count
+            else:
+                at = _int_arg(e, "at", where, 0, n_now - 1)
+                if at + count > n_now:
+                    raise Refuse(f"{where}: the table {e['block']} has {what}s 0..{n_now - 1}; {count} from {at} goes past the end.")
+                if count >= n_now:
+                    raise Refuse(f"{where}: a table keeps at least one {what}.")
+                dims[e["block"]][0 if by_rows else 1] = n_now - count
+        elif op == "fill":
+            b = need(kinds=("table",))
+            cell_args(b)
+            if "color" not in e:
+                raise Refuse(f"{where}: 'color' is missing ('#rrggbb', or 'none' to remove the fill).")
+            format_props({"color": e["color"]}, where)
+        elif op == "header":
+            need(kinds=("table",))
+            if not isinstance(e.get("header"), bool):
+                raise Refuse(f"{where}: 'header' must be true or false.")
+        elif op == "set_page":
+            if "page_size" not in e and "margin_pt" not in e:
+                raise Refuse(f"{where}: give 'page_size' (letter or a4), 'margin_pt' (18 to 144), or both.")
+            if "page_size" in e and e["page_size"] not in S.PAGE_SIZES:
+                raise Refuse(f"{where}: 'page_size' must be one of {', '.join(S.PAGE_SIZES)}.")
+            if "margin_pt" in e:
+                v = e["margin_pt"]
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not 18 <= v <= 144:
+                    raise Refuse(f"{where}: 'margin_pt' must be from 18 to 144 points.")
 
 
 def _first_format(block):
@@ -220,7 +470,7 @@ def _hits(qdoc, find, pos0, pos1, match_case):
     return out
 
 
-def _apply_set_text(tab, snap, e, where, touched):
+def _apply_set_text(tab, snap, e, where, touched, notes):
     block = _live(snap.by_id[e["block"]][1], where)
     fmt = _first_format(block)
     c = QTextCursor(block)
@@ -233,11 +483,11 @@ def _apply_set_text(tab, snap, e, where, touched):
     touched.append(QTextCursor(block))
 
 
-def _apply_replace(tab, snap, e, where, touched):
+def _apply_replace(tab, snap, e, where, touched, notes):
     qdoc = tab.qdoc
     if e.get("block") is not None:
-        block = _live(snap.by_id[e["block"]][1], where)
-        pos0, pos1, scope = block.position(), block.position() + block.length() - 1, f"block {e['block']}"
+        pos0, pos1 = _scope(_live_unit(snap.by_id[e["block"]][1], where))
+        scope = f"block {e['block']}"
     else:
         pos0, pos1, scope = 0, qdoc.characterCount() - 1, "the document"
     hits = _hits(qdoc, e["find"], pos0, pos1, e.get("match_case", True) is not False)
@@ -253,13 +503,21 @@ def _apply_replace(tab, snap, e, where, touched):
         touched.append(QTextCursor(h))
 
 
-def _apply_insert(tab, snap, e, where, touched):
+def _apply_insert(tab, snap, e, where, touched, notes):
     qdoc = tab.qdoc
-    kind, level, text = e["kind"], int(e.get("level", 1)), e["text"]
+    kind, level, text = e["kind"], int(e.get("level", 1)), e.get("text", "")
     st = Q.style_of(kind, level)
     spec = {"kind": kind, "level": level, "id": M.next_id(tab.doc)}      # (stamped, so that the block keeps this id when the page is read again)
+    if "align" in e:
+        spec["align"] = e["align"]
     bf = Q.block_format(spec, st)
-    cf = Q.char_format({"text": text}, st)
+    if kind == "page_break":                                         # (the grey line of the Insert tab's Page break: dc_qt.load_into draws it the same way)
+        text = Q.BREAK_TEXT
+        cf = QTextCharFormat()
+        cf.setFontPointSize(st.size)
+        cf.setForeground(QBrush(QColor("#7a869c")))
+    else:
+        cf = Q.char_format({"text": text}, st)
     after = e["after"]
     prev = None                                                     # the block the new one follows (a list item continues its list)
     if after == "start":
@@ -306,10 +564,23 @@ def _apply_insert(tab, snap, e, where, touched):
             lf.setStyle(QTextListFormat.Style.ListDecimal if ordered else QTextListFormat.Style.ListDisc)
             lf.setIndent(depth + 1)
             QTextCursor(newb).createList(lf)
+    props = format_props(e, where) if kind != "page_break" else {}
+    if props:
+        _locked(newb, props, where)
+        look = char_format_of(props)
+        c = QTextCursor(newb)
+        if text:
+            c.setPosition(newb.position())
+            c.setPosition(newb.position() + len(text), QTextCursor.MoveMode.KeepAnchor)
+            c.mergeCharFormat(look)
+        else:
+            c.mergeBlockCharFormat(look)
+        if "font" in props:
+            _font_note(props["font"], notes)
     touched.append(QTextCursor(newb))
 
 
-def _apply_delete(tab, snap, e, where, touched):
+def _apply_delete(tab, snap, e, where, touched, notes):
     block = _live(snap.by_id[e["block"]][1], where)
     nxt, prv = block.next(), block.previous()
     after_table_end = not nxt.isValid() and prv.isValid() and QTextCursor(prv).currentTable() is not None
@@ -342,7 +613,7 @@ def _apply_delete(tab, snap, e, where, touched):
     touched.append(None)
 
 
-def _apply_set_cell(tab, snap, e, where, touched):
+def _apply_set_cell(tab, snap, e, where, touched, notes):
     table = snap.by_id[e["block"]][1]
     cell = table.cellAt(e["row"], e["col"])
     if not cell.isValid():
@@ -359,7 +630,7 @@ def _apply_set_cell(tab, snap, e, where, touched):
     touched.append(QTextCursor(first))
 
 
-def _apply_set_kind(tab, snap, e, where, touched):
+def _apply_set_kind(tab, snap, e, where, touched, notes):
     block = _live(snap.by_id[e["block"]][1], where)
     kind, level = e["kind"], int(e.get("level", 1))
     now, _ = Q.kind_of_block(block)
@@ -373,32 +644,344 @@ def _apply_set_kind(tab, snap, e, where, touched):
     touched.append(QTextCursor(block))
 
 
-APPLY = {"set_text": _apply_set_text, "replace": _apply_replace, "insert": _apply_insert, "delete": _apply_delete, "set_cell": _apply_set_cell, "set_kind": _apply_set_kind}
+# ---------------------------------------------------------------------------------------------------- looks: the Qt side of 'format', 'align', 'indent', 'set_list', the tables and the page
+def _scope(unit):
+    """(first position, last position) of the text of a Qt block or table."""
+    if isinstance(unit, QTextTable):
+        return unit.firstPosition(), unit.lastPosition()
+    return unit.position(), unit.position() + unit.length() - 1
 
 
-def edit(tab, snap, edits):
-    """Applies the edits as one undo step.  -> [touched QTextCursors (None for a deleted block)].  Raises Refuse (and leaves the page as it was)."""
+def _cells_of(table, row, col):
+    """The cells of a table that a row / col pair names: one cell, a whole row, a whole column or (neither) all of them; a merged cell once."""
+    out, seen = [], set()
+    for r in (range(table.rows()) if row is None else [row]):
+        for c in (range(table.columns()) if col is None else [col]):
+            cell = table.cellAt(r, c)
+            key = (cell.row(), cell.column())
+            if cell.isValid() and key not in seen:
+                seen.add(key)
+                out.append(cell)
+    return out
+
+
+def _installed(name):
+    if not _FAMILIES:
+        _FAMILIES.update({f.lower(): f for f in QFontDatabase.families()})
+        _FAMILIES.setdefault("", "")
+    return name.lower() in _FAMILIES
+
+
+def _font_note(name, notes):
+    if not _installed(name):
+        note = f"The font '{name}' is not installed on this computer: OpenPara shows a similar one until it is."
+        if note not in notes:
+            notes.append(note)
+
+
+def char_format_of(props):
+    """The QTextCharFormat that carries only what `props` (see format_props) sets: merged into text, it changes that and nothing else."""
+    f = QTextCharFormat()
+    if "b" in props:
+        f.setFontWeight(QFont.Weight.Bold if props["b"] else QFont.Weight.Normal)
+    if "i" in props:
+        f.setFontItalic(props["i"])
+    if "u" in props:
+        f.setFontUnderline(props["u"])
+    if "sup" in props or "sub" in props:
+        va = QTextCharFormat.VerticalAlignment
+        f.setVerticalAlignment(va.AlignSuperScript if props.get("sup") else va.AlignSubScript if props.get("sub") else va.AlignNormal)
+    if "color" in props:
+        f.setForeground(QBrush(QColor(props["color"]) if props["color"] else QColor(Qt.GlobalColor.black)))                 # (black is what the model calls "no colour")
+    if "hl" in props:
+        f.setBackground(QBrush(QColor(props["hl"])) if props["hl"] else QBrush(Qt.BrushStyle.NoBrush))
+    if "font" in props:
+        f.setFontFamilies([props["font"]])
+    if "size" in props:
+        f.setFontPointSize(props["size"])
+    return f
+
+
+def _locked(block, props, where):
+    """Refuses a look that the document cannot keep: bold off in a title, a heading or the header row of a table (all bold by style), italic off in a heading 5."""
+    if props.get("b") is False or props.get("i") is False:
+        kind, level = Q.kind_of_block(block)
+        st = Q.style_of(kind, level) if kind in ("title", "heading") else None
+        if st is not None and ((props.get("b") is False and st.bold) or (props.get("i") is False and st.italic)):
+            raise Refuse(f"{where}: a {kind} is {'bold' if props.get('b') is False else 'italic'} by its style. Make it a paragraph first (set_kind), then change the text.")
+        t = QTextCursor(block).currentTable()
+        if props.get("b") is False and t is not None and t.format().property(Q.P_HEADER) and t.cellAt(QTextCursor(block)).row() == 0:
+            raise Refuse(f"{where}: the first row of this table is a header row, which is bold. Use {{op:'header', header:false}} first.")
+
+
+def _apply_format(tab, snap, e, where, touched, notes):
+    props = format_props(e, where, need=True)
+    fmt = char_format_of(props)
+    qdoc = tab.qdoc
+    ranges = []
+    if e.get("find") is not None:
+        unit = None
+        if e.get("block") is not None:
+            unit = _live_unit(snap.by_id[e["block"]][1], where)
+            pos0, pos1 = _scope(unit)
+            scope = f"block {e['block']}"
+        else:
+            pos0, pos1, scope = 0, qdoc.characterCount() - 1, "the document"
+        hits = _hits(qdoc, e["find"], pos0, pos1, e.get("match_case", True) is not False)
+        if isinstance(unit, QTextTable) and (e.get("row") is not None or e.get("col") is not None):
+            inside = [(c.firstCursorPosition().position(), c.lastCursorPosition().position()) for c in _cells_of(unit, e.get("row"), e.get("col"))]
+            hits = [h for h in hits if any(a <= h.selectionStart() and h.selectionEnd() <= b for a, b in inside)]
+            scope = f"that part of table {e['block']}"
+        if not hits:
+            raise Refuse(f"{where}: '{e['find']}' is not in {scope}.")
+        if len(hits) > 1 and not e.get("all"):
+            raise Refuse(f"{where}: '{e['find']}' occurs {len(hits)} times in {scope}. Name the block, make the text longer so that it is unique, or set all=true.")
+        ranges = [(h.selectionStart(), h.selectionEnd()) for h in hits]
+    else:
+        unit = _live_unit(snap.by_id[e["block"]][1], where)
+        if isinstance(unit, QTextTable):
+            for cell in _cells_of(unit, e.get("row"), e.get("col")):
+                a, b = cell.firstCursorPosition().position(), cell.lastCursorPosition().position()
+                if b > a:
+                    ranges.append((a, b))
+        else:
+            a, b = _scope(unit)
+            if b <= a:
+                raise Refuse(f"{where}: block {e['block']} has no text to format.")
+            ranges.append((a, b))
+        if not ranges:
+            raise Refuse(f"{where}: there is no text in that part of the table to format (set_cell puts text in).")
+    for a, b in ranges:
+        _locked(qdoc.findBlock(a), props, where)
+    for a, b in ranges:
+        c = QTextCursor(qdoc)
+        c.setPosition(a)
+        c.setPosition(b, QTextCursor.MoveMode.KeepAnchor)
+        c.mergeCharFormat(fmt)
+    if "font" in props:
+        _font_note(props["font"], notes)
+    touched.append(QTextCursor(qdoc.findBlock(ranges[0][0])))
+
+
+def _live_unit(unit, where):
+    if isinstance(unit, QTextTable):
+        return unit
+    return _live(unit, where)
+
+
+def _blocks_of(unit, row, col):
+    """The Qt blocks that an alignment edit touches: the block itself, or every block of the cells that row / col name."""
+    if not isinstance(unit, QTextTable):
+        return [unit]
+    out = []
+    for cell in _cells_of(unit, row, col):
+        out += [blk for blk, nested in Q._cell_blocks(unit, cell) if not nested]
+    return out
+
+
+def _apply_align(tab, snap, e, where, touched, notes):
+    unit = _live_unit(snap.by_id[e["block"]][1], where)
+    blocks = _blocks_of(unit, e.get("row"), e.get("col"))
+    bf = QTextBlockFormat()
+    bf.setAlignment(Q.ALIGN_TO_QT[e["align"]])
+    for blk in blocks:
+        QTextCursor(blk).mergeBlockFormat(bf)
+    touched.append(QTextCursor(blocks[0]) if blocks else None)
+
+
+def _apply_indent(tab, snap, e, where, touched, notes):
+    block = _live(snap.by_id[e["block"]][1], where)
+    c = QTextCursor(block)
+    bf = c.blockFormat()
+    bf.setTextIndent(float(e["points"]) * Q.PX)
+    c.setBlockFormat(bf)
+    touched.append(QTextCursor(block))
+
+
+def make_list_item(block, ordered, depth):
+    """`block` becomes a list item of this kind at this depth, joining the list just above it when that is the same kind of list at the same depth (so numbering goes on)."""
+    lst = block.textList()
+    if lst is not None:
+        lst.remove(block)
+    level = depth + 1
+    prev, target = block.previous(), None
+    while prev.isValid() and prev.textList() is not None and prev.textList().format().indent() >= level:
+        pl = prev.textList()
+        if pl.format().indent() == level and (pl.format().style() in Q.ORDERED_STYLES) == ordered:
+            target = pl
+            break
+        prev = prev.previous()
+    if target is None:                                              # (nothing above to join: the list that starts right below, when it is the same kind, takes this item in front)
+        nxt = block.next()
+        nl = nxt.textList() if nxt.isValid() else None
+        if nl is not None and nl.format().indent() == level and (nl.format().style() in Q.ORDERED_STYLES) == ordered:
+            target = nl
+    if target is not None:
+        target.add(block)
+    else:
+        lf = QTextListFormat()
+        lf.setStyle(QTextListFormat.Style.ListDecimal if ordered else QTextListFormat.Style.ListDisc)
+        lf.setIndent(level)
+        QTextCursor(block).createList(lf)
+    c = QTextCursor(block)
+    bf = c.blockFormat()
+    bf.setProperty(Q.P_KIND, "list_item")
+    c.setBlockFormat(bf)
+
+
+def _apply_set_list(tab, snap, e, where, touched, notes):
+    block = _live(snap.by_id[e["block"]][1], where)
+    lst = block.textList()
+    now_ordered = lst is not None and lst.format().style() in Q.ORDERED_STYLES
+    now_depth = max(0, lst.format().indent() - 1) if lst is not None else 0
+    make_list_item(block, bool(e.get("ordered", now_ordered)), int(e.get("depth", now_depth)))
+    touched.append(QTextCursor(block))
+
+
+def _tidy_cells(table, cells):
+    """New cells get what the cells of a loaded table have (10 pt Arial, header row bold), so that text typed into them looks like the rest."""
+    header = bool(table.format().property(Q.P_HEADER))
+    for cell in cells:
+        cf = QTextCharFormat()
+        cf.setFontFamilies([Q.DEFAULT_FONT])
+        cf.setFontPointSize(CELL_PT)
+        cf.setFontWeight(QFont.Weight.Bold if header and cell.row() == 0 else QFont.Weight.Normal)
+        cell.firstCursorPosition().setBlockCharFormat(cf)
+
+
+def _apply_insert_table(tab, snap, e, where, touched, notes):
+    qdoc = tab.qdoc
+    rows, cols = e["rows"], e["cols"]
+    grid = e.get("cells") or []
+    cells = [{"r": r, "c": c, "rs": 1, "cs": 1, "runs": M.plain_runs(grid[r][c] if r < len(grid) and c < len(grid[r]) else ""), "fill": None, "align": "left"}
+             for r in range(rows) for c in range(cols)]
+    spec = {"rows": rows, "cols": cols, "header": bool(e.get("header", True)), "cells": cells, "id": M.next_id(tab.doc)}
+    if e["after"] == "start":
+        first = qdoc.begin()
+        old_bf, old_cf = first.blockFormat(), first.charFormat()
+        QTextCursor(first).insertBlock(old_bf, old_cf)                  # the old first block moves down; the empty one that is left is marked "gap" (Qt keeps it in front of the table; the model skips it)
+        gap = QTextBlockFormat()
+        gap.setProperty(Q.P_KIND, "gap")
+        c = QTextCursor(qdoc.begin())
+        c.setBlockFormat(gap)
+        c.setBlockCharFormat(QTextCharFormat())
+    else:
+        c = QTextCursor(_live_unit(snap.by_id[e["after"]][1], where))
+        c.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+    table = Q._insert_table(c, qdoc, spec)
+    if table is None:
+        raise Refuse(f"{where}: the table could not be inserted there.")
+    _tidy_cells(table, [table.cellAt(r, k) for r in range(rows) for k in range(cols)])
+    touched.append(QTextCursor(table.cellAt(0, 0).firstCursorPosition()))
+
+
+def _apply_table_shape(tab, snap, e, where, touched, notes):
+    table = _live_unit(snap.by_id[e["block"]][1], where)
+    op = e["op"]
+    by_rows = op.endswith("rows")
+    n_now = table.rows() if by_rows else table.columns()
+    count = e.get("count", 1)
+    if op.startswith("add"):
+        at = e.get("at", n_now)
+        if by_rows:
+            table.insertRows(at, count)
+            new = [table.cellAt(r, k) for r in range(at, at + count) for k in range(table.columns())]
+        else:
+            table.insertColumns(at, count)
+            new = [table.cellAt(r, k) for r in range(table.rows()) for k in range(at, at + count)]
+        _tidy_cells(table, new)
+    else:
+        at = e["at"]
+        table.removeRows(at, count) if by_rows else table.removeColumns(at, count)
+    touched.append(QTextCursor(table.cellAt(0, 0).firstCursorPosition()))
+
+
+def _apply_fill(tab, snap, e, where, touched, notes):
+    table = _live_unit(snap.by_id[e["block"]][1], where)
+    colour = format_props({"color": e["color"]}, where)["color"]
+    for cell in _cells_of(table, e.get("row"), e.get("col")):
+        cf = cell.format().toTableCellFormat()
+        if colour:
+            cf.setBackground(QBrush(QColor(colour)))
+        else:
+            cf.clearBackground()
+        cell.setFormat(cf)
+    touched.append(QTextCursor(table.cellAt(0, 0).firstCursorPosition()))
+
+
+def _apply_header(tab, snap, e, where, touched, notes):
+    table = _live_unit(snap.by_id[e["block"]][1], where)
+    tf = table.format()
+    tf.setProperty(Q.P_HEADER, bool(e["header"]))
+    table.setFormat(tf)
+    bold = char_format_of({"b": bool(e["header"])})
+    for cell in _cells_of(table, 0, None):
+        c = QTextCursor(tab.qdoc)
+        c.setPosition(cell.firstCursorPosition().position())
+        c.setPosition(cell.lastCursorPosition().position(), QTextCursor.MoveMode.KeepAnchor)
+        c.mergeCharFormat(bold)
+    touched.append(QTextCursor(table.cellAt(0, 0).firstCursorPosition()))
+
+
+def _apply_set_page(tab, e):
+    """The page setup of the whole document (it is not in the text document, so it is not in the undo step either)."""
+    pg = dict(tab.doc.get("page", {"size": "letter", "margin_pt": 72}))
+    if "page_size" in e:
+        pg["size"] = e["page_size"]
+    if "margin_pt" in e:
+        pg["margin_pt"] = float(e["margin_pt"])
+    tab.doc["page"] = pg
+    tab.apply_page()
+    tab.sync_page_controls()
+    tab.qdoc.setModified(True)
+    tab.version += 1
+
+
+APPLY = {"set_text": _apply_set_text, "replace": _apply_replace, "insert": _apply_insert, "delete": _apply_delete, "set_cell": _apply_set_cell, "set_kind": _apply_set_kind,
+         "format": _apply_format, "align": _apply_align, "indent": _apply_indent, "set_list": _apply_set_list, "insert_table": _apply_insert_table,
+         "add_rows": _apply_table_shape, "delete_rows": _apply_table_shape, "add_cols": _apply_table_shape, "delete_cols": _apply_table_shape,
+         "fill": _apply_fill, "header": _apply_header}
+
+
+def edit(tab, snap, edits, notes=None):
+    """Applies the edits as one undo step.  -> [touched QTextCursors (None for a deleted block)].  Raises Refuse (and leaves the page as it was).
+    `notes` (a list) gets the things the person should be told besides "done" (a font this computer does not have).
+    The page setup ('set_page') is not in the text document, so Ctrl+Z does not take it back (the margin is changed inside the same edit block only so that the call stays ONE step: Qt
+    records a changed margin as a step of its own, and a step of its own would be a Ctrl+Z that seems to do nothing).  It is made last, after every other edit has worked."""
     try:
         check_edits(snap, edits)
     except (TypeError, ValueError, AttributeError, KeyError) as ex:
         raise Refuse(f"The edits are not in the right shape ({type(ex).__name__}: {ex}).")
+    notes = notes if notes is not None else []
     qdoc = tab.qdoc
     touched = []
+    pages = [e for e in edits if e["op"] == "set_page"]
+    old_page = dict(tab.doc.get("page", {"size": "letter", "margin_pt": 72}))
     guard = QTextCursor(qdoc)
     steps = qdoc.availableUndoSteps()                               # (an edit block that changed nothing still says "contents changed", so the undo steps are counted, not the signals)
     guard.beginEditBlock()
     try:
         for i, e in enumerate(edits, 1):
-            APPLY[e["op"]](tab, snap, e, f"Edit {i}", touched)
+            if e["op"] != "set_page":
+                APPLY[e["op"]](tab, snap, e, f"Edit {i}", touched, notes)
+        for e in pages:
+            _apply_set_page(tab, e)
     except Exception as ex:                                         # noqa: BLE001
         guard.endEditBlock()
         if qdoc.availableUndoSteps() > steps:
             qdoc.undo()
             qdoc.clearUndoRedoStacks(QTextDocument.Stacks.RedoStack)
+        if tab.doc.get("page") != old_page:
+            tab.doc["page"] = old_page
+            tab.apply_page()
+            tab.sync_page_controls()
         if isinstance(ex, Refuse):
             raise
         raise Refuse(f"An edit could not be applied ({type(ex).__name__}: {ex}); nothing was changed.")
     guard.endEditBlock()
+    if pages:
+        tab.fit_height()                                            # (the height of the sheet follows the text and the margin: the layout is only up to date now)
+        notes.append("The page setup (size, margins) is not part of the undo step: Ctrl+Z does not take it back; the Page group of the ribbon does.")
     return touched
 
 
@@ -437,10 +1020,13 @@ class DocTools:
         tab, mode = self.ctl.resolve(args.get("document"))
         start = args.get("start", 1)
         mx = args.get("max_chars", 60000)
+        formats = args.get("formats", False)
         if not isinstance(start, int) or start < 1 or not isinstance(mx, int) or mx < 1000:
             raise G.ToolError("'start' must be a block number (1 or more) and 'max_chars' at least 1000.")
+        if not isinstance(formats, bool):
+            raise G.ToolError("'formats' must be true or false.")
         snap = snapshot(tab)
-        text, nxt = render(tab, snap, start, min(mx, 200000))
+        text, nxt = render(tab, snap, start, min(mx, 200000), formats=formats)
         self.ctl.note(tab, f"Claude read this document (version {snap.rev}).")
         return G.ToolResult(text, {"document": self.ctl.id_of(tab), "version": snap.rev, "blocks": len(snap.blocks), "next_start": nxt})
 
@@ -455,8 +1041,9 @@ class DocTools:
         if tab.version != ver or snap is None or snap.rev != ver:
             raise G.ToolError(f"The document changed since version {ver} (it is at version {tab.version} now: the person is typing, or it was changed in OpenPara). "
                               "Nothing was changed. Read it again with read_document and make the edits from that.")
+        notes = []
         try:
-            touched = edit(tab, snap, args.get("edits"))
+            touched = edit(tab, snap, args.get("edits"), notes)
         except Refuse as ex:
             if tab.version != ver:
                 raise G.ToolError(f"{ex} Nothing was changed (the edits that had been made were undone). Read the document again before the next edit.")
@@ -477,11 +1064,13 @@ class DocTools:
         self.ctl.flash(tab, new, ids)
         n = len(args["edits"])
         deleted = sum(1 for c in touched if c is None)
-        self.ctl.note(tab, f"Claude made {n} change{'s' if n != 1 else ''} to this document (one undo step: Ctrl+Z takes them all back).", warn=True)
+        page = any(e.get("op") == "set_page" for e in args["edits"])
+        self.ctl.note(tab, f"Claude made {n} change{'s' if n != 1 else ''} to this document (one undo step: Ctrl+Z takes " + ("the changes to the text back, not the page setup" if page else "them all back") + ").", warn=True)
         msg = (f"Applied {n} edit{'s' if n != 1 else ''} as one undo step. The document is now at version {new.rev} and has {len(new.blocks)} blocks."
                + (f" Blocks changed or added: {', '.join(ids)}." if ids else "") + (f" {deleted} block{'s' if deleted != 1 else ''} removed." if deleted else "")
+               + (" " + " ".join(notes) if notes else "")
                + " The version changed: read the document again before the next edit.")
-        return G.ToolResult(msg, {"version": new.rev, "blocks": len(new.blocks), "touched": ids, "deleted": deleted})
+        return G.ToolResult(msg, {"version": new.rev, "blocks": len(new.blocks), "touched": ids, "deleted": deleted, "notes": notes})
 
 
 # ---------------------------------------------------------------------------------------------------- the controller

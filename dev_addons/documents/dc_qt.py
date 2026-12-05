@@ -181,6 +181,7 @@ def load_into(qdoc, doc, media):
 
 
 def _insert_table(cur, qdoc, b):
+    """Puts the table of the model block `b` in at the cursor and returns the QTextTable."""
     tf = QTextTableFormat()
     tf.setBorder(0.6)
     tf.setBorderStyle(QTextTableFormat.BorderStyle.BorderStyle_Solid)
@@ -212,6 +213,7 @@ def _insert_table(cur, qdoc, b):
         cc.setBlockFormat(bf)
         base = style_of("paragraph")
         _insert_runs(cc, [dict(r, **({"b": True} if (b.get("header") and c["r"] == 0) else {})) for r in c.get("runs", [])], base._replace(size=10))
+    return table
 
 
 # ---------------------------------------------------------------------------------------------------- Qt into the model
