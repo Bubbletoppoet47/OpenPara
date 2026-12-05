@@ -891,15 +891,36 @@ def export(project, source, folder, configs=None, step=True, stl=True, unit=None
     return out, written, errors
 
 
-def export_openpara(project, builts, files, out):
-    """One part (.gpd) per member holding one solid per configuration, and one assembly (.gpa) with the same configurations: put it in a bigger
-    assembly as a sub-assembly and pick the configuration there.  The parts sit exactly where they are in the truss, so the assembly places them at the origin."""
-    import os
+def _member_document(m, nm, configs, builts, present):
+    """The part (a pm_model Document) of one member: one solid per configuration it is in, the same configurations as the truss."""
     import exchange as ex
     import pm_model as pm
+    d = pm.Document()
+    fids = {}
+    for c in present:
+        f = d.add(pm.new_feature("imported", brep=ex.pack(builts[c].placed(m["id"])), source="Truss Generator", name=f"{nm} ({c})"))
+        fids[c] = f["id"]
+    d.rebuild()
+    d.cfg["names"] = [configs[0]]
+    d.cfg["active"] = configs[0]
+    d.cfg["cells"] = {configs[0]: {}}
+    for c in configs[1:]:
+        d.cfg_add(c)
+    d.cfg["cols"] = [f"s:{fid}" for fid in fids.values()]
+    for c in configs:
+        d.cfg["cells"][c] = {f"s:{fids[k]}": (k != c) for k in present}      # only this configuration's solid is switched on
+    d.cfg["active"] = configs[0]
+    for c0, fid in fids.items():                                   # the document starts in the first configuration
+        d.feature(fid)["suppressed"] = c0 != configs[0]
+    d.rebuild()
+    return d
+
+
+def _configured_assembly(project, builts, files, place_part):
+    """The truss as ONE configurable assembly.  place_part(assembly, member, file name, Document) puts the member's part somewhere and gives the path the component takes: a file
+    name next to the assembly (export_openpara) or a copy inside the assembly (embedded_assembly).  -> the Assembly."""
     import asm_model
     configs = list(builts)
-    written = []
     a = asm_model.Assembly()
     comps = {}
     for m in project["members"]:
@@ -907,28 +928,9 @@ def export_openpara(project, builts, files, out):
         if not present:
             continue
         nm = files[m["id"]]
-        d = pm.Document()
-        fids = {}
-        for c in present:
-            f = d.add(pm.new_feature("imported", brep=ex.pack(builts[c].placed(m["id"])), source="Truss Generator", name=f"{nm} ({c})"))
-            fids[c] = f["id"]
-        d.rebuild()
-        d.cfg["names"] = [configs[0]]
-        d.cfg["active"] = configs[0]
-        d.cfg["cells"] = {configs[0]: {}}
-        for c in configs[1:]:
-            d.cfg_add(c)
-        d.cfg["cols"] = [f"s:{fid}" for fid in fids.values()]
-        for c in configs:
-            d.cfg["cells"][c] = {f"s:{fids[k]}": (k != c) for k in present}      # only this configuration's solid is switched on
-        d.cfg["active"] = configs[0]
-        for c0, fid in fids.items():                                   # the document starts in the first configuration
-            d.feature(fid)["suppressed"] = c0 != configs[0]
-        d.rebuild()
-        with open(os.path.join(out, nm + ".gpd"), "w", encoding="utf-8") as f:
-            f.write(d.to_json())
-        written.append(nm + ".gpd")
-        comp = a.add_component(nm + ".gpd", name=nm, fixed=True)
+        d = _member_document(m, nm, configs, builts, present)
+        path = place_part(a, m, nm, d)
+        comp = a.add_component(path, name=nm, fixed=True)
         comp["config"] = configs[0]
         comps[m["id"]] = (comp, present)
     a.cfg["names"] = [configs[0]]
@@ -947,11 +949,43 @@ def export_openpara(project, builts, files, out):
     for mid, (comp, present) in comps.items():                        # the assembly starts in the first configuration
         comp["config"] = configs[0] if configs[0] in present else present[0]
         comp["suppressed"] = configs[0] not in present
+    return a
+
+
+def export_openpara(project, builts, files, out):
+    """One part (.gpd) per member holding one solid per configuration, and one assembly (.gpa) with the same configurations: put it in a bigger
+    assembly as a sub-assembly and pick the configuration there.  The parts sit exactly where they are in the truss, so the assembly places them at the origin."""
+    import os
+    written = []
+
+    def to_file(_a, m, nm, d):
+        with open(os.path.join(out, nm + ".gpd"), "w", encoding="utf-8") as f:
+            f.write(d.to_json())
+        written.append(nm + ".gpd")
+        return nm + ".gpd"
+    a = _configured_assembly(project, builts, files, to_file)
     asm_name = _clean(project["name"]) or "Truss"
     with open(os.path.join(out, asm_name + ".gpa"), "w", encoding="utf-8") as f:
         f.write(a.to_json())
     written.append(asm_name + ".gpa")
     return written
+
+
+def embedded_assembly(project, source, configs=None):
+    """The truss as ONE configurable assembly whose parts are copies INSIDE it (no files): what a bigger assembly takes as a sub-assembly (the Workbench wires a truss into an
+    assembly this way).  -> (the assembly as a JSON-able dict, {"config: member id": why} of what could not be built); (None, errors) when no member could be built."""
+    configs = list(configs or source.configs())
+    builts, errors = {}, {}
+    for c in configs:
+        b = Built(project, source, c)
+        builts[c] = b
+        for mid, why in b.errors.items():
+            errors[f"{c}: {mid}"] = why
+    if not any(b.members for b in builts.values()):
+        return None, errors
+    files = _unique_files(project)
+    a = _configured_assembly(project, builts, files, lambda asm, m, nm, d: asm.embed_part(nm, "part", json.loads(d.to_json())))
+    return json.loads(a.to_json()), errors
 
 
 def save(project, folder):
@@ -994,6 +1028,12 @@ def reload_sketch(project, folder):
     path = os.path.join(folder, (sk or {}).get("file") or SKETCH_FILE)
     with open(path, encoding="utf-8") as f:
         text = f.read()
+    return reload_sketch_text(project, text)
+
+
+def reload_sketch_text(project, text):
+    """The sketch of the project is this part document now (the same sketch, edited): the members, joints and profiles stay.  Same report as reload_sketch."""
+    sk = project.get("sketch")
     old = SketchSource(sk["doc"], sk["sid"]) if sk and sk.get("doc") else None
     new = SketchSource(text, sk["sid"])
     before = old.configs() if old else []
@@ -1004,3 +1044,28 @@ def reload_sketch(project, folder):
             missing.append(m["name"])
     sk["doc"] = text
     return {"new_configs": [c for c in after if c not in before], "gone_configs": [c for c in before if c not in after], "missing_lines": missing}
+
+
+def sketch_ids(text):
+    """[(sketch id, name)] of the sketches in a part document (JSON text)."""
+    import pm_model as pm
+    d = pm.Document.from_json(text)
+    return [(f["id"], f["name"]) for f in d.features if f["kind"] == "sketch"]
+
+
+def take_sketch(project, text):
+    """A part that is wired to the truss gives its sketch (the Workbench's Refresh of the Sketch cell).  No sketch in the truss yet: the part's first sketch becomes it.  The truss has one:
+    the same sketch (by its id) is read again from the new part, and the members stay.  -> {"first": True, "name": the sketch taken, "others": [names of the other sketches]} for a first
+    sketch, else the report of reload_sketch_text.  Raises TrussError when there is nothing to take."""
+    sks = sketch_ids(text)
+    if not sks:
+        raise TrussError("the wired part has no sketch")
+    sk = project.get("sketch")
+    if not sk or not sk.get("doc"):
+        sid, name = sks[0]
+        project["sketch"] = {"doc": text, "sid": sid, "name": name}
+        return {"first": True, "name": name, "others": [n for _i, n in sks[1:]]}
+    if not any(i == sk["sid"] for i, _n in sks):
+        raise TrussError(f"the sketch '{sk.get('name')}' is not in the wired part any more (the truss keeps the copy it has)")
+    sk["name"] = next(n for i, n in sks if i == sk["sid"])
+    return reload_sketch_text(project, text)

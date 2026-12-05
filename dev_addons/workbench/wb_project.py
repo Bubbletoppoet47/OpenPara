@@ -102,7 +102,7 @@ register("part", "Part", "Geometry", [("geometry", "Part", "data", ("geometry", 
 # An assembly takes the Parts and Assemblies wired into its Parts cell (any number, none is fine).  The wire does not put them in: it OFFERS them to Insert Components, which inserts them
 # as LINKED components that follow the part (a copy inside the assembly that is renewed when the part changed: Rebuild).  Anything else inserted is a plain copy.
 register("assembly", "Assembly", "Geometry",
-         [CellSpec("parts", "Parts", "import", (), ("geometry",), False, True, (), True), ("geometry", "Assembly", "data", ("geometry",))],
+         [CellSpec("parts", "Parts", "import", (), ("geometry", "truss"), False, True, (), True), ("geometry", "Assembly", "data", ("geometry",))],
          "Parts put together with mates; the parts wired into it can be inserted as linked components that follow the part, anything else is its own copy", ".gpa")
 # Analysis systems: the first cell takes the geometry (a link, or imported inside the analysis), then the setup, the solution and the results.
 # The geometry of an analysis comes ONLY from a wire (needs_link): without one the cell says incomplete and the window is empty.  A 1D Beam / Truss also takes any number of Parts
@@ -132,9 +132,14 @@ register("coupled", "Coupled Physics", "Analysis Systems",
 for _k, _l, _tip, _st in (
         ("sheets", "Sheets", "A spreadsheet", ".opsheet"), ("pdf", "PDF Editor", "Read, mark up and arrange PDF files; the PDFs opened in it are kept in the project", "folder"),
         ("controls", "Controls", "Control systems: blocks, step responses", ".opctl"), ("circuits", "Circuits", "Circuit diagrams with a simulator", ".opcirc"),
-        ("visualize", "Visualize", "Pictures and videos of a part or assembly", "folder"), ("motor", "Motor Control", "A motor drive", "folder"),
-        ("truss", "Truss Generator", "The members of a truss from a sketch", ".truss")):
+        ("visualize", "Visualize", "Pictures and videos of a part or assembly", "folder"), ("motor", "Motor Control", "A motor drive", "folder")):
     register(_k, _l, "Component Tools", [("document", _l, "data")], _tip, _st)
+# The Truss Generator takes ONE Part (its sketch, the lines that become the members; the Sketch cell is optional: a sketch can still be imported in its own window) and gives ONE thing:
+# the truss as a sub-assembly (its members, every configuration of the sketch in it), which an assembly takes in its Parts cell like a part.  Exporting is the window's own: it asks
+# for a folder and writes there, never into the project.
+register("truss", "Truss Generator", "Component Tools",
+         [CellSpec("sketch", "Sketch", "import", (), ("sketch",), False, False, (), True), ("document", "Truss Generator", "data", ("truss",))],
+         "The members of a truss from the sketch of a part; the truss can be wired into an assembly", ".truss")
 # Annotator and Trainer.  The Annotator's project folder is kept as a link (a dataset is far too big for a project file); its Dataset cell (the annotated pictures with their boxes) and
 # its Distances cell (the LiDAR distance picked for each box) can be wired into a Trainer, ONE Annotator for each Trainer.  The Trainer's two import cells take them (Refresh copies the
 # dataset into the Trainer's own training project; pictures are never stored in the project file).  Its Training cell is "data", not "compute": Update Project never starts a training,

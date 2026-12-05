@@ -695,7 +695,17 @@ class WorkbenchTab(QWidget):
     def refresh_project(self, only=None):
         self.sync_editors()
         steps = [s for s in self.project.plan_update(only) if s["action"] == "refresh"]
-        return self.run_plan(steps, "Refresh Project")
+        done, failed = self.run_plan(steps, "Refresh Project")
+        for _ in range(3):                                       # a refresh can change what a block gives to the next one (a truss that took a new sketch gives a new assembly): look again
+            if failed:
+                break
+            self.sync_editors()
+            more = [s for s in self.project.plan_update(only) if s["action"] == "refresh"]
+            if not more:
+                break
+            d2, f2 = self.run_plan(more, "Refresh Project")
+            done, failed = done + d2, failed + f2
+        return done, failed
 
     def update_project(self, only=None):
         self.sync_editors()

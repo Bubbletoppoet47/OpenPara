@@ -470,6 +470,7 @@ class TrussTab(QWidget):
         self.sel_member = None
         self.built = None
         self.busy = False
+        self.wb = None                                           # the Workbench block this tab belongs to (attach_workbench), None when the truss is opened on its own
         root = QVBoxLayout(self)
         bar = QHBoxLayout()
         self.btn_new = QPushButton("New project...")
@@ -739,9 +740,23 @@ class TrussTab(QWidget):
         QMessageBox.information(self, "Save the truss first", f"{why}\n\nA truss is kept in its own .truss folder, with its sketch inside. Choose where to save it.")
         return bool(self.save())
 
+    def attach_workbench(self, hook):
+        """The tab of a Truss Generator block in a Workbench project.  `hook` answers: sketch_choices() -> [(label, doc JSON text, sketch id)] of the sketches of the Part wired into the
+        block, take_text() -> the wired Part's document (JSON text) or None, export_folder(start) -> the folder the person chose to export into (or "").  The Export button then asks
+        for a folder (the project's own folder is a temporary one), and Update from original reads the wired part."""
+        if self.wb is None:
+            self.btn_import.setToolTip(self.btn_import.toolTip() + " In the Workbench the sketches of the Part wired into this block are listed first.")
+        self.wb = hook
+        self.btn_refresh.setToolTip("Read the sketch again from the Part wired into this block (or from the project's sketch.gpd when none is wired). Members, joints and profiles stay; new configurations are built.")
+
     def sketch_choices(self):
-        """[(label, doc JSON text, sketch id or None)] for every sketch in an open part tab."""
+        """[(label, doc JSON text, sketch id or None)] for every sketch of the wired Part (in the Workbench) and in an open part tab."""
         out = []
+        if self.wb is not None:
+            try:
+                out += list(self.wb.sketch_choices())
+            except Exception as ex:                            # noqa: BLE001
+                self.say(f"The wired part could not be read: {ex}")
         fn = getattr(self.host, "open_sketches", None)
         if callable(fn):
             for e in fn():
@@ -838,7 +853,47 @@ class TrussTab(QWidget):
         else:
             self.say(f"Open {f} in OpenPara, edit and save it, then press Update from original.")
 
+    def refresh_from_wired(self, text):
+        """Update from original with a Part wired into the block: the sketch is read again from that part (a first sketch is taken when the truss has none).  -> the report, or None."""
+        try:
+            rep = tc.take_sketch(self.p, text)
+        except Exception as ex:                                # noqa: BLE001
+            self.say(f"The sketch could not be taken from the wired part: {ex}")
+            return None
+        if self.path:
+            tc.save(self.p, self.path)
+            self.dirty = False
+        else:
+            self.touch()
+        self.config = None if rep.get("first") else self.config
+        self.load_source()
+        self.refresh_all()
+        if rep.get("first"):
+            more = f" The part has more sketches ({', '.join(rep['others'])}): Import source... picks another one." if rep["others"] else ""
+            self.say(f"Sketch '{rep['name']}' taken from the wired part. Double-click a line to make it a member." + more)
+        else:
+            self.say(self.refresh_report(rep))
+        return rep
+
+    @staticmethod
+    def refresh_report(rep):
+        bits = []
+        if rep["new_configs"]:
+            bits.append("new configurations: " + ", ".join(rep["new_configs"]))
+        if rep["gone_configs"]:
+            bits.append("configurations no longer in the sketch: " + ", ".join(rep["gone_configs"]))
+        if rep["missing_lines"]:
+            bits.append("members whose sketch line is gone (they stay in the list and show red): " + ", ".join(rep["missing_lines"]))
+        return "Sketch refreshed" + (" — " + "; ".join(bits) if bits else " — nothing changed in its lines or configurations.") + " Export adds them to the parts and the assembly."
+
     def refresh_from_sketch(self):
+        if self.wb is not None:
+            try:
+                text = self.wb.take_text()
+            except Exception as ex:                            # noqa: BLE001
+                return self.say(f"The wired part could not be read: {ex}")
+            if text is not None:
+                return self.refresh_from_wired(text)
         if not self.path or not self.p.get("sketch"):
             return QMessageBox.information(self, "Sketch", "Save the truss first: its sketch lives in the truss folder.")
         try:
@@ -854,14 +909,7 @@ class TrussTab(QWidget):
             return self.say(f"The sketch could not be read: {ex}")
         self.load_source()
         self.refresh_all()
-        bits = []
-        if rep["new_configs"]:
-            bits.append("new configurations: " + ", ".join(rep["new_configs"]))
-        if rep["gone_configs"]:
-            bits.append("configurations no longer in the sketch: " + ", ".join(rep["gone_configs"]))
-        if rep["missing_lines"]:
-            bits.append("members whose sketch line is gone (they stay in the list and show red): " + ", ".join(rep["missing_lines"]))
-        self.say("Sketch refreshed" + (" — " + "; ".join(bits) if bits else " — nothing changed in its lines or configurations.") + " Export adds them to the parts and the assembly.")
+        self.say(self.refresh_report(rep))
 
     def load_source(self):
         s = self.p.get("sketch")
@@ -1271,10 +1319,18 @@ class TrussTab(QWidget):
     def export_dialog(self):
         if not self.src or not self.p["members"]:
             return QMessageBox.information(self, "Export", "Import a sketch and make at least one member first.")
-        if not self.path and not self.save():
+        into = self.path
+        if self.wb is not None:                                  # in the Workbench the project's folder is a temporary one: the person says where the files go (nothing is added to the project)
+            try:
+                into = self.wb.export_folder(self.path)
+            except Exception as ex:                            # noqa: BLE001
+                return self.say(f"The export folder could not be chosen: {ex}")
+            if not into:
+                return
+        elif not self.path and not self.save():
             return
         tc.save(self.p, self.path)
-        out, written, errs = tc.export(self.p, self.src, self.path, unit=(unitctl.length_unit(), unitctl.mm_per_unit()))
+        out, written, errs = tc.export(self.p, self.src, into, unit=(unitctl.length_unit(), unitctl.mm_per_unit()))
         self.dirty = False
         cfgs = self.src.configs()
         asm = next((w for w in written if w.endswith(".gpa")), None)

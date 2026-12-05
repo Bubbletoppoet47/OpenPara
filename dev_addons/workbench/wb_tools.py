@@ -12,6 +12,7 @@ LINK to the project folder (a folder with manifest.json) that the annotator wind
 folder once the project is saved.  dataset_folder() gives that folder: it is what a Trainer block will be wired to later.
 """
 import hashlib
+import json
 import os
 import shutil
 
@@ -188,6 +189,134 @@ class FileToolAdapter(nodes.Adapter):
         os.makedirs(folder, exist_ok=True)
         self.write(node, p)
         return p
+
+
+class TrussHook:
+    """What the Truss Generator window of a block asks the Workbench: the sketches of the Part wired into its Sketch cell, that part's document, and where to export."""
+
+    def __init__(self, tab, node):
+        self.tab, self.node = tab, node
+
+    def part_block(self):
+        """The Part block wired into the Sketch cell that has something in it, or None."""
+        prj = self.tab.project
+        for k in prj.incoming_all(self.node.id, "sketch"):
+            n = prj.nodes.get(k.a)
+            if n is not None and n.kind == "part" and n.data.get("doc") is not None:
+                return n
+        return None
+
+    def take_text(self):
+        """The wired part's document as it is now (what was edited in its own tab is read back first), or None when no part is wired."""
+        self.tab.sync_editors(skip={self.node.id})
+        n = self.part_block()
+        return json.dumps(n.data["doc"]) if n is not None else None
+
+    def sketch_choices(self):
+        text = self.take_text()
+        n = self.part_block()
+        if text is None or n is None:
+            return []
+        import truss_core as tc
+        sks = tc.sketch_ids(text)
+        return [(f"Wired Part: {n.title}" + (f" - {nm}" if len(sks) > 1 else ""), text, sid) for sid, nm in sks]
+
+    def export_folder(self, start=""):
+        """The folder the person picks to export into ("" when cancelled).  The files go there and nowhere in the project: a truss is exported as it always was."""
+        from PyQt6.QtWidgets import QFileDialog
+        return QFileDialog.getExistingDirectory(self.tab, "Export the truss into a folder (nothing is added to the project)", "") or ""
+
+
+def truss_assembly(tab, node):
+    """The truss of a Truss Generator block as ONE sub-assembly with its members inside it (every configuration of the sketch in it): the JSON-able dict an assembly takes as a linked
+    component.  Built once for the same content (kept in the block's state).  None when the truss has no sketch or no member that could be built, or the add-on is missing."""
+    files = node.data.get("files")
+    if not files:
+        return None
+    sig = hashlib.md5(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
+    st = tab.node_state.setdefault(node.id, {})
+    c = st.get("asm_cache")
+    if c and c[0] == sig:
+        return c[1]
+    obj, why = None, ""
+    folder = os.path.join(nodes.workspace_of(tab, node), "build.truss")
+    shutil.rmtree(folder, ignore_errors=True)
+    try:
+        import truss_core as tc
+        wp.unpack_folder(files, folder)
+        p = tc.load(folder)
+        sk = p.get("sketch")
+        if sk and sk.get("doc") and p["members"]:
+            obj, errs = tc.embedded_assembly(p, tc.SketchSource(sk["doc"], sk["sid"]))
+            if obj is None:
+                why = "no member could be built: " + "; ".join(f"{k}: {v}" for k, v in list(errs.items())[:3])
+        else:
+            why = "it has no sketch or no member yet"
+    except Exception as ex:                                      # noqa: BLE001
+        why = f"{type(ex).__name__}: {ex}"
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    st["asm_cache"] = (sig, obj)
+    st["asm_why"] = why
+    return obj
+
+
+class TrussAdapter(FileToolAdapter):
+    """Truss Generator: ONE optional input, the Sketch cell, that takes the sketch of the Part wired into it (Refresh reads it again: the members, joints and profiles stay), and ONE
+    output, the truss as a sub-assembly that an assembly takes in its Parts cell (linked: it follows the truss).  Exporting is the window's own and asks for a folder."""
+
+    def open_cell(self, tab, node, key):
+        w = super().open_cell(tab, node, key)
+        if w is not None and hasattr(w, "attach_workbench"):
+            w.attach_workbench(TrussHook(tab, node))
+        return w
+
+    def refresh(self, tab, node, key):
+        if key != "sketch":
+            return None
+        hook = TrussHook(tab, node)
+        text = hook.take_text()
+        if text is None:
+            return "The part wired into this cell is empty: there is no sketch to take."
+        w = tab.editor_of(node.id)
+        if w is not None and hasattr(w, "refresh_from_wired"):
+            if getattr(w, "wb", None) is None:
+                w.attach_workbench(hook)
+            if w.refresh_from_wired(text) is None:
+                return "the sketch could not be taken (see the message in the truss tab)"
+            for k in self.sync(tab, node) or []:                 # the truss window saved what it holds: the block takes it now (what is wired to the truss follows)
+                tab.project.touch(node.id, k)
+            return None
+        return self.refresh_closed(tab, node, text)
+
+    def refresh_closed(self, tab, node, text):
+        """The sketch of a truss that is not open is taken from the wired part, and the block keeps the result."""
+        try:
+            import truss_core as tc
+        except ImportError:
+            return "The Truss Generator add-on is not available here: the sketch was not taken."
+        folder = os.path.join(nodes.workspace_of(tab, node), "refresh.truss")
+        shutil.rmtree(folder, ignore_errors=True)
+        try:
+            if node.data.get(self.slot):
+                wp.unpack_folder(node.data[self.slot], folder)
+                p = tc.load(folder)
+            else:
+                p = tc.new_project(nodes.safe_stem(node.title))
+            rep = tc.take_sketch(p, text)
+            tc.save(p, folder)
+            node.data[self.slot] = self.pack(folder)
+        except Exception as ex:                                  # noqa: BLE001
+            return f"{type(ex).__name__}: {ex}"
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        tab.project.touch(node.id, self.first_cell)
+        tab.project.set_ready(node.id, self.first_cell, True)
+        if rep.get("first"):
+            tab.note(f"{node.label} {node.title}: sketch '{rep['name']}' taken from the wired part." + (f" It has more sketches ({', '.join(rep['others'])}): open the truss and use Import source... to pick another." if rep["others"] else ""))
+        elif rep.get("missing_lines"):
+            tab.note(f"{node.label} {node.title}: members whose sketch line is gone: " + ", ".join(rep["missing_lines"]) + ".")
+        return None
 
 
 class StudySource:
@@ -615,6 +744,7 @@ class AnnotatorAdapter(nodes.Adapter):
 
 
 for _k, _t, _e, _a, _f in TOOLS:
-    nodes.register(SheetsAdapter(_k, _t, _e, _a, _f) if _k == "sheets" else DrawingAdapter(_k, _t, _e, _a, _f) if _k == "drawing" else FileToolAdapter(_k, _t, _e, _a, _f))
+    nodes.register(SheetsAdapter(_k, _t, _e, _a, _f) if _k == "sheets" else DrawingAdapter(_k, _t, _e, _a, _f) if _k == "drawing" else TrussAdapter(_k, _t, _e, _a, _f) if _k == "truss"
+                   else FileToolAdapter(_k, _t, _e, _a, _f))
 nodes.register(PdfEditorAdapter())
 nodes.register(AnnotatorAdapter())

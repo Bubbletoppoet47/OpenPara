@@ -238,6 +238,11 @@ class AssemblyAdapter(DocAdapter):
             w.refresh_tree()
         return w
 
+    def sync(self, tab, node):
+        out = super().sync(tab, node)
+        self.relink(tab, node)                                   # components that were just inserted linked have taken what is wired: nothing waits
+        return out
+
     def relink(self, tab, node):
         """A wire was made or removed (or anything else was edited in the schematic): a Parts cell that says refresh with nothing waiting is brought up to date (wiring a part in only
         OFFERS it)."""
@@ -299,18 +304,31 @@ class AssemblyAdapter(DocAdapter):
 
 # ---------------------------------------------------------------------------------------------------------------------------- linked components
 def wired_into(tab, node):
-    """The ids of the Part and Assembly blocks wired into the Parts cell of an assembly block."""
+    """The ids of the Part, Assembly and Truss Generator blocks wired into the Parts cell of an assembly block."""
     return [k.a for k in tab.project.incoming_all(node.id, "parts")]
 
 
+def block_object(tab, n):
+    """(the JSON of what a block gives an assembly as it is now, "part" | "assembly") or (None, "") for a block with no content.  A part gives its part, an assembly its assembly, a
+    Truss Generator its truss as a sub-assembly (members inside it)."""
+    if n.kind == "part":
+        return n.data.get("doc"), "part"
+    if n.kind == "assembly":
+        return n.data.get("asm"), "assembly"
+    if n.kind == "truss":
+        import wb_tools
+        return wb_tools.truss_assembly(tab, n), "assembly"
+    return None, ""
+
+
 def link_sources_of(tab, node):
-    """{block id: the JSON of its part / assembly as the project has it now} of the blocks wired into the assembly's Parts cell (a block with no content is left out)."""
+    """{block id: the JSON of its part / assembly / truss as the project has it now} of the blocks wired into the assembly's Parts cell (a block with no content is left out)."""
     out = {}
     for nid in wired_into(tab, node):
         n = tab.project.nodes.get(nid)
-        if n is None or n.kind not in ("part", "assembly"):
+        if n is None:
             continue
-        obj = n.data.get("doc" if n.kind == "part" else "asm")
+        obj, _kind = block_object(tab, n)
         if obj is not None:
             out[nid] = obj
     return out
@@ -327,7 +345,9 @@ class LinkHook:
         return link_sources_of(self.tab, self.node)
 
     def edit(self, win, lid):
-        return self.tab.open_cell(lid, "geometry")
+        n = self.tab.project.nodes.get(lid)
+        a = nodes.adapter_for(n.kind) if n is not None else None
+        return self.tab.open_cell(lid, getattr(a, "first_cell", "") or "geometry")
 
     def describe(self, win, lid):
         n = self.tab.project.nodes.get(lid)
@@ -349,12 +369,14 @@ def project_sources(tab, exclude=None):
     wired = set(wired_into(tab, tab.project.nodes[exclude])) if exclude in tab.project.nodes else set()
     out = []
     for n in tab.project.nodes.values():
-        if n.id == exclude or n.kind not in ("part", "assembly"):
+        if n.id == exclude or n.kind not in ("part", "assembly", "truss"):
             continue
-        key = "doc" if n.kind == "part" else "asm"
-        if n.data.get(key) is None:
+        if n.kind == "truss" and n.id not in wired:             # a truss is built to be offered: only the ones wired into this assembly
             continue
-        out.append({"name": nodes.safe_stem(n.title), "kind": n.kind, "text": json.dumps(n.data[key]), "node": n.id, "linked": n.id in wired})
+        obj, kind = block_object(tab, n)
+        if obj is None:
+            continue
+        out.append({"name": nodes.safe_stem(n.title), "kind": kind, "text": json.dumps(obj), "node": n.id, "linked": n.id in wired, "what": "truss" if n.kind == "truss" else kind})
     return sorted(out, key=lambda it: not it["linked"])
 
 
@@ -376,7 +398,7 @@ def choose_sources(tab, items, parent=None):
             hd = QListWidgetItem(heads[last])
             hd.setFlags(Qt.ItemFlag.NoItemFlags)
             lst.addItem(hd)
-        li = QListWidgetItem(f"{tab.project.nodes[it['node']].label}  {it['name']}   ({'part' if it['kind'] == 'part' else 'assembly'})")
+        li = QListWidgetItem(f"{tab.project.nodes[it['node']].label}  {it['name']}   ({it.get('what') or ('part' if it['kind'] == 'part' else 'assembly')})")
         li.setData(0x100, it)
         lst.addItem(li)
     v.addWidget(lst)
