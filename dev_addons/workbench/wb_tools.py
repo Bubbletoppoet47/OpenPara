@@ -192,13 +192,99 @@ class FileToolAdapter(nodes.Adapter):
         return p
 
 
+class SheetsSource:
+    """What a Document block takes from the Sheets blocks wired into its Sheets data cell: their NAMED RANGES (as tables) and their CHARTS (as pictures), see sh_share.py.  `fetch()` is what
+    the Document's window and Refresh work from: {Sheets block id: {"title", "tables", "charts", "notes", "skipped_tables", "skipped_charts"}}, read from the file each block keeps (what is
+    open in a Sheets window is read back first), and kept while that file is the same."""
+
+    def __init__(self, tab, node):
+        self.tab, self.node = tab, node
+
+    def blocks(self):
+        prj = self.tab.project
+        out = []
+        for k in prj.incoming_all(self.node.id, "sheets"):
+            n = prj.nodes.get(k.a)
+            if n is not None and n.kind == "sheets" and n not in out:
+                out.append(n)
+        return out
+
+    def fetch(self):
+        self.tab.sync_editors(skip={self.node.id})
+        return {n.id: (self.items(n) if n.data.get("file") else {"title": n.title, "tables": {}, "charts": {}, "skipped_tables": [], "skipped_charts": [],
+                                                                "notes": [f"'{n.title}' has nothing in it yet: open it and put something in."]}) for n in self.blocks()}
+
+    def items(self, n):
+        sig = hashlib.sha1(json.dumps(n.data["file"], sort_keys=True).encode("utf-8")).hexdigest()
+        st = self.tab.node_state.setdefault(n.id, {})
+        cached = st.get("share")
+        if cached and cached[0] == sig:
+            return dict(cached[1], title=n.title)
+        try:
+            import sh_share
+        except ImportError:
+            return {"title": n.title, "tables": {}, "charts": {}, "notes": ["The Sheets add-on is not available here: nothing can be taken from this sheet."], "skipped_tables": [], "skipped_charts": []}
+        folder = os.path.join(nodes.workspace_of(self.tab, n), "share")
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder, exist_ok=True)
+        try:
+            wp.unpack_file(n.data["file"], folder, "share.opsheet")
+            out = sh_share.items_of(os.path.join(folder, "share.opsheet"))
+        except Exception as ex:                                  # noqa: BLE001 - a sheet that cannot be read gives nothing, and says why
+            out = {"tables": {}, "charts": {}, "notes": [f"The sheet could not be read: {type(ex).__name__}: {ex}"], "skipped_tables": [], "skipped_charts": []}
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        st["share"] = (sig, out)
+        return dict(out, title=n.title)
+
+
 class DocumentAdapter(FileToolAdapter):
     """Document: the block keeps ONE .opdoc (a zip: the text, the pictures, the PDF it was read from).  The window works on the block's own file: Save writes it, a PDF or an .opdoc
     that is opened or read in it replaces what is in it (after asking), Save as makes a copy elsewhere and leaves the block as it is (see DocumentsTab.attach_block_file).  The file
-    can hold the PDF it was read from, so the block is fingerprinted by size and time and not read each time the project looks at it."""
+    can hold the PDF it was read from, so the block is fingerprinted by size and time and not read each time the project looks at it.
+
+    The Sheets data cell takes any number of Sheets blocks.  The window puts their named ranges in as tables and their charts in as pictures that FOLLOW the sheet (dc_link.py); Refresh /
+    Update Project writes the ones whose sheet changed again - in the open window as ONE undo step, in a document that is closed in the file."""
 
     def fingerprint(self, path):
         return fingerprint(path)
+
+    def open_cell(self, tab, node, key):
+        w = super().open_cell(tab, node, key)
+        if w is not None and hasattr(w, "attach_sheets_source"):
+            w.attach_sheets_source(SheetsSource(tab, node))
+        return w
+
+    def refresh(self, tab, node, key):
+        if key != "sheets":
+            return None
+        sources = SheetsSource(tab, node).fetch()
+        w = tab.editor_of(node.id)
+        if w is not None and hasattr(w, "sync_links"):
+            rep = w.sync_links(sources)
+            for k in self.sync(tab, node) or []:                 # the window saved what it holds: the block takes it now
+                tab.project.touch(node.id, k)
+        else:
+            rep = self.refresh_file(tab, node, sources)
+        if rep.changed or rep.missing:
+            tab.note(f"{node.label} {node.title}: " + rep.text())
+        return None
+
+    def refresh_file(self, tab, node, sources):
+        """The linked tables and pictures of a document that is not open are written again from the wired Sheets blocks, and the document is saved back into the block."""
+        import dc_link
+        if not node.data.get(self.slot):
+            return dc_link.Report()                              # never opened: nothing is linked yet
+        f = os.path.join(nodes.workspace_of(tab, node), "refresh" + self.ext)
+        self.write(node, f)
+        try:
+            rep = dc_link.sync_file(f, sources)
+            if rep.changed:
+                node.data[self.slot] = self.pack(f)
+                tab.project.touch(node.id, self.first_cell)
+        finally:
+            self.remove(f)
+        return rep
 
     def make_editor(self, h, node, f):
         w = super().make_editor(h, node, f)

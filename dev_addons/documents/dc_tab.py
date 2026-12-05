@@ -16,7 +16,7 @@ import re
 from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QImage, QKeySequence, QPixmap, QShortcut, QTextCharFormat, QTextCursor, QTextDocument
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFontComboBox, QFormLayout, QFrame,
-                             QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget, QTextEdit,
+                             QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget, QTextEdit,
                              QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import dc_export as X
@@ -24,6 +24,7 @@ import dc_file as F
 import dc_gate_tools as GT
 import dc_icons as I
 import dc_import as IMP
+import dc_link as L
 import dc_model as M
 import dc_qt as Q
 import ui_kit
@@ -227,6 +228,7 @@ class DocumentsTab(QWidget):
         self.original = None
         self.unsaved_import = False
         self.block_file = None                  # the file of the Workbench block this tab works on (see attach_block_file)
+        self.sheets_source = None               # what gives this block's Sheets data (see attach_sheets_source)
         self.version = 0                        # moves on with every change of the page and is never used twice (the live gate's "version", see dc_gate_tools)
         self.dialogs = []
         self.media_counter = 0
@@ -395,6 +397,12 @@ class DocumentsTab(QWidget):
             self.group("Find", [[b("find", "Find", self.show_find)]]),
         ])
         self.b_table = b("table", "Table", self.insert_table_dialog)
+        tip = "Needs a Sheets block wired into the Sheets data cell of this Document block in the Workbench"
+        self.b_sheet_table = b("sheet_table", "Table from\nSheets…", lambda: self.insert_from_sheets_dialog("table"), tip="A named range of a wired Sheets block as a table that follows it. " + tip)
+        self.b_sheet_chart = b("sheet_chart", "Chart from\nSheets…", lambda: self.insert_from_sheets_dialog("chart"), tip="A chart of a wired Sheets block as a picture that follows it. " + tip)
+        self.b_links = b("links", "Update\nlinks", self.update_links, tip="Writes the linked tables and pictures again from their Sheets blocks. " + tip)
+        for w in (self.b_sheet_table, self.b_sheet_chart, self.b_links):
+            w.setEnabled(False)
         self.table_btns = {
             "row_above": b("row_above", "Row above", lambda: self.table_op("row_above"), small=True), "row_below": b("row_below", "Row below", lambda: self.table_op("row_below"), small=True),
             "col_left": b("col_left", "Column left", lambda: self.table_op("col_left"), small=True), "col_right": b("col_right", "Column right", lambda: self.table_op("col_right"), small=True),
@@ -404,6 +412,7 @@ class DocumentsTab(QWidget):
         insert = self.page([
             self.group("Insert", [[self.b_table, b("picture", "Picture", self.insert_picture_dialog), b("pagebreak", "Page\nbreak", self.insert_break)]]),
             self.group("Table", [t[:4], t[4:]]),
+            self.group("From Sheets", [[self.b_sheet_table, self.b_sheet_chart, self.b_links]]),
         ])
         self.gate_box = QComboBox()
         for lv in GT.LEVELS:
@@ -1076,6 +1085,90 @@ class DocumentsTab(QWidget):
 
     def insert_break(self):
         Q.insert_page_break(self.edit.textCursor())
+
+    # ------------------------------------------------------------------ tables and pictures that follow a Sheets block (the Workbench, dc_link.py)
+    def attach_sheets_source(self, src):
+        """The tab is the window of a Workbench Document block: `src.fetch()` gives what the Sheets blocks wired into its Sheets data cell have ({block id: {"title", "tables", "charts",
+        "notes", "skipped"}}, see dc_link.py).  The buttons From Sheets work from now on."""
+        self.sheets_source = src
+        for w in (self.b_sheet_table, self.b_sheet_chart, self.b_links):
+            w.setEnabled(src is not None)
+
+    def sheet_choices(self, kind):
+        """[(block id, key, text)] of the tables or charts that the wired Sheets blocks give, and [reasons] for what was left out."""
+        if self.sheets_source is None:
+            return [], ["This document is not a Document block with a Sheets block wired into it."]
+        out, why = [], []
+        srcs = self.sheets_source.fetch()
+        if not srcs:
+            why.append("No Sheets block is wired into this block: draw a wire from the Document cell of a Sheets block to the Sheets data cell of this one.")
+        for nid, src in srcs.items():
+            for key, item in (src.get("tables" if kind == "table" else "charts") or {}).items():
+                out.append((nid, key, f"{src.get('title', nid)}: {item.get('title', key)}"))
+            why += [f"{src.get('title', nid)}: {k}: {r}" for k, r in src.get("skipped_tables" if kind == "table" else "skipped_charts", [])]
+            why += [f"{src.get('title', nid)}: {n}" for n in src.get("notes", [])] if kind == "chart" else []
+        return out, why
+
+    def ask_sheet_item(self, kind, choices):
+        """The index of the table or chart the person picks from `choices` ([text]), or None."""
+        d = QDialog(self)
+        d.setWindowTitle("Table from Sheets" if kind == "table" else "Chart from Sheets")
+        lay = QVBoxLayout(d)
+        lay.addWidget(QLabel("Pick one. It is put in at the cursor and follows the Sheets block: Update Project writes it again when the sheet changes."))
+        lst = QListWidget()
+        lst.addItems(choices)
+        lst.setCurrentRow(0)
+        lst.itemDoubleClicked.connect(lambda _it: d.accept())
+        lay.addWidget(lst)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        lay.addWidget(bb)
+        if d.exec() != QDialog.DialogCode.Accepted or lst.currentRow() < 0:
+            return None
+        return lst.currentRow()
+
+    def insert_from_sheets_dialog(self, kind):
+        choices, why = self.sheet_choices(kind)
+        if not choices:
+            what = "named range (Sheets: Formulas > Names)" if kind == "table" else "chart"
+            self.status.say(f"There is no {what} to take from the wired Sheets blocks." + ("  " + " ".join(why[:2]) if why else ""), "warn")
+            return False
+        i = self.ask_sheet_item(kind, [c[2] for c in choices])
+        if i is None:
+            return False
+        return self.insert_from_sheets(choices[i][0], kind, choices[i][1])
+
+    def insert_from_sheets(self, node_id, kind, key):
+        """Puts the named range (kind "table") or the chart (kind "chart") `key` of the Sheets block `node_id` in at the cursor, linked to it.  -> True when it was put in."""
+        src = (self.sheets_source.fetch() if self.sheets_source is not None else {}).get(node_id)
+        item = ((src or {}).get("tables" if kind == "table" else "charts") or {}).get(key)
+        if item is None:
+            self.status.say(f"'{key}' is not in the wired Sheets block any more.", "bad")
+            return False
+        cur = self.edit.textCursor()
+        bid = M.next_id(self.doc)
+        if kind == "table":
+            L.insert_table(self.qdoc, cur, item, node_id, bid)
+        else:
+            L.insert_chart(self.qdoc, self.media, cur, item, node_id, bid, self.doc.get("page"))
+        self.status.say(f"Put in {item.get('title', key)} from {src.get('title', node_id)}. It follows the Sheets block: Update Project writes it again when that changes (text typed into it is replaced then).", "good")
+        return True
+
+    def sync_links(self, sources):
+        """Writes the linked tables and pictures of this document again where their sources changed (ONE undo step).  -> dc_link.Report"""
+        rep = L.sync(self.qdoc, self.media, sources, self.doc.get("page"))
+        if rep.changed:
+            self.version += 1
+        return rep
+
+    def update_links(self):
+        if self.sheets_source is None:
+            self.status.say("This document is not a Document block with a Sheets block wired into it.", "warn")
+            return None
+        rep = self.sync_links(self.sheets_source.fetch())
+        self.status.say("Linked tables and pictures: " + rep.text(), "good" if not rep.missing else "warn")
+        return rep
 
     # ------------------------------------------------------------------ find
     def show_find(self):

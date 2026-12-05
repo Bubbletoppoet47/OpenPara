@@ -238,6 +238,17 @@ def _claude(p, s):
     p.drawPolyline([QPointF(s * 0.38, s * 0.36), QPointF(s * 0.52, s * 0.5), QPointF(s * 0.38, s * 0.64)])
 
 
+def _linked(base):
+    """An icon with the small blue dot that says "this follows another block" at its lower right."""
+    def draw(p, s):
+        base(p, s)
+        _pen(p, ui_kit.ACCENT, max(1.2, s * 0.07))
+        p.setBrush(QColor(ui_kit.ACCENT))
+        p.drawEllipse(QPointF(s * 0.80, s * 0.80), s * 0.13, s * 0.13)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+    return draw
+
+
 DRAWERS = {
     "claude": _claude,
     "bold": lambda p, s: _letter(p, s, "B", bold=True),
@@ -254,6 +265,7 @@ DRAWERS = {
     "merge": _table(lambda p, s, r: p.fillRect(QRectF(r.left() + 2, r.top() + r.height() / 3 + 2, r.width() - 4, r.height() / 3 - 4), QColor(ui_kit.ACCENT).lighter(190))),
     "split": _table(), "picture": _picture, "pagebreak": _pagebreak, "pdf": _pdf, "open": _open, "save": _save, "saveas": _save, "import": _import,
     "undo": _undo(False), "redo": _undo(True), "paste": _clip("paste"), "copy": _clip("copy"), "cut": _clip("cut"), "find": _find, "nav": _nav, "check": _check,
+    "sheet_table": _linked(_table()), "sheet_chart": _linked(_picture), "links": _linked(_undo(True)),
 }
 
 

@@ -173,17 +173,21 @@ register("study", "Parametric Study", "Design Exploration",
          "Runs the analyses wired into it again and again with other values of their inputs and of the dimensions of the parts they use", "")
 # Sheets takes the results of any number of Parametric Studies into its Study Results cell: in the Sheets window only THESE studies can be imported (a study is never imported from
 # anywhere else in a workbench block); the cell is optional, a spreadsheet needs no study.
+# The Sheets cell gives its named ranges (as tables) and its charts (as pictures) to the Sheets data cell of a Document block ("sheet_data").
 register("sheets", "Sheets", "Component Tools",
-         [CellSpec("studies", "Study Results", "import", (), ("study",), False, True, (), optional=True), ("document", "Sheets", "data")],
-         "A spreadsheet; the results of the Parametric Studies wired into it can be imported onto its sheets", ".opsheet")
+         [CellSpec("studies", "Study Results", "import", (), ("study",), False, True, (), optional=True), ("document", "Sheets", "data", ("sheet_data",))],
+         "A spreadsheet; the results of the Parametric Studies wired into it can be imported onto its sheets; its named ranges and charts can be wired into a Document", ".opsheet")
 # A drawing takes the Parts and Assemblies wired into its Models cell as the things it shows (any number): they are the "Part / Assembly to Insert" of its Model View, and a change in
 # one of them is a refresh of the cell (the views are drawn again).  Without a wire there is nothing to draw: the cell says incomplete.
 register("drawing", "Drawing", "Component Tools",
          [CellSpec("models", "Models", "import", (), ("geometry",), True, True), ("document", "Drawing", "data")],
          "A drawing of the parts and assemblies wired into it: views on a standard sheet, exported as a PDF", ".opdraw")
-# A document is a word-processor document (the Documents add-on): written in its own window or read from a PDF, kept in the block as one .opdoc file.  It has no wires.
-register("document", "Document", "Component Tools", [("document", "Document", "data")],
-         "A word-processor document: write it here or read a PDF into editable text; exported as an .opdoc file or as a PDF from its window", ".opdoc")
+# A document is a word-processor document (the Documents add-on): written in its own window or read from a PDF, kept in the block as one .opdoc file.  Its Sheets data cell takes the
+# Sheets blocks wired into it (any number; none is fine): the document's window puts their named ranges in as tables and their charts in as pictures that FOLLOW the sheet, and Refresh /
+# Update Project writes them again when the sheet changed.  Nothing goes the other way: a document gives nothing to another block.
+register("document", "Document", "Component Tools",
+         [CellSpec("sheets", "Sheets data", "import", (), ("sheet_data",), False, True, (), True), ("document", "Document", "data")],
+         "A word-processor document: write it here or read a PDF into editable text; tables and charts of the Sheets blocks wired into it can be put in and follow them; exported as an .opdoc file or as a PDF from its window", ".opdoc")
 # A slicer takes the Parts and Assemblies wired into its Geometry cell (any number) and puts them on the plate of a printer: Setup holds the printer, the print profile, the filament, the
 # settings the person changed and where each part sits; Slicing runs Orca Slicer's engine (the Slicer add-on) and gives the toolpaths (the G-code and where every road of plastic is);
 # Preview shows the layers and exports the G-code.  Nothing of the result is saved in the project: after opening, Slicing says update.

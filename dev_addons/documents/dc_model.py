@@ -17,7 +17,8 @@ A block is a dict with an "id" ("b1", "b2" ... never reused inside a document) a
     page_break
 
 and, when the block came from a PDF, "prov": {"page": n, "bbox": [x0, y0, x1, y1]} (where it was on that page) and "notes": [plain sentences about what
-the import was unsure of, shown in the import check).  A run is {"text": "...", plus only what differs from plain text:
+the import was unsure of, shown in the import check).  A table or figure that follows a Sheets block of the Workbench (dc_link.py) has "link": {"from": the Sheets block's id,
+"kind": "table" | "chart", "key": the named range or "Sheet!chart", "sig": a fingerprint of what the block was last made from, "title": what to call it}.  A run is {"text": "...", plus only what differs from plain text:
 "b", "i", "u", "sup", "sub", "math": True, "hl": "#rrggbb" (highlight), "color": "#rrggbb", "font": "Arial", "size": 11.0 (points)}.
 
 Everything that reads or changes a document goes through here, so the tab, the importer, the exporter and the tests agree on what a valid document is.
@@ -207,10 +208,21 @@ def validate(doc):
                 if not (0 <= c.get("r", -1) < rows and 0 <= c.get("c", -1) < cols and c.get("r", 0) + c.get("rs", 1) <= rows and c.get("c", 0) + c.get("cs", 1) <= cols):
                     raise DocError(f"{where} has a cell outside its table.")
                 _check_runs(c.get("runs"), where + " (a cell)")
+            _check_link(b, where)
         elif k == "figure":
             if not MEDIA.match(str(b.get("image", ""))):
                 raise DocError(f"{where} is a picture with an unusable file name ({b.get('image')!r}).")
+            _check_link(b, where)
     return doc
+
+
+def _check_link(b, where):
+    """A table or picture that follows a Sheets block of the Workbench has "link": {"from": block id, "kind": "table" | "chart", "key": name or chart, "sig": what it was made from}."""
+    lk = b.get("link")
+    if lk is None:
+        return
+    if not (isinstance(lk, dict) and lk.get("kind") in ("table", "chart") and all(isinstance(lk.get(k), str) and lk[k] for k in ("from", "key")) and isinstance(lk.get("sig", ""), str)):
+        raise DocError(f"{where} has a link to a Sheets block that cannot be read.")
 
 
 def _check_runs(runs, where):

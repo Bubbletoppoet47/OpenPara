@@ -7,7 +7,8 @@ the model looks there.
     style_of(kind, level)             -> Style: the size, weight, alignment and spacing a kind of block has
     apply_style(cursor, kind, level)  gives the block under the cursor (and its text) the style of that kind of block
 
-Where the model's data lives in Qt: the kind of a block, its id, where it came from in the PDF (prov) and the import's notes are properties of the block's format, so they
+Where the model's data lives in Qt: the kind of a block, its id, where it came from in the PDF (prov), the import's notes and the LINK of a table or picture that follows a Sheets
+data block of the Workbench (dc_link.py) are properties of the block's (or table's) format, so they
 follow the block through typing, splitting and moving (a block that is split gets a fresh id and no prov for the new half).  A figure is a block that holds one picture
 (a resource called media/...).  A table is a QTextTable.  A page break is a small grey line of text that the export ignores.  Lists are QTextLists, one per nesting level.
 
@@ -27,7 +28,7 @@ import dc_model as M
 
 PX = 96.0 / 72.0                                                    # one point in the document's pixels
 UP = QTextFormat.Property.UserProperty.value
-P_KIND, P_ID, P_PROV, P_NOTES, P_MATH, P_HEADER, P_EQ, P_ALT = (UP + i for i in range(1, 9))
+P_KIND, P_ID, P_PROV, P_NOTES, P_MATH, P_HEADER, P_EQ, P_ALT, P_LINK = (UP + i for i in range(1, 10))
 DEFAULT_FONT, DEFAULT_SIZE = "Arial", 11.0
 BREAK_TEXT = "· · ·   page break   · · ·"
 ORDERED_STYLES = (QTextListFormat.Style.ListDecimal, QTextListFormat.Style.ListLowerAlpha, QTextListFormat.Style.ListUpperAlpha,
@@ -168,6 +169,8 @@ def load_into(qdoc, doc, media):
             bf2.setAlignment(Qt.AlignmentFlag.AlignHCenter)
             bf2.setProperty(P_ALT, b.get("alt", ""))
             bf2.setProperty(P_EQ, bool(b.get("eq")))
+            if b.get("link"):
+                bf2.setProperty(P_LINK, json.dumps(b["link"]))
             cur.setBlockFormat(bf2)
         elif kind == "page_break":
             cf = QTextCharFormat()
@@ -196,6 +199,8 @@ def _insert_table(cur, qdoc, b):
         tf.setProperty(P_PROV, json.dumps(b["prov"]))
     if b.get("notes"):
         tf.setProperty(P_NOTES, json.dumps(b["notes"]))
+    if b.get("link"):
+        tf.setProperty(P_LINK, json.dumps(b["link"]))
     table = cur.insertTable(int(b["rows"]), int(b["cols"]), tf)
     cells = sorted(b.get("cells", []), key=lambda c: (c["r"], c["c"]))
     for c in cells:                                                  # merge first, so that a spanned cell has one place to be filled
@@ -312,6 +317,8 @@ def _block_to_model(block, doc, seen):
             return None
         out["kind"] = "figure"
         out.update(image=img.name(), w=round(img.width() / PX, 1), h=round(img.height() / PX, 1), alt=bf.property(P_ALT) or "", eq=bool(bf.property(P_EQ)))
+        if first and _json(bf, P_LINK, None):
+            out["link"] = _json(bf, P_LINK, None)
     else:
         st = style_of(kind, level)
         out["runs"] = _runs_of_block(block, st)
@@ -397,6 +404,8 @@ def _table_to_model(table, doc, seen):
         out["prov"] = _json(tf, P_PROV, None)
     if first and _json(tf, P_NOTES, []):
         out["notes"] = _json(tf, P_NOTES, [])
+    if first and _json(tf, P_LINK, None):
+        out["link"] = _json(tf, P_LINK, None)
     return out
 
 
@@ -524,13 +533,18 @@ def insert_table(cursor, rows, cols, header=True):
     return cursor.currentTable()
 
 
-def insert_figure(cursor, name, w_pt, h_pt, alt=""):
-    """A picture on a line of its own at the cursor; `name` is the resource name (media/...) that was added to the document."""
+def insert_figure(cursor, name, w_pt, h_pt, alt="", bid=None, link=None):
+    """A picture on a line of its own at the cursor; `name` is the resource name (media/...) that was added to the document.  `bid` is its block id and `link` its link to a
+    Sheets chart (dc_link.py), when it has them."""
     cursor.beginEditBlock()
     if cursor.block().text():
         cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
     bf = QTextBlockFormat()
     bf.setProperty(P_KIND, "figure")
+    if bid:
+        bf.setProperty(P_ID, bid)
+    if link:
+        bf.setProperty(P_LINK, json.dumps(link))
     bf.setProperty(P_ALT, alt)
     bf.setProperty(P_EQ, False)
     bf.setAlignment(Qt.AlignmentFlag.AlignHCenter)
