@@ -115,7 +115,7 @@ ok("the LiDAR network is the fifth type, with its own ribbon button, its own rig
 
 # ---- its rows are its own
 mine = [w.lid_range, w.lid_share, w.lid_stride_train, w.lid_stride_val, w.lid_epochs, w.lid_patience, w.lid_batch, w.lid_width, w.lid_lr, w.lid_head, w.lid_bins, w.lid_soft, w.lid_weights,
-        w.lid_seed]
+        w.lid_seed, w.lid_cores]
 assert not any(x.isHidden() for x in mine), [i for i, x in enumerate(mine) if x.isHidden()]
 assert not w.seeds.isEnabled() and not w.lrs_box.isEnabled() and not w.cont_on.isEnabled(), "no seeds-and-rates, no continuing from a model"
 assert w.lid_range.value() == 0 and w.lid_range.specialValueText() == "from the dots"
@@ -132,7 +132,7 @@ w.lid_head.setCurrentIndex(w.lid_head.findData("number")); app.processEvents()
 assert not w.lid_bins.isEnabled() and not w.lid_soft.isEnabled(), "the number of ranges and the softness mean nothing for a one-number answer"
 w.lid_head.setCurrentIndex(w.lid_head.findData("bins")); app.processEvents()
 assert w.lid_bins.isEnabled() and w.lid_soft.isEnabled()
-for k in ("lid_range", "lid_share", "lid_stride_train", "lid_stride_val", "lid_epochs", "lid_patience", "lid_batch", "lid_width", "lid_lr", "lid_head", "lid_bins", "lid_soft", "lid_weights", "lid_seed"):
+for k in ("lid_range", "lid_share", "lid_stride_train", "lid_stride_val", "lid_epochs", "lid_patience", "lid_batch", "lid_width", "lid_lr", "lid_head", "lid_bins", "lid_soft", "lid_weights", "lid_seed", "lid_cores"):
     assert tt.HINTS.get(k), f"the row {k} has a hint"
 w.type_box.setCurrentIndex(w.type_box.findData("yolo")); app.processEvents()
 assert all(x.isHidden() for x in mine) and w.kind_stack.currentIndex() == 1, "the rows of the LiDAR network are not shown for a detector"
@@ -181,11 +181,14 @@ w.lid_seed.setValue(5); w.lid_epochs.setValue(3); w.lid_batch.setValue(2); w.lid
 w.lid_patience.setValue(12)
 w.lid_weights.setChecked(False)
 w.lid_bins.setValue(48); w.lid_soft.setValue(15)
+assert w.lid_cores.value() == 0 and w.lid_cores.specialValueText() == "automatic", "the cores box starts at automatic"
+w.lid_cores.setValue(6)
 w.lid_lr.setText("0.005"); w.lid_lr.editingFinished.emit(); app.processEvents()               # (typed: the box tells the window only then)
 wait(lambda: not getattr(w, "_lid_busy", False))
 saved = w.tp.settings["model"]["params"]
 assert saved == {"range_m": None, "share": 33, "stride_train": 2, "stride_val": 3, "seed": 5, "lr": 0.005, "epochs": 3, "batch": 2, "width": 128, "patience": 12, "weights": False,
-                 "head": "bins", "bins": 48, "softness": 15}, saved
+                 "head": "bins", "bins": 48, "softness": 15, "cores": 6}, saved
+assert w.tp.lidar_params()["cores"] == 6 and tc.LIDAR_DEFAULTS["cores"] == 0, "the cores box is saved with the other numbers; a new project says automatic"
 assert w.tp.lidar_params()["patience"] == 12 and w.tp.lidar_params()["weights"] is False
 assert w.tp.lidar_params({"epochs": 5})["weights"] is True and tc.LIDAR_DEFAULTS["weights"] is True, "settings saved before the tick box existed train with the weights, like a new project"
 old = w.tp.lidar_params({"epochs": 5})

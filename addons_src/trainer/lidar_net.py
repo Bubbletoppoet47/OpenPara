@@ -213,31 +213,44 @@ def pick_device():
 
 
 # ---------------------------------------------------------------- scoring at held-out dots
+def eval_loader(rows, w, h, range_m, batch=16, workers=0):
+    """The loader that gives the pictures of `rows` in order for scoring.  With helpers they stay alive between epochs (persistent), so they are not started again at every epoch."""
+    return torch.utils.data.DataLoader(Frames(rows, w, h, range_m, False), batch_size=batch, shuffle=False, num_workers=workers, persistent_workers=workers > 0)
+
+
+def _read_dots(row):
+    d = ld.read_depth_mm(row["depth"])
+    u, v, z = ld.dots_of(d)
+    return d.shape[1], d.shape[0], u, v, z
+
+
 @torch.no_grad()
-def evaluate(model, rows, w, h, range_m, device, batch=16, seed=0, workers=0, amp=False, cal=None):
+def evaluate(model, rows, w, h, range_m, device, batch=16, seed=0, workers=0, amp=False, cal=None, loader=None, threads=1):
     """The error of the network at the dots of held-out frames.  -> (scores at all dots, scores at the hidden dots the baseline was asked for), both as lidar_data.score_dots.
     With `cal` (lidar_data.calibrate_weights) both also hold "by_trust": the error at the dots of well supported cells, middle ones and poorly supported ones (lidar_data.trust_scores).
-    Nothing here is weighted: every dot counts once, so the score is the same with the weights on or off."""
+    Nothing here is weighted: every dot counts once, so the score is the same with the weights on or off.
+    `loader` = an eval_loader of the same rows kept between calls (else one is made, with `workers` helpers); `threads` read the depth images of the frames ahead of the scoring: the numbers
+    are the same with any of them."""
     model.eval()
-    dl = torch.utils.data.DataLoader(Frames(rows, w, h, range_m, False), batch_size=batch, shuffle=False, num_workers=workers)
+    dl = loader if loader is not None else eval_loader(rows, w, h, range_m, batch, workers)
     pa, ta, ph, th, la, lh = [], [], [], [], [], []
     k = 0
+    dots = ld.par_iter(_read_dots, rows, threads)
     for img, _ln, _m, _f, _w in dl:
         with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
             maps = model.depth(img.to(device)).cpu().numpy()
         for j in range(maps.shape[0]):
             r = rows[k]
             k += 1
-            d = ld.read_depth_mm(r["depth"])
-            u, v, z = ld.dots_of(d)
-            p = ld.sample_map(maps[j], u, v, d.shape[1], d.shape[0])
+            dw, dh, u, v, z = next(dots)
+            p = ld.sample_map(maps[j], u, v, dw, dh)
             pa.append(p)
             ta.append(z)
             hide = ld.hidden_dots(r["id"], len(z), seed)
             ph.append(p[hide])
             th.append(z[hide])
             if cal:
-                lv = ld.dot_levels(u, v, z, d.shape[1], d.shape[0], w, h, range_m, cal)
+                lv = ld.dot_levels(u, v, z, dw, dh, w, h, range_m, cal)
                 la.append(lv)
                 lh.append(lv[hide])
     cat = lambda xs, dt=float: np.concatenate(xs) if xs else np.zeros(0, dt)       # noqa: E731
@@ -276,6 +289,10 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     dl = torch.utils.data.DataLoader(Frames(rows_train, w, h, range_m, True, cal, distort, seed), batch_size=batch, shuffle=True, num_workers=workers, drop_last=len(rows_train) > batch,
                                      pin_memory=device.type == "cuda", persistent_workers=workers > 0)
     epochs = int(cfg.get("epochs", 30))
+    threads = max(1, int(cfg.get("threads", 1)))
+    ebatch = max(1, min(16, batch * 2))
+    val_dl = eval_loader(rows_val, w, h, range_m, ebatch, min(workers, 4)) if rows_val and workers > 0 else None        # scoring after every epoch: its helpers stay alive between epochs
+    probe_dl = eval_loader(probe, w, h, range_m, ebatch, min(workers, 2)) if probe and workers > 0 else None
     steps = max(1, len(dl)) * epochs
     opt = torch.optim.AdamW(model.parameters(), lr=float(cfg.get("lr", 2e-3)), weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=float(cfg.get("lr", 2e-3)), total_steps=steps, pct_start=ld.ONECYCLE_PCT)
@@ -319,8 +336,8 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
             sched.step()
             total += float(loss)
             n += 1
-        sc, sh = evaluate(model, rows_val, w, h, range_m, device, batch=max(1, min(16, batch * 2)), seed=seed, workers=0, amp=amp, cal=cal) if rows_val else (None, None)
-        tr = evaluate(model, probe, w, h, range_m, device, batch=max(1, min(16, batch * 2)), seed=seed, workers=0, amp=amp)[0] if probe else None
+        sc, sh = evaluate(model, rows_val, w, h, range_m, device, batch=ebatch, seed=seed, workers=0, amp=amp, cal=cal, loader=val_dl, threads=threads) if rows_val else (None, None)
+        tr = evaluate(model, probe, w, h, range_m, device, batch=ebatch, seed=seed, workers=0, amp=amp, loader=probe_dl, threads=threads)[0] if probe else None
         row = {"epoch": epoch, "loss": total / max(1, n), "val_median_rel": sc["median_rel"] if sc else None, "val_within_20": sc["within_20"] if sc else None,
                "val_mae_m": sc["mae_m"] if sc else None, "seconds": time.time() - t0}
         if tr and tr.get("n"):

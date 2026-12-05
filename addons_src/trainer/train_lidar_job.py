@@ -33,7 +33,7 @@ import lidar_data as ld  # noqa: E402
 import lidar_eval as le  # noqa: E402
 import lidar_model as lm  # noqa: E402
 
-DEFAULTS = {"range_m": None, "seed": 0, "lr": 2e-3, "patience": 0, "workers": None, "weights": True, "head": "bins", "bins": 64, "softness": 10}
+DEFAULTS = {"range_m": None, "seed": 0, "lr": 2e-3, "patience": 0, "workers": None, "weights": True, "head": "bins", "bins": 64, "softness": 10, "cores": 0}
 
 
 def fail(job, message):
@@ -73,6 +73,17 @@ def verdict(sc_net, base):
     return out
 
 
+def prep_text(prep):
+    """The log line (or two) about the work done before the job started, from job["prep"] (the Trainer made it): how many pictures were listed and chosen, and how long each part took."""
+    if not prep:
+        return []
+    bits = [f"{int(prep.get('listed', 0)):,} pictures listed, {int(prep.get('chosen', 0)):,} chosen"]
+    for key, what in (("choose_s", "chosen from the list"), ("look_s", "files looked at"), ("link_s", "files linked"), ("stats_s", "dots counted")):
+        if prep.get(key) is not None:
+            bits.append(f"{what} in {float(prep[key]):.1f} s")
+    return ["getting the frames ready: " + ", ".join(bits) + (f" ({int(prep['threads'])} threads)" if prep.get("threads") else "")]
+
+
 def run(job, say=None):
     say = say or (lambda text="": print(text, flush=True))
     P = dict(DEFAULTS, **(job.get("params") or {}))
@@ -92,6 +103,8 @@ def run(job, say=None):
     say(f"{len(train_rows)} training frames, {len(val_rows)} held out" + (f", {fr['split'].get('gap', 0)} left out between them" if fr.get("split", {}).get("gap") else "")
         + (f", {fr['split']['skip']:,} skipped by the strides (one in {fr['split'].get('train_stride', 1)} trains, one in {fr['split'].get('val_stride', 1)} is scored)" if fr.get("split", {}).get("skip") else "")
         + f" ({fr['split'].get('mode_used', fr['split'].get('mode', '?'))}" + (f"; {fr['split']['note']}" if fr["split"].get("note") else "") + ")")
+    for line in prep_text(job.get("prep")):
+        say(line)
     for line in ld.hist_text(stats, range_m):
         say(line)
     for w in camera.get("warnings", []):
@@ -101,12 +114,13 @@ def run(job, say=None):
 
     val_frames = [frame_of(r) for r in val_rows]
     t0 = time.time()
-    base = ld.baseline_eval(val_frames, range_m, seed=seed)
+    threads = ld.io_threads(P.get("cores"))
+    base = ld.baseline_eval(val_frames, range_m, seed=seed, workers=threads)
     for line in ld.baseline_text(base):
         say(line)
     with open(os.path.join(run_dir, "baseline.json"), "w", encoding="utf-8") as f:
         json.dump(base, f, indent=1)
-    say(f"(the baseline took {time.time() - t0:.0f} s)")
+    say(f"(the baseline took {time.time() - t0:.1f} s, reading with {threads} threads)")
     box_rows = fr.get("boxes") or []
 
     def box_report(net_map=None):
@@ -136,15 +150,15 @@ def run(job, say=None):
         import torch
     except ImportError as e:
         return fail(job, f"PyTorch is not installed in the training Python ({e}), so the network cannot be trained. The baseline above does not need it.")
-    workers = P["workers"] if P["workers"] is not None else min(4, os.cpu_count() or 1)
+    workers = P["workers"] if P["workers"] is not None else ld.loader_workers(P.get("cores"))
     cal = None
     if P.get("weights", True):                                     # how far each cell can be trusted: set from the training frames, at the network's size
         t0 = time.time()
-        cal = ld.calibrate_weights([frame_of(r) for r in train_rows], pw, ph, range_m)
+        cal = ld.calibrate_weights([frame_of(r) for r in train_rows], pw, ph, range_m, workers=threads)
         say("")
         for line in ld.weights_text(cal):
             say(line)
-        say(f"(setting the weights took {time.time() - t0:.0f} s)")
+        say(f"(setting the weights took {time.time() - t0:.1f} s)")
         say("")
     else:
         say("")
@@ -153,7 +167,7 @@ def run(job, say=None):
         say("")
     head = ld.clean_head(P["head"], P["bins"], float(P["softness"]) / 100.0)             # the setting is in per cent of the distance; the network's own number is in ln distance
     cfg = {"size": size, "width": pw, "height": ph, "range_m": range_m, "epochs": int(job["epochs"]), "batch": int(job["batch"]), "lr": float(P["lr"]), "seed": seed,
-           "workers": int(workers), "patience": int(P["patience"]), "weights": cal, "head": head, "distortions": job.get("distortions")}
+           "workers": int(workers), "threads": int(threads), "patience": int(P["patience"]), "weights": cal, "head": head, "distortions": job.get("distortions")}
     best_pt = os.path.join(run_dir, "best_state.pt")
     res = lnet.train(train_rows, val_rows, cfg, log=lambda s: print(s, flush=True), on_best=lambda _e, st: torch.save(st, best_pt))
     sc, sh = res["scores"], res["scores_hidden"]
@@ -229,7 +243,7 @@ def make_selftest_job(folder, frames=24, size="n", epochs=3):
         rows[split].append({"id": name, "session": "st", "index": k, "image": os.path.join(folder, "lidar", "images", name + ".jpg"),
                             "depth": os.path.join(folder, "lidar", "depth", name + ".png"), "width": W, "height": H, "annotated": False})
     allf = [frame_of(r) for r in rows["train"] + rows["val"]]
-    stats = ld.range_stats(allf)
+    stats = ld.range_stats(allf, workers=2)
     with open(os.path.join(folder, "lidar", "frames.json"), "w", encoding="utf-8") as f:
         json.dump({"train": rows["train"], "val": rows["val"], "split": {"mode": "blocks", "gap": 0}, "camera": {"image_size": [W, H], "camera_matrix": None, "warnings": [], "consistent": True},
                    "stats": stats}, f)

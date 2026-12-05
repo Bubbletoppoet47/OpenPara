@@ -1278,14 +1278,34 @@ class TrainingProject:
         return lidar_data().counts_of(self.lidar_data_project())
 
     def lidar_plan(self, params=None):
-        """What a LiDAR run would use, without making anything: -> {"frames": [...], "assign": {id: side}, "split": info, "camera": ..., "params": ...}.  The window shows it.
-        Every frame's files are looked at (a run needs them to be there), so with many frames this takes a while: the window asks for it only when the frames are counted or a run starts."""
+        """What a LiDAR run would use, without making anything: -> {"frames": [...], "assign": {id: side}, "split": info, "camera": ..., "params": ..., "timing": {...}}.
+        The pictures are CHOSEN first, from the manifest alone (which recordings are held out, then the 1st and every Nth picture of each: nothing is looked at), and only the files of the
+        pictures that were chosen are then looked for (many at a time: the folders are listed once when most of their files are wanted).  A chosen picture that lacks a file is left out
+        ("missing" in the allocation, counted in split["missing"] and said in its note); a picture that is skipped is never looked at.  "frames" are all the pictures the manifest lists
+        (a window that browses them reads them when it shows one), without the ones that were found to be missing."""
         ld = lidar_data()
         prm = self.lidar_params(params)
-        frames = ld.frames_of(self.lidar_data_project())
-        assign, info = ld.allocate_frames(frames, float(prm["share"]) / 100.0, int(prm["seed"]), prm["stride_train"], prm["stride_val"], pins=self.lidar_pins())
+        src = self.lidar_data_project()
+        t0 = time.perf_counter()
+        listed = ld.listed_frames(src, paths=True)
+        assign, info = ld.allocate_frames(listed, float(prm["share"]) / 100.0, int(prm["seed"]), prm["stride_train"], prm["stride_val"], pins=self.lidar_pins())
+        t1 = time.perf_counter()
+        threads = ld.io_threads(prm.get("cores"))
+        lost = ld.missing_frames(listed, assign, threads)
+        for i in lost:
+            assign[i] = "missing"
+        if lost:
+            gone = set(lost)
+            listed = [f for f in listed if f.id not in gone]
+            for key in ("train", "val"):
+                info[key] = sum(1 for v in assign.values() if v == key)
+            info["missing"] = len(lost)
+            info["note"] = "; ".join(x for x in (info.get("note"), f"{len(lost):,} of the chosen pictures lack a picture or a depth file") if x)
         info["pins"] = self.lidar_pins()
-        return {"frames": frames, "assign": assign, "split": info, "params": prm}
+        t2 = time.perf_counter()
+        chosen = info.get("train", 0) + info.get("val", 0) + len(lost)
+        return {"frames": listed, "assign": assign, "split": info, "params": prm,
+                "timing": {"listed": info.get("frames", 0), "chosen": chosen, "threads": threads, "choose_s": t1 - t0, "look_s": t2 - t1}}
 
     def lidar_pins(self):
         """The recordings the person marked by hand for the LiDAR network: {recording: "train" | "val"}.  A recording that is not here (or was set back to "auto") is left to the share.
@@ -1319,33 +1339,42 @@ class TrainingProject:
         return rows, info
 
     def freeze_lidar(self, dest, plan, progress_cb=None, stop=None):
-        """The frames of a LiDAR run into dest/lidar (pictures and depth images hard-linked or copied) and dest/lidar/frames.json: the rows of the frames that train and of the frames that
-        are held out, the split, the camera of the recordings and the histogram of the dots of the training frames.  The frames left out between them are not copied."""
+        """The frames of a LiDAR run into dest/lidar (pictures and depth images hard-linked or copied, many at a time) and dest/lidar/frames.json: the rows of the frames that train and of
+        the frames that are held out, the split, the camera of the recordings and the histogram of the dots of the training frames.  The frames left out between them are not copied.
+        -> {"train", "val", "gap", "stats", "camera", "timing": {"link_s", "stats_s", "threads"}}"""
         ld = lidar_data()
         base = os.path.join(dest, "lidar")
         os.makedirs(os.path.join(base, "images"), exist_ok=True)
         os.makedirs(os.path.join(base, "depth"), exist_ok=True)
         rows = {"train": [], "val": []}
         frames = [f for f in plan["frames"] if plan["assign"].get(f.id) in ("train", "val")]
-        for k, f in enumerate(frames):
-            if stop and k % 50 == 0 and stop():
-                raise Cancelled()
-            if progress_cb and k % 10 == 0:
-                progress_cb(k, len(frames))
+        threads = ld.io_threads(plan["params"].get("cores"))
+
+        def put(f):
             img, dep = os.path.join(base, "images", f.id + ".jpg"), os.path.join(base, "depth", f.id + ".png")
             for src, dst in ((f.image, img), (f.depth, dep)):
                 try:
                     os.link(src, dst)
                 except OSError:
                     shutil.copyfile(src, dst)
-            rows[plan["assign"][f.id]].append({"id": f.id, "session": f.session, "index": f.index, "image": img, "depth": dep, "width": f.width, "height": f.height, "annotated": f.annotated})
+            return {"id": f.id, "session": f.session, "index": f.index, "image": img, "depth": dep, "width": f.width, "height": f.height, "annotated": f.annotated}
+        t0 = time.perf_counter()
+        for k, row in enumerate(ld.par_iter(put, frames, threads)):
+            if stop and k % 50 == 0 and stop():
+                raise Cancelled()
+            if progress_cb and k % 10 == 0:
+                progress_cb(k, len(frames))
+            rows[plan["assign"][row["id"]]].append(row)
+        t1 = time.perf_counter()
         src = self.lidar_data_project()
         cam = ld.camera_of(src, plan["frames"])
-        stats = ld.range_stats([ld.Frame(r["id"], r["session"], r["index"], r["image"], r["depth"], r["width"], r["height"], 0, r["annotated"]) for r in rows["train"]])
+        stats = ld.range_stats([ld.Frame(r["id"], r["session"], r["index"], r["image"], r["depth"], r["width"], r["height"], 0, r["annotated"]) for r in rows["train"]], workers=threads)
+        t2 = time.perf_counter()
         with open(os.path.join(base, "frames.json"), "w", encoding="utf-8") as fh:
             json.dump({"train": rows["train"], "val": rows["val"], "split": plan["split"], "camera": cam, "stats": stats, "params": plan["params"],
                        "boxes": lidar_eval().box_rows(src, plan["frames"], plan["assign"], "val")}, fh)
-        return {"train": len(rows["train"]), "val": len(rows["val"]), "gap": plan["split"].get("gap", 0), "stats": stats, "camera": cam}
+        return {"train": len(rows["train"]), "val": len(rows["val"]), "gap": plan["split"].get("gap", 0), "stats": stats, "camera": cam,
+                "timing": {"link_s": t1 - t0, "stats_s": t2 - t1, "threads": threads}}
 
     def _start_lidar(self, m, spec, python, me_name, tell, stop):
         """The LiDAR network: no boxes and no distorted copies, the frames with a depth image (all of them, annotated or not: from the wired Annotator where there is one, else the
@@ -1378,7 +1407,8 @@ class TrainingProject:
                "imgsz": int(prm["width"]), "workers": 2, "device": None, "classes": [], "counts": {"train": out["train"], "val": out["val"]}, "distance": True, "dist_counts": {"train": 0, "val": 0},
                "lr": None, "start_weights": None, "based_on": None, "distance_only": True, "models_key": spec["models_key"],
                "models_dirs": [self.models_dir] + ([annotator_models_dir()] if self.publish_shared else []), "trainer": (m.get("name") or "").strip() or me_name or "trainer", "model_name": (m.get("name") or "").strip(),
-               "lib_dir": ANNOTATOR_APP, "params": {k: v for k, v in prm.items() if k in ("range_m", "seed", "lr", "patience", "weights", "head", "bins", "softness")},
+               "lib_dir": ANNOTATOR_APP, "params": {k: v for k, v in prm.items() if k in ("range_m", "seed", "lr", "patience", "weights", "head", "bins", "softness", "cores")},
+               "prep": dict(plan.get("timing") or {}, **(out.get("timing") or {})),
                "distortions": lidar_distortions(self.settings["distortions"]),
                "geo_models": [v["path"] for v in self.list_distance_models() if v.get("family") != lidar_model().FAMILY and str(v["path"]).lower().endswith(DISTANCE_EXT)]}
         with open(os.path.join(run_dir, "job.json"), "w", encoding="utf-8") as f:
@@ -1483,7 +1513,7 @@ class TrainingProject:
 
 
 LIDAR_DEFAULTS = {"range_m": None, "share": 20, "stride_train": 1, "stride_val": 1, "seed": 0, "lr": 0.002, "epochs": 40, "batch": 8, "width": 320, "patience": 0, "weights": True,
-                  "head": "bins", "bins": 64, "softness": 10}      # head: "bins" = a spread of chances over `bins` distance ranges (softness in per cent of the distance), "number" = one number per cell
+                  "head": "bins", "bins": 64, "softness": 10, "cores": 0}      # head: "bins" = a spread of chances over `bins` distance ranges (softness in per cent of the distance), "number" = one number per cell
 
 
 class Job:

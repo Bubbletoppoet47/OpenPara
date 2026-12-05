@@ -5,6 +5,8 @@ A LiDAR network looks at the picture and nothing else, and says for every pixel 
 the Trainer's job (which needs PyTorch) and the tests (which do not) read the same numbers:
 
     frames_of(project)            every picture of the project that has a depth image, annotated or not (the network needs no boxes)
+    existing_paths / missing_frames / par_iter / io_threads / loader_workers
+                                  how the files are looked at, linked and read with many threads (the disk is the limit, not the processor); only the pictures that are CHOSEN are looked at
     allocate_frames(...)          which of them train and which are held out: whole recordings (chosen by a share, pinned by hand), then every Nth picture of each side
     listed_frames(project)        the same frames as the manifest lists them, with no file looked for (the table of recordings and the preview use it)
     split_frames(...)             the earlier way: whole recordings, or blocks of consecutive pictures with a gap beside them (kept for the tests and old runs)
@@ -19,10 +21,12 @@ the Trainer's job (which needs PyTorch) and the tests (which do not) read the sa
 The relative error is |predicted - labelled| / labelled, the one the Trainer's distance models are scored with (eval_harness); both numbers are held to the range first
 (a labelled 45 m with a range of 30 m is 30 m, and a prediction of 30 m for it is right).  Distances are metres of z-depth along the optical axis, as the depth PNG has them.
 """
+import itertools
 import math
 import os
 import zlib
-from collections import namedtuple
+from collections import deque, namedtuple
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -40,6 +44,7 @@ COUNT_PERCENTILE = 75.0                      # the dots per cell that count as "
 SPREAD_PERCENTILES = (50.0, 95.0)            # of the cells with two dots or more: the spread at which trust starts to fall, and the spread at which it is down to the floor
 TRUST_EDGES = (1.0 / 3.0, 2.0 / 3.0)         # the trust (0 to 1) of a cell is "low" below the first, "high" from the second, "middle" between
 TRUST_NAMES = ("low", "middle", "high")
+LIST_RATIO = 4                               # a folder is listed once (instead of one lookup per file) when the files wanted from it are at least 1 in LIST_RATIO of the pictures
 
 
 def stop_counts_from(epochs):
@@ -61,6 +66,84 @@ def early_stop_step(since, improved, epoch, epochs, patience):
 Frame = namedtuple("Frame", "id session index image depth width height turns annotated")
 
 
+# ---------------------------------------------------------------- many threads
+def cores_of(value=0):
+    """The number of cores the person asked for (0 = automatic, anything else a whole number from 1 up)."""
+    try:
+        return max(0, min(64, int(round(float(value or 0)))))
+    except (TypeError, ValueError):
+        return 0
+
+
+def io_threads(cores=0):
+    """Threads for looking at, linking and reading files.  Waiting for the disk is not work for a core, so many threads help: the cores asked for, else most of this computer's (4 to 16)."""
+    n = cores_of(cores)
+    return n if n else max(4, min(16, os.cpu_count() or 1))
+
+
+def loader_workers(cores=0):
+    """Processes that load and change the pictures while the network trains (this IS work for a core, and the training itself needs one and the system a few): the cores asked for, else
+    4 on a small computer and more as it has more cores, up to 12 (16 cores: 12)."""
+    n = cores_of(cores)
+    if n:
+        return min(n, 32)
+    c = os.cpu_count() or 1
+    return max(min(4, c), min(12, c - 4))
+
+
+def par_iter(fn, items, workers=1):
+    """fn(item) for each item IN THE ORDER of the items, with `workers` threads working a few items ahead (a generator: the first result comes as soon as it is made, and the results that
+    wait are never more than 3 per thread).  workers 1 is a plain loop.  An exception in fn comes out where that item's result is wanted."""
+    items = list(items)
+    if workers <= 1 or len(items) < 2:
+        for x in items:
+            yield fn(x)
+        return
+    n = min(int(workers), len(items))
+    with ThreadPoolExecutor(max_workers=n) as ex:
+        todo = iter(items)
+        wait = deque(ex.submit(fn, x) for x in itertools.islice(todo, n * 3))
+        while wait:
+            res = wait.popleft().result()
+            for x in itertools.islice(todo, 1):
+                wait.append(ex.submit(fn, x))
+            yield res
+
+
+def existing_paths(paths, workers=1, universe=None):
+    """The set of `paths` that exist.  A folder that most of the pictures are wanted from (`universe` = how many pictures there are; the files wanted are at least 1 in LIST_RATIO of
+    them) is listed ONCE and its files are told from the list; any other file is looked up by itself, `workers` at a time."""
+    paths = list(paths)
+    by_dir = {}
+    for p in paths:
+        by_dir.setdefault(os.path.dirname(p), []).append(p)
+    found, single = set(), []
+    listed = {}
+    for d, ps in by_dir.items():
+        if universe and len(ps) * LIST_RATIO >= int(universe):
+            listed[d] = ps
+        else:
+            single += ps
+
+    def names(d):
+        try:
+            with os.scandir(d) as it:
+                return {os.path.normcase(e.name) for e in it}
+        except OSError:
+            return set()
+    for (d, ps), have in zip(listed.items(), par_iter(names, list(listed), min(len(listed), max(1, int(workers))))):
+        found.update(p for p in ps if os.path.normcase(os.path.basename(p)) in have)
+    found.update(p for p, yes in zip(single, par_iter(os.path.exists, single, workers)) if yes)
+    return found
+
+
+def missing_frames(frames, assign, workers=1, sides=("train", "val")):
+    """The ids of the frames on `sides` of the allocation (only those: a frame that is skipped is never looked at) that lack their picture or their depth image."""
+    chosen = [f for f in frames if assign.get(f.id) in sides]
+    have = existing_paths([p for f in chosen for p in (f.image, f.depth)], workers, universe=len(frames))
+    return [f.id for f in chosen if f.image not in have or f.depth not in have]
+
+
 # ---------------------------------------------------------------- the frames
 def counts_of(data):
     """What the manifest says about the LiDAR frames of the project `data`, without looking at a single file: {"frames": pictures with a depth image, "annotated": of them
@@ -75,20 +158,13 @@ def counts_of(data):
     return {"frames": n, "annotated": a, "recordings": len(sess)}
 
 
-def frames_of(data):
+def frames_of(data, workers=1):
     """Every picture of the project `data` (annotator_core.Project) that has a depth image on disk, annotated or not, in the order of (recording, sample number).
-    A picture the Annotator turned by a quarter turn is listed with `turns` (the depth image turned with it).  Looks for every picture's files: see counts_of for the cheap count."""
-    out = []
-    for i, m in data.manifest["images"].items():
-        if not data.has_depth(i):
-            continue
-        path = data.image_path(i)
-        if not os.path.exists(path):
-            continue
-        out.append(Frame(i, str(m.get("session_id") or m.get("source_name") or ""), int(m.get("sample_index") or 0), path, data.depth_path(i),
-                         int(m.get("width") or 0), int(m.get("height") or 0), int(m.get("quarter_turns_cw") or 0), bool(m.get("annotated"))))
-    out.sort(key=lambda f: (f.session, f.index, f.id))
-    return out
+    A picture the Annotator turned by a quarter turn is listed with `turns` (the depth image turned with it).  Looks for every picture's files, `workers` at a time (a run does not use
+    this: it looks only at the pictures it chooses, see lidar_plan; counts_of is the cheap count)."""
+    listed = listed_frames(data, paths=True)
+    have = existing_paths([p for f in listed for p in (f.image, f.depth)], workers, universe=len(listed))
+    return [f for f in listed if f.image in have and f.depth in have]
 
 
 def sessions_of(frames):
@@ -176,14 +252,15 @@ def split_frames(frames, mode="blocks", val_share=0.2, block=BLOCK, gap=GAP, see
     return assign, info
 
 
-def listed_frames(data):
-    """The LiDAR frames the manifest of the project `data` lists (those flagged as having a depth image), without looking for a single file: the paths are empty.  The table of
-    recordings and the preview of the split use it; frames_of (every file looked for) is what a run uses."""
+def listed_frames(data, paths=False):
+    """The LiDAR frames the manifest of the project `data` lists (those flagged as having a depth image), without looking for a single file.  With `paths` each frame has the paths its
+    files would have (made from the manifest, nothing looked at); without, the paths are empty.  The table of recordings and the preview of the split use the plain list; a run chooses
+    from the list with paths and only then looks at the files it chose."""
     out = []
     for i, m in data.manifest["images"].items():
         if m.get("has_depth"):
-            out.append(Frame(i, str(m.get("session_id") or m.get("source_name") or ""), int(m.get("sample_index") or 0), "", "", int(m.get("width") or 0), int(m.get("height") or 0),
-                             int(m.get("quarter_turns_cw") or 0), bool(m.get("annotated"))))
+            out.append(Frame(i, str(m.get("session_id") or m.get("source_name") or ""), int(m.get("sample_index") or 0), data.image_path(i) if paths else "", data.depth_path(i) if paths else "",
+                             int(m.get("width") or 0), int(m.get("height") or 0), int(m.get("quarter_turns_cw") or 0), bool(m.get("annotated"))))
     out.sort(key=lambda f: (f.session, f.index, f.id))
     return out
 
@@ -312,7 +389,8 @@ def allocation_text(info):
         held = len(info.get("val_sessions") or [])
         out.append(f"{held} of {info.get('recordings', 0)} recordings held out ({100 * info.get('share_got', 0.0):.1f} % of the pictures).")
     out.append(f"Used: {info.get('train', 0):,} to train on ({_every(info.get('train_stride', 1))}) and {info.get('val', 0):,} to score on ({_every(info.get('val_stride', 1))})"
-               + (f"; {info['gap']:,} left out between them" if info.get("gap") else "") + ".")
+               + (f"; {info['gap']:,} left out between them" if info.get("gap") else "")
+               + (f"; {info['missing']:,} chosen picture{'s' if info['missing'] != 1 else ''} left out because a file is missing" if info.get("missing") else "") + ".")
     if info.get("note"):
         out.append(info["note"][0].upper() + info["note"][1:] + ".")
     return " ".join(out)
@@ -346,7 +424,7 @@ def hist_edges():
     return list(HIST_EDGES)
 
 
-def range_stats(frames, max_frames=300, max_dots=400000, seed=0, reader=read_depth_mm):
+def range_stats(frames, max_frames=300, max_dots=400000, seed=0, reader=read_depth_mm, workers=1):
     """How far the dots are, from a spread of the frames (at most `max_frames`, evenly spaced; at most `max_dots` dots kept at random).
     -> {"frames", "dots", "dots_per_frame", "edges", "counts", "percentiles": {"50", "90", "95", "99", "99.9", "max"}, "suggested_range"}; counts[k] are the dots from edges[k] up to edges[k+1],
     the last count those beyond the last edge.  No dots: counts of zero and the smallest range."""
@@ -357,10 +435,13 @@ def range_stats(frames, max_frames=300, max_dots=400000, seed=0, reader=read_dep
     rng = np.random.default_rng(int(seed))
     zs, total = [], 0
     per = max(1, int(max_dots // max(1, len(fr))))
-    for f in fr:
+    def distances(f):
         try:
-            _u, _v, z = dots_of(reader(f.depth))
+            return dots_of(reader(f.depth))[2]
         except Exception:
+            return None
+    for z in par_iter(distances, fr, workers):                           # (read `workers` at a time; the dots are kept at random in the order of the frames, as with one)
+        if z is None:
             continue
         total += len(z)
         if len(z) > per:
@@ -483,7 +564,7 @@ def trust_level(raw):
     return np.digitize(np.asarray(raw, np.float64), TRUST_EDGES).astype(np.int64)
 
 
-def calibrate_weights(frames, w, h, range_m, max_frames=300, reader=read_depth_mm, floor=WEIGHT_FLOOR):
+def calibrate_weights(frames, w, h, range_m, max_frames=300, reader=read_depth_mm, floor=WEIGHT_FLOOR, workers=1):
     """Sets the ramps of the weights from the training `frames` (at most max_frames, evenly spaced) at network size (w, h).
     -> {"floor", "count_full", "spread_lo", "spread_hi", "scale", "frames", "cells", "levels": [cells low, middle, high], "count_percentile", "spread_percentiles"}
     count_full = the COUNT_PERCENTILE of the dots per cell, at least 2 (a cell with that many dots or more passes the count gate fully); spread_lo and spread_hi = the SPREAD_PERCENTILES of the
@@ -492,15 +573,19 @@ def calibrate_weights(frames, w, h, range_m, max_frames=300, reader=read_depth_m
     if len(fr) > max_frames:
         fr = [fr[k] for k in np.unique(np.linspace(0, len(fr) - 1, max_frames).round().astype(int))]
     counts, spreads = [], []
-    for f in fr:
+
+    def stats(f):
         try:
             d = reader(f.depth)
         except Exception:
-            continue
+            return None
         u, v, z = dots_of(d)
-        _c, n, s = cell_stats(u, v, z, d.shape[1], d.shape[0], w, h, range_m)
-        counts.append(n)
-        spreads.append(s)
+        return cell_stats(u, v, z, d.shape[1], d.shape[0], w, h, range_m)[1:]
+    for got in par_iter(stats, fr, workers):
+        if got is None:
+            continue
+        counts.append(got[0])
+        spreads.append(got[1])
     cal = {"floor": float(floor), "count_full": 2, "spread_lo": None, "spread_hi": None, "scale": 1.0, "frames": len(counts), "cells": 0, "levels": [0, 0, 0],
            "count_percentile": COUNT_PERCENTILE, "spread_percentiles": list(SPREAD_PERCENTILES)}
     n = np.concatenate(counts) if counts else np.zeros(0, np.int64)
@@ -768,7 +853,7 @@ def interpolate_at(ku, kv, kz, qu, qv, k=4, power=2.0, chunk=256, tree=True):
     return (w * kz[idx]).sum(1) / w.sum(1)
 
 
-def baseline_eval(frames, range_m, keeps=KEEP_SHARES, test_share=TEST_SHARE, seed=0, max_frames=200, reader=read_depth_mm, min_known=3):
+def baseline_eval(frames, range_m, keeps=KEEP_SHARES, test_share=TEST_SHARE, seed=0, max_frames=200, reader=read_depth_mm, min_known=3, workers=1):
     """The plain baseline at held-out dots.  In each frame (at most max_frames, evenly spaced) a share of the dots is hidden (hidden_dots); of the others a share `keep` stays visible and
     the hidden dots are filled in from those by the nearest dot and by the 4 nearest (inverse distance).  A baseline that sees all the other dots is a good guess at the best a plain
     method can do with this LiDAR; a network that has no dots at all is compared with it.
@@ -779,11 +864,15 @@ def baseline_eval(frames, range_m, keeps=KEEP_SHARES, test_share=TEST_SHARE, see
     methods = (("nearest dot", 1), ("4 nearest dots", 4))
     acc = {(m, kp): [[], [], 0] for m, _k in methods for kp in keeps}
     used, hidden = 0, 0
-    for f in fr:
+    def dots(f):
         try:
-            u, v, z = dots_of(reader(f.depth))
+            return dots_of(reader(f.depth))
         except Exception:
+            return None
+    for f, got in zip(fr, par_iter(dots, fr, workers)):                   # (the files are read `workers` at a time; the rest is done one frame after the other, as with one)
+        if got is None:
             continue
+        u, v, z = got
         hide = hidden_dots(f.id, len(z), seed, test_share)
         if not hide.any():
             continue

@@ -104,6 +104,9 @@ HINTS.update({
     "lid_stride_train": "Of each recording that trains, use the 1st picture, then every Nth one (1 = every picture, 11 = one in eleven, ten left out between two used ones). "
                         "Neighbouring pictures are nearly the same picture, so thinning them out costs little and the run is many times shorter. Nothing is deleted.",
     "lid_stride_val": "The same for the recordings that are held out: only every Nth picture is scored. It can be larger than the one for training, since scoring needs fewer pictures.",
+    "lid_cores": "How many of this computer's cores to use for the work before and between epochs: looking at and linking the pictures, reading the statistics, and the helpers that load "
+                 "and change the pictures while the network trains (the training itself runs on the graphics card). Automatic uses most of them: up to 16 threads for the files and, for loading, "
+                 "4 helpers on a small computer and up to 12 on a big one. A number here is used for both.",
     "lid_seed": "The seed for choosing what is held out, for the order of the pictures and for the weights the network starts from. The same seed gives the same run.",
     "lid_epochs": "How many times the network goes through all the training frames.",
     "lid_patience": "The run ends early when the held-out score has not improved for this many epochs, and the best epoch is kept as the model. Epochs only count once the learning rate has come "
@@ -701,6 +704,9 @@ class TrainerTab(QWidget):
         row(LID, None, self.lid_weights, "lid_weights")
         self.lid_seed = self._spinbox(0, 999999, 0, "lid_seed")
         row(LID, "Seed", self.lid_seed, "lid_seed")
+        self.lid_cores = self._spinbox(0, 64, 0, "lid_cores")
+        self.lid_cores.setSpecialValueText("automatic")
+        row(LID, "Cores to use", self.lid_cores, "lid_cores")
         # -- what every trained kind has
         self.epochs = QSpinBox()
         self.epochs.setRange(1, 5000)
@@ -1392,7 +1398,7 @@ class TrainerTab(QWidget):
             return {"range_m": float(self.lid_range.value()) or None, "share": self.lid_share.value(), "stride_train": self.lid_stride_train.value(),
                     "stride_val": self.lid_stride_val.value(), "seed": self.lid_seed.value(), "lr": float(self.lid_lr.value()), "epochs": self.lid_epochs.value(), "batch": self.lid_batch.value(),
                     "width": self.lid_width.value(), "patience": self.lid_patience.value(), "weights": self.lid_weights.isChecked(), "head": self.lid_head.currentData(),
-                    "bins": self.lid_bins.value(), "softness": self.lid_soft.value()}
+                    "bins": self.lid_bins.value(), "softness": self.lid_soft.value(), "cores": self.lid_cores.value()}
         return {}
 
     @staticmethod
@@ -1437,7 +1443,7 @@ class TrainerTab(QWidget):
             p = dict(tc.LIDAR_DEFAULTS, **{k: v for k, v in (prm or {}).items() if v is not None})
             self.lid_range.setValue(int(round(p["range_m"] or 0)))
             for spin, key in ((self.lid_share, "share"), (self.lid_stride_train, "stride_train"), (self.lid_stride_val, "stride_val"), (self.lid_seed, "seed"), (self.lid_epochs, "epochs"),
-                              (self.lid_batch, "batch"), (self.lid_width, "width"), (self.lid_patience, "patience")):
+                              (self.lid_batch, "batch"), (self.lid_width, "width"), (self.lid_patience, "patience"), (self.lid_cores, "cores")):
                 spin.setValue(int(p[key]))
             self.lid_lr.setValue(float(p["lr"]))
             self.lid_weights.setChecked(bool(p["weights"]))
@@ -1820,7 +1826,7 @@ class TrainerTab(QWidget):
                 train = [f for f in plan["frames"] if plan["assign"].get(f.id) == "train"]
                 key = hash(tuple(f.id for f in train))
                 cache = getattr(self, "_lid_cache", None)
-                stats = cache[1] if cache and cache[0] == key else ld.range_stats(train)
+                stats = cache[1] if cache and cache[0] == key else ld.range_stats(train, workers=plan["timing"]["threads"])
                 res = (plan, stats, ld.camera_of(tp.lidar_data_project(), plan["frames"]), key, None)
             except Exception as e:  # noqa: BLE001
                 res = (None, None, None, None, f"{type(e).__name__}: {e}")
