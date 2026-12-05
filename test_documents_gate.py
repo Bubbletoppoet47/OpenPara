@@ -517,6 +517,24 @@ ok(GT.GATE.status()["documents"] == 1, "a document that is closed is no longer o
 err, text, _ = call("read_document", document=id2)
 ok(err and "There is no document" in text, "and cannot be read any more")
 
+# a tab that is deleted without being shut first leaves the door too
+from PyQt6.QtCore import QEvent
+tab3 = new_tab(title="Third")
+tab3.set_gate_level("read")
+ok(GT.GATE.status()["documents"] == 2, "(a third document is open to Claude)")
+tab3.deleteLater()
+app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+app.processEvents()
+ok(GT.GATE.status()["documents"] == 1 and len(call("list_documents")[2]["documents"]) == 1, "a tab that is deleted without being shut first is no longer offered, and listing does not fail")
+
+# edits in the wrong shape are refused in words (not with a Python error)
+ver = call("read_document", document="doc1")[2]["version"]
+for label, e_ in (("a block that is not text", {"op": "set_text", "block": ["b3"], "text": "x"}), ("a level that is not a number", {"op": "insert", "after": "b3", "kind": "heading", "level": "big", "text": "x"}),
+                  ("a depth that is not a number", {"op": "insert", "after": "b3", "kind": "list_item", "depth": [1], "text": "x"}), ("edits that are not a list", "set_text b3")):
+    base = texts(tab)
+    err, text, _ = call("edit_document", document="doc1", version=ver, edits=[e_] if not isinstance(e_, str) else e_)
+    ok(err and "Nothing was changed" in text and "Traceback" not in text and texts(tab) == base, f"{label}: refused in words ({text[:80]})")
+
 # switching off the last document shuts the door and removes the discovery file
 tab.set_gate_level("off")
 ok(not GT.GATE.status()["running"] and not os.path.exists(os.path.join(UD, "gate_live.json")), "setting the last document to Off shuts the door and removes the discovery file")

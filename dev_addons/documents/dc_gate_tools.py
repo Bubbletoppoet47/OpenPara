@@ -18,6 +18,7 @@ import weakref
 
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QColor, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument
+from PyQt6 import sip
 from PyQt6.QtWidgets import QApplication, QTextEdit
 
 import dc_gate as G
@@ -143,7 +144,7 @@ def check_edits(snap, edits):
 
         def need(key="block", kinds=None):
             bid = e.get(key)
-            if bid not in snap.by_id:
+            if not isinstance(bid, str) or bid not in snap.by_id:
                 raise Refuse(f"{where}: there is no block '{bid}' in the version you read (ids come from read_document).")
             if bid in gone:
                 raise Refuse(f"{where}: block {bid} was deleted by an earlier edit of this call.")
@@ -377,7 +378,10 @@ APPLY = {"set_text": _apply_set_text, "replace": _apply_replace, "insert": _appl
 
 def edit(tab, snap, edits):
     """Applies the edits as one undo step.  -> [touched QTextCursors (None for a deleted block)].  Raises Refuse (and leaves the page as it was)."""
-    check_edits(snap, edits)
+    try:
+        check_edits(snap, edits)
+    except (TypeError, ValueError, AttributeError, KeyError) as ex:
+        raise Refuse(f"The edits are not in the right shape ({type(ex).__name__}: {ex}).")
     qdoc = tab.qdoc
     touched = []
     guard = QTextCursor(qdoc)
@@ -557,11 +561,16 @@ class Controller:
         for did in list(self.tabs):
             ref, lv = self.tabs[did]
             t = ref()
-            if t is None:
+            if t is None or sip.isdeleted(t):
                 del self.tabs[did]
                 continue
             out.append((did, t, lv))
         return out
+
+    def forget(self, *_args):
+        """A tab that is deleted (without being shut first) leaves the door; the door shuts with the last one."""
+        self.shared()
+        self.reconcile()
 
     def resolve(self, did):
         for d, t, lv in self.shared():
@@ -590,6 +599,9 @@ class Controller:
                 self.counter += 1
                 did = f"doc{self.counter}"
             self.tabs[did] = [weakref.ref(tab), level]
+            if not getattr(tab, "_gate_hooked", False):
+                tab._gate_hooked = True
+                tab.destroyed.connect(self.forget)
         self.reconcile()
         return level
 
