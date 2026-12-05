@@ -181,6 +181,9 @@ register("sheets", "Sheets", "Component Tools",
 register("drawing", "Drawing", "Component Tools",
          [CellSpec("models", "Models", "import", (), ("geometry",), True, True), ("document", "Drawing", "data")],
          "A drawing of the parts and assemblies wired into it: views on a standard sheet, exported as a PDF", ".opdraw")
+# A document is a word-processor document (the Documents add-on): written in its own window or read from a PDF, kept in the block as one .opdoc file.  It has no wires.
+register("document", "Document", "Component Tools", [("document", "Document", "data")],
+         "A word-processor document: write it here or read a PDF into editable text; exported as an .opdoc file or as a PDF from its window", ".opdoc")
 # A slicer takes the Parts and Assemblies wired into its Geometry cell (any number) and puts them on the plate of a printer: Setup holds the printer, the print profile, the filament, the
 # settings the person changed and where each part sits; Slicing runs Orca Slicer's engine (the Slicer add-on) and gives the toolpaths (the G-code and where every road of plastic is);
 # Preview shows the layers and exports the G-code.  Nothing of the result is saved in the project: after opening, Slicing says update.

@@ -4,7 +4,7 @@
     .gpa                  an Assembly block; the parts it refers to by file name are read and kept INSIDE the assembly as copies (a part that cannot be found stays a reference, and is said)
     .gpv .gpt .gpf ...    an analysis project FOLDER (3D / 2D / 1D): the block keeps its files without meshes and results (Update works them out again);
                           the path of the original part on this computer is not kept
-    .opsheet .opctl .opcirc, a .truss folder     the tool block of that kind
+    .opsheet .opdoc .opctl .opcirc, a .truss folder     the tool block of that kind
     .opara                another project: its blocks and wires are added next to the ones that are here (new letters, the wires between them kept)
     .step .stp            a STEP file: one Part block; a file with several solids asks each time: one Assembly block, one Part block per solid, or one Part with all the solids
     .stl                  an STL file: a Part block that is a mesh body (a closed surface: a solid with one flat face per triangle, however many; the triangles are kept as well)
@@ -65,7 +65,7 @@ def what_is(path):
         if ext == e and not folder:
             return "tool", kind
     raise ImportProblem(f"'{os.path.basename(p)}' is not a kind of file the workbench can import (a part .gpd, an assembly .gpa, a STEP file, an STL file, an analysis project "
-                        "folder, a Sheets, Controls or Circuits file, a Truss Generator folder or a project .opara).")
+                        "folder, a Sheets, Document, Controls or Circuits file, a Truss Generator folder or a project .opara).")
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- one file, one block
@@ -276,20 +276,24 @@ def import_tool(tab, path, kind, x=None, y=None):
         raise ImportProblem(f"The workbench has no block for '{kind}'.")
     path = str(path).rstrip("/\\")
     try:
-        if a.folder:
-            data = {a.slot: wp.pack_folder(path)}
-            doc = json.loads(read_text(os.path.join(path, "project.json")))
-        else:
+        if hasattr(a, "check_file"):                             # a file that is not text: the tool checks it itself
+            a.check_file(path)
             data = {a.slot: wp.pack_file(path)}
-            doc = json.loads(read_text(path))
-        if not isinstance(doc, dict):
-            raise ValueError("it is not a document")
-        if not a.folder and not str(doc.get("format", "")).startswith("openpara-"):
-            raise ValueError("it is not an OpenPara document")
+        else:
+            if a.folder:
+                data = {a.slot: wp.pack_folder(path)}
+                doc = json.loads(read_text(os.path.join(path, "project.json")))
+            else:
+                data = {a.slot: wp.pack_file(path)}
+                doc = json.loads(read_text(path))
+            if not isinstance(doc, dict):
+                raise ValueError("it is not a document")
+            if not a.folder and not str(doc.get("format", "")).startswith("openpara-"):
+                raise ValueError("it is not an OpenPara document")
     except ImportProblem:
         raise
     except Exception as ex:                                  # noqa: BLE001
-        raise ImportProblem(f"'{os.path.basename(path)}' is not a {a.kind} document: {ex}")
+        raise ImportProblem(f"'{os.path.basename(path)}' cannot be imported: {ex}." if hasattr(a, "check_file") else f"'{os.path.basename(path)}' is not a {a.kind} document: {ex}")
     n = tab.add_block(kind, x, y, title=stem(path), data=data)
     tab.project.set_ready(n.id, a.first_cell, True)
     return [n], []

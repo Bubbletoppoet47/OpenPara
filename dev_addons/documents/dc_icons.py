@@ -229,7 +229,17 @@ def _highlight(p, s):
     _letter(p, s, "ab", bold=True, size=0.5)
 
 
+def _claude(p, s):
+    """A page with a door-shaped gap: the door Claude comes in by (a page with an arrow going in)."""
+    _pen(p, ui_kit.INK, s * 0.06)
+    p.drawRect(QRectF(s * 0.3, s * 0.14, s * 0.56, s * 0.72))
+    _pen(p, ui_kit.ACCENT, s * 0.09)
+    p.drawLine(QPointF(s * 0.08, s * 0.5), QPointF(s * 0.5, s * 0.5))
+    p.drawPolyline([QPointF(s * 0.38, s * 0.36), QPointF(s * 0.52, s * 0.5), QPointF(s * 0.38, s * 0.64)])
+
+
 DRAWERS = {
+    "claude": _claude,
     "bold": lambda p, s: _letter(p, s, "B", bold=True),
     "italic": lambda p, s: _letter(p, s, "I", italic=True),
     "underline": lambda p, s: _letter(p, s, "U", underline=True),

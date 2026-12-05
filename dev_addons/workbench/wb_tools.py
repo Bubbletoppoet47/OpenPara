@@ -1,4 +1,4 @@
-"""wb_tools.py - the tools that work on ONE document: Sheets (.opsheet), Controls (.opctl), Circuits (.opcirc) and the Truss Generator (.truss), as blocks of the workbench.
+"""wb_tools.py - the tools that work on ONE document: Sheets (.opsheet), Documents (.opdoc), Controls (.opctl), Circuits (.opcirc) and the Truss Generator (.truss), as blocks of the workbench.
 
 A block keeps the document as it would be saved on its own: node.data["file"] holds the bytes of the file (as text when they are text); the Truss Generator's document is a
 FOLDER (project.json and the sketch), so node.data["files"] holds the files in it.  Double-click: the document is written to the project's workspace and opened in the tool's usual
@@ -15,13 +15,14 @@ import hashlib
 import json
 import os
 import shutil
+import zipfile
 
 import wb_nodes as nodes
 import wb_parts
 import wb_project as wp
 
 # (block kind, tab kind of the add-on, extension, add-on, the document is a folder)
-TOOLS = (("sheets", "sheets", ".opsheet", "Sheets", False), ("drawing", "drawing", ".opdraw", "Drawings", False), ("controls", "controls", ".opctl", "Systems and Controls", False), ("circuits", "circuits", ".opcirc", "Circuits", False),
+TOOLS = (("sheets", "sheets", ".opsheet", "Sheets", False), ("document", "documents", ".opdoc", "Documents", False), ("drawing", "drawing", ".opdraw", "Drawings", False), ("controls", "controls", ".opctl", "Systems and Controls", False), ("circuits", "circuits", ".opcirc", "Circuits", False),
          ("truss", "truss", ".truss", "Truss Generator", True))
 
 
@@ -189,6 +190,34 @@ class FileToolAdapter(nodes.Adapter):
         os.makedirs(folder, exist_ok=True)
         self.write(node, p)
         return p
+
+
+class DocumentAdapter(FileToolAdapter):
+    """Document: the block keeps ONE .opdoc (a zip: the text, the pictures, the PDF it was read from).  The window works on the block's own file: Save writes it, a PDF or an .opdoc
+    that is opened or read in it replaces what is in it (after asking), Save as makes a copy elsewhere and leaves the block as it is (see DocumentsTab.attach_block_file).  The file
+    can hold the PDF it was read from, so the block is fingerprinted by size and time and not read each time the project looks at it."""
+
+    def fingerprint(self, path):
+        return fingerprint(path)
+
+    def make_editor(self, h, node, f):
+        w = super().make_editor(h, node, f)
+        if w is not None and hasattr(w, "attach_block_file"):
+            w.attach_block_file(f)
+        return w
+
+    @staticmethod
+    def check_file(path):
+        """An .opdoc that is imported must be a zip with an OpenPara document.json in it; ValueError says why not."""
+        try:
+            with zipfile.ZipFile(path) as z:
+                if z.getinfo("document.json").file_size > 200 * 1024 * 1024:
+                    raise ValueError("its text is far too big")
+                doc = json.loads(z.read("document.json").decode("utf-8"))
+        except (zipfile.BadZipFile, KeyError, UnicodeDecodeError, json.JSONDecodeError, OSError):
+            raise ValueError("it is not a Documents file (a zip with a document.json in it)")
+        if not isinstance(doc, dict) or doc.get("format") != "openpara-document":
+            raise ValueError("it is not an OpenPara document")
 
 
 class TrussHook:
@@ -745,6 +774,6 @@ class AnnotatorAdapter(nodes.Adapter):
 
 for _k, _t, _e, _a, _f in TOOLS:
     nodes.register(SheetsAdapter(_k, _t, _e, _a, _f) if _k == "sheets" else DrawingAdapter(_k, _t, _e, _a, _f) if _k == "drawing" else TrussAdapter(_k, _t, _e, _a, _f) if _k == "truss"
-                   else FileToolAdapter(_k, _t, _e, _a, _f))
+                   else DocumentAdapter(_k, _t, _e, _a, _f) if _k == "document" else FileToolAdapter(_k, _t, _e, _a, _f))
 nodes.register(PdfEditorAdapter())
 nodes.register(AnnotatorAdapter())

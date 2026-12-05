@@ -789,7 +789,7 @@ class WorkbenchTab(QWidget):
 
     def import_dialog(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Import into the project", os.path.dirname(self.path) if self.path else "",
-                                                "Parts, assemblies, STEP and STL files, tools and projects (*.gpd *.gpa *.step *.stp *.stl *.opsheet *.opctl *.opcirc *.opara);;All files (*)")
+                                                "Parts, assemblies, STEP and STL files, tools and projects (*.gpd *.gpa *.step *.stp *.stl *.opsheet *.opdoc *.opctl *.opcirc *.opara);;All files (*)")
         return self.import_many(files)
 
     def import_folder_dialog(self):

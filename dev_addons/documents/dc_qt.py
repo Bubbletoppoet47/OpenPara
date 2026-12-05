@@ -398,8 +398,9 @@ def _table_to_model(table, doc, seen):
     return out
 
 
-def to_model(qdoc, base, media=None):
-    """The Qt document as a model document.  `base` gives the title, the page and the source; the blocks are read from qdoc."""
+def to_model(qdoc, base, media=None, units=None):
+    """The Qt document as a model document.  `base` gives the title, the page and the source; the blocks are read from qdoc.  `units`, when it is a list, gets the Qt object (a QTextBlock
+    or a QTextTable) of every model block, in the same order: what the live gate edits."""
     doc = M.new_document(base.get("title", ""))
     doc["page"] = dict(base.get("page", doc["page"]))
     doc["source"] = base.get("source")
@@ -417,6 +418,8 @@ def to_model(qdoc, base, media=None):
         it += 1
         if isinstance(frame, QTextTable):
             blocks.append(_table_to_model(frame, doc, seen))
+            if units is not None:
+                units.append(frame)
             after_table = True
             continue
         if frame is not None:
@@ -433,6 +436,8 @@ def to_model(qdoc, base, media=None):
         b = _block_to_model(block, doc, seen)
         if b is not None:
             blocks.append(b)
+            if units is not None:
+                units.append(block)
     doc["blocks"] = blocks
     return doc
 

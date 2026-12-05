@@ -147,6 +147,16 @@ def _g_pdf(p):
     p.drawLine(QPointF(8, 18), QPointF(13, 18))
 
 
+def _g_document(p):
+    _page(p, BLUE)
+    p.setPen(_pen(BLUE, 2.2))
+    p.drawLine(QPointF(8, 9.5), QPointF(12.5, 9.5))
+    p.setPen(_pen(GREY, 1.3))
+    p.drawLine(QPointF(8, 13), QPointF(16, 13))
+    p.drawLine(QPointF(8, 16), QPointF(16, 16))
+    p.drawLine(QPointF(8, 19), QPointF(12, 19))
+
+
 def _g_controls(p):
     p.setPen(_pen(NAVY, 1.4))
     p.setBrush(QBrush(QColor("#ffffff")))
@@ -278,7 +288,7 @@ def _g_slicer(p):
 
 KIND_GLYPH = {"coupled": _g_coupled, "part": _g_part, "assembly": _g_assembly, "solid": _g_solid, "thermal3d": _g_thermal3d, "fluid3d": _g_fluid3d, "fea": _g_fea, "thermal": _g_thermal, "cfd": _g_cfd,
               "beam": _g_beam, "sheets": _g_sheets, "pdf": _g_pdf, "controls": _g_controls, "circuits": _g_circuits, "visualize": _g_visualize, "motor": _g_motor,
-              "trainer": _g_trainer, "trained_models": _g_trained_models, "model_test": _g_model_test, "annotator": _g_annotator, "truss": _g_truss, "study": _g_study, "drawing": _g_drawing, "slicer": _g_slicer}
+              "trainer": _g_trainer, "trained_models": _g_trained_models, "model_test": _g_model_test, "annotator": _g_annotator, "truss": _g_truss, "study": _g_study, "drawing": _g_drawing, "slicer": _g_slicer, "document": _g_document}
 
 
 def _g_unknown(p):

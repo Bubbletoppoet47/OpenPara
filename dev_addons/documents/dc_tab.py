@@ -6,6 +6,8 @@ What it does not do yet (and says so where it matters): exact page layout (a pag
 headers and footers, .docx.
 
 The tab follows the protocol the program's window expects of a document tab: title(), is_dirty(), save(as_new), can_close(), shutdown(), path, host.
+In a Workbench block (attach_block_file) the tab works on the block's own file: Save writes it, a document or PDF that is opened or read replaces what is in it (after asking),
+Save as writes a copy elsewhere and leaves the block as it is.
 The model is dc_model; Qt is only the editor (dc_qt moves a document into it and back).
 """
 import os
@@ -19,6 +21,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, Q
 
 import dc_export as X
 import dc_file as F
+import dc_gate_tools as GT
 import dc_icons as I
 import dc_import as IMP
 import dc_model as M
@@ -223,6 +226,8 @@ class DocumentsTab(QWidget):
         self.media = {}
         self.original = None
         self.unsaved_import = False
+        self.block_file = None                  # the file of the Workbench block this tab works on (see attach_block_file)
+        self.version = 0                        # moves on with every change of the page and is never used twice (the live gate's "version", see dc_gate_tools)
         self.dialogs = []
         self.media_counter = 0
         lay = QVBoxLayout(self)
@@ -266,6 +271,7 @@ class DocumentsTab(QWidget):
         self.edit.cursorPositionChanged.connect(self.on_cursor)
         self.edit.currentCharFormatChanged.connect(lambda _f: self.sync_controls())
         self.qdoc.contentsChanged.connect(self.on_contents)
+        self.qdoc.contentsChange.connect(self.on_change)      # (unlike contentsChanged it is silent when an edit block changed nothing)
         self.qdoc.modificationChanged.connect(lambda _m: self.update_title())
         self.qdoc.documentLayout().documentSizeChanged.connect(lambda _s: self.fit_height())
         for key, fn in (("Ctrl+B", self.toggle_bold), ("Ctrl+I", self.toggle_italic), ("Ctrl+U", self.toggle_underline), ("Ctrl+F", self.show_find)):
@@ -399,12 +405,18 @@ class DocumentsTab(QWidget):
             self.group("Insert", [[self.b_table, b("picture", "Picture", self.insert_picture_dialog), b("pagebreak", "Page\nbreak", self.insert_break)]]),
             self.group("Table", [t[:4], t[4:]]),
         ])
+        self.gate_box = QComboBox()
+        for lv in GT.LEVELS:
+            self.gate_box.addItem(GT.LABELS[lv], lv)
+        self.gate_box.setToolTip("Lets Claude read this document, or read and change it, while it is open here. Off by default; it is for this document only.")
+        self.gate_box.activated.connect(lambda _i: self.set_gate_level(self.gate_box.currentData()))
         self.b_check = b("check", "Import\ncheck", self.toggle_check, True)
         self.b_nav = b("nav", "Outline", self.toggle_nav, True)
         self.b_nav.setChecked(True)
         file_page = self.page([
             self.group("Document", [[b("open", "Open…", self.open_dialog), b("save", "Save", lambda: self.save()), b("saveas", "Save as…", lambda: self.save(as_new=True))]]),
             self.group("PDF", [[b("import", "Read a\nPDF…", self.import_dialog), b("pdf", "Save as\nPDF…", self.export_pdf_dialog)]]),
+            self.group("Claude", [[QLabel("Claude may"), self.gate_box], [b("claude", "Connect…", self.connect_dialog, tip="How to let Claude Code or Claude Desktop use this door")]]),
         ])
         self.page_size = QComboBox()
         self.page_size.addItems(["Letter", "A4"])
@@ -502,7 +514,17 @@ class DocumentsTab(QWidget):
         doc["blocks"] = [M.new_block(doc, "paragraph", "")]
         self.load_document(doc, {}, None, None, False, "Document")
 
+    def attach_block_file(self, f):
+        """The tab is the window of a Workbench block whose document is the file `f`: from now on it is saved there, and only there."""
+        self.block_file = f
+        self.path = f
+        self.update_title()
+
     def load_document(self, doc, media, original, path, unsaved, title):
+        if self.block_file:
+            if path != self.block_file:
+                unsaved = True                  # it came from somewhere else (a PDF, another file): it is the block's now, saved into the block and not over where it came from
+            path = self.block_file
         self.doc = doc
         self.media = dict(media)
         self.original = original
@@ -519,6 +541,7 @@ class DocumentsTab(QWidget):
         self.check.setVisible(has)
         self.b_check.setChecked(has)
         self.qdoc.setModified(False)
+        self.version += 1
         self.edit.moveCursor(QTextCursor.MoveOperation.Start)
         self.refresh_outline()
         self.sync_controls()
@@ -579,6 +602,8 @@ class DocumentsTab(QWidget):
         return True
 
     def save(self, as_new=False):
+        if as_new and self.block_file:
+            return self.save_copy()
         p = self.path
         if not p or as_new:
             p = self.ask_save_path(self.path or (self.title_text if self.title_text != "Document" else "document") + ".opdoc")
@@ -599,6 +624,29 @@ class DocumentsTab(QWidget):
         self.update_title()
         self.status.say(f"Saved {p}", "good")
         return True
+
+    def save_copy(self):
+        """Save as in a Workbench block: a copy of the document goes where the person says; the block keeps its own document and stays as it is."""
+        base = os.path.splitext(self.title_text if self.title_text != "Document" else os.path.basename(self.block_file))[0] + ".opdoc"
+        p = self.ask_save_path(base)
+        if not p:
+            return False
+        if not p.lower().endswith(".opdoc"):
+            p += ".opdoc"
+        try:
+            doc, media = self.current_model()
+            F.save(p, doc, media, self.original)
+        except (M.DocError, OSError) as ex:
+            self.status.say(f"Couldn't save the copy: {ex}", "bad")
+            return False
+        self.status.say(f"Saved a copy as {p} (the document in the project is as it was; Save keeps it there).", "good")
+        return True
+
+    def ask_replace(self, p):
+        """In a Workbench block: True when the person agrees that what is in the block is replaced by the file `p`."""
+        r = QMessageBox.question(self, "Replace the document", f"Replace what is in this block with {os.path.basename(p)}?\n\nWhat is in the block now is lost unless it is saved as a copy first.",
+                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        return r == QMessageBox.StandardButton.Yes
 
     def export_pdf(self, p):
         try:
@@ -657,11 +705,41 @@ class DocumentsTab(QWidget):
             self.open_in_tab(p)
 
     def open_in_tab(self, p):
-        """Opens in this tab when it is empty and unchanged, in a new tab of the program otherwise."""
+        """Opens in this tab when it is empty and unchanged, in a new tab of the program otherwise.  In a Workbench block it is always this tab (the block's document), after asking
+        when there is something in it."""
+        if self.block_file:
+            if (self.is_dirty() or self.has_content()) and not self.ask_replace(p):
+                return
+            self.open_path(p)
+            return
         if (self.is_dirty() or self.path or self.has_content()) and self.host is not None and hasattr(self.host, "new_addon_tab"):
             self.host.new_addon_tab("documents", p)
         else:
             self.open_path(p)
+
+    def set_gate_level(self, level):
+        """File > Claude: what Claude may do with THIS document ("off", "read", "edit").  The door opens with the first document that is open to Claude and shuts with the last."""
+        try:
+            GT.GATE.set_access(self, level)
+        except OSError as ex:
+            self.gate_box.setCurrentIndex(0)
+            self.problem("Claude", f"The door could not be opened: {ex}")
+            return False
+        i = self.gate_box.findData(level)
+        if i >= 0:
+            self.gate_box.setCurrentIndex(i)
+        st = GT.GATE.status()
+        self.status.say({"off": "Claude can no longer see this document.", "read": f"Claude can read this document ({st['url']}).",
+                         "edit": f"Claude can read and change this document; each change is one undo step ({st['url']})."}[level], "warn" if level != "off" else "good")
+        return True
+
+    def connect_dialog(self):
+        import dc_gate_dialog as GD
+        dlg = GD.GateDialog(self)
+        self.dialogs.append(dlg)
+        dlg.finished.connect(lambda _r, d=dlg: self.dialogs.remove(d) if d in self.dialogs else None)
+        dlg.show()
+        return dlg
 
     def has_content(self):
         return bool(self.qdoc.toPlainText().strip()) or self.qdoc.characterCount() > 1 and self.qdoc.begin().next().isValid()
@@ -694,6 +772,7 @@ class DocumentsTab(QWidget):
         self.edit.redo()
 
     def shutdown(self):
+        GT.GATE.set_access(self, "off")
         self.timer.stop()
         for d in list(self.dialogs):
             d.close()
@@ -706,6 +785,9 @@ class DocumentsTab(QWidget):
         super().keyPressEvent(ev)
 
     # ------------------------------------------------------------------ outline, counts, the import check
+    def on_change(self, _pos, _removed, _added):
+        self.version += 1
+
     def on_contents(self):
         self.timer.start()
         self.update_title()
