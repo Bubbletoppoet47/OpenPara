@@ -96,7 +96,9 @@ m = json.loads(parts["manifest.json"])
 ok(all(k in m for k in ("name", "version", "description", "author", "server", "manifest_version")) and m["author"] == {"name": "OpenPara"} and m["manifest_version"] == "0.2", "the manifest has what Claude Desktop requires")
 srv = m["server"]
 ok(srv["type"] == "node" and srv["entry_point"] == "server/index.js" and srv["mcp_config"]["command"] == "node", "it runs a Node program (Claude Desktop brings Node along: nothing to install)")
-ok(srv["mcp_config"]["args"] == ["${__dirname}/server/index.js", "--door", DOOR], "the program is told where this computer's door file is (no token or port in the extension)")
+ok(srv["mcp_config"]["args"] == ["${__dirname}/server/index.js", "--door", DOOR] and srv["mcp_config"]["env"] == {"OPARA_GATE_FILE": DOOR},
+   "the program is told where this computer's door file is, in its arguments and (if a wrapper drops those) in its environment - no token or port in the extension")
+ok(m["version"] == MC.VERSION == "1.0.1" and json.loads(parts["server/package.json"])["version"] == MC.VERSION, "the version is the one of this bridge (Claude Desktop sees an update, not the same extension again)")
 ok([t["name"] for t in m["tools"]] == [t["name"] for t in S.TOOLS] and all(t["description"] for t in m["tools"]) and m["tools_generated"] is False, "it lists the three tools of the door")
 ok(m["compatibility"]["platforms"] == ["darwin", "win32"] and "icon" not in m and "icon.png" not in parts, "Windows and macOS; no picture unless one is given")
 ok(parts["server/index.js"] == open(os.path.join(DOCS, "dc_gate_bridge.js"), "rb").read(), "the program in it is dc_gate_bridge.js, byte for byte")
@@ -171,6 +173,45 @@ else:
         return [json.loads(x) for x in p.stdout.splitlines() if x.strip()], p.returncode
     RUNNERS.append(("Node bridge", run_node))
 
+    # Claude Desktop may load a server through a wrapper of its own that stands in for stdin and stdout (then the program is not "the main program": version 1.0.0 waited for that and stayed silent
+    # for 120 seconds).  Two stand-ins: one with real streams, one that offers no more than on('data') and write() and hands over strings in halves.
+    SHIM_STREAMS = """
+const { Readable, Writable } = require("stream");
+const entry = process.argv[2];
+const realIn = process.stdin, realOut = process.stdout;
+const stdin = new Readable({ read() {} });
+const stdout = new Writable({ write(chunk, enc, cb) { realOut.write(chunk, cb); } });
+realIn.on("data", function (c) { stdin.push(c); });
+realIn.on("end", function () { stdin.push(null); });
+Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+Object.defineProperty(process, "stdout", { value: stdout, configurable: true });
+process.argv = [process.argv[0], entry].concat(process.argv.slice(3));
+require(entry);
+"""
+    SHIM_MINIMAL = """
+const EventEmitter = require("events");
+const entry = process.argv[2];
+const realIn = process.stdin, realOut = process.stdout;
+const stdin = new EventEmitter();
+const stdout = { write: function (s) { realOut.write(s); return true; } };
+realIn.setEncoding("utf8");
+realIn.on("data", function (t) { const h = Math.floor(t.length / 2); stdin.emit("data", t.slice(0, h)); setTimeout(function () { stdin.emit("data", t.slice(h)); }, 20); });
+realIn.on("end", function () { setTimeout(function () { stdin.emit("end"); }, 150); });
+Object.defineProperty(process, "stdin", { value: stdin, configurable: true });
+Object.defineProperty(process, "stdout", { value: stdout, configurable: true });
+process.argv = [process.argv[0], entry].concat(process.argv.slice(3));
+require(entry);
+"""
+    for label_, code_ in (("a wrapper with streams", SHIM_STREAMS), ("a wrapper with nothing but on('data') and write()", SHIM_MINIMAL)):
+        shim_file = os.path.join(WORK, "shim_%d.js" % len(RUNNERS))
+
+        def run_shim(lines, door, _f=shim_file, _c=code_):                      # noqa: B023
+            if not os.path.exists(_f):
+                open(_f, "w").write(_c)
+            p = subprocess.run([NODE, _f, index, "--door", door], input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=90)
+            return [json.loads(x) for x in p.stdout.splitlines() if x.strip()], p.returncode
+        RUNNERS.append(("Node bridge behind " + label_, run_shim))
+
 
 def by_id(msgs):
     return sorted(msgs, key=lambda x: json.dumps(x.get("id"), sort_keys=True))
@@ -190,16 +231,17 @@ def alike(outs):
 no_door = os.path.join(WORK, "no_such_door.json")
 session = [J(rpc("initialize", {"protocolVersion": "2025-06-18"}, 1)), J(rpc("notifications/initialized", rid=None)), J(rpc("tools/list", rid=2)), J(rpc("ping", rid=3)),
            J(rpc("tools/call", {"name": "list_documents", "arguments": {}}, 4)), J(rpc("nonsense", rid=5)), J(rpc("initialize", {"protocolVersion": "1999-01-01"}, 6)),
-           "", "this is not json", J(rpc("initialize", [], "str-id")), J(rpc("tools/list", None, 0)), J([1, 2, 3]), J({"id": 9}), J(rpc("initialize", None, 7))]
+           "", "this is not json", J(rpc("initialize", [], "str-id")), J(rpc("tools/list", None, 0)), J([1, 2, 3]), J({"id": 9}), J(rpc("initialize", None, 7)), J(rpc("server/discover", {}, "probe"))]
 outs = each(session, no_door)
 for name, (out, rc) in outs.items():
     ids = sorted(str(x["id"]) for x in out)
     byid = {x["id"]: x for x in out}
-    ok(rc == 0 and ids == sorted(["1", "2", "3", "4", "5", "6", "7", "0", "str-id"]), f"{name}: every request got an answer; notifications, blank lines and rubbish got none and did no harm ({ids})")
+    ok(rc == 0 and ids == sorted(["1", "2", "3", "4", "5", "6", "7", "0", "str-id", "probe"]), f"{name}: every request got an answer; notifications, blank lines and rubbish got none and did no harm ({ids})")
     ok(byid[1]["result"]["protocolVersion"] == "2025-06-18" and byid[6]["result"]["protocolVersion"] == B.LATEST and len(byid[2]["result"]["tools"]) == 3 and byid["str-id"]["result"]["serverInfo"]["name"] == B.SERVER_NAME,
        f"{name}: speaks the version the client asked for, or the newest it knows, and lists the tools (even while OpenPara is not running)")
     ok(byid[4]["result"]["isError"] is True and "door is shut" in byid[4]["result"]["content"][0]["text"] and byid[5]["error"]["code"] == -32601 and "'nonsense'" in byid[5]["error"]["message"],
        f"{name}: a call while OpenPara is not running says that the door is shut; an unknown method is an error")
+    ok(byid["probe"]["error"]["code"] == -32601 and "server/discover" in byid["probe"]["error"]["message"], f"{name}: the probe that a newer client sends first (server/discover) is answered with an error for ITS id, so the client knows this is a server of the older kind")
     ok(run_py([], no_door) == ([], 0) and (run_node is None or run_node([], no_door) == ([], 0)), f"{name}: ends quietly when Claude Desktop closes its end")
 ok(alike(outs), "the Node bridge answers exactly like the Python one: handshake, tool list, ping, a shut door, unknown methods, odd input")
 
@@ -229,6 +271,46 @@ for name, (out, rc) in outs.items():
     ok(nb[1]["result"]["isError"] is False and nb[1]["result"]["content"][0]["text"] == "one document" and nb[1]["result"]["structuredContent"] == {"documents": [1]}, f"{name}: a call is passed to the door and the answer comes back")
     ok(nb[2]["result"]["isError"] is True and "no such document" in nb[2]["result"]["content"][0]["text"], f"{name}: a refusal of a tool arrives as a result with isError (the model reads it)")
 ok(alike(outs), "(the same from both bridges)")
+
+if run_node:
+    def talk(pieces, args=None, env=None, gap=0.2):
+        """The Node bridge as Claude Desktop runs it, with its input arriving in pieces -> (answers, exit code, what it wrote to stderr)."""
+        e = dict(os.environ)
+        e.pop("OPARA_GATE_FILE", None)
+        e.update(env or {})
+        pr = subprocess.Popen([NODE, index] + (["--door", d_ok] if args is None else args), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e)
+        for piece in pieces:
+            pr.stdin.write(piece)
+            pr.stdin.flush()
+            time.sleep(gap)
+        pr.stdin.close()
+        o, er = pr.communicate(timeout=60)
+        return [json.loads(x) for x in o.decode("utf-8").splitlines() if x.strip()], pr.returncode, er.decode("utf-8", "replace")
+
+    first = (J(rpc("initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "\u00dcn\u00ef Desktop", "version": "1"}}, 0), ensure_ascii=False) + "\n").encode("utf-8")
+    cut = first.index("\u00dc".encode("utf-8")) + 1                                         # in the middle of the two bytes of a letter
+    second = (J(rpc("tools/list", None, 2)) + "\r\n").encode("utf-8")
+    third = (J(rpc("tools/call", {"name": "list_documents", "arguments": {}}, 3)) + "\n").encode("utf-8")
+    out, rc, err = talk([first[:cut], first[cut:], second[:5], second[5:], third])
+    ids = sorted(x["id"] for x in out)
+    ok(rc == 0 and ids == [0, 2, 3], f"the Node bridge reads its input the way the MCP SDK does: pieces of any size (even half a letter), a line ends at a line feed, CRLF is fine ({ids})")
+    ok(any(x["id"] == 3 and x["result"]["content"][0]["text"] == "one document" for x in out), "...and a call that comes in pieces still reaches the door")
+    ok("[openpara-documents] started" in err and "main program: yes" in err and "<- initialize id=0" in err and "-> id=0 ok" in err and "<- tools/call list_documents id=3" in err and "-> id=3 ok" in err,
+       "it says in its log (stderr) when it started, what it received and how it answered (Claude Desktop keeps that in the log of the extension)")
+    ok(TOKEN not in err and "one document" not in err and "Bearer" not in err and "documents\": [1]" not in err, "...and the log never has the token or what a document or a tool answered")
+    out, rc, err = talk([(J(rpc("tools/call", {"name": "list_documents", "arguments": {}}, 1)) + "\n").encode("utf-8")], args=[], env={"OPARA_GATE_FILE": d_ok})
+    ok(rc == 0 and out[0]["result"]["content"][0]["text"] == "one document", "without --door the door file comes from OPARA_GATE_FILE (the extension sets both)")
+    out, rc, err = talk([(J(rpc("tools/call", {"name": "list_documents", "arguments": {}}, 1)) + "\n").encode("utf-8")], args=["--door=" + d_ok])
+    ok(rc == 0 and out[0]["result"]["content"][0]["text"] == "one document", "--door=<file> works too")
+    out, rc, err = talk([(J(rpc("initialize", {}, 1)) + "\n").encode("utf-8")], args=["--door", no_door])
+    ok(rc == 0 and out[0]["id"] == 1 and "not there: OpenPara is not running" in err, "when the door file is not there the log says so (and the handshake works all the same)")
+    out, rc, err = talk([b"not json at all\n", (J(rpc("ping", None, 4)) + "\n").encode("utf-8")], args=["--door", no_door])
+    ok(rc == 0 and [x["id"] for x in out] == [4] and "ignored a line that is not JSON" in err, "a line that is not JSON is ignored (and logged); the next one is answered")
+    out, rc, err = talk([(J(rpc("ping", None, 5))).encode("utf-8")], args=["--door", no_door])                    # the last line has no line feed: Claude Desktop closed its end
+    ok(rc == 0 and [x["id"] for x in out] == [5] and "stdin ended" in err, "a last line without a line feed is still answered when Claude Desktop closes its end")
+    src_js = open(os.path.join(DOCS, "dc_gate_bridge.js"), encoding="utf-8").read()
+    ok("if (require.main" not in src_js and "\nmain(process.argv.slice(2));" in src_js, "the program starts itself whenever it is loaded (it does not wait to be 'the main program': a wrapper of Claude Desktop is the main program then)")
+
 d_bad = os.path.join(WORK, "door_bad_token.json")
 G.write_discovery(d_bad, url, "w" * 40)
 outs = each(call[:1], d_bad)
@@ -279,7 +361,7 @@ srv_.shutdown()
 srv_.server_close()
 
 # ------------------------------------------------------------------------------------------------------------------------------------------------ the whole way: bridge -> the real door -> a real open document
-BRIDGE_NAME, run_bridge = RUNNERS[-1]                                # the Node bridge (what the extension runs) when node is here
+BRIDGE_NAME, run_bridge = ("Node bridge", run_node) if run_node else RUNNERS[0]          # the Node bridge (what the extension runs) when node is here
 
 
 def make_doc():
