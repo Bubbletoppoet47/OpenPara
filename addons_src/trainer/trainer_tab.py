@@ -120,6 +120,10 @@ HINTS.update({
     "lid_batch": "How many pictures the GPU handles at once. If training runs out of memory, lower it.",
     "lid_width": "How many pixels across the network sees the picture (the height follows the picture's shape, in multiples of 16). Smaller is faster; the network cannot see what is smaller than a pixel of it.",
     "lid_lr": "The largest learning rate of the cycle (it rises, then falls to nearly nothing).",
+    "lid_wd": "How hard every weight of the network is pulled back toward zero at each step. A weight stays large only if the training keeps asking for it, which favours what holds for many "
+              "pictures over what fits a few of them: a way to hold back a network that does far better on the pictures it trains on than on the ones it has not seen. "
+              "Soft (1e-4) is what every run used before this setting. Moderate is 0.01 and Aggressive is 0.05; too strong a level makes the training error rise and the held-out score worse. "
+              "The pull of each step is the learning rate times this number, so a higher learning rate pulls harder at the same level, and a run with more pictures (more steps) pulls harder in all.",
     "lid_weights": "Ticked, a cell of the target pulls on the training as hard as it can be trusted: a cell with one dot, or with dots that lie far apart in distance (an edge, or the LiDAR "
                    "seeing through something), pulls less than a cell with several dots that agree, and never less than a fifth of it. The two limits are set from your own frames "
                    "and printed in the log. It changes how the network trains, not what it is or how it is scored: the held-out score counts every dot once, so a run compares directly "
@@ -693,6 +697,11 @@ class TrainerTab(QWidget):
         self.lid_lr = Num(0.002, 1e-6, 1.0)
         self.lid_lr.changed.connect(self._model_changed)
         row(LID, "Learning rate", self.lid_lr, "lid_lr")
+        self.lid_wd = QComboBox()
+        for text, data in (("Soft (1e-4, as before)", "soft"), ("Moderate (0.01)", "moderate"), ("Aggressive (0.05)", "aggressive")):
+            self.lid_wd.addItem(text, data)
+        self.lid_wd.currentIndexChanged.connect(lambda _i: self._model_changed())
+        row(LID, "Weight decay", self.lid_wd, "lid_wd")
         self.lid_head = QComboBox()
         for text, data in (("Distance ranges (a spread of chances)", "bins"), ("One number per cell", "number")):
             self.lid_head.addItem(text, data)
@@ -1418,7 +1427,8 @@ class TrainerTab(QWidget):
             return {"range_m": float(self.lid_range.value()) or None, "share": self.lid_share.value(), "stride_train": self.lid_stride_train.value(),
                     "stride_val": self.lid_stride_val.value(), "seed": self.lid_seed.value(), "lr": float(self.lid_lr.value()), "epochs": self.lid_epochs.value(), "batch": self.lid_batch.value(),
                     "width": self.lid_width.value(), "patience": self.lid_patience.value(), "weights": self.lid_weights.isChecked(), "head": self.lid_head.currentData(),
-                    "bins": self.lid_bins.value(), "softness": self.lid_soft.value(), "cores": self.lid_cores.value(), "calibration": self._cal_path}
+                    "bins": self.lid_bins.value(), "softness": self.lid_soft.value(), "cores": self.lid_cores.value(), "calibration": self._cal_path,
+                    "weight_decay": self.lid_wd.currentData()}
         return {}
 
     @staticmethod
@@ -1466,6 +1476,7 @@ class TrainerTab(QWidget):
                               (self.lid_batch, "batch"), (self.lid_width, "width"), (self.lid_patience, "patience"), (self.lid_cores, "cores")):
                 spin.setValue(int(p[key]))
             self.lid_lr.setValue(float(p["lr"]))
+            self.lid_wd.setCurrentIndex(max(0, self.lid_wd.findData(tc.lidar_data().clean_weight_decay(p.get("weight_decay")))))
             self.lid_weights.setChecked(bool(p["weights"]))
             self.lid_head.setCurrentIndex(max(0, self.lid_head.findData(p["head"])))
             self.lid_bins.setValue(int(p["bins"]))

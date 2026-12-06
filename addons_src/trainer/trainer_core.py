@@ -1267,6 +1267,7 @@ class TrainingProject:
             if k in out and (v is not None or k == "range_m"):
                 out[k] = v
         out["calibration"] = str(out.get("calibration") or "")
+        out["weight_decay"] = lidar_data().clean_weight_decay(out.get("weight_decay"))
         return out
 
     def lidar_data_project(self):
@@ -1451,7 +1452,7 @@ class TrainingProject:
                "imgsz": int(prm["width"]), "workers": 2, "device": None, "classes": [], "counts": {"train": out["train"], "val": out["val"]}, "distance": True, "dist_counts": {"train": 0, "val": 0},
                "lr": None, "start_weights": None, "based_on": None, "distance_only": True, "models_key": spec["models_key"],
                "models_dirs": [self.models_dir] + ([annotator_models_dir()] if self.publish_shared else []), "trainer": (m.get("name") or "").strip() or me_name or "trainer", "model_name": (m.get("name") or "").strip(),
-               "lib_dir": ANNOTATOR_APP, "params": {k: v for k, v in prm.items() if k in ("range_m", "seed", "lr", "patience", "weights", "head", "bins", "softness", "cores")},
+               "lib_dir": ANNOTATOR_APP, "params": {k: v for k, v in prm.items() if k in ("range_m", "seed", "lr", "patience", "weights", "head", "bins", "softness", "cores", "weight_decay")},
                "prep": dict(plan.get("timing") or {}, **(out.get("timing") or {})),
                "distortions": lidar_distortions(self.settings["distortions"]),
                "geo_models": [v["path"] for v in self.list_distance_models() if v.get("family") != lidar_model().FAMILY and str(v["path"]).lower().endswith(DISTANCE_EXT)]}
@@ -1557,7 +1558,7 @@ class TrainingProject:
 
 
 LIDAR_DEFAULTS = {"range_m": None, "share": 20, "stride_train": 1, "stride_val": 1, "seed": 0, "lr": 0.002, "epochs": 40, "batch": 8, "width": 320, "patience": 0, "weights": True,
-                  "head": "bins", "bins": 64, "softness": 10, "cores": 0, "calibration": ""}      # calibration: the file gimble_calibration.json to bring the depth images to ("" = as recorded); head: "bins" = a spread of chances over `bins` distance ranges (softness in per cent of the distance), "number" = one number per cell
+                  "head": "bins", "bins": 64, "softness": 10, "cores": 0, "calibration": "", "weight_decay": "soft"}      # weight_decay: "soft" (1e-4, as every run used before), "moderate" or "aggressive" (lidar_data.WEIGHT_DECAY); calibration: the file gimble_calibration.json to bring the depth images to ("" = as recorded); head: "bins" = a spread of chances over `bins` distance ranges (softness in per cent of the distance), "number" = one number per cell
 
 
 class Job:

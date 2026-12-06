@@ -268,6 +268,7 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     stop-early rule never use them.
     head: None / missing = one number per cell, or what lidar_data.clean_head gives for "bins" (the answer is a spread of chances over distance ranges: bins, softness).
     distortions: None / missing = the built-in small colour change, else what lidar_distort.clean takes (share, ranges, haze, shift): see lidar_distort for what is done to a training picture.
+    weight_decay: "soft" (1e-4, the default, what every run used before the setting), "moderate" (1e-2) or "aggressive" (5e-2): lidar_data.WEIGHT_DECAY, passed to AdamW; anything else is "soft".
     probe: how many training frames (evenly spaced, at most; default lidar_data.PROBE_FRAMES, 0 = none) are scored after every epoch the way the held-out frames are (no mirror, no colour
     change, the network in evaluation mode), so the log shows the error on frames the network trains on next to the error on frames it has not seen.
     -> {"state": best state_dict (cpu), "history": [per epoch dict], "best_epoch", "scores", "scores_hidden", "params", "device", "head"}; on_best(epoch, state) is called at each new best."""
@@ -294,13 +295,15 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     val_dl = eval_loader(rows_val, w, h, range_m, ebatch, min(workers, 4)) if rows_val and workers > 0 else None        # scoring after every epoch: its helpers stay alive between epochs
     probe_dl = eval_loader(probe, w, h, range_m, ebatch, min(workers, 2)) if probe and workers > 0 else None
     steps = max(1, len(dl)) * epochs
-    opt = torch.optim.AdamW(model.parameters(), lr=float(cfg.get("lr", 2e-3)), weight_decay=1e-4)
+    decay_level = ld.clean_weight_decay(cfg.get("weight_decay"))              # "soft" (1e-4, what every run used before the setting), "moderate" or "aggressive"
+    opt = torch.optim.AdamW(model.parameters(), lr=float(cfg.get("lr", 2e-3)), weight_decay=ld.WEIGHT_DECAY[decay_level])
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=float(cfg.get("lr", 2e-3)), total_steps=steps, pct_start=ld.ONECYCLE_PCT)
     scaler = make_scaler(amp)
     log(f"network {cfg['size']}: {params:,} parameters, picture {w} x {h}, range {range_m:g} m, {len(rows_train)} training frames, {len(rows_val)} held out, batch {batch}, "
         f"{epochs} epochs on {device.type}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else ""))
     for line in ld.bins_text(head, range_m):
         log(line)
+    log(f"weight decay: {decay_level} ({ld.WEIGHT_DECAY[decay_level]:g}); at every step each weight is also shrunk by the learning rate times this, so a weight stays large only if the loss keeps asking for it")
     log("training loss: " + ("each cell pulls as hard as it can be trusted (few dots, or dots that disagree, pull less; average weight 1); the held-out score is not weighted" if cal
                              else "every cell that holds a dot pulls the same"))
     for line in lx.describe(distort):
@@ -366,7 +369,7 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     if best_state is None:
         raise RuntimeError("training ended before the first epoch finished")
     return {"state": best_state, "history": history, "best_epoch": best_epoch, "scores": best_scores[0], "scores_hidden": best_scores[1], "params": params, "device": device.type,
-            "head": head}
+            "head": head, "weight_decay": decay_level}
 
 
 # ---------------------------------------------------------------- files and predictions

@@ -45,6 +45,15 @@ SPREAD_PERCENTILES = (50.0, 95.0)            # of the cells with two dots or mor
 TRUST_EDGES = (1.0 / 3.0, 2.0 / 3.0)         # the trust (0 to 1) of a cell is "low" below the first, "high" from the second, "middle" between
 TRUST_NAMES = ("low", "middle", "high")
 LIST_RATIO = 4                               # a folder is listed once (instead of one lookup per file) when the files wanted from it are at least 1 in LIST_RATIO of the pictures
+WEIGHT_DECAY = {"soft": 1e-4, "moderate": 1e-2, "aggressive": 5e-2}      # the levels of the weight decay setting: the number AdamW takes (each step every weight is shrunk by the learning rate times it)
+WEIGHT_DECAY_DEFAULT = "soft"                # what every run made before the setting existed used (1e-4), so a project saved earlier trains the same way
+
+
+def clean_weight_decay(level):
+    """The level the setting means: one of WEIGHT_DECAY's names (in any case, spaces ignored); anything else (missing, empty, a name that is not a level, a number) is "soft",
+    what every run has always used."""
+    s = str(level).strip().lower() if isinstance(level, str) else ""
+    return s if s in WEIGHT_DECAY else WEIGHT_DECAY_DEFAULT
 
 
 def stop_counts_from(epochs):

@@ -34,7 +34,7 @@ import lidar_data as ld  # noqa: E402
 import lidar_eval as le  # noqa: E402
 import lidar_model as lm  # noqa: E402
 
-DEFAULTS = {"range_m": None, "seed": 0, "lr": 2e-3, "patience": 0, "workers": None, "weights": True, "head": "bins", "bins": 64, "softness": 10, "cores": 0}
+DEFAULTS = {"range_m": None, "seed": 0, "lr": 2e-3, "patience": 0, "workers": None, "weights": True, "head": "bins", "bins": 64, "softness": 10, "cores": 0, "weight_decay": "soft"}
 
 
 def fail(job, message):
@@ -170,7 +170,8 @@ def run(job, say=None):
         say("")
     head = ld.clean_head(P["head"], P["bins"], float(P["softness"]) / 100.0)             # the setting is in per cent of the distance; the network's own number is in ln distance
     cfg = {"size": size, "width": pw, "height": ph, "range_m": range_m, "epochs": int(job["epochs"]), "batch": int(job["batch"]), "lr": float(P["lr"]), "seed": seed,
-           "workers": int(workers), "threads": int(threads), "patience": int(P["patience"]), "weights": cal, "head": head, "distortions": job.get("distortions")}
+           "workers": int(workers), "threads": int(threads), "patience": int(P["patience"]), "weights": cal, "head": head, "distortions": job.get("distortions"),
+           "weight_decay": ld.clean_weight_decay(P["weight_decay"])}
     best_pt = os.path.join(run_dir, "best_state.pt")
     res = lnet.train(train_rows, val_rows, cfg, log=lambda s: print(s, flush=True), on_best=lambda _e, st: torch.save(st, best_pt))
     sc, sh = res["scores"], res["scores_hidden"]
@@ -191,7 +192,7 @@ def run(job, say=None):
     best_row = next((r for r in res["history"] if r["epoch"] == res["best_epoch"]), {})
     cam = {k: camera.get(k) for k in ("image_size", "camera_matrix", "warnings", "consistent", "calibration")}
     trained = {"trainer": job.get("trainer"), "name": job.get("model_name") or None, "frames_train": len(train_rows), "frames_val": len(val_rows), "split": fr.get("split"), "seed": seed, "epochs": cfg["epochs"],
-               "best_epoch": res["best_epoch"], "batch": cfg["batch"], "lr": cfg["lr"], "device": res["device"], "torch": torch.__version__, "hidden_dots": sh["n"],
+               "best_epoch": res["best_epoch"], "batch": cfg["batch"], "lr": cfg["lr"], "weight_decay": cfg["weight_decay"], "device": res["device"], "torch": torch.__version__, "hidden_dots": sh["n"],
                "held_out_dots": sc["n"] if sc else 0, "histogram": {k: stats.get(k) for k in ("edges", "counts", "percentiles", "dots", "frames")}, "boxes": le.compact(bx),
                "cell_weights": cal, "by_trust": sc.get("by_trust") if sc else None, "head": res["head"], "distortions": job.get("distortions"), "train_median_rel": best_row.get("train_median_rel"),
                "train_within_20": best_row.get("train_within_20")}

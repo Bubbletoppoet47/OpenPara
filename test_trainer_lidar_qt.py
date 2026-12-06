@@ -114,7 +114,7 @@ assert w.size_box.currentData() == "s", w.size_box.currentData()
 ok("the LiDAR network is the fifth type, with its own ribbon button, its own right-hand page, and five sizes (plain interpolation first, Small chosen)")
 
 # ---- its rows are its own
-mine = [w.lid_range, w.lid_share, w.lid_stride_train, w.lid_stride_val, w.lid_epochs, w.lid_patience, w.lid_batch, w.lid_width, w.lid_lr, w.lid_head, w.lid_bins, w.lid_soft, w.lid_weights,
+mine = [w.lid_range, w.lid_share, w.lid_stride_train, w.lid_stride_val, w.lid_epochs, w.lid_patience, w.lid_batch, w.lid_width, w.lid_lr, w.lid_wd, w.lid_head, w.lid_bins, w.lid_soft, w.lid_weights,
         w.lid_seed, w.lid_cores]
 assert not any(x.isHidden() for x in mine), [i for i, x in enumerate(mine) if x.isHidden()]
 assert not w.seeds.isEnabled() and not w.lrs_box.isEnabled() and not w.cont_on.isEnabled(), "no seeds-and-rates, no continuing from a model"
@@ -132,8 +132,32 @@ w.lid_head.setCurrentIndex(w.lid_head.findData("number")); app.processEvents()
 assert not w.lid_bins.isEnabled() and not w.lid_soft.isEnabled(), "the number of ranges and the softness mean nothing for a one-number answer"
 w.lid_head.setCurrentIndex(w.lid_head.findData("bins")); app.processEvents()
 assert w.lid_bins.isEnabled() and w.lid_soft.isEnabled()
-for k in ("lid_range", "lid_share", "lid_stride_train", "lid_stride_val", "lid_epochs", "lid_patience", "lid_batch", "lid_width", "lid_lr", "lid_head", "lid_bins", "lid_soft", "lid_weights", "lid_seed", "lid_cores"):
+for k in ("lid_range", "lid_share", "lid_stride_train", "lid_stride_val", "lid_epochs", "lid_patience", "lid_batch", "lid_width", "lid_lr", "lid_wd", "lid_head", "lid_bins", "lid_soft", "lid_weights", "lid_seed", "lid_cores"):
     assert tt.HINTS.get(k), f"the row {k} has a hint"
+# the weight decay: a dropdown of three levels directly under the learning rate, soft (what every run used) until it is changed
+assert [(w.lid_wd.itemData(i), w.lid_wd.itemText(i)) for i in range(w.lid_wd.count())] == [("soft", "Soft (1e-4, as before)"), ("moderate", "Moderate (0.01)"), ("aggressive", "Aggressive (0.05)")]
+assert w.lid_wd.currentData() == "soft" and tc.LIDAR_DEFAULTS["weight_decay"] == "soft", "a new project trains with soft weight decay, the number every run used before the setting"
+assert "1e-4" in w.lid_wd.toolTip() and "Moderate is 0.01" in w.lid_wd.toolTip() and "Aggressive is 0.05" in w.lid_wd.toolTip() and "learning rate times" in w.lid_wd.toolTip(), w.lid_wd.toolTip()
+def form_of(widget):
+    """The form layout (somewhere in the layouts of its parent) that holds the widget."""
+    from PyQt6.QtWidgets import QFormLayout
+    stack = [widget.parentWidget().layout()]
+    while stack:
+        lo = stack.pop()
+        if lo is None:
+            continue
+        if isinstance(lo, QFormLayout) and lo.getWidgetPosition(widget)[0] >= 0:
+            return lo
+        stack.extend(lo.itemAt(i).layout() for i in range(lo.count()))
+    return None
+
+
+lay = form_of(w.lid_wd)
+assert lay is not None and form_of(w.lid_lr) is lay and form_of(w.lid_head) is lay, "the learning rate, the weight decay and the answer are rows of one form"
+pos = {name: lay.getWidgetPosition(getattr(w, name))[0] for name in ("lid_lr", "lid_wd", "lid_head")}
+assert pos["lid_wd"] == pos["lid_lr"] + 1 and pos["lid_head"] == pos["lid_wd"] + 1, f"Weight decay is the row directly under Learning rate (and above Answer with): {pos}"
+assert lay.labelForField(w.lid_wd).text() == "Weight decay"
+ok("the Weight decay dropdown: soft, moderate, aggressive, soft by default, with a hint, directly under Learning rate")
 w.type_box.setCurrentIndex(w.type_box.findData("yolo")); app.processEvents()
 assert all(x.isHidden() for x in mine) and w.kind_stack.currentIndex() == 1, "the rows of the LiDAR network are not shown for a detector"
 assert w.size_box.currentData() == "m", "a detector starts at its own size (Medium), not the LiDAR network's"
@@ -184,10 +208,14 @@ w.lid_bins.setValue(48); w.lid_soft.setValue(15)
 assert w.lid_cores.value() == 0 and w.lid_cores.specialValueText() == "automatic", "the cores box starts at automatic"
 w.lid_cores.setValue(6)
 w.lid_lr.setText("0.005"); w.lid_lr.editingFinished.emit(); app.processEvents()               # (typed: the box tells the window only then)
+w.lid_wd.setCurrentIndex(w.lid_wd.findData("moderate")); app.processEvents()
 wait(lambda: not getattr(w, "_lid_busy", False))
 saved = w.tp.settings["model"]["params"]
 assert saved == {"range_m": None, "share": 33, "stride_train": 2, "stride_val": 3, "seed": 5, "lr": 0.005, "epochs": 3, "batch": 2, "width": 128, "patience": 12, "weights": False,
-                 "head": "bins", "bins": 48, "softness": 15, "cores": 6, "calibration": ""}, saved
+                 "head": "bins", "bins": 48, "softness": 15, "cores": 6, "calibration": "", "weight_decay": "moderate"}, saved
+assert w.tp.lidar_params()["weight_decay"] == "moderate"
+assert w.tp.lidar_params({"epochs": 5})["weight_decay"] == "soft", "settings saved before the weight decay setting existed train with soft, as they always did"
+assert w.tp.lidar_params({"weight_decay": "extreme"})["weight_decay"] == "soft" and w.tp.lidar_params({"weight_decay": "AGGRESSIVE"})["weight_decay"] == "aggressive", "a level that is not one is soft; case is ignored"
 assert w.tp.lidar_params()["cores"] == 6 and tc.LIDAR_DEFAULTS["cores"] == 0, "the cores box is saved with the other numbers; a new project says automatic"
 assert w.tp.lidar_params()["patience"] == 12 and w.tp.lidar_params()["weights"] is False
 assert w.tp.lidar_params({"epochs": 5})["weights"] is True and tc.LIDAR_DEFAULTS["weights"] is True, "settings saved before the tick box existed train with the weights, like a new project"
@@ -211,6 +239,7 @@ assert w.lid_patience.value() == 12, "the stop-early setting is kept in the proj
 assert not w.lid_weights.isChecked(), "and so is the cell-weights tick box"
 assert w.lid_head.currentData() == "bins" and (w.lid_bins.value(), w.lid_soft.value()) == (48, 15), "and so are the distance ranges and the softness"
 assert abs(w.lid_lr.value() - 0.005) < 1e-12 and w.lid_range.value() == 0
+assert w.lid_wd.currentData() == "moderate", "and so is the weight decay"
 assert "Used: 30 to train on (one picture in 2) and 10 to score on (one picture in 3)." in w.lid_info.text(), "the words are there before Count (from the manifest alone)"
 ok("the share, the two strides and the training settings are kept in the project: a window opened on it later has them (one of three recordings held out: 30 train and 10 score)")
 
@@ -302,6 +331,7 @@ assert (fr["split"]["train_stride"], fr["split"]["val_stride"], fr["split"]["ski
 assert (len(fr["train"]), len(fr["val"])) == (30, 10) and "50 skipped by the strides (one in 2 trains, one in 3 is scored)" in log, "one picture in 2 of the two training recordings, one in 3 of the held-out one, the rest skipped (said in the log)"
 assert jb["params"]["weights"] is False, "so does the cell-weights tick box"
 assert (jb["params"]["head"], jb["params"]["bins"], jb["params"]["softness"]) == ("bins", 48, 15), "and the distance ranges and the softness"
+assert jb["params"]["weight_decay"] == "moderate", "and the weight decay"
 bx = json.load(open(os.path.join(run, "result.json")))["boxes"]
 assert bx["n_boxes"] == nval and [m["name"] for m in bx["methods"]] == ["dots around the box", "pinhole_test"] and all(m["n"] == nval for m in bx["methods"]), bx
 assert abs(bx["methods"][1]["median_rel"]) < 1e-9 and bx["methods"][0]["median_rel"] is not None, "the geo model made for these boxes is exactly right; the dots around the box say something"
