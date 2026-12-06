@@ -818,9 +818,14 @@ class TrainerTab(QWidget):
         self.lid_view.setToolTip("Look at a frame with the depth map over it: made by plain interpolation of the frame's own LiDAR dots, or by a network of the list below (it needs the training "
                                  "Python to have PyTorch). The dots, the boxes with a distance and the distance under the pointer can be shown.")
         self.lid_view.clicked.connect(lambda _c=False: self._lidar_view_open())
+        self.lid_diag = QPushButton("Diagnostic...")
+        self.lid_diag.setToolTip("The diagnostic report of the network chosen in the list of models below: where its error sits (by distance, recording, place in the picture, scale, alignment), "
+                                 "written when it finished training. It can be copied (to paste into the chat) or saved as a text file where you choose.")
+        self.lid_diag.clicked.connect(lambda _c=False: self._lidar_diag_open())
         brow = QHBoxLayout()
         brow.addWidget(self.lid_suggest)
         brow.addWidget(self.lid_view)
+        brow.addWidget(self.lid_diag)
         brow.addStretch(1)
         lp.addLayout(brow)
         self.kind_stack.addWidget(lid_page)
@@ -1872,6 +1877,24 @@ class TrainerTab(QWidget):
         dlg = lvd.LidarViewDialog(self, self.tp, python=self.env["python"] if self.env else None, range_m=self._lidar_range(),
                                   model_path=path if path and str(path).lower().endswith(tc.LIDAR_EXT) else None)
         self._view_dialog = dlg
+        dlg.show()
+        return dlg
+
+    def _lidar_diag_open(self):
+        """The window with the diagnostic report kept in the LiDAR network chosen in the models list (with Copy all and Save as).  -> the window, or None."""
+        import lidar_diag_dialog as ldd
+        sel = self.models_list.currentItem()
+        path = sel.data(Qt.ItemDataRole.UserRole) if sel else None
+        if not path or not str(path).lower().endswith(tc.LIDAR_EXT):
+            QMessageBox.information(self, "Diagnostic", "Choose a LiDAR network (.oplm) in the list of models first.")
+            return None
+        text = tc.lidar_diagnostic(path)
+        if not text:
+            QMessageBox.information(self, "Diagnostic", f"{os.path.basename(path)} has no diagnostic report: it was trained before the Trainer made one (or the report could not be made). "
+                                                        "Train it again to get one.")
+            return None
+        dlg = ldd.LidarDiagnosticDialog(self, text, model_path=path)
+        self._diag_dialog = dlg
         dlg.show()
         return dlg
 

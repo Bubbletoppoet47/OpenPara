@@ -105,13 +105,13 @@ assert labels[-1] == "Distance: LiDAR network (the picture only)" and w.type_box
 b = w._kind_buttons["lidar_net"]
 assert b.text() == "Distance:\nLiDAR" and b.isCheckable() and "LiDAR dots" in b.toolTip(), (b.text(), b.toolTip())
 spec = tc.model_types()["lidar_net"]
-assert spec["lidar"] and spec["torch_only"] and not spec["numpy_only"] and not spec["distance"] and spec["sizes"] == ("baseline", "n", "s", "m", "l") and spec["default_size"] == "s", spec
+assert spec["lidar"] and spec["torch_only"] and not spec["numpy_only"] and not spec["distance"] and spec["sizes"] == ("baseline", "k", "t", "n", "s", "m", "l") and spec["default_size"] == "s", spec
 b.click(); app.processEvents()
 assert w.type_box.currentData() == "lidar_net" and b.isChecked() and w._kind() == "lidar" and w.tp.settings["model"]["type"] == "lidar_net"
 assert w.kind_stack.currentIndex() == 2 and w.learn_head.text() == "LIDAR NETWORK" and "No boxes." in w.about_label.text()
-assert [w.size_box.itemText(i) for i in range(w.size_box.count())] == ["Plain interpolation only (no network)", "Nano (16 channels)", "Small (24)", "Medium (32)", "Large (48)"]
+assert [w.size_box.itemText(i) for i in range(w.size_box.count())] == ["Plain interpolation only (no network)", "Speck (4 channels)", "Tiny (8)", "Nano (16 channels)", "Small (24)", "Medium (32)", "Large (48)"]
 assert w.size_box.currentData() == "s", w.size_box.currentData()
-ok("the LiDAR network is the fifth type, with its own ribbon button, its own right-hand page, and five sizes (plain interpolation first, Small chosen)")
+ok("the LiDAR network is the fifth type, with its own ribbon button, its own right-hand page, and seven sizes (plain interpolation, then Speck, Tiny, Nano, Small, Medium, Large; Small chosen)")
 
 # ---- its rows are its own
 mine = [w.lid_range, w.lid_share, w.lid_stride_train, w.lid_stride_val, w.lid_epochs, w.lid_patience, w.lid_batch, w.lid_width, w.lid_lr, w.lid_wd, w.lid_head, w.lid_bins, w.lid_soft, w.lid_weights,
@@ -405,6 +405,46 @@ dv = w._view_dialog
 assert dv.source.currentData() is None and dv.heat_label == "interpolation" and dv.heat is not None and dv.status.text() == "Plain interpolation of this frame's own LiDAR dots.", "with no network chosen the map is the plain interpolation"
 dv.close(); app.processEvents()
 ok("the heat-map viewer: a button that is on while there are dots, opens on the held-out frames, takes the network chosen in the list as its source (or the plain interpolation), and shows the picture whatever the network does")
+
+# ---- the diagnostic window: a button beside "View heat map...", showing the report the training job kept in the chosen network's file
+import lidar_diag_dialog as ldd
+assert w.lid_diag.text() == "Diagnostic..." and w.lid_diag.isEnabled(), "the button is there"
+row_of = lambda path: next(i for i in range(w.models_list.count()) if w.models_list.item(i).data(0x100) == path)      # noqa: E731
+def layout_of(widget, layout):
+    for i in range(layout.count()):
+        sub = layout.itemAt(i).layout()
+        if sub is not None:
+            if sub.indexOf(widget) >= 0:
+                return sub
+            found = layout_of(widget, sub)
+            if found is not None:
+                return found
+    return None
+brow = layout_of(w.lid_diag, w.lid_view.parentWidget().layout())
+assert brow is not None and brow.indexOf(w.lid_suggest) < brow.indexOf(w.lid_view) < brow.indexOf(w.lid_diag), "the button is in the row with the other two, after them"
+w.models_list.setCurrentRow(-1); w.models_list.setCurrentItem(None); app.processEvents()
+MSG.clear()
+assert w._lidar_diag_open() is None and MSG and MSG[-1][0] == "Diagnostic" and MSG[-1][1].startswith("Choose a LiDAR network (.oplm) in the list of models first."), MSG
+w.models_list.setCurrentRow(row_of(imported))
+MSG.clear(); w.lid_diag.click(); app.processEvents()
+assert MSG and "has no diagnostic report" in MSG[-1][1] and "lidarnet.oplm" in MSG[-1][1] and getattr(w, "_diag_dialog", None) is None, MSG
+REPORT = "LiDAR network diagnostic\nmade 2026-12-06 01:00\n\n== key numbers ==\n  held-out median error 16.3 %\n"
+dh = lm.make_header("t", (64, 48), (W, H), 30.0, 0.3, camera=cam, params=312168, scores={"dist_median_err": 0.163, "dist_within_20": 0.6, "dist_mae_m": 1.5}, trained={"trainer": "Tester", "diagnostic": REPORT})
+with_diag = lm.write(os.path.join(dist, "lidar_t_diag.oplm"), dh, b"not real weights")
+w.refresh_models()
+w.models_list.setCurrentRow(row_of(with_diag))
+MSG.clear(); w.lid_diag.click(); app.processEvents()
+dd = w._diag_dialog
+assert not MSG and isinstance(dd, ldd.LidarDiagnosticDialog) and dd.isVisible() and dd.view.toPlainText() == REPORT and dd.model_path == with_diag, MSG
+assert "lidar_t_diag.oplm" in dd.windowTitle() and dd.view.isReadOnly()
+dd.close(); app.processEvents()
+assert tc.lidar_diagnostic(with_diag) == REPORT and tc.lidar_diagnostic(imported) is None and tc.lidar_diagnostic(os.path.join(TMP, "missing.oplm")) is None and tc.lidar_diagnostic(None) is None
+for odd in ("   \n", 5, None, ["x"]):
+    odd_path = lm.write(os.path.join(dist, "odd.oplm"), lm.make_header("t", (64, 48), (W, H), 30.0, 0.3, trained={"diagnostic": odd}), b"w")
+    assert tc.lidar_diagnostic(odd_path) is None, f"a diagnostic of {odd!r} is no diagnostic"
+os.remove(odd_path)
+w.refresh_models()
+ok("the diagnostic button: asks for a LiDAR network when none is chosen, says a network trained before the report existed has none, and opens the report kept in the file in a window that cannot be edited")
 class Url:
     def __init__(self, p): self.p = p
     def toLocalFile(self): return self.p

@@ -121,8 +121,8 @@ def model_types():
            "nn_ladder": dict(numeric, label="Distance only: neural network", script=NN_SCRIPT,
                              sizes=("6", "ladder") + tuple(str(k) for k in (0, 1, 2, 3, 4, 5, 7, 8)) + ("demo_sigmoid", "demo_relu_he", "demo_bn"), default_size="6", size_names=rung_names)}
     out["lidar_net"] = dict(numeric, label="Distance: LiDAR network (the picture only)", script=LIDAR_SCRIPT, numpy_only=False, torch_only=True, lidar=True, live_distortions=True, distance=False, optional_packages=[],
-                          sizes=("baseline", "n", "s", "m", "l"), default_size="s",
-                          size_names={"baseline": "Plain interpolation only (no network)", "n": "Nano (16 channels)", "s": "Small (24)", "m": "Medium (32)", "l": "Large (48)"})
+                          sizes=("baseline", "k", "t", "n", "s", "m", "l"), default_size="s",
+                          size_names={"baseline": "Plain interpolation only (no network)", "k": "Speck (4 channels)", "t": "Tiny (8)", "n": "Nano (16 channels)", "s": "Small (24)", "m": "Medium (32)", "l": "Large (48)"})
     try:
         import ext
         for k, spec in ext.MODEL_TRAINERS.items():
@@ -188,6 +188,14 @@ def lidar_calib():
         sys.path.insert(0, HERE)
     import lidar_calib as lcal
     return lcal
+
+
+def lidar_diagnostic(path):
+    """The diagnostic text a LiDAR network's file holds (the training job writes it at the end of a run: lidar_diag), or None: the file is not a LiDAR network, or it was made before the
+    diagnostic existed (or the job could not make it)."""
+    h = lidar_model().read_header(path) if path else None
+    d = ((h or {}).get("trained") or {}).get("diagnostic")
+    return d if isinstance(d, str) and d.strip() else None
 
 
 def lidar_distort():

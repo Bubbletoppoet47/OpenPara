@@ -19,7 +19,7 @@ Five things are kept simple on purpose:
     * no zoom, crop or scale change in the training data: how far a thing is depends on how big it looks, so changing the scale changes the right answer.  What is changed:
       a mirror image (a mirrored scene has the same distances), and brightness, contrast and a small colour cast; with the Trainer's distortions on, these are replaced by lidar_distort's
       (the same photometric changes as the YOLO types, haze, and a small vertical shift of the picture with its dots)
-    * the first layer's width is the size: n 16, s 24, m 32, l 48 channels, doubling at each of the four steps down
+    * the first layer's width is the size: k (Speck) 4, t (Tiny) 8, n (Nano) 16, s 24, m 32, l 48 channels, doubling at each of the four steps down
 
 Everything the job does with it is here: build, train, evaluate at held-out dots, save and load a .oplm file (lidar_model), and predict a map for one picture.
 """
@@ -39,7 +39,7 @@ import lidar_data as ld
 import lidar_distort as lx
 import lidar_model as lm
 
-WIDTHS = {"n": 16, "s": 24, "m": 32, "l": 48}
+WIDTHS = {"k": 4, "t": 8, "n": 16, "s": 24, "m": 32, "l": 48}      # Speck, Tiny, Nano, Small, Medium, Large: the channels of the first layer (they double at each of the four steps down)
 MEAN, STD = 0.45, 0.25                                   # the picture (0 to 1) is moved and scaled by these before it goes in
 
 
@@ -259,6 +259,62 @@ def evaluate(model, rows, w, h, range_m, device, batch=16, seed=0, workers=0, am
         sc["by_trust"] = ld.trust_scores(cat(pa), cat(ta), cat(la, np.int64), range_m)
         sh["by_trust"] = ld.trust_scores(cat(ph), cat(th), cat(lh, np.int64), range_m)
     return sc, sh
+
+
+@torch.no_grad()
+def collect_dots(model, rows, w, h, range_m, device, batch=16, workers=0, amp=False, cal=None, threads=1, shifts=(), per_frame_cap=20000, shift_dots=300, seed=0):
+    """Every dot of `rows` with what the network answers there, for the Trainer's diagnostic (lidar_diag).  Nothing is weighted and nothing is hidden: the dots are those of evaluate().
+    -> {"frame": index into rows, "cell": the cell of the network's map the dot falls in (row * w + column), "fu", "fv": where in the picture (0 to 1), "true": LiDAR metres, "pred": the network's metres, "level": trust level 0 / 1 / 2 (-1 with no `cal`),
+        "capped": frames that had more than `per_frame_cap` dots (evenly thinned), "cap": `per_frame_cap`, "shifts": the offsets, "shift_rel": (n, len(shifts) ** 2) relative error at up to `shift_dots` dots per frame
+        when the map is read dy cells down and dx cells right of the dot (dy major), "shift_frame": the frame of each of those dots}.
+    `shifts` (cells of the network's map) empty = no such table."""
+    model.eval()
+    dl = eval_loader(rows, w, h, range_m, batch, workers)
+    keys = ("frame", "cell", "fu", "fv", "true", "pred", "level")
+    parts = {k: [] for k in keys}
+    srel, sfr = [], []
+    capped, k = 0, 0
+    dots = ld.par_iter(_read_dots, rows, threads)
+    for img, _ln, _m, _f, _w in dl:
+        with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
+            maps = model.depth(img.to(device)).cpu().numpy()
+        for j in range(maps.shape[0]):
+            r = rows[k]
+            fi = k
+            k += 1
+            dw, dh, u, v, z = next(dots)
+            lv = ld.dot_levels(u, v, z, dw, dh, w, h, range_m, cal).astype(np.int8) if cal and len(z) else np.full(len(z), -1, np.int8)        # from all the dots of the frame, before any are thinned
+            if len(z) > per_frame_cap:
+                keep = np.unique(np.linspace(0, len(z) - 1, per_frame_cap).round().astype(np.int64))
+                u, v, z, lv = u[keep], v[keep], z[keep], lv[keep]
+                capped += 1
+            p = ld.sample_map(maps[j], u, v, dw, dh)
+            cu0, cv0 = ld.cell_of(u, v, dw, dh, w, h)
+            parts["frame"].append(np.full(len(z), fi, np.int32))
+            parts["cell"].append((cv0 * w + cu0).astype(np.int32))
+            parts["fu"].append(((u + 0.5) / max(1, dw)).astype(np.float32))
+            parts["fv"].append(((v + 0.5) / max(1, dh)).astype(np.float32))
+            parts["true"].append(np.asarray(z, np.float32))
+            parts["pred"].append(np.asarray(p, np.float32))
+            parts["level"].append(lv)
+            if shifts and len(z):
+                pick = np.sort(ld.frame_rng(r["id"], seed).choice(len(z), size=min(int(shift_dots), len(z)), replace=False))
+                cu, cv = ld.cell_of(u[pick], v[pick], dw, dh, w, h)
+                tc = np.clip(z[pick].astype(np.float64), ld.DMIN, range_m)
+                cols = []
+                for dy in shifts:
+                    for dx in shifts:
+                        q = np.clip(maps[j][np.clip(cv + dy, 0, h - 1), np.clip(cu + dx, 0, w - 1)].astype(np.float64), ld.DMIN, range_m)
+                        cols.append(np.abs(q - tc) / tc)
+                srel.append(np.stack(cols, 1).astype(np.float32))
+                sfr.append(np.full(len(pick), fi, np.int32))
+    out = {key: (np.concatenate(parts[key]) if parts[key] else np.zeros(0, np.float32 if key not in ("frame", "cell", "level") else np.int32)) for key in keys}
+    out["capped"] = capped
+    out["cap"] = int(per_frame_cap)
+    out["shifts"] = tuple(shifts)
+    out["shift_rel"] = np.concatenate(srel) if srel else np.zeros((0, len(shifts) ** 2), np.float32)
+    out["shift_frame"] = np.concatenate(sfr) if sfr else np.zeros(0, np.int32)
+    return out
 
 
 # ---------------------------------------------------------------- training

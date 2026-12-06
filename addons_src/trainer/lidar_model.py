@@ -5,7 +5,7 @@ A .oplm file is a zip with two members:
     header.json    what the network is and what it was trained on, as text (read without opening the weights, never a pickle)
     weights.pt     the network's state_dict as torch.save wrote it (tensors only; it is read with torch.load(weights_only=True))
 
-The header says  format "opara-lidar-net-v1",  family "lidar_net",  size ("n", "s", "m", "l"),  input [w, h] (what the network is fed: the picture resized to this, plus two coordinate
+The header says  format "opara-lidar-net-v1",  family "lidar_net",  size ("k" Speck, "t" Tiny, "n", "s", "m", "l"),  input [w, h] (what the network is fed: the picture resized to this, plus two coordinate
 channels when "coords" is true),  native_size [W, H] (the pictures it was trained on),  range_m and dmin (the answer is held between them: a thing at or beyond range_m is
 "range_m or more"),  camera (the recordings' picture size and camera matrix, so a network is only used on the camera it knows),  params,  created,  scores (the keys of every
 distance model: dist_median_err, dist_within_20, dist_mae_m, at the held-out dots),  by_range (the same by distance range),  baseline (what plain interpolation scored at the same dots)
@@ -24,8 +24,8 @@ FORMAT = "opara-lidar-net-v1"
 FAMILY = "lidar_net"
 HEADER = "header.json"
 WEIGHTS = "weights.pt"
-SIZES = ("n", "s", "m", "l")
-SIZE_NAMES = {"baseline": "Plain interpolation only (no network, no GPU)", "n": "Nano", "s": "Small", "m": "Medium", "l": "Large"}
+SIZES = ("k", "t", "n", "s", "m", "l")
+SIZE_NAMES = {"baseline": "Plain interpolation only (no network, no GPU)", "k": "Speck", "t": "Tiny", "n": "Nano", "s": "Small", "m": "Medium", "l": "Large"}
 KEYS = ("format", "family", "size", "input", "coords", "native_size", "range_m", "dmin", "camera", "params", "created", "scores", "by_range", "baseline", "trained", "head", "id")
 
 

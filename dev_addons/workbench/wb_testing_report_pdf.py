@@ -877,7 +877,7 @@ def training_section(doc, rep):
     if not t:
         return
     doc.heading("What the network file says about its training")
-    size = {"n": "Nano", "s": "Small", "m": "Medium", "l": "Large"}.get(str(t["size"]), str(t["size"]))
+    size = {"k": "Speck", "t": "Tiny", "n": "Nano", "s": "Small", "m": "Medium", "l": "Large"}.get(str(t["size"]), str(t["size"]))
     rows = [["Size", f"{size}" + (f", {t['params']:,} parameters" if t.get("params") else "")], ["Input", f"{t['input'][0]} x {t['input'][1]} (the photo is resized to it)" if t.get("input") else "-"],
             ["Trained on photos of", f"{t['native'][0]} x {t['native'][1]}" if t.get("native") else "-"], ["Maximum range", f"{t['range_m']:g} m" if t.get("range_m") else "-"],
             ["Pictures", f"{t['frames_train']:,} to train, {t['frames_val']:,} held out" if t.get("frames_train") is not None else "-"],

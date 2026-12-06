@@ -14,7 +14,9 @@ What it does, in order:
     4  the verdict: the network's error at the hidden dots next to the baseline's at the same dots, by distance range, and which shares of dots the baseline needs to do as well
     5  box by box (lidar_eval): the held-out boxes that have a confirmed distance, answered by the network (the middle half of the box on its map), by plain interpolation from the
        dots around the box, and by each geo model (.opdm) of the project; boxes.json in the run folder.  The plain-interpolation size does this too, without the network.
-    6  the model file (.oplm, lidar_model) in the project's Distance folder, and result.json for the Trainer
+    6  the diagnostic (lidar_diag): one plain-text report of where the best epoch's error sits (by distance, recording, place in the picture, scale, alignment ...), written to diagnostic.txt in
+       the run folder and kept in the model file's header (trained.diagnostic), for the Trainer's Diagnostic window; it never fails a run
+    7  the model file (.oplm, lidar_model) in the project's Distance folder, and result.json for the Trainer
 """
 import json
 import os
@@ -83,6 +85,41 @@ def prep_text(prep):
         if prep.get(key) is not None:
             bits.append(f"{what} in {float(prep[key]):.1f} s")
     return ["getting the frames ready: " + ", ".join(bits) + (f" ({int(prep['threads'])} threads)" if prep.get("threads") else "")]
+
+
+def diagnostic_text(lnet, net, res, cfg, job, fr, train_rows, val_rows, extra, size_name, native, torch_version):
+    """The text of the diagnostic (lidar_diag.build_report) for the network `net` (the best epoch's): it reads every held-out dot and the dots of the same training frames the training error
+    is read at, and says what the network answers there.  `extra` = [(title, lines)] the log already printed (baseline, boxes, calibration, weights)."""
+    import lidar_diag as dg
+    import lidar_distort as lx
+    device = next(net.parameters()).device
+    kw = dict(batch=max(1, min(16, int(cfg["batch"]) * 2)), workers=min(int(cfg.get("workers", 0)), 4), amp=device.type == "cuda", cal=cfg.get("weights"),
+              threads=int(cfg.get("threads", 1)), seed=int(cfg["seed"]))
+    w, h, range_m = int(cfg["width"]), int(cfg["height"]), float(cfg["range_m"])
+    held = lnet.collect_dots(net, val_rows, w, h, range_m, device, shifts=dg.SHIFTS, per_frame_cap=dg.per_frame_cap(len(val_rows)), **kw)
+    probe = ld.evenly_spaced(train_rows, ld.PROBE_FRAMES)
+    train = lnet.collect_dots(net, probe, w, h, range_m, device, per_frame_cap=dg.per_frame_cap(len(probe)), **kw) if probe else None
+    split = fr.get("split") or {}
+    head = res.get("head")
+    hist = res["history"]
+    best = next((r for r in hist if r["epoch"] == res["best_epoch"]), {})
+    settings = [("Trainer", job.get("trainer") or "?"), ("network", f"{size_name} ({cfg['size']}), {res['params']:,} parameters"),
+                ("picture fed to it", f"{w} x {h} (recordings {native[0]} x {native[1]}), maximum range {range_m:g} m"),
+                ("answers with", f"{head['bins']} distance ranges, credit bell {head['softness']:g} wide (in ln distance)" if head else "one number per cell"),
+                ("trust weights", "on" if cfg.get("weights") else "off"), ("weight decay", f"{cfg['weight_decay']} ({ld.WEIGHT_DECAY[cfg['weight_decay']]:g})"),
+                ("learning rate (peak)", f"{cfg['lr']:g}"), ("batch", cfg["batch"]), ("seed", cfg["seed"]),
+                ("epochs", f"{len(hist)} run of {cfg['epochs']}, best epoch {res['best_epoch']}" + (" (stopped early)" if len(hist) < cfg["epochs"] else "")),
+                ("frames", f"{len(train_rows):,} training, {len(val_rows):,} held out" + (f", {split['gap']:,} left out between them" if split.get("gap") else "")),
+                ("split", f"{split.get('mode_used', split.get('mode', '?'))}, one in {split.get('train_stride', 1)} trains, one in {split.get('val_stride', 1)} is scored"
+                          + (f", {split['skip']:,} skipped" if split.get("skip") else "")),
+                ("held-out dots read", f"{len(held['true']):,}" + (f" ({held['capped']} frames thinned to at most {held['cap']:,} dots each)" if held.get("capped") else " (all of them)")),
+                ("training dots read", (f"{len(train['true']):,} in {len(probe)} frames" + (f" ({train['capped']} thinned to at most {train['cap']:,} dots each)" if train.get("capped") else " (all of them)")) if train else "none"),
+                ("training pictures", " ".join(x.strip() for x in lx.describe(lx.clean(job.get("distortions")))).replace("training pictures: ", "", 1)),
+                ("device", f"{res['device']}, PyTorch {torch_version}"),
+                ("best epoch's scores", f"held out {100 * best.get('val_median_rel', float('nan')):.1f} %" + (f", training frames {100 * best['train_median_rel']:.1f} %" if best.get("train_median_rel") is not None else ""))]
+    return dg.build_report({"generated": time.strftime("%Y-%m-%d %H:%M"), "settings": settings, "history": hist, "epochs": cfg["epochs"], "best_epoch": res["best_epoch"], "range_m": range_m,
+                            "held": held, "train": train, "held_frames": [{"id": r["id"], "session": r.get("session", "")} for r in val_rows],
+                            "train_frames": [{"id": r["id"], "session": r.get("session", "")} for r in probe], "extra": extra})
 
 
 def run(job, say=None):
@@ -188,6 +225,19 @@ def run(job, say=None):
 
     net = lnet.from_state(size, range_m, res["state"], head=res["head"])
     bx = box_report(lambda f: lnet.predict(net, {"input": [pw, ph]}, f.image))
+    diag = None
+    try:                                                              # the diagnostic can say it could not be made; it never fails the run or the model file
+        t0 = time.time()
+        extra = [("the baseline (plain interpolation at the hidden dots)", ld.baseline_text(base)), ("box by box", le.boxes_text(bx) + le.box_verdict(bx)),
+                 ("calibration of the recordings", lcal.result_text(fr.get("calibration"))), ("the weights", ld.weights_text(cal)), ("the distances of the dots", ld.hist_text(stats, range_m)),
+                 ("the camera", list(camera.get("warnings", [])) or ["no warnings"])]
+        diag = diagnostic_text(lnet, net, res, cfg, job, fr, train_rows, val_rows, extra, lm.SIZE_NAMES.get(size, size), (W, H), torch.__version__)
+        with open(os.path.join(run_dir, "diagnostic.txt"), "w", encoding="utf-8") as f:
+            f.write(diag)
+        say(f"\nDiagnostic report: {len(diag.splitlines())} lines, made in {time.time() - t0:.0f} s (the Diagnostic button of the Trainer shows it, with Copy and Save as; it is also kept in the model file and as diagnostic.txt in the run folder).")
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        say(f"\n(The diagnostic report could not be made: {type(e).__name__}: {e}. The network and its model file are not affected.)")
     scores = {"dist_median_err": round(sh["median_rel"], 4), "dist_within_20": round(sh["within_20"], 4), "dist_mae_m": round(sh["mae_m"], 3)} if sh["n"] else {}
     best_row = next((r for r in res["history"] if r["epoch"] == res["best_epoch"]), {})
     cam = {k: camera.get(k) for k in ("image_size", "camera_matrix", "warnings", "consistent", "calibration")}
@@ -196,6 +246,8 @@ def run(job, say=None):
                "held_out_dots": sc["n"] if sc else 0, "histogram": {k: stats.get(k) for k in ("edges", "counts", "percentiles", "dots", "frames")}, "boxes": le.compact(bx),
                "cell_weights": cal, "by_trust": sc.get("by_trust") if sc else None, "head": res["head"], "distortions": job.get("distortions"), "train_median_rel": best_row.get("train_median_rel"),
                "train_within_20": best_row.get("train_within_20")}
+    if diag:
+        trained["diagnostic"] = diag
     header = lm.make_header(size, (pw, ph), (W, H), range_m, ld.DMIN, camera=cam, params=res["params"], scores=scores, by_range=sh["bins"], baseline=base_rows, trained=trained,
                             head=res["head"])
     model_path = lm.write(os.path.join(run_dir, "models", "lidar" + lm.EXT), header, lnet.state_bytes(res["state"]))
