@@ -912,13 +912,17 @@ def baseline_text(res):
 
 
 # ---------------------------------------------------------------- the camera
-def camera_of(data, frames, tolerance=0.03):
+def camera_of(data, frames, tolerance=0.03, calibration=None):
     """The camera of the recordings of `frames`: -> {"image_size": [W, H], "camera_matrix": 3x3 or None, "sessions": {name: {"image_size", "camera_matrix", "frames", "turned"}}, "consistent": bool, "warnings": [..]}.
     Read from each session's meta.json (what the Gimble wrote).  A network trained from scratch learns one camera: recordings with another picture size, another focal length (more than
-    `tolerance` apart) or pictures turned in the Annotator are listed in the warnings."""
+    `tolerance` apart) or pictures turned in the Annotator are listed in the warnings.
+    `calibration` (lidar_calib.camera_hint: {"id", "name", "model", "size", "K", "sessions": {name: {"action", "why"}}}) says that the depth images of the recordings it lists as "fix" or
+    "same" are brought to that one calibration: those recordings have ITS camera matrix (at their picture size), so they no longer differ by how well each was calibrated; a recording it
+    could not bring is listed in the warnings with the reason."""
     import json
     sess = sessions_of(frames)
     info = {}
+    todo = (calibration or {}).get("sessions") or {}
     for s, fr in sess.items():
         meta = {}
         p = os.path.join(getattr(data, "sessions_dir", ""), s, "meta.json")
@@ -933,7 +937,13 @@ def camera_of(data, frames, tolerance=0.03):
         except (TypeError, ValueError):
             K = None
         size = [int(x) for x in meta["image_size"]] if isinstance(meta.get("image_size"), (list, tuple)) and len(meta["image_size"]) == 2 else [fr[0].width, fr[0].height]
-        info[s] = {"image_size": size, "camera_matrix": K, "frames": len(fr), "turned": sum(1 for f in fr if f.turns % 4), "picture_size": [fr[0].width, fr[0].height]}
+        action = (todo.get(s) or {}).get("action")
+        if calibration and action in ("fix", "same"):
+            sx, sy = size[0] / float(calibration["size"][0]), size[1] / float(calibration["size"][1])
+            Kc = calibration["K"]
+            K = [[Kc[0][0] * sx, 0.0, Kc[0][2] * sx], [0.0, Kc[1][1] * sy, Kc[1][2] * sy], [0.0, 0.0, 1.0]]
+        info[s] = {"image_size": size, "camera_matrix": K, "frames": len(fr), "turned": sum(1 for f in fr if f.turns % 4), "picture_size": [fr[0].width, fr[0].height],
+                   "calibrated": bool(calibration and action in ("fix", "same"))}
     warnings = []
     sizes = {tuple(v["picture_size"]) for v in info.values()}
     main = max(sizes, key=lambda z: sum(v["frames"] for v in info.values() if tuple(v["picture_size"]) == z)) if sizes else (0, 0)
@@ -942,8 +952,12 @@ def camera_of(data, frames, tolerance=0.03):
     turned = sum(v["turned"] for v in info.values())
     if turned:
         warnings.append(f"{turned} picture(s) were turned in the Annotator: the camera matrix of their recording no longer fits them")
+    for s in sorted(todo):
+        if s in info and todo[s].get("action") == "cannot":
+            warnings.append(f"recording {s} was not brought to the calibration ({todo[s].get('why') or 'it cannot be'}): its depth images are used as recorded")
     fx = [v["camera_matrix"][0][0] / max(1, v["image_size"][0]) for v in info.values() if v["camera_matrix"]]
     if len(fx) > 1 and (max(fx) - min(fx)) / max(1e-9, min(fx)) > tolerance:
         warnings.append("the recordings were made with different focal lengths (more than {:.0f} % apart): one network cannot learn both".format(100 * tolerance))
     K0 = next((v["camera_matrix"] for v in info.values() if v["camera_matrix"]), None)
-    return {"image_size": list(main), "camera_matrix": K0, "sessions": info, "consistent": not warnings, "warnings": warnings}
+    return {"image_size": list(main), "camera_matrix": K0, "sessions": info, "consistent": not warnings, "warnings": warnings,
+            "calibration": {k: calibration[k] for k in ("id", "name", "model")} if calibration else None}

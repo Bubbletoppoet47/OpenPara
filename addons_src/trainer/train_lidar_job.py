@@ -29,6 +29,7 @@ if HERE not in sys.path:
 import numpy as np  # noqa: E402
 
 import job_common as jc  # noqa: E402
+import lidar_calib as lcal  # noqa: E402
 import lidar_data as ld  # noqa: E402
 import lidar_eval as le  # noqa: E402
 import lidar_model as lm  # noqa: E402
@@ -104,6 +105,8 @@ def run(job, say=None):
         + (f", {fr['split']['skip']:,} skipped by the strides (one in {fr['split'].get('train_stride', 1)} trains, one in {fr['split'].get('val_stride', 1)} is scored)" if fr.get("split", {}).get("skip") else "")
         + f" ({fr['split'].get('mode_used', fr['split'].get('mode', '?'))}" + (f"; {fr['split']['note']}" if fr["split"].get("note") else "") + ")")
     for line in prep_text(job.get("prep")):
+        say(line)
+    for line in lcal.result_text(fr.get("calibration")):
         say(line)
     for line in ld.hist_text(stats, range_m):
         say(line)
@@ -186,7 +189,7 @@ def run(job, say=None):
     bx = box_report(lambda f: lnet.predict(net, {"input": [pw, ph]}, f.image))
     scores = {"dist_median_err": round(sh["median_rel"], 4), "dist_within_20": round(sh["within_20"], 4), "dist_mae_m": round(sh["mae_m"], 3)} if sh["n"] else {}
     best_row = next((r for r in res["history"] if r["epoch"] == res["best_epoch"]), {})
-    cam = {k: camera.get(k) for k in ("image_size", "camera_matrix", "warnings", "consistent")}
+    cam = {k: camera.get(k) for k in ("image_size", "camera_matrix", "warnings", "consistent", "calibration")}
     trained = {"trainer": job.get("trainer"), "name": job.get("model_name") or None, "frames_train": len(train_rows), "frames_val": len(val_rows), "split": fr.get("split"), "seed": seed, "epochs": cfg["epochs"],
                "best_epoch": res["best_epoch"], "batch": cfg["batch"], "lr": cfg["lr"], "device": res["device"], "torch": torch.__version__, "hidden_dots": sh["n"],
                "held_out_dots": sc["n"] if sc else 0, "histogram": {k: stats.get(k) for k in ("edges", "counts", "percentiles", "dots", "frames")}, "boxes": le.compact(bx),

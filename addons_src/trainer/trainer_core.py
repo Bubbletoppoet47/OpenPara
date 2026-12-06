@@ -182,6 +182,14 @@ def lidar_data():
     return ld
 
 
+def lidar_calib():
+    """The lidar_calib module (numpy and Pillow; it lives beside this file): the Gimble's calibration file and doing a depth image again with it."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import lidar_calib as lcal
+    return lcal
+
+
 def lidar_distort():
     """The lidar_distort module (numpy and Pillow; it lives beside this file): what the LiDAR network's training does to a training picture, and the Trainer's sample window."""
     if HERE not in sys.path:
@@ -1258,6 +1266,7 @@ class TrainingProject:
         for k, v in (params if params is not None else (self.settings.get("model") or {}).get("params") or {}).items():
             if k in out and (v is not None or k == "range_m"):
                 out[k] = v
+        out["calibration"] = str(out.get("calibration") or "")
         return out
 
     def lidar_data_project(self):
@@ -1304,8 +1313,27 @@ class TrainingProject:
         info["pins"] = self.lidar_pins()
         t2 = time.perf_counter()
         chosen = info.get("train", 0) + info.get("val", 0) + len(lost)
-        return {"frames": listed, "assign": assign, "split": info, "params": prm,
+        cal = lidar_calib().make_plan(src, listed, assign, prm, lidar_path=getattr(src, "lidar_path", None))
+        return {"frames": listed, "assign": assign, "split": info, "params": prm, "calibration": cal,
                 "timing": {"listed": info.get("frames", 0), "chosen": chosen, "threads": threads, "choose_s": t1 - t0, "look_s": t2 - t1}}
+
+    def lidar_camera(self, plan):
+        """The camera of the frames of a plan (lidar_data.camera_of), told which recordings the chosen calibration brings to one camera."""
+        lcal = lidar_calib()
+        cal = plan.get("calibration")
+        return lidar_data().camera_of(self.lidar_data_project(), plan["frames"], calibration=lcal.camera_hint(cal) if cal else None)
+
+    def keep_calibration(self, path):
+        """Takes a calibration file into the project (so a run does not need the Gimble's thumb drive): checks it, copies it unchanged to <project>/calibration/<id>/<its name> and returns
+        that path (two different calibrations never share a place, the same one is kept once).  A file that cannot be used raises ValueError with a sentence."""
+        cal = lidar_calib().load_file(path)
+        folder = os.path.join(self.root, "calibration", cal.id)
+        os.makedirs(folder, exist_ok=True)
+        dest = os.path.join(folder, os.path.basename(path))
+        tmp = dest + ".part"
+        shutil.copyfile(path, tmp)
+        os.replace(tmp, dest)
+        return dest
 
     def lidar_pins(self):
         """The recordings the person marked by hand for the LiDAR network: {recording: "train" | "val"}.  A recording that is not here (or was set back to "auto") is left to the share.
@@ -1341,22 +1369,34 @@ class TrainingProject:
     def freeze_lidar(self, dest, plan, progress_cb=None, stop=None):
         """The frames of a LiDAR run into dest/lidar (pictures and depth images hard-linked or copied, many at a time) and dest/lidar/frames.json: the rows of the frames that train and of
         the frames that are held out, the split, the camera of the recordings and the histogram of the dots of the training frames.  The frames left out between them are not copied.
-        -> {"train", "val", "gap", "stats", "camera", "timing": {"link_s", "stats_s", "threads"}}"""
+        With a calibration chosen (plan["calibration"]) the depth images of the recordings that were made with another calibration are NOT linked: new ones are made in the run's folder
+        (lidar_calib), from the raw points where the recording kept them and from the depth image otherwise; the pictures, the annotations and the project are not touched.
+        -> {"train", "val", "gap", "stats", "camera", "calibration": what was done or None, "timing": {"link_s", "stats_s", "threads"}}"""
         ld = lidar_data()
+        lcal = lidar_calib()
         base = os.path.join(dest, "lidar")
         os.makedirs(os.path.join(base, "images"), exist_ok=True)
         os.makedirs(os.path.join(base, "depth"), exist_ok=True)
         rows = {"train": [], "val": []}
         frames = [f for f in plan["frames"] if plan["assign"].get(f.id) in ("train", "val")]
         threads = ld.io_threads(plan["params"].get("cores"))
+        src = self.lidar_data_project()
+        cal = plan.get("calibration")
+        if cal and cal.get("error"):
+            raise ValueError(cal["error"])
+        corr = lcal.Corrector(cal, lidar_path=getattr(src, "lidar_path", None), read_depth=ld.read_depth_mm) if cal and cal.get("target") else None
+
+        def link(a, b):
+            try:
+                os.link(a, b)
+            except OSError:
+                shutil.copyfile(a, b)
 
         def put(f):
             img, dep = os.path.join(base, "images", f.id + ".jpg"), os.path.join(base, "depth", f.id + ".png")
-            for src, dst in ((f.image, img), (f.depth, dep)):
-                try:
-                    os.link(src, dst)
-                except OSError:
-                    shutil.copyfile(src, dst)
+            link(f.image, img)
+            if not (corr and corr.wants(f) and corr.correct(f, dep)):
+                link(f.depth, dep)                                # as recorded (no calibration, the same one, or one that cannot be used for this picture)
             return {"id": f.id, "session": f.session, "index": f.index, "image": img, "depth": dep, "width": f.width, "height": f.height, "annotated": f.annotated}
         t0 = time.perf_counter()
         for k, row in enumerate(ld.par_iter(put, frames, threads)):
@@ -1366,14 +1406,16 @@ class TrainingProject:
                 progress_cb(k, len(frames))
             rows[plan["assign"][row["id"]]].append(row)
         t1 = time.perf_counter()
-        src = self.lidar_data_project()
-        cam = ld.camera_of(src, plan["frames"])
+        report = corr.report() if corr else None
+        cam = self.lidar_camera(plan)
+        if report:
+            cam["calibration"] = {k: report[k] for k in ("id", "name", "model", "image_size", "camera_matrix", "note", "fixed", "route1", "route2", "dots_in", "dots_out")}
         stats = ld.range_stats([ld.Frame(r["id"], r["session"], r["index"], r["image"], r["depth"], r["width"], r["height"], 0, r["annotated"]) for r in rows["train"]], workers=threads)
         t2 = time.perf_counter()
         with open(os.path.join(base, "frames.json"), "w", encoding="utf-8") as fh:
-            json.dump({"train": rows["train"], "val": rows["val"], "split": plan["split"], "camera": cam, "stats": stats, "params": plan["params"],
+            json.dump({"train": rows["train"], "val": rows["val"], "split": plan["split"], "camera": cam, "stats": stats, "params": plan["params"], "calibration": report,
                        "boxes": lidar_eval().box_rows(src, plan["frames"], plan["assign"], "val")}, fh)
-        return {"train": len(rows["train"]), "val": len(rows["val"]), "gap": plan["split"].get("gap", 0), "stats": stats, "camera": cam,
+        return {"train": len(rows["train"]), "val": len(rows["val"]), "gap": plan["split"].get("gap", 0), "stats": stats, "camera": cam, "calibration": report,
                 "timing": {"link_s": t1 - t0, "stats_s": t2 - t1, "threads": threads}}
 
     def _start_lidar(self, m, spec, python, me_name, tell, stop):
@@ -1387,6 +1429,8 @@ class TrainingProject:
                               "(Data > Import session).") if self.lidar_data_project() is not self.data else
                              ("None of the pictures has a LiDAR depth image.\n\nThe LiDAR network learns from the dots of a Gimble recording: import one in the Annotator "
                               "(Data > Import session), then take the data again here."))
+        if (plan.get("calibration") or {}).get("error"):
+            raise ValueError(plan["calibration"]["error"] + "\n\nChoose the calibration file again on the Model page, or clear it to use the depth images as they were recorded.")
         info = plan["split"]
         if info.get("train", 0) == 0:
             raise ValueError("There are no training frames. Hold out a smaller share, or mark fewer recordings Validation.")
@@ -1513,7 +1557,7 @@ class TrainingProject:
 
 
 LIDAR_DEFAULTS = {"range_m": None, "share": 20, "stride_train": 1, "stride_val": 1, "seed": 0, "lr": 0.002, "epochs": 40, "batch": 8, "width": 320, "patience": 0, "weights": True,
-                  "head": "bins", "bins": 64, "softness": 10, "cores": 0}      # head: "bins" = a spread of chances over `bins` distance ranges (softness in per cent of the distance), "number" = one number per cell
+                  "head": "bins", "bins": 64, "softness": 10, "cores": 0, "calibration": ""}      # calibration: the file gimble_calibration.json to bring the depth images to ("" = as recorded); head: "bins" = a spread of chances over `bins` distance ranges (softness in per cent of the distance), "number" = one number per cell
 
 
 class Job:

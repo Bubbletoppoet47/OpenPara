@@ -107,6 +107,11 @@ HINTS.update({
     "lid_cores": "How many of this computer's cores to use for the work before and between epochs: looking at and linking the pictures, reading the statistics, and the helpers that load "
                  "and change the pictures while the network trains (the training itself runs on the graphics card). Automatic uses most of them: up to 16 threads for the files and, for loading, "
                  "4 helpers on a small computer and up to 12 on a big one. A number here is used for both.",
+    "lid_calibration": "The Gimble's calibration file (gimble_calibration.json from its settings folder: the lens and where the LiDAR sits, found with the wall squares). When one is chosen, the depth images of "
+                       "every recording that was made with another calibration are done again with it as the run starts, so the LiDAR dots land on the right pixels, also toward the corners. Only the run's own "
+                       "copy is changed: your pictures, annotations and project are never touched, and a recording made with the same calibration is used as it is. A recording that kept its raw LiDAR points "
+                       "is done exactly; one that did not is done from its depth image alone (a dot the first lens drew in the wrong place stays wrong). The file is copied into the project, so the run "
+                       "does not need the Gimble's thumb drive. Leave it empty to use the depth images as they were recorded.",
     "lid_seed": "The seed for choosing what is held out, for the order of the pictures and for the weights the network starts from. The same seed gives the same run.",
     "lid_epochs": "How many times the network goes through all the training frames.",
     "lid_patience": "The run ends early when the held-out score has not improved for this many epochs, and the best epoch is kept as the model. Epochs only count once the learning rate has come "
@@ -707,6 +712,21 @@ class TrainerTab(QWidget):
         self.lid_cores = self._spinbox(0, 64, 0, "lid_cores")
         self.lid_cores.setSpecialValueText("automatic")
         row(LID, "Cores to use", self.lid_cores, "lid_cores")
+        self._cal_path = ""
+        cal_box = QWidget()
+        cal_lay = QHBoxLayout(cal_box)
+        cal_lay.setContentsMargins(0, 0, 0, 0)
+        self.lid_cal_label = QLabel("")
+        self.lid_cal_label.setWordWrap(True)
+        self.lid_cal_choose = QPushButton("Choose file ...")
+        self.lid_cal_choose.clicked.connect(self._cal_choose)
+        self.lid_cal_clear = QPushButton("Clear")
+        self.lid_cal_clear.clicked.connect(self._cal_clear)
+        cal_lay.addWidget(self.lid_cal_label, 1)
+        cal_lay.addWidget(self.lid_cal_choose)
+        cal_lay.addWidget(self.lid_cal_clear)
+        row(LID, "Calibration", cal_box, "lid_calibration")
+        self._cal_show()
         # -- what every trained kind has
         self.epochs = QSpinBox()
         self.epochs.setRange(1, 5000)
@@ -1398,7 +1418,7 @@ class TrainerTab(QWidget):
             return {"range_m": float(self.lid_range.value()) or None, "share": self.lid_share.value(), "stride_train": self.lid_stride_train.value(),
                     "stride_val": self.lid_stride_val.value(), "seed": self.lid_seed.value(), "lr": float(self.lid_lr.value()), "epochs": self.lid_epochs.value(), "batch": self.lid_batch.value(),
                     "width": self.lid_width.value(), "patience": self.lid_patience.value(), "weights": self.lid_weights.isChecked(), "head": self.lid_head.currentData(),
-                    "bins": self.lid_bins.value(), "softness": self.lid_soft.value(), "cores": self.lid_cores.value()}
+                    "bins": self.lid_bins.value(), "softness": self.lid_soft.value(), "cores": self.lid_cores.value(), "calibration": self._cal_path}
         return {}
 
     @staticmethod
@@ -1450,7 +1470,44 @@ class TrainerTab(QWidget):
             self.lid_head.setCurrentIndex(max(0, self.lid_head.findData(p["head"])))
             self.lid_bins.setValue(int(p["bins"]))
             self.lid_soft.setValue(int(round(float(p["softness"]))))
+            self._cal_path = str(p.get("calibration") or "")
+            self._cal_show()
             self._lid_head_view()
+
+    def _cal_show(self):
+        """The calibration row: what file is chosen (or that none is), and a plain sentence when it cannot be used."""
+        if not self._cal_path:
+            self.lid_cal_label.setText("none: the depth images are used as they were recorded")
+        else:
+            try:
+                cal = tc.lidar_calib().load_file(self._cal_path)
+                self.lid_cal_label.setText(f"{cal.name or os.path.basename(self._cal_path)}: {cal.lens.model} lens, {cal.lens.size[0]}x{cal.lens.size[1]}, id {cal.id}"
+                                           + (f" ({cal.note})" if cal.note else ""))
+            except ValueError as e:
+                self.lid_cal_label.setText("Problem: " + str(e))
+        self.lid_cal_clear.setEnabled(bool(self._cal_path))
+
+    def _cal_choose(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Calibration file (gimble_calibration.json from the Gimble's settings folder)", "", "Gimble calibration (*.json);;All files (*)")
+        if path:
+            self._cal_take(path)
+
+    def _cal_take(self, path):
+        """Checks a calibration file and keeps a copy of it in the project; says why when it cannot be used."""
+        try:
+            kept = self.tp.keep_calibration(path)
+        except (ValueError, OSError) as e:
+            QMessageBox.warning(self, "Calibration", str(e))
+            return False
+        self._cal_path = kept
+        self._cal_show()
+        self._model_changed()
+        return True
+
+    def _cal_clear(self):
+        self._cal_path = ""
+        self._cal_show()
+        self._model_changed()
 
     def _own_lrs_text(self):
         i = self.lrs_box.findData("own")
@@ -1827,7 +1884,7 @@ class TrainerTab(QWidget):
                 key = hash(tuple(f.id for f in train))
                 cache = getattr(self, "_lid_cache", None)
                 stats = cache[1] if cache and cache[0] == key else ld.range_stats(train, workers=plan["timing"]["threads"])
-                res = (plan, stats, ld.camera_of(tp.lidar_data_project(), plan["frames"]), key, None)
+                res = (plan, stats, tp.lidar_camera(plan), key, None)
             except Exception as e:  # noqa: BLE001
                 res = (None, None, None, None, f"{type(e).__name__}: {e}")
             self.post(lambda: self._lidar_done(res))
@@ -1855,6 +1912,7 @@ class TrainerTab(QWidget):
                 lines = [f"{n:,} frames with LiDAR in {sess} recording{'s' if sess != 1 else ''} ({sum(1 for f in plan['frames'] if f.annotated):,} annotated; the network needs no boxes). "
                          + ld.allocation_text(sp)]
                 lines += ld.hist_text(stats, self._lidar_range())
+                lines += tc.lidar_calib().plan_text(plan.get("calibration"))
                 lines += ["Warning: " + w for w in cam.get("warnings", [])]
                 self.lid_info.setText("\n".join(lines))
                 self.data_info.setText("\n".join(lines[:1]))

@@ -187,7 +187,7 @@ w.lid_lr.setText("0.005"); w.lid_lr.editingFinished.emit(); app.processEvents() 
 wait(lambda: not getattr(w, "_lid_busy", False))
 saved = w.tp.settings["model"]["params"]
 assert saved == {"range_m": None, "share": 33, "stride_train": 2, "stride_val": 3, "seed": 5, "lr": 0.005, "epochs": 3, "batch": 2, "width": 128, "patience": 12, "weights": False,
-                 "head": "bins", "bins": 48, "softness": 15, "cores": 6}, saved
+                 "head": "bins", "bins": 48, "softness": 15, "cores": 6, "calibration": ""}, saved
 assert w.tp.lidar_params()["cores"] == 6 and tc.LIDAR_DEFAULTS["cores"] == 0, "the cores box is saved with the other numbers; a new project says automatic"
 assert w.tp.lidar_params()["patience"] == 12 and w.tp.lidar_params()["weights"] is False
 assert w.tp.lidar_params({"epochs": 5})["weights"] is True and tc.LIDAR_DEFAULTS["weights"] is True, "settings saved before the tick box existed train with the weights, like a new project"
