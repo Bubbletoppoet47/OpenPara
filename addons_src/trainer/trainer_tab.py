@@ -1920,8 +1920,9 @@ class TrainerTab(QWidget):
         self.lid_hist.set_data(st, self._lidar_range())
         self.lid_suggest.setEnabled(bool(st and st.get("dots")))
         self.lid_view.setEnabled(bool(st and st.get("dots")))
-        self.lid_fix.setEnabled(bool(st and st.get("dots")))
-        self.lid_export.setEnabled(bool(st and st.get("dots")))
+        listed = bool(getattr(self, "_lid_listed", False) or (st and st.get("dots")))       # (the correction window and the export do the Count themselves when it was not pressed)
+        self.lid_fix.setEnabled(listed)
+        self.lid_export.setEnabled(listed)
 
     def _lidar_range(self):
         st = getattr(self, "_lid_stats", None)
@@ -1966,9 +1967,24 @@ class TrainerTab(QWidget):
             return []
         return [text + ("" if self.lid_fixes.isChecked() else " Not used: Use the dot corrections is off.")]
 
+    def _lidar_need_count(self, after):
+        """The correction window and the export work from the plan Count makes.  Pressed before Count, they make it first (the same work, in the background) and go on with `after` when it is there.
+        -> True when they have to wait."""
+        if getattr(self, "_lid_plan", None):
+            return False
+        if self._bg or self.preparing() or getattr(self, "_lid_after", None):
+            self.status.setText("The pictures are being looked at already: press this again when the status line says it is done.")
+            return True
+        self._lid_after = after
+        self.status.setText("Looking at the pictures first (this is what Count does); it goes on by itself.")
+        self.count_data()
+        return True
+
     def _lidar_fix_open(self):
-        """The window in which the dots of the worst pictures are corrected by hand (TRN-17).  -> the window, or None."""
+        """The window in which the dots of the worst pictures are corrected by hand (TRN-17).  -> the window, or None (None also while it waits for the count)."""
         import lidar_fix_dialog as lfd
+        if self._lidar_need_count(self._lidar_fix_open):
+            return None
         plan = getattr(self, "_lid_plan", None) or self.tp.lidar_plan(self._params())
         if not plan["frames"]:
             QMessageBox.information(self, "Correct dots", self._lidar_none_text())
@@ -2000,6 +2016,8 @@ class TrainerTab(QWidget):
             if not base:
                 return
             dest = self._lidar_export_folder(base)
+        if self._lidar_need_count(lambda: self._lidar_export(dest)):
+            return
         plan = getattr(self, "_lid_plan", None) or self.tp.lidar_plan(self._params())
 
         def done(res):
@@ -2066,6 +2084,7 @@ class TrainerTab(QWidget):
             self._lid_cache, self._lid_stats, self._lid_plan = (key, stats), stats, plan
             ld = tc.lidar_data()
             n = len(plan["frames"])
+            self._lid_listed = bool(n)
             sp = plan["split"]
             sess = len({f.session for f in plan["frames"]})
             if not n:
@@ -2083,6 +2102,9 @@ class TrainerTab(QWidget):
                 self.lid_info.setText("\n".join(lines))
                 self.data_info.setText("\n".join(lines[:1]))
             self._lidar_view()
+        after = self.__dict__.pop("_lid_after", None)                                       # (what was pressed before Count: it goes on now that the pictures are looked at)
+        if after and not err and plan and plan["frames"]:
+            self.post(after)
         if self._lid_again:
             self._lidar_refresh()
 
@@ -2099,6 +2121,7 @@ class TrainerTab(QWidget):
         """The LiDAR page before Count: the manifest's numbers only (no frame's file is looked at, no histogram)."""
         c = self.tp.lidar_counts()
         self._lid_stats = None
+        self._lid_listed = bool(c["frames"])
         if not c["frames"]:
             text = self._lidar_none_text()
         else:
