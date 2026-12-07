@@ -190,6 +190,14 @@ def lidar_calib():
     return lcal
 
 
+def lidar_slam():
+    """The lidar_slam module (numpy, scipy and Pillow; it lives beside this file): the SLAM map's dots for the training frames of a LiDAR run."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import lidar_slam as ls
+    return ls
+
+
 def lidar_diagnostic(path):
     """The diagnostic text a LiDAR network's file holds (the training job writes it at the end of a run: lidar_diag), or None: the file is not a LiDAR network, or it was made before the
     diagnostic existed (or the job could not make it)."""
@@ -1275,6 +1283,11 @@ class TrainingProject:
             if k in out and (v is not None or k == "range_m"):
                 out[k] = v
         out["calibration"] = str(out.get("calibration") or "")
+        out["slam"] = "add" if str(out.get("slam") or "").lower() == "add" else "off"                 # SLAM map dots on the training frames ("add") or not ("off")
+        try:
+            out["slam_cutoff"] = float(min(max(float(out.get("slam_cutoff", 0.75)), 0.0), 1.0))
+        except (TypeError, ValueError):
+            out["slam_cutoff"] = 0.75
         out["weight_decay"] = lidar_data().clean_weight_decay(out.get("weight_decay"))
         return out
 
@@ -1375,7 +1388,7 @@ class TrainingProject:
                          "goes": "val" if r["session"] in held else "train"})
         return rows, info
 
-    def freeze_lidar(self, dest, plan, progress_cb=None, stop=None):
+    def freeze_lidar(self, dest, plan, progress_cb=None, stop=None, slam=None):
         """The frames of a LiDAR run into dest/lidar (pictures and depth images hard-linked or copied, many at a time) and dest/lidar/frames.json: the rows of the frames that train and of
         the frames that are held out, the split, the camera of the recordings and the histogram of the dots of the training frames.  The frames left out between them are not copied.
         With a calibration chosen (plan["calibration"]) the depth images of the recordings that were made with another calibration are NOT linked: new ones are made in the run's folder
@@ -1406,6 +1419,8 @@ class TrainingProject:
             link(f.image, img)
             if not (corr and corr.wants(f) and corr.correct(f, dep)):
                 link(f.depth, dep)                                # as recorded (no calibration, the same one, or one that cannot be used for this picture)
+            if slam is not None and plan["assign"].get(f.id) == "train":
+                slam.add(f, dep)                                  # the map's sure dots added, in a NEW file over the link (the project's own depth image is never written to)
             return {"id": f.id, "session": f.session, "index": f.index, "image": img, "depth": dep, "width": f.width, "height": f.height, "annotated": f.annotated}
         t0 = time.perf_counter()
         for k, row in enumerate(ld.par_iter(put, frames, threads)):
@@ -1416,15 +1431,16 @@ class TrainingProject:
             rows[plan["assign"][row["id"]]].append(row)
         t1 = time.perf_counter()
         report = corr.report() if corr else None
+        slam_report = slam.report() if slam is not None else None
         cam = self.lidar_camera(plan)
         if report:
             cam["calibration"] = {k: report[k] for k in ("id", "name", "model", "image_size", "camera_matrix", "note", "fixed", "route1", "route2", "dots_in", "dots_out")}
         stats = ld.range_stats([ld.Frame(r["id"], r["session"], r["index"], r["image"], r["depth"], r["width"], r["height"], 0, r["annotated"]) for r in rows["train"]], workers=threads)
         t2 = time.perf_counter()
         with open(os.path.join(base, "frames.json"), "w", encoding="utf-8") as fh:
-            json.dump({"train": rows["train"], "val": rows["val"], "split": plan["split"], "camera": cam, "stats": stats, "params": plan["params"], "calibration": report,
+            json.dump({"train": rows["train"], "val": rows["val"], "split": plan["split"], "camera": cam, "stats": stats, "params": plan["params"], "calibration": report, "slam": slam_report,
                        "boxes": lidar_eval().box_rows(src, plan["frames"], plan["assign"], "val")}, fh)
-        return {"train": len(rows["train"]), "val": len(rows["val"]), "gap": plan["split"].get("gap", 0), "stats": stats, "camera": cam, "calibration": report,
+        return {"train": len(rows["train"]), "val": len(rows["val"]), "gap": plan["split"].get("gap", 0), "stats": stats, "camera": cam, "calibration": report, "slam": slam_report,
                 "timing": {"link_s": t1 - t0, "stats_s": t2 - t1, "threads": threads}}
 
     def _start_lidar(self, m, spec, python, me_name, tell, stop):
@@ -1452,7 +1468,13 @@ class TrainingProject:
             run_dir = os.path.join(self.runs_dir, f"{run_id}_{n}")
         os.makedirs(run_dir)
         try:
-            out = self.freeze_lidar(run_dir, plan, lambda d, t: tell("copy", d, t), stop)
+            slam = None
+            if prm.get("slam") == "add":
+                tell("slam")
+                slam = lidar_slam().prepare(self, plan, lambda d, t: tell("slam", d, t), stop)        # the maps of the recordings: made the first time, read from then on
+                if stop and stop():
+                    raise Cancelled()
+            out = self.freeze_lidar(run_dir, plan, lambda d, t: tell("copy", d, t), stop, slam=slam)
         except BaseException:
             shutil.rmtree(run_dir, ignore_errors=True)
             raise
@@ -1566,7 +1588,7 @@ class TrainingProject:
 
 
 LIDAR_DEFAULTS = {"range_m": None, "share": 20, "stride_train": 1, "stride_val": 1, "seed": 0, "lr": 0.002, "epochs": 40, "batch": 8, "width": 320, "patience": 0, "weights": True,
-                  "head": "bins", "bins": 64, "softness": 10, "cores": 0, "calibration": "", "weight_decay": "soft"}      # weight_decay: "soft" (1e-4, as every run used before), "moderate" or "aggressive" (lidar_data.WEIGHT_DECAY); calibration: the file gimble_calibration.json to bring the depth images to ("" = as recorded); head: "bins" = a spread of chances over `bins` distance ranges (softness in per cent of the distance), "number" = one number per cell
+                  "head": "bins", "bins": 64, "softness": 10, "cores": 0, "calibration": "", "weight_decay": "soft", "slam": "off", "slam_cutoff": 0.75}      # weight_decay: "soft" (1e-4, as every run used before), "moderate" or "aggressive" (lidar_data.WEIGHT_DECAY); calibration: the file gimble_calibration.json to bring the depth images to ("" = as recorded); head: "bins" = a spread of chances over `bins` distance ranges (softness in per cent of the distance), "number" = one number per cell
 
 
 class Job:

@@ -107,6 +107,10 @@ HINTS.update({
     "lid_cores": "How many of this computer's cores to use for the work before and between epochs: looking at and linking the pictures, reading the statistics, and the helpers that load "
                  "and change the pictures while the network trains (the training itself runs on the graphics card). Automatic uses most of them: up to 16 threads for the files and, for loading, "
                  "4 helpers on a small computer and up to 12 on a big one. A number here is used for both.",
+    "lid_slam": "SLAM map dots. Each recording is placed by the SLAM engine (from all its pictures) and its map keeps the places the LiDAR saw again and again, at the same spot and never "
+                "seen through afterwards. With this on, the training frames of the run's copy also get the map's dots that are at least this sure (the cutoff), added to their own dots: the own "
+                "dots are never moved or removed, and the held-out frames stay as recorded. The first run places each recording (minutes, several at a time); the maps are kept in the project "
+                "and read from then on. Stride works as before: it chooses the frames, the map only adds dots to them.",
     "lid_calibration": "The Gimble's calibration file (gimble_calibration.json from its settings folder: the lens and where the LiDAR sits, found with the wall squares). When one is chosen, the depth images of "
                        "every recording that was made with another calibration are done again with it as the run starts, so the LiDAR dots land on the right pixels, also toward the corners. Only the run's own "
                        "copy is changed: your pictures, annotations and project are never touched, and a recording made with the same calibration is used as it is. A recording that kept its raw LiDAR points "
@@ -736,6 +740,24 @@ class TrainerTab(QWidget):
         cal_lay.addWidget(self.lid_cal_clear)
         row(LID, "Calibration", cal_box, "lid_calibration")
         self._cal_show()
+        slam_box = QWidget()
+        slam_lay = QHBoxLayout(slam_box)
+        slam_lay.setContentsMargins(0, 0, 0, 0)
+        self.lid_slam = QComboBox()
+        self.lid_slam.addItem("Off: the dots as recorded", "off")
+        self.lid_slam.addItem("Add the map's sure dots to the training frames", "add")
+        self.lid_slam.currentIndexChanged.connect(lambda _i: (self._slam_show(), self._model_changed()))
+        self.lid_slam_cut = QDoubleSpinBox()
+        self.lid_slam_cut.setRange(0.0, 1.0)
+        self.lid_slam_cut.setSingleStep(0.05)
+        self.lid_slam_cut.setDecimals(2)
+        self.lid_slam_cut.setValue(0.75)
+        self.lid_slam_cut.setPrefix("at least ")
+        self.lid_slam_cut.valueChanged.connect(lambda _v: self._model_changed())
+        slam_lay.addWidget(self.lid_slam, 1)
+        slam_lay.addWidget(self.lid_slam_cut)
+        row(LID, "SLAM map dots", slam_box, "lid_slam")
+        self._slam_show()
         # -- what every trained kind has
         self.epochs = QSpinBox()
         self.epochs.setRange(1, 5000)
@@ -1433,7 +1455,7 @@ class TrainerTab(QWidget):
                     "stride_val": self.lid_stride_val.value(), "seed": self.lid_seed.value(), "lr": float(self.lid_lr.value()), "epochs": self.lid_epochs.value(), "batch": self.lid_batch.value(),
                     "width": self.lid_width.value(), "patience": self.lid_patience.value(), "weights": self.lid_weights.isChecked(), "head": self.lid_head.currentData(),
                     "bins": self.lid_bins.value(), "softness": self.lid_soft.value(), "cores": self.lid_cores.value(), "calibration": self._cal_path,
-                    "weight_decay": self.lid_wd.currentData()}
+                    "weight_decay": self.lid_wd.currentData(), "slam": self.lid_slam.currentData(), "slam_cutoff": float(self.lid_slam_cut.value())}
         return {}
 
     @staticmethod
@@ -1488,7 +1510,14 @@ class TrainerTab(QWidget):
             self.lid_soft.setValue(int(round(float(p["softness"]))))
             self._cal_path = str(p.get("calibration") or "")
             self._cal_show()
+            self.lid_slam.setCurrentIndex(max(0, self.lid_slam.findData("add" if str(p.get("slam") or "") == "add" else "off")))
+            self.lid_slam_cut.setValue(float(p.get("slam_cutoff", 0.75)))
+            self._slam_show()
             self._lid_head_view()
+
+    def _slam_show(self):
+        """The cutoff matters only while the option is on."""
+        self.lid_slam_cut.setEnabled(self.lid_slam.currentData() == "add")
 
     def _cal_show(self):
         """The calibration row: what file is chosen (or that none is), and a plain sentence when it cannot be used."""
@@ -1947,6 +1976,7 @@ class TrainerTab(QWidget):
                          + ld.allocation_text(sp)]
                 lines += ld.hist_text(stats, self._lidar_range())
                 lines += tc.lidar_calib().plan_text(plan.get("calibration"))
+                lines += tc.lidar_slam().plan_text(plan)
                 lines += ["Warning: " + w for w in cam.get("warnings", [])]
                 self.lid_info.setText("\n".join(lines))
                 self.data_info.setText("\n".join(lines[:1]))
@@ -2850,6 +2880,9 @@ class TrainerTab(QWidget):
         if stage == "copy":
             return (f"Putting the run's copy of the data together: {done:,} of {total:,} pictures" if total
                     else "Putting the run's copy of the data together ..."), done, total
+        if stage == "slam":
+            return (f"Placing the recordings in the SLAM map: {done:,} of {total:,} recordings (the first run makes each map, the next ones read it)" if total
+                    else "Looking for the SLAM maps of the recordings ..."), done, total
         if stage == "take":
             what = {"reading": "Reading the annotated pictures of the Annotator", "comparing": "Comparing them with what is here", "taking": "Taking the pictures from the Annotator"}.get(p.get("take"), "Taking the pictures from the Annotator")
             return (f"{what}: {done:,} of {total:,}" if total else what + " ..."), done, total
@@ -2879,6 +2912,8 @@ class TrainerTab(QWidget):
                 self.log.appendPlainText(f"Distorted copies ready for {total:,} training pictures ({self._dur(secs)}).")
             elif stage == "take":
                 self.log.appendPlainText(f"The pictures of the Annotator are here: {total:,} ({self._dur(secs)}).")
+            elif stage == "slam":
+                self.log.appendPlainText(f"The SLAM maps are ready for {total:,} recordings ({self._dur(secs)}).")
             elif stage == "copy":
                 self.log.appendPlainText(f"The run's copy of the data is ready: {total:,} pictures ({self._dur(secs)}).")
 
