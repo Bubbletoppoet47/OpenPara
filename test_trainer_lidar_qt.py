@@ -212,7 +212,7 @@ w.lid_wd.setCurrentIndex(w.lid_wd.findData("moderate")); app.processEvents()
 wait(lambda: not getattr(w, "_lid_busy", False))
 saved = w.tp.settings["model"]["params"]
 assert saved == {"range_m": None, "share": 33, "stride_train": 2, "stride_val": 3, "seed": 5, "lr": 0.005, "epochs": 3, "batch": 2, "width": 128, "patience": 12, "weights": False,
-                 "head": "bins", "bins": 48, "softness": 15, "cores": 6, "calibration": "", "weight_decay": "moderate"}, saved
+                 "head": "bins", "bins": 48, "softness": 15, "cores": 6, "calibration": "", "weight_decay": "moderate", "slam": "off", "slam_cutoff": 0.75}, saved
 assert w.tp.lidar_params()["weight_decay"] == "moderate"
 assert w.tp.lidar_params({"epochs": 5})["weight_decay"] == "soft", "settings saved before the weight decay setting existed train with soft, as they always did"
 assert w.tp.lidar_params({"weight_decay": "extreme"})["weight_decay"] == "soft" and w.tp.lidar_params({"weight_decay": "AGGRESSIVE"})["weight_decay"] == "aggressive", "a level that is not one is soft; case is ignored"
