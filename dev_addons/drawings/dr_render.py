@@ -29,11 +29,12 @@ from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, 
 
 import dr_annot as A
 import dr_items as IT
+import dr_model as M
 import dr_shade as SH
 from dr_model import SHADED, DrawingError
 
-VISIBLE_W = 0.50                 # mm on paper
-HIDDEN_W = 0.25
+VISIBLE_W = M.WEIGHT_VIS         # mm on paper (the defaults: a view may have its own thickness, d.weights(v))
+HIDDEN_W = M.WEIGHT_HID
 HIDDEN_DASH = (2.4, 1.2)         # dash and gap, mm
 INK = QColor("#111111")
 SELECT = QColor("#1a56c4")
@@ -177,7 +178,7 @@ class Renderer:
                     self._paint_dim(p, a, A.shape(a, s, o), H, col, floor)
             except (KeyError, ValueError, IndexError, ZeroDivisionError):      # a record that cannot be drawn (a damaged file) is skipped
                 continue
-        for a in self.d.balloons + self.d.notes + self.d.lines:
+        for a in self.d.balloons + self.d.notes + self.d.lines + self.d.tables:
             col = SELECT if a["id"] in (sel, float_) else HOVER if a["id"] == hover else INK
             try:
                 self._paint_shape(p, self.shape(a), H, col, floor)
@@ -217,7 +218,7 @@ class Renderer:
 
     def _paint_shape(self, p, shp, H, col, floor):
         kind = shp["kind"]
-        w = max(IT.DRAW_W if kind in IT.DRAW_TYPES else DIM_W, floor)
+        w = max(IT.DRAW_W if kind in IT.DRAW_TYPES or kind == "table" else DIM_W, floor)
         p.setPen(self._pen(col, w))
         p.setBrush(Qt.BrushStyle.NoBrush)
         if kind == "circle":
@@ -234,6 +235,9 @@ class Renderer:
                 (cx, cy), r = shp["circle"]
                 p.drawEllipse(QPointF(cx, H - cy), r, r)
             self._poly(p, shp["segs"], H)
+            if shp.get("heavy"):                                   # the rule under the header of a table
+                p.setPen(self._pen(col, max(IT.HEAVY_W, floor)))
+                self._poly(p, shp["heavy"], H)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(col))
         self._heads(p, shp["heads"], H)
@@ -324,7 +328,7 @@ class Renderer:
         best, bd = None, tol
         for a in self.d.sheet_items():
             try:
-                if a.get("type") in IT.DRAW_TYPES or a.get("type") in ("note", "balloon"):
+                if a.get("type") in IT.DRAW_TYPES or a.get("type") in ("note", "balloon", "table"):
                     d = IT.distance(self.shape(a), (x, y))
                 else:
                     v = self._view_of(a)
@@ -416,13 +420,14 @@ class Renderer:
             if v["style"] == "shaded":                              # the surface alone: no lines
                 return
         wire = v["style"] == "wireframe"
+        w_vis, w_hid = self.d.weights(v)                           # the thickness the view was given (the defaults where it has none)
         if hid:
             if wire:                                               # a wireframe shows every edge alike
-                self._stroke(p, hid, H, col, max(VISIBLE_W, floor), None)
+                self._stroke(p, hid, H, col, max(w_vis, floor), None)
             else:
-                dash = [HIDDEN_DASH[0] / max(HIDDEN_W, floor), HIDDEN_DASH[1] / max(HIDDEN_W, floor)]
-                self._stroke(p, hid, H, col, max(HIDDEN_W, floor), dash)
-        self._stroke(p, vis, H, col, max(VISIBLE_W, floor), None)
+                dash = [HIDDEN_DASH[0] / max(w_hid, floor), HIDDEN_DASH[1] / max(w_hid, floor)]
+                self._stroke(p, hid, H, col, max(w_hid, floor), dash)
+        self._stroke(p, vis, H, col, max(w_vis, floor), None)
 
     def _stroke(self, p, ents, H, col, width, dash):
         pen = QPen(col)

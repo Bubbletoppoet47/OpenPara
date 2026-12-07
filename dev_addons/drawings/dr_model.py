@@ -19,14 +19,21 @@ annotations.  Saved as an .opdraw file (JSON).
     d.turn_view(vid, quarters)                  turns the picture of a view on the sheet, like a sheet of paper: +1 = 90 degrees to the left, -1 = to the right (DRW-1); the
                                                 orientation does not change; what is fixed to the view turns with it
     d.set_scale(vid, s), d.set_style(vid, style), d.set_orient(vid, name)
+    d.set_weights(vid, vis=None, hid=None)      the thickness of the visible / hidden edges of a view, mm on paper (WEIGHT_MIN..WEIGHT_MAX); d.weights(v) -> (vis, hid) (the default
+                                                where the view has none of its own); d.set_weights_all(vis, hid) gives every view the same
+    d.add_dim / add_mark / remove_annot         a dimension may be taken off a centerline (its refs carry "mark": the id of the centerline, dr_annot.mark_ref); removing the
+                                                centerline removes those dimensions too (-> their ids)
     d.add_note / set_note / add_balloon / set_balloon_text / add_item / set_tip / move_item / drag_handle      notes, balloons and the lines, rectangles, circles and arcs of the sheet
+    d.add_table(pos, rows=None, ...) / set_table / set_table_cells / paste_table / table_insert / table_remove / set_table_col      tables typed by hand (a bill of materials to start
+                                                from); the cells are as wide and as tall as their text
     d.set_pattern(note, remove=False, a1=, s1=, c1=, a2=, s2=, c2=)     the Linear Note Pattern of a note: c1 notes s1 mm apart along a1 degrees, in c2 rows s2 mm apart along a2
     d.to_json() / Drawing.from_json(text)       the file; the lines of every view are in it (a drawing opens at once and shows without its models)
 
 A view has: id, name ("Drawing View1"), kind ("model"; "projected" only while it is being placed), model, orient (a standard orientation, or "Custom" for a direction that is none of
 them: a view projected from an isometric one), turn (0..3 quarter turns to the left since the orientation was set), eye / up (the direction it looks from, and the direction that is
 up on the sheet, in the model's frame), parent, side, origin (where the model's
-origin is on the sheet, mm: the lines are drawn at origin + scale * point), scale (a number: 2 means 2:1, 0.5 means 1:2), style, geom (the projection).
+origin is on the sheet, mm: the lines are drawn at origin + scale * point), scale (a number: 2 means 2:1, 0.5 means 1:2), style, geom (the projection), and, only when it was
+changed, w_vis / w_hid (the thickness of its visible / hidden edges, mm: a view without them has the defaults, so a drawing from before keeps its look).
 """
 import copy
 import hashlib
@@ -48,10 +55,13 @@ STYLES = [("wireframe", "Wireframe"), ("hlv", "Hidden Lines Visible"), ("hlr", "
 STYLE_KEYS = [k for k, _l in STYLES]
 SHADED = ("shaded_edges", "shaded")                               # these show the surface (a picture), the others lines only
 HIDDEN_LINES = ("wireframe", "hlv")                               # these need the hidden lines of the projection
+WEIGHT_VIS = 0.50                                                 # the thickness of the visible edges of a view, mm on paper (the default; a view may have its own)
+WEIGHT_HID = 0.25                                                 # the thickness of its hidden edges
+WEIGHT_MIN, WEIGHT_MAX = 0.05, 2.0                                # the thinnest and the thickest a person may ask for
 SCALES = [("1:1", 1.0), ("1:2", 0.5), ("1:4", 0.25), ("1:5", 0.2), ("1:10", 0.1), ("1:20", 0.05), ("1:50", 0.02), ("1:100", 0.01), ("2:1", 2.0), ("4:1", 4.0),
           ("5:1", 5.0), ("10:1", 10.0), ("20:1", 20.0), ("50:1", 50.0)]
 FIT_FRACTION = 0.5                                                # the first view fills at most this much of the sheet's width and height
-ANNOT = ("notes", "dims", "balloons", "marks", "lines")          # what is drawn on top of the views
+ANNOT = ("notes", "dims", "balloons", "marks", "lines", "tables")          # what is drawn on top of the views
 SIDES = ("right", "left", "up", "down")
 CUSTOM = "Custom"                                                 # the orientation of a view whose direction is none of the nine
 TURN_TEXT = ("", "turned 90 degrees left", "turned 180 degrees", "turned 90 degrees right")
@@ -114,8 +124,8 @@ class Drawing:
         self.sheet = {"size": S.DEFAULT, "landscape": True, "first_angle": False}
         self.models = []
         self.views = []
-        self.notes, self.dims, self.balloons, self.marks, self.lines = [], [], [], [], []
-        self.counter = {"view": 0, "model": 0, "dim": 0, "mark": 0, "note": 0, "balloon": 0, "draw": 0}
+        self.notes, self.dims, self.balloons, self.marks, self.lines, self.tables = [], [], [], [], [], []
+        self.counter = {"view": 0, "model": 0, "dim": 0, "mark": 0, "note": 0, "balloon": 0, "draw": 0, "table": 0}
         self.scale = 1.0                                          # what a new model view starts at (set by the first view); every view then has its own scale
         self.cache = {}                                           # model id -> its build123d shape (not saved)
         self._pcache = {}                                         # view id -> (its geom, the Projection made of it) (not saved)
@@ -312,6 +322,9 @@ class Drawing:
         eye, up = self.projected_axes(par, side)
         v = self._new_view("projected", par["model"], "Projected", eye, up, par["scale"] if scale is None else float(scale), style or par["style"])
         v["parent"], v["side"] = par["id"], side
+        for k in ("w_vis", "w_hid"):                               # it starts with the thickness of its parent's edges, like its scale and style
+            if k in par:
+                v[k] = par[k]
         pr = self.project(v)
         x0, y0, x1, y1 = pr.bbox()
         s = v["scale"]
@@ -464,6 +477,41 @@ class Drawing:
         elif style not in SHADED and v["geom"] is not None and v["geom"].get("mesh"):                                    # the triangles are not needed: the file does not carry them
             v["geom"] = {k: val for k, val in v["geom"].items() if k != "mesh"}
 
+    @staticmethod
+    def weights(v):
+        """(visible, hidden) thickness of the edges of a view, mm on paper; the defaults where the view has none of its own (or a damaged one)."""
+        return _weight(v.get("w_vis"), WEIGHT_VIS), _weight(v.get("w_hid"), WEIGHT_HID)
+
+    def set_weights(self, vid, vis=None, hid=None):
+        """The thickness of the visible and / or hidden edges of a view (None leaves it as it is); -> (vis, hid).  A value that is the default is not stored."""
+        v = self.view(vid)
+        new = {}
+        for key, val, name in (("w_vis", vis, "visible"), ("w_hid", hid, "hidden")):
+            if val is None:
+                continue
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                raise DrawingError(f"The thickness of the {name} edges must be a number.")
+            if not (WEIGHT_MIN - 1e-9 <= f <= WEIGHT_MAX + 1e-9):
+                raise DrawingError(f"The thickness of the {name} edges must be between {WEIGHT_MIN:g} and {WEIGHT_MAX:g} mm.")
+            new[key] = round(min(WEIGHT_MAX, max(WEIGHT_MIN, f)), 3)
+        for key, f in new.items():
+            default = WEIGHT_VIS if key == "w_vis" else WEIGHT_HID
+            if abs(f - default) < 1e-9:
+                v.pop(key, None)
+            else:
+                v[key] = f
+        return self.weights(v)
+
+    def set_weights_all(self, vis, hid):
+        """Every view gets the same thickness (both given)."""
+        if not self.views:
+            raise DrawingError("There is no view in the drawing.")
+        for v in self.views:                                       # (checked on the first, so that a bad value changes none)
+            self.set_weights(v["id"], vis, hid)
+        return self.weights(self.views[0])
+
     def set_orient(self, vid, name):
         v = self.view(vid)
         if v["kind"] != "model":
@@ -493,8 +541,8 @@ class Drawing:
         return [a for a in self.dims + self.marks if vid is None or a.get("view") == vid]
 
     def sheet_items(self):
-        """Everything that is drawn over the views, in the order it is painted: dimensions, marks, balloons, notes, drawing items."""
-        return self.dims + self.marks + self.balloons + self.notes + self.lines
+        """Everything that is drawn over the views, in the order it is painted: dimensions, marks, balloons, notes, drawing items, tables."""
+        return self.dims + self.marks + self.balloons + self.notes + self.lines + self.tables
 
     def annot(self, aid):
         for a in self.sheet_items():
@@ -507,6 +555,9 @@ class Drawing:
         "angle") and, for a linear one, `mode` ("h", "v", "a": horizontal, vertical, along the picks) are what the person chose; without them the picks decide (A.kind_for) and a
         linear dimension goes along the picks.  Where it is drawn comes from place_annot."""
         v = self.view(vid)
+        for r in refs:                                             # a dimension taken off a centerline: the centerline has to be on this view (and found)
+            if r.get("mark") and not any(m.get("id") == r["mark"] and m.get("view") == vid and not m.get("lost") for m in self.marks):
+                raise DrawingError("That centerline is not on this view any more.")
         d = A.new_dim(refs, self.projection(v).bbox(), kind, mode)
         if d is None:
             raise DrawingError("That does not make a dimension: pick a line, a circle, two points, a point and a line, or two lines.")
@@ -536,9 +587,14 @@ class Drawing:
         return a
 
     def remove_annot(self, aid):
-        self.annot(aid)
-        for k in ("dims", "marks", "balloons", "notes", "lines"):
-            setattr(self, k, [a for a in getattr(self, k) if a.get("id") != aid])
+        """Takes an item off the drawing.  A centerline that goes takes the dimensions that were taken off it (they measure from nothing now); -> the ids of those dimensions."""
+        a = self.annot(aid)
+        gone = []
+        if a.get("type") == "centerline":
+            gone = [x["id"] for x in self.dims if any(r.get("mark") == aid for r in x.get("refs", []))]
+        for k in ("dims", "marks", "balloons", "notes", "lines", "tables"):
+            setattr(self, k, [x for x in getattr(self, k) if x.get("id") != aid and x.get("id") not in gone])
+        return gone
 
     def lost_annots(self):
         """The dimensions and marks whose geometry is not in the model any more."""
@@ -558,6 +614,8 @@ class Drawing:
             return IT.balloon_shape(a, self.balloon_tip(a), mt)
         if t in IT.DRAW_TYPES:
             return IT.item_shape(a)
+        if t == "table":
+            return IT.table_shape(a, mt)
         return self.dim_shape(a)
 
     # ---- notes, balloons and drawing items (what is drawn on the sheet; dr_items.py)
@@ -617,6 +675,140 @@ class Drawing:
         it["id"] = f"l{self.counter['draw']}"
         self.lines.append(it)
         return it
+
+    # ---- tables (typed by hand: a bill of materials, a list of holes ...)
+    def add_table(self, pos, rows=None, size=IT.TABLE_SIZE, header=True, align=None, widths=None):
+        """A table with its top-left corner at pos (sheet mm).  Without rows it is a bill of materials to fill in: Item, Qty, Part number, Description and three empty rows."""
+        if rows is not None and not (isinstance(rows, (list, tuple)) and rows):
+            raise DrawingError("A table needs at least one row.")
+        t = IT.new_table(pos, rows, size, header, align, widths)
+        self.counter["table"] += 1
+        t["id"] = f"t{self.counter['table']}"
+        self.tables.append(t)
+        return t
+
+    def table(self, aid):
+        t = self.annot(aid)
+        if t.get("type") != "table":
+            raise DrawingError("That is not a table.")
+        return t
+
+    def set_table(self, aid, size=None, header=None):
+        """The text size (points) of a whole table, and whether its first row is a header."""
+        t = self.table(aid)
+        if size is not None:
+            try:
+                f = float(size)
+            except (TypeError, ValueError):
+                raise DrawingError("The size of the text must be a number of points.")
+            if not (2.0 <= f <= 200.0):
+                raise DrawingError("The size of the text must be between 2 and 200 points.")
+            t["size"] = f
+        if header is not None:
+            t["header"] = bool(header)
+        return t
+
+    def set_table_cells(self, aid, cells):
+        """Types text into cells: cells = {(row, column): text}.  A cell that is not in the table is refused (and then none is changed)."""
+        t = self.table(aid)
+        nr, nc = len(t["rows"]), len(t["rows"][0])
+        for (r, c) in cells:
+            if not (0 <= r < nr and 0 <= c < nc):
+                raise DrawingError("That cell is not in the table.")
+        for (r, c), txt in cells.items():
+            t["rows"][r][c] = IT.clean_cell(txt)
+        return t
+
+    def paste_table(self, aid, row, col, text):
+        """Puts text copied from a spreadsheet (tabs between cells, a new line between rows) into the table with its first cell at (row, col); the table grows to take it, up to
+        IT.TABLE_MAX_ROWS rows and IT.TABLE_MAX_COLS columns.  -> (rows, columns, clipped): what went in, and whether the rest did not fit."""
+        t = self.table(aid)
+        cells = IT.parse_paste(text)
+        if not cells:
+            raise DrawingError("There is nothing to paste: copy some cells (or text with tabs between the cells) first.")
+        nr, nc = len(t["rows"]), len(t["rows"][0])
+        if not (0 <= row < nr and 0 <= col < nc):
+            raise DrawingError("Pick the cell the pasted text starts at.")
+        want_r, want_c = row + len(cells), col + max(len(x) for x in cells)
+        new_r, new_c = min(IT.TABLE_MAX_ROWS, max(nr, want_r)), min(IT.TABLE_MAX_COLS, max(nc, want_c))
+        for r in t["rows"]:
+            r.extend([""] * (new_c - nc))
+        t["rows"].extend([[""] * new_c for _ in range(new_r - nr)])
+        t["align"].extend(["left"] * (new_c - nc))
+        t["widths"].extend([0.0] * (new_c - nc))
+        done_r = done_c = 0
+        for i, line in enumerate(cells):
+            if row + i >= new_r:
+                break
+            for j, txt in enumerate(line):
+                if col + j >= new_c:
+                    break
+                t["rows"][row + i][col + j] = txt
+            done_r, done_c = i + 1, max(done_c, min(len(line), new_c - col))
+        return done_r, done_c, (want_r > new_r or want_c > new_c)
+
+    def table_insert(self, aid, kind, at):
+        """A new empty row or column ("row" / "col") before index `at` (the number of rows / columns puts it last)."""
+        t = self.table(aid)
+        nr, nc = len(t["rows"]), len(t["rows"][0])
+        if kind == "row":
+            if nr >= IT.TABLE_MAX_ROWS:
+                raise DrawingError(f"A table has at most {IT.TABLE_MAX_ROWS} rows.")
+            at = max(0, min(nr, int(at)))
+            t["rows"].insert(at, [""] * nc)
+        elif kind == "col":
+            if nc >= IT.TABLE_MAX_COLS:
+                raise DrawingError(f"A table has at most {IT.TABLE_MAX_COLS} columns.")
+            at = max(0, min(nc, int(at)))
+            for r in t["rows"]:
+                r.insert(at, "")
+            t["align"].insert(at, "left")
+            t["widths"].insert(at, 0.0)
+        else:
+            raise DrawingError("A row or a column.")
+        return t
+
+    def table_remove(self, aid, kind, at):
+        """Takes away the row or the column at index `at`; the last row and the last column cannot go (take the table away instead)."""
+        t = self.table(aid)
+        nr, nc = len(t["rows"]), len(t["rows"][0])
+        if kind == "row":
+            if nr <= 1:
+                raise DrawingError("A table keeps at least one row: delete the table instead.")
+            if not 0 <= at < nr:
+                raise DrawingError("That row is not in the table.")
+            del t["rows"][at]
+        elif kind == "col":
+            if nc <= 1:
+                raise DrawingError("A table keeps at least one column: delete the table instead.")
+            if not 0 <= at < nc:
+                raise DrawingError("That column is not in the table.")
+            for r in t["rows"]:
+                del r[at]
+            del t["align"][at]
+            del t["widths"][at]
+        else:
+            raise DrawingError("A row or a column.")
+        return t
+
+    def set_table_col(self, aid, col, align=None, width=None):
+        """How a column is set: align ("left", "center", "right"), width (mm: the least it is; 0 = as wide as its text needs)."""
+        t = self.table(aid)
+        if not 0 <= col < len(t["rows"][0]):
+            raise DrawingError("That column is not in the table.")
+        if align is not None:
+            if align not in IT.TABLE_ALIGNS:
+                raise DrawingError("Align left, center or right.")
+            t["align"][col] = align
+        if width is not None:
+            try:
+                f = float(width)
+            except (TypeError, ValueError):
+                raise DrawingError("The width of a column must be a number of mm.")
+            if f < 0 or f != f or f > IT.TABLE_MAX_COL:
+                raise DrawingError(f"The width of a column must be between 0 (fit the text) and {IT.TABLE_MAX_COL:g} mm.")
+            t["widths"][col] = 0.0 if f == 0 else max(IT.TABLE_MIN_COL, f)
+        return t
 
     def set_note(self, aid, text=None, size=None, leader=False):
         """Changes a note: its text, its size (points), its leader (None: no leader, "straight" or "bent"; a leader that is not there yet starts to the lower left of the text)."""
@@ -686,9 +878,9 @@ class Drawing:
         return a
 
     def move_item(self, aid, dx, dy):
-        """Moves a note, a balloon (its circle) or a drawing item by (dx, dy) sheet mm."""
+        """Moves a note, a balloon (its circle), a table or a drawing item by (dx, dy) sheet mm."""
         a = self.annot(aid)
-        if a.get("type") not in ("note", "balloon") + IT.DRAW_TYPES:
+        if a.get("type") not in ("note", "balloon", "table") + IT.DRAW_TYPES:
             raise DrawingError("A dimension moves by its own handles.")
         IT.translate(a, dx, dy)
         return a
@@ -732,7 +924,7 @@ class Drawing:
     # ---- the file
     def to_json(self):
         d = {"format": FORMAT, "version": VERSION, "sheet": dict(self.sheet), "scale": self.scale, "counter": dict(self.counter), "models": self.models, "views": self.views,
-             "notes": self.notes, "dims": self.dims, "balloons": self.balloons, "marks": self.marks, "lines": self.lines}
+             "notes": self.notes, "dims": self.dims, "balloons": self.balloons, "marks": self.marks, "lines": self.lines, "tables": self.tables}
         return json.dumps(d, separators=(",", ":"), default=_plain)
 
     @classmethod
@@ -758,7 +950,7 @@ class Drawing:
                 o.views.append(v)
         for k in ("dims", "marks"):
             setattr(o, k, [dict(x) for x in d.get(k, []) if isinstance(x, dict)])
-        for k in ("notes", "balloons", "lines"):                  # what is not a whole record is left out: the rest of the drawing opens
+        for k in ("notes", "balloons", "lines", "tables"):         # what is not a whole record is left out: the rest of the drawing opens
             setattr(o, k, [dict(x) for x in d.get(k, []) if isinstance(x, dict) and IT.valid(x)])
         for n in o.notes:                                          # a pattern that is damaged goes; the note is kept
             if n.get("pattern"):
@@ -777,6 +969,10 @@ class Drawing:
                     v["kind"], v["parent"], v["side"], v["orient"] = "model", None, None, CUSTOM
         view_ids = {v["id"] for v in o.views}
         o.balloons = [b for b in o.balloons if b["view"] in view_ids]
+        have = {m.get("id") for m in o.marks if m.get("type") == "centerline"}
+        for dm in o.dims:                                          # a dimension taken off a centerline that the file does not have is lost, not an error
+            if any(isinstance(r, dict) and r.get("mark") and r["mark"] not in have for r in dm.get("refs", [])):
+                dm["lost"] = True
         return o
 
     def snapshot(self):
@@ -795,6 +991,15 @@ class Drawing:
 
     def used_counters(self):
         return self.counter
+
+
+def _weight(val, default):
+    """A stored thickness, or the default when it is missing or not a usable number."""
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    return f if WEIGHT_MIN - 1e-9 <= f <= WEIGHT_MAX + 1e-9 else default
 
 
 def _same_dir(a, b, tol=1e-6):

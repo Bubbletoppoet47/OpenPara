@@ -27,7 +27,7 @@ import ui_kit
 FILTER = "Drawing (*.opdraw);;All files (*)"
 RIBBON_QSS = "QToolButton{font-size:11px; padding:2px;} QToolButton:disabled{color:#a0a0a0;} QToolButton:checked{background:#cfe3fb; border:1px solid #6aa0e0;}"
 UNDO_LIMIT = 60
-TOOL_KEYS = ("dim", "center_mark", "centerline", "note", "balloon", "note_pattern", "line", "rect", "circle", "arc")
+TOOL_KEYS = ("dim", "center_mark", "centerline", "note", "balloon", "table", "note_pattern", "line", "rect", "circle", "arc")
 NEEDS_VIEW = ("dim", "center_mark", "centerline", "balloon")           # the tools that pick things on the views (the others work on the bare sheet)
 
 
@@ -45,6 +45,7 @@ class DrawingTab(QWidget):
         self.undo_stack, self.redo_stack = [], []
         self.state = self.d.snapshot()
         self.version, self.saved_version = 0, 0
+        self._merge = None
         self.cmd = None                               # "model" | "projected" | None
         self.asked = bool(path)
         self.act = {}
@@ -90,6 +91,7 @@ class DrawingTab(QWidget):
              lambda t: self.start_tool("dim", t), [(label, key) for key, label in A.DIM_TYPES]),
             ("note", "dr_note", "Note", "Text on the sheet, with or without a leader (straight or bent, with an arrow)", lambda: self.start_tool("note")),
             ("balloon", "dr_balloon", "Balloon", "A circle with a number and a leader to an edge or a face of a view", lambda: self.start_tool("balloon")),
+            ("table", "dr_table", "Table", "A table typed by hand, such as a bill of materials: click where it goes, then type its cells", lambda: self.start_tool("table")),
             "|",
             ("center_mark", "dr_center_mark", "Center\nMark", "A cross at the middle of a circle or an arc", lambda: self.start_tool("center_mark")),
             ("centerline", "dr_centerline", "Centerline", "A dash-dot line along the axis between two lines", lambda: self.start_tool("centerline")),
@@ -226,13 +228,17 @@ class DrawingTab(QWidget):
                                        "Open Model View to put a view of a part or an assembly on the sheet."))
 
     # ------------------------------------------------------------------------------------------------------------------------ the document, undo, dirty
-    def commit(self, what=""):
-        """The document changed (a person did something): it can be undone, the file is dirty, everything that shows it is brought up to date."""
-        self.undo_stack.append(self.state)
-        del self.undo_stack[:-UNDO_LIMIT]
+    def commit(self, what="", merge=None):
+        """The document changed (a person did something): it can be undone, the file is dirty, everything that shows it is brought up to date.  merge = a key: a change with the same key
+        straight after the last one (nothing else happened, the file was not saved in between) is one step to undo, not one for every click of a spin box."""
+        merged = merge is not None and self._merge == (merge, self.version) and self.version != self.saved_version
+        if not merged:
+            self.undo_stack.append(self.state)
+            del self.undo_stack[:-UNDO_LIMIT]
         self.redo_stack.clear()
         self.state = self.d.snapshot()
         self.version += 1
+        self._merge = None if merge is None else (merge, self.version)
         self.after_change()
 
     def after_change(self, reset=False):
@@ -556,11 +562,13 @@ class DrawingTab(QWidget):
     def delete_annot(self, aid):
         if not aid:
             return
-        ok, _ = self.guard(self.d.remove_annot, aid)
+        ok, gone = self.guard(self.d.remove_annot, aid)
         if ok:
             if self.canvas.sel_annot == aid:
                 self.canvas.sel_annot = None
             self.commit("annot_delete")
+            if gone:
+                self.status.say(A.deleted_text(len(gone)))
 
     def finish_command(self, ok=True):
         self.canvas.end_place()
@@ -605,7 +613,7 @@ class DrawingTab(QWidget):
             self.start_projected(vid)
 
     def on_canvas_changed(self, what):
-        if what in ("place", "move", "delete", "dim", "mark", "annot_move", "annot_delete", "note", "balloon", "draw", "pattern"):
+        if what in ("place", "move", "delete", "dim", "mark", "annot_move", "annot_delete", "note", "balloon", "draw", "pattern", "table"):
             self.commit(what)
         elif what == "place_end":
             self.after_change()
@@ -674,6 +682,63 @@ class DrawingTab(QWidget):
         aid = self.canvas.pattern_note
         if aid is not None:
             self.set_note_pattern(aid, **{"a%d" % which: round(angle, 2)})
+
+    # ------------------------------------------------------------------------------------------------------------------------ tables
+    def table_edit(self, fn, *args, **kw):
+        """An edit of a table (the Details): one step to undo; a message and the table as it was when it cannot be done.  -> True when it was done."""
+        ok, _res = self.guard(fn, *args, **kw)
+        if ok:
+            self.commit("table")
+        else:
+            self.after_change()
+        return ok
+
+    def set_table_cells(self, aid, cells):
+        """Text typed into cells (or cleared): {(row, column): text}; the cells that already say it are left alone."""
+        try:
+            t = self.d.table(aid)
+        except M.DrawingError:
+            return
+        new = {k: v for k, v in cells.items() if 0 <= k[0] < len(t["rows"]) and 0 <= k[1] < len(t["rows"][0]) and IT.clean_cell(v) != t["rows"][k[0]][k[1]]}
+        if new or any(not (0 <= k[0] < len(t["rows"]) and 0 <= k[1] < len(t["rows"][0])) for k in cells):
+            self.table_edit(self.d.set_table_cells, aid, new if new else cells)
+
+    def paste_table(self, aid, row, col, text):
+        """Cells copied from a spreadsheet, put in from (row, column)."""
+        ok, res = self.guard(self.d.paste_table, aid, row, col, text)
+        if not ok:
+            self.after_change()
+            return
+        self.commit("table")
+        r, c, clipped = res
+        self.status.say(f"Pasted {r} row{'s' if r != 1 else ''} of {c} cell{'s' if c != 1 else ''}." +
+                        (f"  The rest did not fit: a table has at most {IT.TABLE_MAX_ROWS} rows and {IT.TABLE_MAX_COLS} columns." if clipped else ""), "warn" if clipped else "")
+
+    def set_table(self, aid, size=None, header=None):
+        """The text size or the header row of a table."""
+        try:
+            t = self.d.table(aid)
+        except M.DrawingError:
+            return
+        new_size = None if size is None or abs(float(size) - float(t["size"])) < 1e-9 else size
+        new_head = None if header is None or bool(header) == bool(t["header"]) else header
+        if new_size is None and new_head is None:
+            return
+        self.table_edit(self.d.set_table, aid, new_size, new_head)
+
+    def set_table_col(self, aid, col, align=None, width=None):
+        """The alignment or the least width of one column of a table."""
+        try:
+            t = self.d.table(aid)
+        except M.DrawingError:
+            return
+        if not 0 <= col < len(t["rows"][0]):
+            return
+        new_al = None if align is None or align == t["align"][col] else align
+        new_w = None if width is None or abs(float(width) - float(t["widths"][col])) < 1e-9 else width
+        if new_al is None and new_w is None:
+            return
+        self.table_edit(self.d.set_table_col, aid, col, new_al, new_w)
 
     def set_balloon_text(self, aid, text):
         try:
@@ -780,6 +845,27 @@ class DrawingTab(QWidget):
         ok, _ = self.guard(self.d.set_style, vid, style)
         if ok:
             self.commit("style")
+
+    def set_view_weights(self, vid, vis=None, hid=None, everywhere=False):
+        """The thickness of the visible / hidden edges of a view (mm on paper), or of every view (everywhere: both given).  The changes made in a row to the same view are one step to undo."""
+        v = self.d.view(vid)
+        if everywhere:
+            vis = self.d.weights(v)[0] if vis is None else vis
+            hid = self.d.weights(v)[1] if hid is None else hid
+            if all(self.d.weights(w) == (round(float(vis), 3), round(float(hid), 3)) for w in self.d.views):
+                return
+            ok, _ = self.guard(self.d.set_weights_all, vis, hid)
+            key = ("weights", "all")
+        else:
+            now = self.d.weights(v)
+            if (vis is None or abs(now[0] - float(vis)) < 1e-9) and (hid is None or abs(now[1] - float(hid)) < 1e-9):
+                return
+            ok, _ = self.guard(self.d.set_weights, vid, vis, hid)
+            key = ("weights", vid, vis is not None and abs(now[0] - float(vis)) >= 1e-9, hid is not None and abs(now[1] - float(hid)) >= 1e-9)    # (which of the two changed)
+        if ok:
+            self.commit("weights", merge=key)
+        else:
+            self.after_change()                                    # the fields go back to what the view has
 
     def turn_selected(self, quarters):
         if self.canvas.mode != "select":

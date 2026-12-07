@@ -6,7 +6,7 @@ Placing (like SolidWorks): begin_model(vid)       the view `vid` (just made by t
                                                  down as a view of its own (DRW-2: it moves, turns and changes independently; the next one can be placed from the same parent),
                                                  Esc / right click ends
 
-Annotation tools (tool_begin(name): "dim" Dimension, "center_mark", "centerline", "note", "balloon", "note_pattern"; the Sketch tools "line", "rect", "circle", "arc"):
+Annotation tools (tool_begin(name): "dim" Dimension, "center_mark", "centerline", "note", "balloon", "table", "note_pattern"; the Sketch tools "line", "rect", "circle", "arc"):
           dim          the person picks the TYPE first (set_dim_type: Horizontal, Vertical, Length / distance, Diameter, Radius, Angle, as in the Part sketcher); the clicks must fit the type
                        (A.dim_check) or the hint says what to click; the dimension follows the pointer until a click puts it down, and what it measures is fixed by the type.
                        Esc / right click: takes away what is half done, then ends the tool
@@ -253,6 +253,7 @@ class SheetCanvas(QWidget):
                  "center_mark": "Click a circle or an arc to put a center mark on it.  Esc ends.",
                  "centerline": "Click two parallel lines to put a centerline between them.  Esc ends.",
                  "note": "Click on the sheet where the text goes.  Esc ends.",
+                 "table": "Click on the sheet where the top-left corner of the table goes.  Esc ends.",
                  "balloon": "Click the edge or the face of a view that the balloon points at.  Then click where the balloon goes.  Esc ends.",
                  "line": "Click the start of the line, then its end.  The next click carries on from the end.  Esc ends the chain, then the tool.",
                  "rect": "Click one corner of the rectangle, then the opposite corner.  Esc ends.",
@@ -372,7 +373,8 @@ class SheetCanvas(QWidget):
         q = ((x - ox) / s, (y - oy) / s)
         t = tol / s
         if self.tool in ("dim",):
-            ref = A.pick(pr, q, t, points=self.dim_type in (None, "h", "v", "a"))        # a diameter, a radius or an angle is measured from lines and circles, not from corners
+            marks = [m for m in self.d.marks if m.get("view") == vid] if self.dim_type not in ("dia", "rad") else None        # a centerline, the cross of a center mark
+            ref = A.pick(pr, q, t, points=self.dim_type in (None, "h", "v", "a"), marks=marks, s=s)        # a diameter, a radius or an angle is measured from lines and circles, not from corners
         elif self.tool == "center_mark":
             ref = A.pick(pr, q, t)
             if ref is not None and ref["k"] == "pt":                 # the centre of a circle or an arc counts
@@ -397,6 +399,9 @@ class SheetCanvas(QWidget):
     def _tool_press(self, x, y):
         if self.tool == "note":
             self._note_press(x, y)
+            return
+        if self.tool == "table":
+            self._table_press(x, y)
             return
         if self.tool == "balloon":
             self._balloon_press(x, y)
@@ -622,6 +627,20 @@ class SheetCanvas(QWidget):
             self.hint.emit("Click where the text goes.")
         self.update()
 
+    def _table_press(self, x, y):
+        """A table (a bill of materials to fill in) is put down with its top-left corner here; the tool ends and the table is selected, so its cells are in the Details."""
+        try:
+            t = self.d.add_table((x, y))
+        except DrawingError as ex:
+            self.hint.emit(str(ex))
+            return
+        self.tool_end(emit=False)
+        self.changed.emit("table")
+        self.tool_changed.emit(None)
+        self.set_selected_annot(t["id"])
+        self.hint.emit("Table added.  Type the cells in its Details on the left; drag it to move it.")
+        self.update()
+
     def _balloon_press(self, x, y):
         if self.float_annot is not None:                                  # the circle goes here
             b = self.d.place_item(self.float_annot, x, y)
@@ -802,7 +821,7 @@ class SheetCanvas(QWidget):
             if a is not None:
                 self.drag = {"aid": aid, "moved": False, "text": self._on_number(a, x, y)}
                 self.setCursor(Qt.CursorShape.SizeAllCursor)
-            elif any(b["id"] == aid for b in self.d.notes + self.d.balloons + self.d.lines):
+            elif any(b["id"] == aid for b in self.d.notes + self.d.balloons + self.d.lines + self.d.tables):
                 self.drag = {"item": aid, "handle": None, "last": (x, y), "moved": False}
                 self.setCursor(Qt.CursorShape.SizeAllCursor)
             return
@@ -956,11 +975,13 @@ class SheetCanvas(QWidget):
             aid = self.sel_annot
             self.sel_annot = None
             try:
-                self.d.remove_annot(aid)
+                gone = self.d.remove_annot(aid)
             except Exception:                                      # noqa: BLE001
                 return False
             self.annot_selected.emit(None)
             self.changed.emit("annot_delete")
+            if gone:
+                self.hint.emit(A.deleted_text(len(gone)))
             self.update()
             return True
         if not self.sel:

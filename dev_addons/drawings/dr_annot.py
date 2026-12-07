@@ -17,6 +17,9 @@ the new lines (rematch).  Where it is drawn is kept in paper millimetres (how fa
     shape(dim, s, o)                 {"segs": [(N, 2) arrays], "kinds", "heads": [(tip, inward, size)], "at", "dir", "anchor"} on the sheet for a view of scale s with its origin at o
     place(dim, s, o, pointer)        sets where the dimension is drawn from where the pointer is (sheet mm); what it measures does not change
     new_mark(kind, refs, bbox) / mark_kind_for(refs) / mark_shape(mark, s, o)    center marks (a circle) and centerlines (two parallel lines)
+    mark_ref(mark) / pick_mark(marks, p, tol, s)     a dimension can be taken off a centerline (its axis, a line that carries "mark": the id of the centerline) or off the cross of a
+                                     center mark (the centre of its circle, a plain point); pick(..., marks=) finds them with the model's own lines, the nearer one wins.  A dimension
+                                     that holds a centerline follows it (rematch), is lost with it, and goes when it goes (Drawing.remove_annot)
     rematch(annots, proj, bbox)      finds the references again in a view's new lines; the ones that cannot be found are marked "lost"
     distance(shp, p)                 how far p is from the drawn lines of a dimension / mark (sheet mm), for picking it
 """
@@ -102,8 +105,10 @@ def points_of(proj):
     return out
 
 
-def pick(proj, p, tol, edges=True, points=True):
-    """The thing nearest to p (view frame) within tol: a point wins over an edge when it is within 0.6 tol of the pointer; None when nothing is near."""
+def pick(proj, p, tol, edges=True, points=True, marks=None, s=1.0):
+    """The thing nearest to p (view frame) within tol: a point wins over an edge when it is within 0.6 tol of the pointer; None when nothing is near.  `marks` (the center marks and
+    centerlines of the view, `s` its scale) are picked too, as the reference a dimension takes from them (pick_mark): the cross of a center mark is its circle's centre (a point), a
+    centerline is a line; a line or a circle of the model that is as near as the mark wins."""
     if points:
         best_pt, bd = None, tol * 0.6
         for q in points_of(proj):
@@ -127,11 +132,15 @@ def pick(proj, p, tol, edges=True, points=True):
             continue
         if d <= bd:
             best, bd = e, d
+    if marks:
+        mref, md = pick_mark(marks, p, tol if best is None else bd, s, points)
+        if mref is not None and (best is None or md < bd):
+            return mref
     return ref_of(best) if best is not None else None
 
 
 def same_ref(a, b, tol=1e-6):
-    if a["k"] != b["k"]:
+    if a["k"] != b["k"] or a.get("mark") != b.get("mark"):
         return False
     k = a["k"]
     if k == "pt":
@@ -516,6 +525,44 @@ def mark_shape(mark, s, o):
     return {"segs": [np.array([(u[0] * lo + n[0] * q, u[1] * lo + n[1] * q), (u[0] * hi + n[0] * q, u[1] * hi + n[1] * q)])], "style": "dashdot"}
 
 
+def mark_ref(mark):
+    """What a dimension holds when it is taken off a mark (view frame): the cross of a center mark is the centre of its circle, a plain point; a centerline is a line along its axis
+    (midway between its two lines, as long as the two of them together: `a` is the end where the dashes begin) that carries "mark", the id of the centerline, so that it is found again
+    where the centerline is, not among the lines of the model."""
+    if mark["type"] == "center_mark":
+        return {"k": "pt", "p": tuple(mark["refs"][0]["c"])}
+    l1, l2 = mark["refs"]
+    u = _unit(_sub(l1["b"], l1["a"]))
+    if u[0] < -1e-9 or (abs(u[0]) <= 1e-9 and u[1] < 0):            # (the same direction as mark_shape draws it in)
+        u = (-u[0], -u[1])
+    n = (-u[1], u[0])
+    ts = [_dot(q, u) for q in (l1["a"], l1["b"], l2["a"], l2["b"])]
+    q = (_dot(l1["a"], n) + _dot(l2["a"], n)) / 2.0
+    lo, hi = min(ts), max(ts)
+    return {"k": "line", "a": (u[0] * lo + n[0] * q, u[1] * lo + n[1] * q), "b": (u[0] * hi + n[0] * q, u[1] * hi + n[1] * q), "mark": mark.get("id")}
+
+
+def deleted_text(n):
+    """What the person is told when a centerline went and took n dimensions with it."""
+    return f"Deleted the centerline and the {n} dimension{'s' if n != 1 else ''} taken off it.  Undo brings {'them' if n != 1 else 'it'} back."
+
+
+def pick_mark(marks, p, tol, s, points=True):
+    """The center mark or centerline of `marks` nearest to p (view frame) within tol, drawn at scale s (so the part of it that goes past the geometry is a fixed length on paper):
+    -> (the reference a dimension takes from it, its distance from p) or (None, None).  A lost mark is where it was and no longer means anything: it is not picked.  Without `points`
+    the cross of a center mark is not offered (the type of dimension measures between lines)."""
+    best, bd = None, tol
+    P = (p[0] * s, p[1] * s)
+    for m in marks:
+        if m.get("lost") or (m["type"] == "center_mark" and not points):
+            continue
+        for sg in mark_shape(m, s, (0.0, 0.0))["segs"]:
+            d = _seg_dist(P, sg[0], sg[1]) / s
+            if d <= bd:
+                best, bd = m, d
+    return (mark_ref(best), bd) if best is not None else (None, None)
+
+
 # ---------------------------------------------------------------------------------------------------------------------------- finding the references again
 def _norm(p, bb):
     return ((p[0] - bb[0]) / max(bb[2] - bb[0], 1e-9), (p[1] - bb[1]) / max(bb[3] - bb[1], 1e-9))
@@ -557,6 +604,9 @@ def rematch(annots, proj, bbox, tol=0.12):
         old = a.get("bb") or bbox
         new = []
         for r in a["refs"]:
+            if r.get("mark"):                                      # (taken off a centerline: it follows the centerline, below, not a line of the model)
+                new.append(r)
+                continue
             c, d = _best(r, cands, old, bbox)
             if c is None or d > tol:
                 new = None
@@ -569,6 +619,25 @@ def rematch(annots, proj, bbox, tol=0.12):
             lost += 1
         else:
             a["refs"], a["lost"], a["bb"] = [dict(r) for r in new], False, [float(x) for x in bbox]
+    marks = {a.get("id"): a for a in annots if a.get("type") in ("center_mark", "centerline")}
+    for a in annots:                                               # the dimensions taken off a centerline go where it is now; with it lost, or gone, they are lost
+        if a.get("lost") or not any(r.get("mark") for r in a["refs"]):
+            continue
+        refs = []
+        for r in a["refs"]:
+            if not r.get("mark"):
+                refs.append(r)
+                continue
+            m = marks.get(r["mark"])
+            if m is None or m.get("lost"):
+                refs = None
+                break
+            refs.append(mark_ref(m))
+        if refs is None:
+            a["lost"] = True
+            lost += 1
+        else:
+            a["refs"] = [dict(r) for r in refs]
     return lost
 
 

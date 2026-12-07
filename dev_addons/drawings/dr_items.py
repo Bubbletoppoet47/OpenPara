@@ -8,9 +8,14 @@
                the tip of the leader is a point in the frame of a view (so it follows the view when the view moves or changes scale), or a point of the sheet (view None)
     A balloon: {"id": "b1", "type": "balloon", "text": "1", "view": vid, "tip": [x, y] (in the view's frame), "snap": bool (the tip is on an edge: an arrow; else a dot),
                 "pos": [x, y] (the middle of the circle, sheet mm)}
+    A table:   {"id": "t1", "type": "table", "pos": [x, y] (the top-left corner, sheet mm, y up), "size": points (one text size for the whole table), "rows": [[text, ...], ...]
+                (every row has as many cells as the first; text only), "header": bool (the first row is a header: a heavier rule under it), "align": ["left" | "center" | "right"]
+                for every column, "widths": [mm, ...] for every column (0 = as wide as its text needs; a number is the least width: a column is never narrower than its text)}
+               typed by hand (no import); the cells are as wide as the text and the rows as tall as the text, so what is typed always fits
     An item:   {"id": "l1", "type": "line" | "rect" | "circle" | "arc", ...} in sheet mm:  line "p": [[x, y], [x, y]];  rect "p": [[xmin, ymin], [xmax, ymax]];  circle "c", "r";
                arc "c", "r", "a0", "a1" (counter-clockwise from a0 to a1, radians, a1 - a0 in (0, 2 pi])
 
+    new_table(pos, rows, size, header, align, widths) / clean_table(t) / bom_starter() / parse_paste(text) / table_layout(t, metrics) / table_shape(t, metrics)    tables
     note_shape(n, tip, metrics) / balloon_shape(b, tip, metrics) / item_shape(it)     what is painted: "segs" (polylines), "heads" [(tip, direction away from the tip along the line, size)],
         "dots" [(point, radius)], "lines" [(text, (x, baseline y))], "size" (points), "box" (all of it), "boxes" (one for each copy of a note), "circle" (c, r), "arc" (c, r, a0, a1), "kind"
     distance(shape, p)                  how far a point is from it (0 on a note's text, inside a balloon)
@@ -34,6 +39,14 @@ DOT_R = 0.8                         # the dot at the end of a leader that ends o
 DRAW_W = 0.35                       # the weight of the lines that are drawn on the sheet (mm)
 DRAW_TYPES = ("line", "rect", "circle", "arc")
 MIN_R = 0.05
+TABLE_SIZE = 10.0                   # points: the text of a table (2.5 mm capitals, the smaller size of ISO 3098)
+TABLE_W = DRAW_W                    # the rules of a table (mm); the one under the header is twice as heavy
+HEAVY_W = 2.0 * DRAW_W
+TABLE_MAX_ROWS, TABLE_MAX_COLS = 100, 12
+TABLE_ALIGNS = ("left", "center", "right")
+TABLE_MIN_COL = 4.0                 # a column is at least this wide (mm)
+TABLE_MAX_COL = 400.0
+TABLE_CELL_CHARS = 200
 MAX_COPIES = 400                    # a pattern of notes is at most this many
 MIN_SPACING = 0.1
 
@@ -143,9 +156,123 @@ def valid(it):
         if t == "arc":
             pt(it["c"])
             return float(it["r"]) > 0 and float(it["a1"]) > float(it["a0"])
+        if t == "table":
+            pt(it["pos"])
+            clean_table(it)                                            # (a table that is a little damaged is mended; one that is nothing is not a table)
+            return True
     except (KeyError, IndexError, TypeError, ValueError, AttributeError):
         return False
     return False
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- tables
+def clean_cell(x):
+    """The text of a cell: one line (a new line or a tab is a space), at most TABLE_CELL_CHARS."""
+    t = str(x if x is not None else "").replace("\r\n", " ").replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    return t[:TABLE_CELL_CHARS]
+
+
+def _clean_width(w):
+    try:
+        f = float(w)
+    except (TypeError, ValueError):
+        return 0.0
+    if not (f == f) or f <= 0:
+        return 0.0
+    return min(TABLE_MAX_COL, max(TABLE_MIN_COL, f))
+
+
+def clean_table(t):
+    """Mends a table record in place (what a person typed or a file holds): rows of the same length of single-line text, between 1 x 1 and TABLE_MAX_ROWS x TABLE_MAX_COLS, one alignment
+    and one width for every column, a size in range.  Raises ValueError when there is no row at all."""
+    rows = t.get("rows")
+    if not isinstance(rows, (list, tuple)) or not rows:
+        raise ValueError("a table has at least one row")
+    rows = [list(r) if isinstance(r, (list, tuple)) else [r] for r in rows][:TABLE_MAX_ROWS]
+    n = max(1, min(TABLE_MAX_COLS, max(len(r) for r in rows)))
+    t["rows"] = [[clean_cell(c) for c in (r + [""] * n)[:n]] for r in rows]
+    al = list(t.get("align") or [])
+    t["align"] = [al[i] if i < len(al) and al[i] in TABLE_ALIGNS else "left" for i in range(n)]
+    ws = list(t.get("widths") or [])
+    t["widths"] = [_clean_width(ws[i]) if i < len(ws) else 0.0 for i in range(n)]
+    try:
+        t["size"] = clean_size(float(t.get("size", TABLE_SIZE)))
+    except (TypeError, ValueError):
+        t["size"] = TABLE_SIZE
+    t["header"] = bool(t.get("header", False))
+    return t
+
+
+def bom_starter():
+    """The rows of a new table: a bill of materials, the headings and three empty rows.  -> (rows, align)."""
+    return [["Item", "Qty", "Part number", "Description"], ["", "", "", ""], ["", "", "", ""], ["", "", "", ""]], ["center", "center", "left", "left"]
+
+
+def new_table(pos, rows=None, size=TABLE_SIZE, header=True, align=None, widths=None):
+    if rows is None:
+        rows, align = bom_starter()
+    t = {"type": "table", "pos": [float(pos[0]), float(pos[1])], "rows": rows, "size": size, "header": header, "align": align or [], "widths": widths or []}
+    return clean_table(t)
+
+
+def parse_paste(text):
+    """The cells of text copied from a spreadsheet or typed: a new line ends a row, a tab ends a cell.  -> [[str]]; [] when there is nothing."""
+    s = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    if s.endswith("\n"):
+        s = s[:-1]
+    if s == "":
+        return []
+    return [[clean_cell(c) for c in line.split("\t")] for line in s.split("\n")]
+
+
+def table_layout(t, mt=default_metrics):
+    """Where the rules of a table are: {"m": metrics, "colw": [mm], "rowh": mm, "xs": [x of each vertical rule, one more than columns], "ys": [y of each horizontal rule, from the top
+    down, one more than rows]}.  A column is as wide as its widest text and its two margins (or the width asked for, when that is more), a row as tall as a capital and its margins."""
+    m = mt(clean_size(t.get("size", TABLE_SIZE)))
+    padx, pady = 0.6 * m.em, 0.5 * m.em
+    rows = t["rows"]
+    ncol = len(rows[0])
+    asked = list(t.get("widths") or [])
+    colw = []
+    for c in range(ncol):
+        need = max(m.width(r[c]) for r in rows) + 2.0 * padx
+        colw.append(max(need, TABLE_MIN_COL, float(asked[c]) if c < len(asked) else 0.0))
+    rowh = m.cap + 2.0 * pady
+    x0, y0 = t["pos"]
+    xs = [x0]
+    for w in colw:
+        xs.append(xs[-1] + w)
+    ys = [y0 - i * rowh for i in range(len(rows) + 1)]
+    return {"m": m, "colw": colw, "rowh": rowh, "xs": xs, "ys": ys, "padx": padx, "pady": pady}
+
+
+def table_shape(t, mt=default_metrics):
+    """A table as lines: "segs" (the rules), "heavy" (the rule under the header), "lines" (the text of every cell, aligned), "box" (all of it), "boxes" (the text of each cell: what a
+    click on a table hits besides the rules)."""
+    L = table_layout(t, mt)
+    m, xs, ys, rows = L["m"], L["xs"], L["ys"], t["rows"]
+    left, right, top, bottom = xs[0], xs[-1], ys[0], ys[-1]
+    segs = [[(left, top), (right, top), (right, bottom), (left, bottom), (left, top)]]
+    heavy = []
+    for i in range(1, len(rows)):
+        sg = [(left, ys[i]), (right, ys[i])]
+        (heavy if (t.get("header") and i == 1) else segs).append(sg)
+    for j in range(1, len(xs) - 1):
+        segs.append([(xs[j], top), (xs[j], bottom)])
+    lines, boxes = [], []
+    al = t.get("align") or []
+    for i, r in enumerate(rows):
+        base = ys[i] - L["pady"] - m.cap
+        for j, txt in enumerate(r):
+            if txt == "":
+                continue
+            w = m.width(txt)
+            a = al[j] if j < len(al) else "left"
+            cx0, cx1 = xs[j], xs[j + 1]
+            x = cx0 + L["padx"] if a == "left" else cx1 - L["padx"] - w if a == "right" else (cx0 + cx1) / 2.0 - w / 2.0
+            lines.append((txt, (x, base)))
+            boxes.append((x, base, x + w, base + m.cap))
+    return _empty("table", segs=segs, heavy=heavy, lines=lines, size=m.size, box=(left, bottom, right, top), boxes=boxes)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- linear note patterns
@@ -181,7 +308,7 @@ def clean_pattern(pat):
 
 # ---------------------------------------------------------------------------------------------------------------------------- shapes
 def _empty(kind, **kw):
-    out = {"kind": kind, "segs": [], "heads": [], "dots": [], "lines": [], "size": 0.0, "box": None, "boxes": [], "circle": None, "arc": None}
+    out = {"kind": kind, "segs": [], "heavy": [], "heads": [], "dots": [], "lines": [], "size": 0.0, "box": None, "boxes": [], "circle": None, "arc": None}
     out.update(kw)
     return out
 
@@ -284,7 +411,10 @@ def distance(shp, p):
     for sg in shp["segs"]:
         for i in range(len(sg) - 1):
             best = min(best, A._seg_dist(p, sg[i], sg[i + 1]))
-    if kind == "note":
+    if kind == "table":
+        for sg in shp["heavy"]:
+            best = min(best, A._seg_dist(p, sg[0], sg[1]))
+    if kind in ("note", "table"):
         for x0, y0, x1, y1 in shp["boxes"]:
             best = min(best, math.hypot(max(x0 - p[0], 0.0, p[0] - x1), max(y0 - p[1], 0.0, p[1] - y1)))
     elif kind == "balloon":
@@ -297,7 +427,7 @@ def distance(shp, p):
 def translate(it, dx, dy):
     """Moves a note, a balloon (the circle, not the tip) or a drawing item."""
     t = it["type"]
-    if t in ("note", "balloon"):
+    if t in ("note", "balloon", "table"):
         it["pos"] = [it["pos"][0] + dx, it["pos"][1] + dy]
     elif t in ("line", "rect"):
         it["p"] = [[q[0] + dx, q[1] + dy] for q in it["p"]]
@@ -425,6 +555,8 @@ def label(it):
         return first if len(first) <= 28 else first[:27] + "…"
     if t == "balloon":
         return "Balloon  " + str(it.get("text", ""))
+    if t == "table":
+        return f"Table  {len(it['rows'])} \u00d7 {len(it['rows'][0])}"
     return {"line": "Line", "rect": "Rectangle", "circle": "Circle", "arc": "Arc"}.get(t, "Item")
 
 
@@ -456,4 +588,6 @@ def describe(it):
         return "diameter " + n(2.0 * it["r"], 2)
     if t == "arc":
         return f"radius {n(it['r'], 2)}, sweep {n(math.degrees(it['a1'] - it['a0']), 1)}°"
+    if t == "table":
+        return f"{len(it['rows'])} rows, {len(it['rows'][0])} columns"
     return ""
