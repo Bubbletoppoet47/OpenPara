@@ -198,6 +198,14 @@ def lidar_slam():
     return ls
 
 
+def lidar_fix():
+    """The lidar_fix module (numpy and Pillow; it lives beside this file): the hand corrections of the LiDAR dots, and the corrected data as a dataset."""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import lidar_fix as lf
+    return lf
+
+
 def lidar_diagnostic(path):
     """The diagnostic text a LiDAR network's file holds (the training job writes it at the end of a run: lidar_diag), or None: the file is not a LiDAR network, or it was made before the
     diagnostic existed (or the job could not make it)."""
@@ -1288,6 +1296,7 @@ class TrainingProject:
             out["slam_cutoff"] = float(min(max(float(out.get("slam_cutoff", 0.75)), 0.0), 1.0))
         except (TypeError, ValueError):
             out["slam_cutoff"] = 0.75
+        out["fixes"] = "off" if str(out.get("fixes") or "on").lower() == "off" else "on"            # the hand corrections of the dots (lidar_fix) used by a run, or not
         out["weight_decay"] = lidar_data().clean_weight_decay(out.get("weight_decay"))
         return out
 
@@ -1359,15 +1368,172 @@ class TrainingProject:
 
     def lidar_pins(self):
         """The recordings the person marked by hand for the LiDAR network: {recording: "train" | "val"}.  A recording that is not here (or was set back to "auto") is left to the share.
-        They are kept with the project's settings (a Workbench block keeps those), by the recording's name: nothing is written into the Annotator's folder."""
+        They are kept with the project's settings (a Workbench block keeps those), by the recording's name: nothing is written into the Annotator's folder.
+        A recording that came from a corrected dataset (lidar_fix) says its side in its own meta.json and is on that side unless the person pinned it the other way."""
         pins = self.settings.get("lidar_pins") or {}
-        return {k: v for k, v in pins.items() if v in ("train", "val")}
+        mine = {k: v for k, v in pins.items() if v in ("train", "val")}
+        try:
+            theirs = lidar_fix().dataset_sides(self.lidar_data_project())      # a recording that came from a corrected dataset says its own side in its meta.json; a pin of the person wins
+        except Exception:  # noqa: BLE001
+            theirs = {}
+        return {**theirs, **mine}
 
     def set_lidar_pin(self, recording, role):
         """role "train" | "val" marks the recording; "auto" gives it back to the share."""
         if role not in ("train", "val", "auto"):
             raise ValueError("role must be 'train', 'val' or 'auto'")
         self.set_settings({"lidar_pins": {str(recording): role}})
+
+    # ---- hand corrections of the dots (lidar_fix)
+    def fix_store(self):
+        """The corrections of this project, kept in <project>/lidar_fixes (lidar_fix.FixStore).  Nothing is written into the Annotator's folder."""
+        return lidar_fix().FixStore(os.path.join(self.root, "lidar_fixes"))
+
+    def lidar_corrector(self, plan):
+        """The Corrector a run of `plan` uses for the depth images of the recordings that are done again with the chosen calibration (None when none is chosen or it cannot be read)."""
+        cal = plan.get("calibration")
+        if not (cal and cal.get("target")):
+            return None
+        lcal, src = lidar_calib(), self.lidar_data_project()
+        return lcal.Corrector(cal, lidar_path=getattr(src, "lidar_path", None), read_depth=lidar_data().read_depth_mm)
+
+    def lidar_depth_key(self, f, plan, cache=None):
+        """Which lens and alignment the dots of picture `f` are drawn with in a run of `plan` (a corrections record is used only with the same one): the chosen calibration's id when the
+        recording is done again with it, the recording's own when it is used as recorded (or was made with the same one), "recorded" when it does not say."""
+        cache = cache if cache is not None else {}
+        cal = plan.get("calibration") or {}
+        s = (cal.get("sessions") or {}).get(f.session)
+        if s and s.get("action") == "fix" and cal.get("target"):
+            return cal["target"].id
+        if s and s.get("action") == "same" and s.get("source_id"):
+            return s["source_id"]
+        if f.session not in cache:
+            lcal = lidar_calib()
+            src, _why = lcal.from_meta(lcal.read_meta(self.lidar_data_project(), f.session))
+            cache[f.session] = src.id if src else "recorded"
+        return cache[f.session]
+
+    def lidar_depth_for(self, f, plan, corr=None, fixes=False, cache=None):
+        """The depth image of picture `f` ((H, W) uint16 millimetres) exactly as a run of `plan` would have it: done again with the calibration where the plan says so, as recorded otherwise.
+        With `fixes` the person's corrections for it are made as well (when they were made with the same lens)."""
+        ld = lidar_data()
+        if corr is not None and corr.wants(f):
+            fd, tmp = tempfile.mkstemp(suffix=".png", prefix="lidar_depth_")
+            os.close(fd)
+            try:
+                depth = ld.read_depth_mm(tmp) if corr.correct(f, tmp) else ld.read_depth_mm(f.depth)
+            finally:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+        else:
+            depth = ld.read_depth_mm(f.depth)
+        if fixes:
+            lf = lidar_fix()
+            rec = self.fix_store().get(f.id)
+            if rec and rec.get("state") == "fixed" and str(rec.get("calibration") or "") == str(self.lidar_depth_key(f, plan, cache) or ""):
+                depth = lf.apply_edits(depth, rec)[0]
+        return depth
+
+    def lidar_run_fixes(self, plan):
+        """What a run needs to make the person's corrections in its copy of the frames (lidar_fix.RunFixes), or None when there are none."""
+        lf = lidar_fix()
+        store = self.fix_store()
+        if not any(r.get("state") == "fixed" for r in store.index().values()):
+            return None
+        cache = {}
+        return lf.RunFixes(store, lambda f: self.lidar_depth_key(f, plan, cache))
+
+    def lidar_error_runs(self):
+        """The runs that kept how far off the network was picture by picture (frame_errors.json), newest first: [{"run", "path", "time", "pictures", "best_epoch"}]."""
+        return lidar_fix().error_runs(self.runs_dir)
+
+    def export_lidar_dataset(self, dest, plan=None, progress_cb=None, stop=None, name=""):
+        """The data of the LiDAR network as a dataset in the new folder `dest`: every recording whole (every picture, not only the ones the strides use), its depth images as a run would have them
+        (calibration done) with the person's corrections in them, each recording wholly training or wholly held out (the side the settings give it now, or the one it already had), written as a
+        Gimble recording so the Annotator's own import takes it.  The pictures between the two parts of a single recording that is held out by its last part are left out.  The annotations
+        (boxes) are not part of it.  -> {"dataset": dest, "version", "recordings": [...], "pictures", "missing", "skipped_other_lens"}"""
+        ld, lf, lcal = lidar_data(), lidar_fix(), lidar_calib()
+        plan = plan or self.lidar_plan()
+        prm, src = plan["params"], self.lidar_data_project()
+        listed = plan["frames"]
+        everything, _info = ld.allocate_frames(listed, float(prm["share"]) / 100.0, int(prm["seed"]), 1, 1, pins=self.lidar_pins())
+        cal = lcal.make_plan(src, listed, everything, prm, lidar_path=getattr(src, "lidar_path", None))
+        if cal and cal.get("error"):
+            raise ValueError(cal["error"])
+        full = dict(plan, assign=everything, calibration=cal)
+        corr = self.lidar_corrector(full)
+        store = self.fix_store()
+        index = store.index()
+        frames = [f for f in listed if everything.get(f.id) in ("train", "val")]
+        have = ld.existing_paths([p for f in frames for p in (f.image, f.depth)], ld.io_threads(prm.get("cores")), universe=len(frames))
+        gone = [f for f in frames if f.image not in have or f.depth not in have]
+        frames = [f for f in frames if f.image in have and f.depth in have]
+        if not frames:
+            raise ValueError("There are no pictures to export.")
+        sides = {}
+        for f in frames:
+            sides.setdefault(f.session, set()).add(everything[f.id])
+        version = store.exports() + 1
+        names = lf.dataset_names(sides, version)
+        cache = {}
+        groups = {}
+        for f in frames:
+            groups.setdefault((f.session, everything[f.id]), []).append(f)
+        skipped_other = 0
+        recs = []
+        manifest = getattr(src, "manifest", {}).get("images", {})
+        for (session, side), fr in sorted(groups.items()):
+            key = self.lidar_depth_key(fr[0], full, cache)
+            source_meta = lcal.read_meta(src, session)
+            carried = ((source_meta.get(lf.DATASET_KEY) or {}).get("edited") or []) if isinstance(source_meta.get(lf.DATASET_KEY), dict) else []
+            block = None
+            act = ((cal or {}).get("sessions") or {}).get(session, {}).get("action")
+            if cal and cal.get("target") and act == "fix":
+                block = self._calibration_block(cal)
+            edited = set(int(i) for i in carried)
+            rows = []
+            for f in fr:
+                r = index.get(f.id)
+                mine = bool(r and r.get("state") == "fixed" and str(r.get("calibration") or "") == str(self.lidar_depth_key(f, full, cache) or ""))
+                if r and r.get("state") == "fixed" and not mine:
+                    skipped_other += 1
+                if mine:
+                    edited.add(int(f.index))
+                m = manifest.get(f.id) or {}
+                rows.append({"index": f.index, "image": f.image, "depth": (lambda f=f: self.lidar_depth_for(f, full, corr, fixes=True, cache=cache)), "time_unix": m.get("time_unix"),
+                             "sharpness": m.get("sharpness"), "edited": mine or int(f.index) in edited})
+            recs.append({"name": names[(session, side)], "side": side, "frames": rows,
+                         "meta": lf.meta_for_export(source_meta, side, version, session, edited, calibration_block=block, calibration_id=key)})
+        summary = lf.export_dataset(dest, recs, progress=progress_cb, stop=stop, name=name, version=version)
+        store.next_version()
+        return {"dataset": dest, "version": version, "recordings": summary["recordings"], "pictures": sum(r["pictures"] for r in summary["recordings"]), "missing": len(gone),
+                "skipped_other_lens": skipped_other}
+
+    @staticmethod
+    def _calibration_block(cal):
+        """The calibration block of a meta.json for the chosen calibration (what the depth images of a recording done again with it are drawn with)."""
+        with open(cal["path"], encoding="utf-8") as fh:
+            d = json.load(fh)
+        block = d.get("calibration") if isinstance(d.get("calibration"), dict) else d
+        t = cal["target"]
+        return {"lens": block["lens"], "R_camera_from_lidar": block["R_camera_from_lidar"], "t_camera_from_lidar_m": block["t_camera_from_lidar_m"], "id": t.id, "note": block.get("note", "")}
+
+    def import_lidar_dataset(self, folder, progress_cb=None):
+        """Takes the recordings of a corrected dataset (export_lidar_dataset) into this project's own pictures.  Each recording keeps the side it was exported on (the Trainer reads it from the
+        recording's meta.json, see lidar_pins), so a run holds out the same recordings again whatever the share.  -> [{"session", "side", "new", "skipped", "no_depth"}]
+        A Trainer that reads its pictures from a wired Annotator cannot take them in here: they go into the Annotator (Import Gimble session), which keeps them whole."""
+        fn = self.lidar_source
+        if callable(fn):
+            try:
+                wired = fn() is not None
+            except Exception:  # noqa: BLE001
+                wired = False
+            if wired:
+                raise ValueError("This Trainer reads its pictures from the Annotator wired to it, so the dataset goes into that Annotator: Data > Import Gimble session, once for each recording folder "
+                                 "of the dataset. The recordings say which side they are on, and the Trainer takes that from there.")
+        return lidar_fix().import_dataset(self.data, folder, progress_cb)
 
     def lidar_listed(self):
         """The LiDAR frames the manifest lists, no file looked for (cheap, also with tens of thousands of pictures)."""
@@ -1388,12 +1554,13 @@ class TrainingProject:
                          "goes": "val" if r["session"] in held else "train"})
         return rows, info
 
-    def freeze_lidar(self, dest, plan, progress_cb=None, stop=None, slam=None):
+    def freeze_lidar(self, dest, plan, progress_cb=None, stop=None, slam=None, fixes=None):
         """The frames of a LiDAR run into dest/lidar (pictures and depth images hard-linked or copied, many at a time) and dest/lidar/frames.json: the rows of the frames that train and of
         the frames that are held out, the split, the camera of the recordings and the histogram of the dots of the training frames.  The frames left out between them are not copied.
         With a calibration chosen (plan["calibration"]) the depth images of the recordings that were made with another calibration are NOT linked: new ones are made in the run's folder
         (lidar_calib), from the raw points where the recording kept them and from the depth image otherwise; the pictures, the annotations and the project are not touched.
-        -> {"train", "val", "gap", "stats", "camera", "calibration": what was done or None, "timing": {"link_s", "stats_s", "threads"}}"""
+        `fixes` (lidar_fix.RunFixes) makes the person's corrections of the dots in the copy of the pictures that have some, after the calibration and before the SLAM dots (training and held out).
+        -> {"train", "val", "gap", "stats", "camera", "calibration": what was done or None, "slam", "fixes", "timing": {"link_s", "stats_s", "threads"}}"""
         ld = lidar_data()
         lcal = lidar_calib()
         base = os.path.join(dest, "lidar")
@@ -1419,6 +1586,8 @@ class TrainingProject:
             link(f.image, img)
             if not (corr and corr.wants(f) and corr.correct(f, dep)):
                 link(f.depth, dep)                                # as recorded (no calibration, the same one, or one that cannot be used for this picture)
+            if fixes is not None and fixes.wants(f):
+                fixes.add(f, dep, plan["assign"].get(f.id))       # the person's corrections of the dots, training and held-out alike: in a NEW file over the link, as the dots stand after the calibration
             if slam is not None and plan["assign"].get(f.id) == "train":
                 slam.add(f, dep)                                  # the map's sure dots added, in a NEW file over the link (the project's own depth image is never written to)
             return {"id": f.id, "session": f.session, "index": f.index, "image": img, "depth": dep, "width": f.width, "height": f.height, "annotated": f.annotated}
@@ -1432,15 +1601,16 @@ class TrainingProject:
         t1 = time.perf_counter()
         report = corr.report() if corr else None
         slam_report = slam.report() if slam is not None else None
+        fix_report = fixes.report() if fixes is not None else None
         cam = self.lidar_camera(plan)
         if report:
             cam["calibration"] = {k: report[k] for k in ("id", "name", "model", "image_size", "camera_matrix", "note", "fixed", "route1", "route2", "dots_in", "dots_out")}
         stats = ld.range_stats([ld.Frame(r["id"], r["session"], r["index"], r["image"], r["depth"], r["width"], r["height"], 0, r["annotated"]) for r in rows["train"]], workers=threads)
         t2 = time.perf_counter()
         with open(os.path.join(base, "frames.json"), "w", encoding="utf-8") as fh:
-            json.dump({"train": rows["train"], "val": rows["val"], "split": plan["split"], "camera": cam, "stats": stats, "params": plan["params"], "calibration": report, "slam": slam_report,
+            json.dump({"train": rows["train"], "val": rows["val"], "split": plan["split"], "camera": cam, "stats": stats, "params": plan["params"], "calibration": report, "slam": slam_report, "fixes": fix_report,
                        "boxes": lidar_eval().box_rows(src, plan["frames"], plan["assign"], "val")}, fh)
-        return {"train": len(rows["train"]), "val": len(rows["val"]), "gap": plan["split"].get("gap", 0), "stats": stats, "camera": cam, "calibration": report, "slam": slam_report,
+        return {"train": len(rows["train"]), "val": len(rows["val"]), "gap": plan["split"].get("gap", 0), "stats": stats, "camera": cam, "calibration": report, "slam": slam_report, "fixes": fix_report,
                 "timing": {"link_s": t1 - t0, "stats_s": t2 - t1, "threads": threads}}
 
     def _start_lidar(self, m, spec, python, me_name, tell, stop):
@@ -1474,7 +1644,8 @@ class TrainingProject:
                 slam = lidar_slam().prepare(self, plan, lambda d, t: tell("slam", d, t), stop)        # the maps of the recordings: made the first time, read from then on
                 if stop and stop():
                     raise Cancelled()
-            out = self.freeze_lidar(run_dir, plan, lambda d, t: tell("copy", d, t), stop, slam=slam)
+            fixes = self.lidar_run_fixes(plan) if prm.get("fixes") != "off" else None
+            out = self.freeze_lidar(run_dir, plan, lambda d, t: tell("copy", d, t), stop, slam=slam, fixes=fixes)
         except BaseException:
             shutil.rmtree(run_dir, ignore_errors=True)
             raise
@@ -1588,7 +1759,7 @@ class TrainingProject:
 
 
 LIDAR_DEFAULTS = {"range_m": None, "share": 20, "stride_train": 1, "stride_val": 1, "seed": 0, "lr": 0.002, "epochs": 40, "batch": 8, "width": 320, "patience": 0, "weights": True,
-                  "head": "bins", "bins": 64, "softness": 10, "cores": 0, "calibration": "", "weight_decay": "soft", "slam": "off", "slam_cutoff": 0.75}      # weight_decay: "soft" (1e-4, as every run used before), "moderate" or "aggressive" (lidar_data.WEIGHT_DECAY); calibration: the file gimble_calibration.json to bring the depth images to ("" = as recorded); head: "bins" = a spread of chances over `bins` distance ranges (softness in per cent of the distance), "number" = one number per cell
+                  "head": "bins", "bins": 64, "softness": 10, "cores": 0, "calibration": "", "weight_decay": "soft", "slam": "off", "slam_cutoff": 0.75, "fixes": "on"}      # weight_decay: "soft" (1e-4, as every run used before), "moderate" or "aggressive" (lidar_data.WEIGHT_DECAY); calibration: the file gimble_calibration.json to bring the depth images to ("" = as recorded); head: "bins" = a spread of chances over `bins` distance ranges (softness in per cent of the distance), "number" = one number per cell
 
 
 class Job:

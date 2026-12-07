@@ -122,6 +122,22 @@ def diagnostic_text(lnet, net, res, cfg, job, fr, train_rows, val_rows, extra, s
                             "train_frames": [{"id": r["id"], "session": r.get("session", "")} for r in probe], "extra": extra})
 
 
+def frame_error_file(lnet, net, cfg, train_rows, val_rows, run_dir, best_epoch):
+    """Reads the network's answer at the dots of EVERY frame of the run (training and held out, at most a thousand dots each) and writes the median error of each picture to
+    <run>/frame_errors.json (lidar_fix.write_errors).  -> how many pictures are in it."""
+    import lidar_fix as lf
+    device = next(net.parameters()).device
+    rows = list(val_rows) + list(train_rows)
+    sides = ["val"] * len(val_rows) + ["train"] * len(train_rows)
+    w, h, range_m = int(cfg["width"]), int(cfg["height"]), float(cfg["range_m"])
+    kw = dict(batch=max(1, min(16, int(cfg["batch"]) * 2)), workers=min(int(cfg.get("workers", 0)), 4), amp=device.type == "cuda", cal=None, threads=int(cfg.get("threads", 1)), seed=int(cfg["seed"]))
+    cap = max(300, min(1000, 3000000 // max(1, len(rows))))
+    col = lnet.collect_dots(net, rows, w, h, range_m, device, per_frame_cap=cap, **kw)
+    out = lf.frame_errors(col, rows, sides, range_m, ld.DMIN)
+    lf.write_errors(run_dir, out, best_epoch, range_m)
+    return len(out)
+
+
 def run(job, say=None):
     say = say or (lambda text="": print(text, flush=True))
     P = dict(DEFAULTS, **(job.get("params") or {}))
@@ -145,6 +161,9 @@ def run(job, say=None):
         say(line)
     for line in lcal.result_text(fr.get("calibration")):
         say(line)
+    import lidar_fix as lf
+    if lf.report_text(fr.get("fixes")):
+        say(lf.report_text(fr.get("fixes")))
     for line in ld.hist_text(stats, range_m):
         say(line)
     for w in camera.get("warnings", []):
@@ -225,6 +244,13 @@ def run(job, say=None):
 
     net = lnet.from_state(size, range_m, res["state"], head=res["head"])
     bx = box_report(lambda f: lnet.predict(net, {"input": [pw, ph]}, f.image))
+    try:                                                              # how far off the network was, picture by picture, for the Trainer's Correct dots window; it never fails a run
+        t0 = time.time()
+        n = frame_error_file(lnet, net, cfg, train_rows, val_rows, run_dir, res["best_epoch"])
+        say(f"\nPer-picture errors: {n:,} pictures written to frame_errors.json ({time.time() - t0:.0f} s); the Trainer's Correct dots window lists the worst ones first.")
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        say(f"\n(The per-picture errors could not be made: {type(e).__name__}: {e}. The network and its model file are not affected.)")
     diag = None
     try:                                                              # the diagnostic can say it could not be made; it never fails the run or the model file
         t0 = time.time()

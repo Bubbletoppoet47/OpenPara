@@ -111,6 +111,9 @@ HINTS.update({
                 "seen through afterwards. With this on, the training frames of the run's copy also get the map's dots that are at least this sure (the cutoff), added to their own dots: the own "
                 "dots are never moved or removed, and the held-out frames stay as recorded. The first run places each recording (minutes, several at a time); the maps are kept in the project "
                 "and read from then on. Stride works as before: it chooses the frames, the map only adds dots to them.",
+    "lid_fixes": "The dot corrections you confirmed in Correct dots... (Data page, LiDAR). With this on, a run makes them in its own copy of the pictures: a corrected training picture trains with "
+                 "its corrected dots, a corrected held-out picture is scored against them, each on the side it is on. The corrected scores are not comparable with scores made against the original dots. "
+                 "Your pictures, annotations and the Annotator's files are never changed; off, the run uses the dots as recorded and keeps the corrections for later.",
     "lid_calibration": "The Gimble's calibration file (gimble_calibration.json from its settings folder: the lens and where the LiDAR sits, found with the wall squares). When one is chosen, the depth images of "
                        "every recording that was made with another calibration are done again with it as the run starts, so the LiDAR dots land on the right pixels, also toward the corners. Only the run's own "
                        "copy is changed: your pictures, annotations and project are never touched, and a recording made with the same calibration is used as it is. A recording that kept its raw LiDAR points "
@@ -758,6 +761,10 @@ class TrainerTab(QWidget):
         slam_lay.addWidget(self.lid_slam_cut)
         row(LID, "SLAM map dots", slam_box, "lid_slam")
         self._slam_show()
+        self.lid_fixes = QCheckBox("Use the dot corrections I confirmed")
+        self.lid_fixes.setChecked(True)
+        self.lid_fixes.toggled.connect(lambda _c: self._model_changed())
+        row(LID, "Dot corrections", self.lid_fixes, "lid_fixes")
         # -- what every trained kind has
         self.epochs = QSpinBox()
         self.epochs.setRange(1, 5000)
@@ -850,6 +857,24 @@ class TrainerTab(QWidget):
         brow.addWidget(self.lid_diag)
         brow.addStretch(1)
         lp.addLayout(brow)
+        self.lid_fix = QPushButton("Correct dots...")
+        self.lid_fix.setToolTip("The pictures the last run was furthest off on, worst first, on the training and the held-out side. Select the dots that are not where the photo shows them, move, stretch, "
+                                "bend or delete them, and confirm the picture: the next run uses the corrected dots (the distances stay the ones the LiDAR measured).")
+        self.lid_fix.clicked.connect(lambda _c=False: self._lidar_fix_open())
+        self.lid_export = QPushButton("Export corrected data...")
+        self.lid_export.setToolTip("Writes every picture of the LiDAR data, with your corrections in the dots, as a dataset: one folder for each recording, wholly training or wholly held out. "
+                                   "Import it into another Trainer, or into the Annotator, to train on it again.")
+        self.lid_export.clicked.connect(lambda _c=False: self._lidar_export())
+        self.lid_import = QPushButton("Import corrected data...")
+        self.lid_import.setToolTip("Takes in a dataset made by Export corrected data...: its recordings come with the side they were on (training or held out), whatever the share and seed say. "
+                                   "It can be corrected further and exported again.")
+        self.lid_import.clicked.connect(lambda _c=False: self._lidar_import())
+        brow2 = QHBoxLayout()
+        brow2.addWidget(self.lid_fix)
+        brow2.addWidget(self.lid_export)
+        brow2.addWidget(self.lid_import)
+        brow2.addStretch(1)
+        lp.addLayout(brow2)
         self.kind_stack.addWidget(lid_page)
         rv.addWidget(self.kind_stack, 1)
         rv.addWidget(pane_head("Data"))
@@ -1455,7 +1480,8 @@ class TrainerTab(QWidget):
                     "stride_val": self.lid_stride_val.value(), "seed": self.lid_seed.value(), "lr": float(self.lid_lr.value()), "epochs": self.lid_epochs.value(), "batch": self.lid_batch.value(),
                     "width": self.lid_width.value(), "patience": self.lid_patience.value(), "weights": self.lid_weights.isChecked(), "head": self.lid_head.currentData(),
                     "bins": self.lid_bins.value(), "softness": self.lid_soft.value(), "cores": self.lid_cores.value(), "calibration": self._cal_path,
-                    "weight_decay": self.lid_wd.currentData(), "slam": self.lid_slam.currentData(), "slam_cutoff": float(self.lid_slam_cut.value())}
+                    "weight_decay": self.lid_wd.currentData(), "slam": self.lid_slam.currentData(), "slam_cutoff": float(self.lid_slam_cut.value()),
+                    "fixes": "on" if self.lid_fixes.isChecked() else "off"}
         return {}
 
     @staticmethod
@@ -1513,6 +1539,7 @@ class TrainerTab(QWidget):
             self.lid_slam.setCurrentIndex(max(0, self.lid_slam.findData("add" if str(p.get("slam") or "") == "add" else "off")))
             self.lid_slam_cut.setValue(float(p.get("slam_cutoff", 0.75)))
             self._slam_show()
+            self.lid_fixes.setChecked(str(p.get("fixes") or "on") != "off")
             self._lid_head_view()
 
     def _slam_show(self):
@@ -1893,6 +1920,8 @@ class TrainerTab(QWidget):
         self.lid_hist.set_data(st, self._lidar_range())
         self.lid_suggest.setEnabled(bool(st and st.get("dots")))
         self.lid_view.setEnabled(bool(st and st.get("dots")))
+        self.lid_fix.setEnabled(bool(st and st.get("dots")))
+        self.lid_export.setEnabled(bool(st and st.get("dots")))
 
     def _lidar_range(self):
         st = getattr(self, "_lid_stats", None)
@@ -1926,6 +1955,78 @@ class TrainerTab(QWidget):
         self._diag_dialog = dlg
         dlg.show()
         return dlg
+
+    def _fix_lines(self):
+        """The line about the dot corrections for the LiDAR page (none when there are none)."""
+        try:
+            text = tc.lidar_fix().plan_text(self.tp.fix_store())
+        except Exception:  # noqa: BLE001
+            return []
+        if not text:
+            return []
+        return [text + ("" if self.lid_fixes.isChecked() else " Not used: Use the dot corrections is off.")]
+
+    def _lidar_fix_open(self):
+        """The window in which the dots of the worst pictures are corrected by hand (TRN-17).  -> the window, or None."""
+        import lidar_fix_dialog as lfd
+        plan = getattr(self, "_lid_plan", None) or self.tp.lidar_plan(self._params())
+        if not plan["frames"]:
+            QMessageBox.information(self, "Correct dots", self._lidar_none_text())
+            return None
+        dlg = lfd.LidarFixDialog(self, self.tp, plan=plan, range_m=self._lidar_range())
+        self._fix_dialog = dlg
+        dlg.finished.connect(lambda _r=0: self._lidar_refresh())
+        dlg.show()
+        return dlg
+
+    def _lidar_export_folder(self, base):
+        """The new folder an export goes into: the chosen one when it is empty, else a new one made in it."""
+        if not os.path.isdir(base) or not os.listdir(base):
+            return base
+        n = self.tp.fix_store().exports() + 1
+        stem = f"{os.path.basename(os.path.normpath(self.tp.root)).replace('.training', '') or 'lidar'}_corrected_v{n}"
+        dest, k = os.path.join(base, stem), 1
+        while os.path.exists(dest):
+            k += 1
+            dest = os.path.join(base, f"{stem}_{k}")
+        return dest
+
+    def _lidar_export(self, dest=None):
+        """Writes the corrected data as a dataset (in the background).  `dest` skips the question (tests)."""
+        if self._bg:
+            return
+        if dest is None:
+            base = QFileDialog.getExistingDirectory(self, "Where should the corrected dataset go? (an empty folder, or a folder to make a new one in)")
+            if not base:
+                return
+            dest = self._lidar_export_folder(base)
+        plan = getattr(self, "_lid_plan", None) or self.tp.lidar_plan(self._params())
+
+        def done(res):
+            self._bg = False
+            extra = f" {res['skipped_other_lens']:,} pictures corrected with another calibration were written as recorded." if res.get("skipped_other_lens") else ""
+            missing = f" {res['missing']:,} pictures whose files are gone were left out." if res.get("missing") else ""
+            self.status.setText(f"Exported version {res['version']}: {res['pictures']:,} pictures in {len(res['recordings'])} recordings to {res['dataset']}.{extra}{missing}")
+            self._lidar_refresh()
+        self._bg_run(lambda: self.tp.export_lidar_dataset(dest, plan=plan, progress_cb=self._progress("Exporting")), done, "Exporting the corrected data ...")
+
+    def _lidar_import(self, folder=None):
+        """Takes a corrected dataset in (in the background).  `folder` skips the question (tests)."""
+        if self._bg:
+            return
+        if folder is None:
+            folder = QFileDialog.getExistingDirectory(self, "The corrected dataset (the folder Export corrected data... made)")
+            if not folder:
+                return
+
+        def done(res):
+            self._bg = False
+            new, skipped = sum(r["new"] for r in res), sum(r["skipped"] for r in res)
+            sides = {s: sum(1 for r in res if r["side"] == s) for s in ("train", "val")}
+            self.status.setText(f"Imported {len(res)} recordings ({sides['train']} training, {sides['val']} held out): {new:,} pictures added, {skipped:,} were already here.")
+            self._data_changed()
+            self.refresh_data()
+        self._bg_run(lambda: self.tp.import_lidar_dataset(folder, progress_cb=self._progress("Importing")), done, "Importing the corrected data ...")
 
     def _lidar_use_suggested(self):
         st = getattr(self, "_lid_stats", None)
@@ -1962,7 +2063,7 @@ class TrainerTab(QWidget):
             self.lid_info.setText("Could not read the LiDAR frames: " + err)
             self.data_info.setText("Could not read the LiDAR frames: " + err)
         else:
-            self._lid_cache, self._lid_stats = (key, stats), stats
+            self._lid_cache, self._lid_stats, self._lid_plan = (key, stats), stats, plan
             ld = tc.lidar_data()
             n = len(plan["frames"])
             sp = plan["split"]
@@ -1977,6 +2078,7 @@ class TrainerTab(QWidget):
                 lines += ld.hist_text(stats, self._lidar_range())
                 lines += tc.lidar_calib().plan_text(plan.get("calibration"))
                 lines += tc.lidar_slam().plan_text(plan)
+                lines += self._fix_lines()
                 lines += ["Warning: " + w for w in cam.get("warnings", [])]
                 self.lid_info.setText("\n".join(lines))
                 self.data_info.setText("\n".join(lines[:1]))
@@ -2006,6 +2108,7 @@ class TrainerTab(QWidget):
                 self._lidar_table_update(rows, alloc)
             text = (f"{c['frames']:,} frames with LiDAR in {r} recording{'s' if r != 1 else ''} ({c['annotated']:,} annotated; the network needs no boxes). "
                     + tc.lidar_data().allocation_text(alloc) + " The range histogram, and the pictures' files, are looked at when you press Count on the Data page.")
+            text = "\n".join([text] + self._fix_lines())
         self.lid_info.setText(text)
         self.data_info.setText(text)
         self._lidar_view()
