@@ -363,6 +363,7 @@ class StudyTab(QWidget):
         self.dirty = not core.exists(sw.path)
         self.building = False
         self.soft = False                     # True once the soft look of the simulation panels is on (it needs a Simulation add-on that has it)
+        self.ext = None                       # the panel an adapter adds to the window (a sweep of a Trainer); None for every other study
 
         import sim_ui                                        # the numbered, foldable sections of the simulation panels (a study always belongs to one)
         import ui_kit
@@ -487,6 +488,7 @@ class StudyTab(QWidget):
         runbar.setStyleSheet("QFrame#runbar { border-top:1px solid #cfd6e0; background:#f6f8fa; }")
         self.runbar = runbar
         rl = QVBoxLayout(runbar)
+        self.runbar_layout = rl
         rl.setContentsMargins(8, 8, 8, 6)
         rl.setSpacing(6)
         row = QHBoxLayout()
@@ -534,6 +536,7 @@ class StudyTab(QWidget):
         top = QWidget()
         tl = QVBoxLayout(top)
         tl.setContentsMargins(6, 6, 6, 0)
+        self.top_layout = tl                                 # (a panel an adapter adds goes in at the top of it)
         tl.addWidget(self.table_head("Design points", "one row is one case; double-click a cell to edit it"))
         self.design = QTableWidget(0, 0)
         self.design.itemChanged.connect(self.design_edited)
@@ -719,6 +722,7 @@ class StudyTab(QWidget):
             plist = list(self.adapter.params()) + self.geo_params()
             self.desc = {d["id"]: d for d in plist}
             self.outs = list(self.adapter.outputs())
+            self.sync_extension()
             ready = self.adapter.ready()
             pname = os.path.splitext(os.path.basename(str(self.path_).rstrip("/\\")))[0]
             head = self.adapter.heading() if hasattr(self.adapter, "heading") else f"<b>{self.adapter.label}</b> study of the project <b>{pname}</b>"
@@ -752,6 +756,33 @@ class StudyTab(QWidget):
         self.fill_exit_table()
         if hasattr(self, "pick"):
             self.fill_picker()
+
+    def sync_extension(self):
+        """A study whose adapter brings its own panel (a sweep of a Trainer: quick fills, output folder, Resume) gets it; a study whose adapter does not has nothing added.  Called by refresh_params,
+        so the panel follows what is wired in.  The panel is the object the adapter's extension() returns (see trainer_sweep_panel.py for what it offers)."""
+        make = getattr(self.adapter, "extension", None)
+        ext = make() if callable(make) else None
+        cur = self.ext
+        if ext is None:
+            if cur is not None:
+                cur.detach()
+                self.ext = None
+            return
+        if cur is not None and cur.same_as(ext):
+            cur.adopt(ext)
+            cur.refresh()
+            return
+        if cur is not None:
+            cur.detach()
+        self.ext = ext
+        ext.attach(self)
+
+    def refresh_run_buttons(self):
+        """The Run buttons follow the panel: a panel that finds its entries unusable switches them off (and says why itself)."""
+        busy = self.b_stop.isEnabled()                    # (set_busy has switched Stop on for as long as a run goes)
+        why = self.ext.blocked() if self.ext is not None else None
+        for w in (self.b_all, self.b_sel, self.b_cur):
+            w.setEnabled(not busy and not why)
 
     def param_toggled(self, item, col):
         if self.building or col != 0:
@@ -1107,6 +1138,10 @@ class StudyTab(QWidget):
         if why:
             QMessageBox.information(self, "Run", why)
             return False
+        why = self.ext.blocked() if self.ext is not None else None
+        if why:
+            QMessageBox.information(self, "Run", why)
+            return False
         if len(jobs) > 12 and QMessageBox.question(self, "Run", f"{len(jobs)} cases will run one after another and may take a long time. Continue?"
                                                    ) != QMessageBox.StandardButton.Yes:
             return False
@@ -1169,9 +1204,14 @@ class StudyTab(QWidget):
         w.queue.put(spec)
 
     def set_busy(self, on):
-        for w in (self.b_all, self.b_sel, self.b_cur, self.pick, self.b_new, self.b_ren, self.b_del):
+        why = self.ext.blocked() if self.ext is not None else None
+        for w in (self.b_all, self.b_sel, self.b_cur):
+            w.setEnabled(not on and not why)
+        for w in (self.pick, self.b_new, self.b_ren, self.b_del):
             w.setEnabled(not on)
         self.b_stop.setEnabled(on)
+        if self.ext is not None:
+            self.ext.set_busy(on)
         self.tab().setEnabled(not on)                  # nothing else may use the mesher or the solvers during a batch
 
     def stop_run(self):
@@ -1232,6 +1272,8 @@ class StudyTab(QWidget):
             self.prog.setText(f"Done: {n} case(s).")
         self.bar.setValue(1000 if not stopped else self.bar.value())
         self.rebuild_results()
+        if self.ext is not None:
+            self.ext.run_finished(stopped)
         self.mark()
         try:
             self.save()
@@ -1282,6 +1324,11 @@ class StudyTab(QWidget):
             return False
         c = self.data.cases[r]
         case = self.data.case(r)
+        if self.ext is not None:                                   # a sweep's case has no picture to show in a simulation tab: the panel says where its folder is
+            msg = self.ext.case_note(c, case)
+            if msg:
+                self.case_lbl.setText(msg)
+                return False
         if case is None or case.get("result") is None:
             why = c.get("error") or "; ".join(c.get("notes") or []) or "This case has no result to show."
             self.case_lbl.setText("Case " + str(c["label"]) + ": " + str(why).strip().splitlines()[-1])
@@ -1425,6 +1472,7 @@ class StudyTab(QWidget):
         d.checked, d.rows = list(src.checked), [dict(r) for r in src.rows]
         d.out_checked, d.exit_conds = list(src.out_checked), [dict(c) for c in src.exit_conds]
         d.refine = dict(src.refine) if src.refine else None
+        d.sweep = {k: v for k, v in src.sweep.items() if k != "last"}          # (a copy has not run a sweep yet)
         return self.add_study(self.unique_name(name), d)
 
     def ask_rename_study(self):

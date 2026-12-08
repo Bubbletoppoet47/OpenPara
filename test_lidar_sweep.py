@@ -78,6 +78,10 @@ ok("Train on has 1 entry and" in raises(lambda: sw.paired("1", "2, 3"))[1], "one
 rows = sw.design_rows(["Speck", "Tiny"], [10, 40], [(1, 2), (10, 22)], fixed={"seed": "3"})
 ok(len(rows) == 8 and rows[0] == {"size": "Speck", "epochs": "10", "stride_train": "1", "stride_val": "2", "seed": "3"} and rows[1]["stride_train"] == "10" and rows[2]["epochs"] == "40" and rows[4]["size"] == "Tiny",
    "a table is every size, every epochs, every pair, in that nesting; fixed settings go in every row")
+rows = sw.design_rows([None], [5, 10], [(1, 2), (10, 22)])
+ok(rows == [{"epochs": "5", "stride_train": "1", "stride_val": "2"}, {"epochs": "5", "stride_train": "10", "stride_val": "22"}, {"epochs": "10", "stride_train": "1", "stride_val": "2"},
+            {"epochs": "10", "stride_train": "10", "stride_val": "22"}], "a list that is not used (None) leaves its setting out of the rows")
+ok(sw.design_rows(["Tiny"], [None], [(None, None)]) == [{"size": "Tiny"}], "so does an epochs list or a pair list that is not used")
 
 # ---------------------------------------------------------------- one run's settings
 base = {"share": 20, "stride_train": 1, "stride_val": 1, "seed": 0, "lr": 0.002, "epochs": 40, "batch": 8, "width": 320, "patience": 5, "weights": True, "head": "bins", "bins": 64, "softness": 10,

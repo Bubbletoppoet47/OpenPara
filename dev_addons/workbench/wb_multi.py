@@ -393,7 +393,10 @@ class MultiAdapter:
         """What the study window adds for a sweep (its panel); None for every other study."""
         a = self.sweeping()
         fn = getattr(a.ad, "extension", None) if a is not None else None
-        return fn() if callable(fn) else None
+        ext = fn() if callable(fn) else None
+        if ext is not None:
+            ext.prefix = prefixed(a.label, "")                # (the panel writes the study's own ids: "B/epochs")
+        return ext
 
     def mesh_refinement(self):
         """Only where one analysis is wired: its refinement, with the letter in front of every id."""

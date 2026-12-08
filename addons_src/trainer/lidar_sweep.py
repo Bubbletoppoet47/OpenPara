@@ -190,12 +190,21 @@ def paired(train_text, score_text):
 
 
 def design_rows(sizes, epochs, pairs, fixed=None):
-    """The rows of a sweep table: for every size, every epochs value, every pair (Train on, Score on), in that order of nesting.  Each row is {id: text}; `fixed` is added to every row."""
+    """The rows of a sweep table: for every size, every epochs value, every pair (Train on, Score on), in that order of nesting.  Each row is {id: text}; `fixed` is added to every row.
+    A None in place of a size, an epochs value or half of a pair means that setting is not varied: it has no entry in the rows (give [None] for a whole list that is not used)."""
     rows = []
     for s in sizes:
         for e in epochs:
             for t, v in pairs:
-                r = {"size": s if isinstance(s, str) else size_name(s), "epochs": str(e), "stride_train": str(t), "stride_val": str(v)}
+                r = {}
+                if s is not None:
+                    r["size"] = s if isinstance(s, str) else size_name(s)
+                if e is not None:
+                    r["epochs"] = str(e)
+                if t is not None:
+                    r["stride_train"] = str(t)
+                if v is not None:
+                    r["stride_val"] = str(v)
                 r.update(fixed or {})
                 rows.append(r)
     return rows

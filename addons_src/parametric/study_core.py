@@ -184,12 +184,16 @@ class StudyData:
         self.sub = ""                 # which study of the project this is ("" = the first)
         self.refine = None            # set for a mesh refinement study: {"sizes": [ids], "count": id, "dim": 2|3, "ratio", "levels", "tol"}
         self.fill = {}                # what the Fill grid / Fill range windows held when they were last closed: {"grid": ..., "range": ...}
+        self.sweep = {}               # the panel of a sweep (a Trainer wired in: its quick fill lists, output folder); stays {} - and is not written - for every other study
 
     # ---------------------------------------------------------------- save / load
     def to_json(self):
-        return {"format": "openpara-study", "version": 1, "checked": self.checked, "rows": self.rows, "outputs": self.out_checked,
-                "exit_conds": self.exit_conds, "cases": self.cases, "run_meta": self.run_meta,
-                "fill": self.fill, "refine": self.refine}
+        d = {"format": "openpara-study", "version": 1, "checked": self.checked, "rows": self.rows, "outputs": self.out_checked,
+             "exit_conds": self.exit_conds, "cases": self.cases, "run_meta": self.run_meta,
+             "fill": self.fill, "refine": self.refine}
+        if self.sweep:
+            d["sweep"] = self.sweep
+        return d
 
     def save(self, project):
         d = root_of(project, self.sub)
@@ -237,6 +241,7 @@ class StudyData:
         s.cases = list(j.get("cases", []))
         s.run_meta = j.get("run_meta") or {"params": [], "outputs": [], "unit": None}
         s.fill = dict(j.get("fill") or {})
+        s.sweep = dict(j["sweep"]) if isinstance(j.get("sweep"), dict) else {}
         s.refine = dict(j["refine"]) if isinstance(j.get("refine"), dict) else None
         s.folder = project
         return s

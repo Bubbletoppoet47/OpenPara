@@ -171,13 +171,13 @@ class TrainerSweepAdapter:
             name, resumed = cfg["last"], True
         else:
             name, resumed = sw.unique_sweep_name(out, cfg.get("name")), False
-        cfg["resume"], cfg["last"] = False, name
+        cfg["resume"] = False                                      # (a Resume is for this run only)
         base = sw.snapshot(t.tp)
         state = {"out": out, "name": name, "resumed": resumed, "base": base, "python": t.env["python"], "me": me["name"], "tp": t.tp, "rows": 0}
-        meta = {"trainer": t.title() if callable(getattr(t, "title", None)) else "Trainer", "model": sw.LIDAR_LABEL, "size_in_the_trainer": base["size"], "settings_in_the_trainer": base["params"],
-                "fixed_in_every_run": sw.ALWAYS, "data": base["data"], "python": state["python"], "varied": sorted(values or {}), "rows_started_from": "the study window"}
-        sw.begin_sweep(out, name, meta)
-        ctx["sweep"] = state
+        state["meta"] = {"trainer": t.title() if callable(getattr(t, "title", None)) else "Trainer", "model": sw.LIDAR_LABEL, "size_in_the_trainer": base["size"],
+                         "settings_in_the_trainer": base["params"], "fixed_in_every_run": sw.ALWAYS, "data": base["data"], "python": state["python"],
+                         "varied": sorted(values or {}), "rows_started_from": "the study window"}
+        ctx["sweep"] = state                                       # (the folder of the sweep is made when its first run starts: a table that is refused leaves nothing behind)
         return state
 
     def prepare(self, values, ctx, state=None):
@@ -200,6 +200,8 @@ class TrainerSweepAdapter:
         def run(progress, cancel):
             from study_iface import StudyCancelled
             try:
+                sw.begin_sweep(S["out"], S["name"], S["meta"])                       # (the first run makes the folder, sweep.json and README.txt; a resumed sweep keeps its own)
+                self.tab.config["last"] = S["name"]
                 rec = sw.run_case(S["tp"], vals, index=index, out_root=S["out"], sweep=S["name"], python=S["python"], me_name=S["me"], progress=progress, cancel=cancel, base=S["base"],
                                   extra={"row": label}, poll=POLL)
             except sw.Stopped:

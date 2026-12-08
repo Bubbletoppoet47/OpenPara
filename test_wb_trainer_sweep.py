@@ -204,8 +204,17 @@ ok({lab + k for k in ("err_best", "err_last", "within20", "minutes", "folder")} 
 ok(ad.mesh_refinement() is None, "a sweep is not a mesh refinement study")
 ok(ad.extension() is None or hasattr(ad.extension(), "key"), "the panel of the sweep is offered when the Trainer's module has one")
 
+# ---- the panel of the sweep, in a new study
+pn = S.ext
+ok(pn is not None and pn.prefix == lab and S.top_layout.itemAt(0).widget() is pn.box and S.runbar_layout.itemAt(2).widget() is pn.b_resume, "the sweep's panel is at the top of the table, Resume unfinished is under Run")
+ok(member.tab.config is S.data.sweep and S.data.sweep["sizes"] == [] and S.data.sweep["out"] == "", "its state is the study's own (the adapter reads the output folder from it)")
+ok(S.data.checked == [lab + k for k in ("size", "epochs", "stride_train", "stride_val")] and lab + "seed" in S.desc and lab + "seed" not in S.data.checked,
+   f"a new sweep study ticks Size, Epochs, Train on and Score on; Seed is offered and not ticked ({S.data.checked})")
+ok(S.data.out_checked == [lab + k for k in sw.OUT_DEFAULT], f"it records the two errors and the time ({S.data.out_checked})")
+ok(len(S.data.rows) == 1 and S.data.rows[0][lab + "epochs"] == "2" and S.data.rows[0][lab + "size"] == "Nano" and S.data.rows[0][lab + "stride_train"] == "1", f"and starts with one row: the Trainer as it is ({S.data.rows})")
+
 # ---- update never runs a sweep
-S.data.checked = [lab + "size", lab + "epochs", lab + "stride_train", lab + "stride_val"]
+S.data.checked =[lab + "size", lab + "epochs", lab + "stride_train", lab + "stride_val"]
 S.data.out_checked = [lab + "err_best", lab + "err_last", lab + "minutes"]
 S.data.rows = [{lab + "size": "Speck", lab + "epochs": "2", lab + "stride_train": "1", lab + "stride_val": "1"},
                {lab + "size": "Speck", lab + "epochs": "1", lab + "stride_train": "2", lab + "stride_val": "3"}]
@@ -284,6 +293,122 @@ S.run_all()
 c = S.data.cases[0]
 ok(c["status"] == "failed" and "Huge" in (c["error"] or "") and "Speck" in (c["error"] or ""), f"a value that cannot be used fails its case, in words: {c['error']}")
 ok(wt.isEnabled(), "and the Trainer is free again")
+ok(listing(OUT) == ["sweep 1", "sweep 2"] and member.tab.config["last"] == "sweep 2", f"a table that is refused makes no empty sweep folder and does not lose the last sweep ({listing(OUT)}, {member.tab.config['last']})")
+ok(S.show_case(0) is False and "did not finish" in S.case_lbl.text() and "Huge" in S.case_lbl.text() and S.own_state is None, f"a click on a failed row says why: {S.case_lbl.text()}")
+
+# ============================================================================================================================ the panel
+print("--- the panel: quick fill")
+import types  # noqa: E402
+from PyQt6.QtCore import Qt  # noqa: E402
+from PyQt6.QtWidgets import QFileDialog, QFrame  # noqa: E402
+import trainer_sweep_panel as tsp  # noqa: E402
+pn = S.ext
+MSGS.clear()
+for n in ("Speck", "Tiny"):
+    pn.size_btns[n].setChecked(True)
+pn.ed["epochs"].setText("1, 2")
+pn.ed["train"].setText("1, 10, 50")
+pn.ed["score"].setText("2, 22")
+bl = pn.blocked()
+ok(bl and "Train on has 3 entries" in bl and "Score on has 2" in bl, f"Train on with 3 entries and Score on with 2 cannot be paired: {bl}")
+ok(not any(w.isEnabled() for w in (S.b_all, S.b_sel, S.b_cur, pn.b_fill, pn.b_resume)), "Run (all three buttons), Fill table and Resume are off")
+ok(pn.lbl_problem.text() == bl and not pn.lbl_problem.isHidden(), "and the panel says why, in red")
+rows_before = [dict(r) for r in S.data.rows]
+ok(S.run_all() is False and MSGS and MSGS[-1] == bl and S.data.rows == rows_before, "Run, when asked anyway, says why and does nothing")
+ok(pn.fill(confirm=False) is False and S.data.rows == rows_before, "and so does Fill table")
+pn.ed["score"].setText("2, 22, 80")
+ok(pn.blocked() is None and all(w.isEnabled() for w in (S.b_all, S.b_sel, S.b_cur, pn.b_fill)) and pn.lbl_problem.isHidden(), "with a Score on for each Train on, everything is on again")
+ok(pn.cnt["epochs"].text() == "2 entries" and pn.cnt["train"].text() == "3 entries" and "= 12 runs" in pn.lbl_makes.text(), f"the panel counts the entries and says how many runs the fill makes ({pn.lbl_makes.text()})")
+S.items[lab + "seed"].setCheckState(0, Qt.CheckState.Checked)                      # Seed is ticked by hand: it stays what the table had
+ok(pn.fill(confirm=False) is True and len(S.data.rows) == 12, "Fill table makes the 12 rows")
+key4 = lambda r: (r[lab + "size"], r[lab + "epochs"], r[lab + "stride_train"], r[lab + "stride_val"])          # noqa: E731
+ok([key4(r) for r in S.data.rows[:6]] == [("Speck", "1", "1", "2"), ("Speck", "1", "10", "22"), ("Speck", "1", "50", "80"), ("Speck", "2", "1", "2"), ("Speck", "2", "10", "22"), ("Speck", "2", "50", "80")]
+   and [r[lab + "size"] for r in S.data.rows[6:]] == ["Tiny"] * 6, "sizes outside, epochs inside, the pairs innermost: Train on 10 goes with Score on 22 in every row")
+ok(all(r[lab + "seed"] == "7" for r in S.data.rows) and S.design.rowCount() == 12 and S.design.columnCount() == 5, "the ticked Seed has its value in every row; the table on screen has five columns")
+S.items[lab + "seed"].setCheckState(0, Qt.CheckState.Unchecked)
+for n in ("Speck", "Tiny"):
+    pn.size_btns[n].setChecked(False)
+pn.ed["epochs"].setText("")
+ok(pn.fill(confirm=False) is True and [key4(r) for r in S.data.rows] == [("Speck", "1", "1", "2"), ("Speck", "1", "10", "22"), ("Speck", "1", "50", "80")], "with only the two pair lists typed, Size and Epochs stay as the table had them")
+pn.ed["score"].setText("")
+ok(pn.blocked() is None and S.b_all.isEnabled() and not pn.b_fill.isEnabled() and "Type Score on as well" in pn.lbl_problem.text(), f"Train on without Score on switches Fill table off, not Run ({pn.lbl_problem.text()})")
+pn.ed["epochs"].setText("x")
+ok("Epochs" in pn.lbl_problem.text() and "whole number" in pn.lbl_problem.text() and pn.blocked() is None, f"an entry that cannot be used is named: {pn.lbl_problem.text()}")
+pn.ed["epochs"].setText("1, 2")
+pn.ed["score"].setText("2, 22, 80")
+pn.size_btns["Tiny"].setChecked(True)
+
+print("--- the panel: the study file, other studies")
+pn.ed_out.setText(OUT)
+S.mark()
+S.save()
+d2 = S.load_data(S.data.sub)
+ok(d2.sweep["epochs"] == "1, 2" and d2.sweep["train"] == "1, 10, 50" and d2.sweep["score"] == "2, 22, 80" and d2.sweep["sizes"] == ["Tiny"] and d2.sweep["out"] == OUT and d2.sweep["last"] == "sweep 2",
+   f"what was typed is in the study file ({d2.sweep})")
+S.new_empty("Second")
+ok(S.ext is pn and pn.state is S.data.sweep and pn.ed["epochs"].text() == "" and pn.size_btns["Tiny"].isChecked() is False, "a new study has its own empty panel")
+ok(S.data.checked == [lab + k for k in ("size", "epochs", "stride_train", "stride_val")] and S.data.out_checked == [lab + k for k in sw.OUT_DEFAULT], "with the usual ticks")
+ok(not pn.b_resume.isEnabled() and pn.resume() is False and "No sweep has been run" in MSGS[-1], f"Resume has nothing to resume there: {MSGS[-1]}")
+ok(S.switch_study(0) and pn.ed["epochs"].text() == "1, 2" and pn.state["last"] == "sweep 2" and pn.size_btns["Tiny"].isChecked() and member.tab.config is S.data.sweep, "the first study's panel is back, and the adapter reads its folder settings")
+S.copy_study("Copy")
+ok(pn.ed["epochs"].text() == "1, 2" and pn.state["last"] == "" and pn.state["out"] == OUT, "a copy of a study keeps the lists and the folder, not the sweep it ran")
+S.delete_study()
+ok(pn.ed["epochs"].text() == "1, 2" and pn.state["last"] == "sweep 2", "and deleting it brings the first back")
+
+print("--- the panel: folders, Browse, Open folder")
+ok(os.path.join(OUT, "sweep 3") in pn.lbl_where.text(), f"it says where the next run goes: {pn.lbl_where.text()}")
+pn.ed_name.setText("trial")
+ok(os.path.join(OUT, "trial") in pn.lbl_where.text(), "with a name typed, there")
+pn.ed_name.setText("sweep 1")
+ok(os.path.join(OUT, "sweep 1 2") in pn.lbl_where.text(), "a name that exists becomes 'sweep 1 2', never the folder that is there")
+pn.ed_name.setText("")
+OUT2 = os.path.join(T, "elsewhere")
+os.makedirs(OUT2)
+QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: OUT2)
+pn.browse()
+ok(pn.ed_out.text() == OUT2 and S.data.sweep["out"] == OUT2 and member.tab.config["out"] == OUT2, "Browse sets the output folder")
+pn.ed_out.setText(OUT)
+OPENED = []
+tsp.QDesktopServices = types.SimpleNamespace(openUrl=lambda url: OPENED.append(url.toLocalFile()) or True)
+ok(pn.open_folder() and OPENED == [os.path.join(OUT, "sweep 2")], f"Open folder opens the last sweep's ({OPENED})")
+
+print("--- the panel: Resume unfinished")
+S.data.checked = [lab + k for k in ("size", "epochs", "stride_train", "stride_val")]
+S.data.rows = [{lab + "size": "Speck", lab + "epochs": "2", lab + "stride_train": "1", lab + "stride_val": "1"}, {lab + "size": "Speck", lab + "epochs": "1", lab + "stride_train": "2", lab + "stride_val": "3"}]
+S.refresh_params()
+ok(pn.b_resume.isEnabled(), "Resume unfinished is on: the last sweep's folder is there")
+t0 = time.time()
+r = pn.resume()
+ok(r is not False and [c["status"] for c in S.data.cases] == ["ok", "ok"] and listing(OUT) == ["sweep 1", "sweep 2"], f"it ran the table into sweep 2, no new sweep ({listing(OUT)}, {time.time() - t0:.0f} s)")
+ok([n for n in listing(os.path.join(OUT, "sweep 2")) if n.startswith("run_")] == ["run_01_speck_e2_t1_s1", "run_02_speck_e1_t2_s3"] and pn.state["resume"] is False and pn.state["last"] == "sweep 2", "the finished run was kept and the second was made")
+heads = [S.res_table.horizontalHeaderItem(i).text() for i in range(S.res_table.columnCount())]
+ok(heads[0] == "#" and "Status" in heads and any("Train on" in h for h in heads) and any("Score on" in h for h in heads) and any("best epoch" in h for h in heads) and any("last epoch" in h for h in heads)
+   and any("Training time" in h for h in heads), f"the table of results has the columns of the mockup ({heads})")
+ok(S.show_case(0) is False and os.path.join(OUT, "sweep 2", "run_01") in S.case_lbl.text() and S.own_state is None, f"a click on a row says where its folder is: {S.case_lbl.text()}")
+
+print("--- the panel: a warning, and the wire taken away")
+base2 = os.path.join(OUT, "sweep 2")
+r1 = sw.read_record(os.path.join(base2, "run_01_speck_e2_t1_s1"))
+fake = os.path.join(base2, "run_03_fake")
+os.makedirs(fake)
+sw.write_record(fake, dict(r1, index=3, pictures=dict(r1["pictures"], digest="other")))
+pn.run_finished(False)
+ok(not pn.lbl_warn.isHidden() and "different pictures" in pn.lbl_warn.text(), f"runs of one setting on different pictures are warned about: {pn.lbl_warn.text()}")
+shutil.rmtree(fake)
+pn.run_finished(False)
+ok(pn.lbl_warn.isHidden(), "and the warning goes when they are gone")
+for k in list(P.links):
+    if k.a == nT.id and k.b == nS.id:
+        P.links.remove(k)
+W.scene.refresh()
+S.refresh_params()
+pump()
+ok(S.ext is None and not S.findChildren(QFrame, "sweeppanel") and S.runbar_layout.count() == 4 and all(w.isEnabled() for w in (S.b_all, S.b_sel, S.b_cur)), "with the Trainer unwired the study has no sweep panel and its Run buttons are as in any study")
+ok(S.data.sweep["epochs"] == "1, 2", "the study keeps what was typed")
+P.link(nT.id, "setup", nS.id, "setup")
+W.sync_editors()
+S.refresh_params()
+ok(S.ext is not None and S.ext is not pn and S.ext.ed["epochs"].text() == "1, 2" and S.runbar_layout.count() == 5 and S.top_layout.itemAt(0).widget() is S.ext.box, "wired again: the panel is back with what was typed")
 
 # ---- the Trainer's model changes under an open study
 wt.tp.set_settings({"model": {"type": "yolo"}})

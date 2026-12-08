@@ -189,6 +189,17 @@ ok(stamp(P, nA.id, "setup") == s_set and stamp(P, nA.id, "solution") == s_sol, "
 ok(P.status(nS.id, "setup") == wp.OK, "and the study's Parameters stay ok")
 ok(P.is_dirty(), "the project needs saving")
 
+# a study of an FEA analysis has nothing of the LiDAR sweep: no panel, no extra button, nothing extra in the saved study
+from PyQt6.QtWidgets import QFrame, QPushButton  # noqa: E402
+ok(st.ext is None and st.data.sweep == {}, "an FEA study has no sweep panel and no sweep state")
+ok(not st.findChildren(QFrame, "sweeppanel") and not {b.text() for b in st.findChildren(QPushButton)} & {"Fill table", "Resume unfinished", "Browse...", "Open folder"}, "none of the sweep's widgets is in its window")
+ok(st.runbar_layout.count() == 4 and st.top_layout.itemAt(0).widget() is not None and st.top_layout.itemAt(0).widget().objectName() != "sweeppanel", "the Run bar and the top of the table are as they were")
+ok(all(w.isEnabled() for w in (st.b_all, st.b_sel, st.b_cur)), "its Run buttons are on")
+st.mark()
+st.save()
+_sj = json.load(open(study_core.study_file(st.sw.path, st.data.sub), encoding="utf-8"))
+ok(set(_sj) == {"format", "version", "checked", "rows", "outputs", "exit_conds", "cases", "run_meta", "fill", "refine"}, f"its saved study has exactly the entries it always had ({sorted(_sj)})")
+
 # Update Project runs the study and waits
 ok([(s["name"], s["action"]) for s in P.plan_update(only={nS.id})] == [(f"{nS.label}3", "update")], f"Update would run the Study cell ({[(s['name'], s['action']) for s in P.plan_update(only={nS.id})]})")
 done, failed = W.update_project()
