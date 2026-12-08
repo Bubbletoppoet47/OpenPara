@@ -349,6 +349,7 @@ S.new_empty("Second")
 ok(S.ext is pn and pn.state is S.data.sweep and pn.ed["epochs"].text() == "" and pn.size_btns["Tiny"].isChecked() is False, "a new study has its own empty panel")
 ok(S.data.checked == [lab + k for k in ("size", "epochs", "stride_train", "stride_val")] and S.data.out_checked == [lab + k for k in sw.OUT_DEFAULT], "with the usual ticks")
 ok(not pn.b_resume.isEnabled() and pn.resume() is False and "No sweep has been run" in MSGS[-1], f"Resume has nothing to resume there: {MSGS[-1]}")
+ok(not pn.b_report.isEnabled() and pn.report() is None and "No sweep has been run" in MSGS[-1], f"Copy report has nothing to report there: {MSGS[-1]}")
 ok(S.switch_study(0) and pn.ed["epochs"].text() == "1, 2" and pn.state["last"] == "sweep 2" and pn.size_btns["Tiny"].isChecked() and member.tab.config is S.data.sweep, "the first study's panel is back, and the adapter reads its folder settings")
 S.copy_study("Copy")
 ok(pn.ed["epochs"].text() == "1, 2" and pn.state["last"] == "" and pn.state["out"] == OUT, "a copy of a study keeps the lists and the folder, not the sweep it ran")
@@ -385,6 +386,30 @@ heads = [S.res_table.horizontalHeaderItem(i).text() for i in range(S.res_table.c
 ok(heads[0] == "#" and "Status" in heads and any("Train on" in h for h in heads) and any("Score on" in h for h in heads) and any("best epoch" in h for h in heads) and any("last epoch" in h for h in heads)
    and any("Training time" in h for h in heads), f"the table of results has the columns of the mockup ({heads})")
 ok(S.show_case(0) is False and os.path.join(OUT, "sweep 2", "run_01") in S.case_lbl.text() and S.own_state is None, f"a click on a row says where its folder is: {S.case_lbl.text()}")
+
+print("--- the panel: Copy report")
+import version as _version
+base2 = os.path.join(OUT, "sweep 2")
+QApplication.clipboard().clear()
+ok(pn.b_report.isEnabled(), "Copy report is on: the last sweep's folder is there")
+txt = pn.report()
+ok(txt and QApplication.clipboard().text() == txt, "the report is on the clipboard")
+with open(os.path.join(base2, "report.txt"), encoding="utf-8") as f:
+    saved = f.read()
+ok(saved == txt, "and the same text is saved as report.txt in the sweep's folder")
+addon_v = json.load(open(os.path.join(TRN, "addon.json"), encoding="utf-8"))["version"]
+ok(f"OpenPara {_version.__version__}, Trainer add-on {addon_v}" in txt and "sweep:      sweep 2" in txt and "run 01" in txt and "run 02" in txt and "VERDICT:" in txt,
+   "it starts with the versions of the program and of the Trainer add-on, and has the sweep, both runs and a verdict")
+ok("nothing looks wrong" in txt and "copied: nothing looks wrong" in pn.lbl_report.text() and os.path.join(base2, "report.txt") in pn.lbl_report.text(), f"the sweep is healthy and the panel says so: {pn.lbl_report.text()}")
+mdl = os.path.join(base2, "run_02_speck_e1_t2_s3", "model.oplm")
+os.replace(mdl, mdl + ".away")
+txt2 = pn.report()
+ok("MISSING: model.oplm" in txt2 and "1 thing to look at" in pn.lbl_report.text() and "missing files: model.oplm" in txt2.split("VERDICT:")[1], f"a missing file is named in the report and the panel counts it: {pn.lbl_report.text()}")
+os.replace(mdl + ".away", mdl)
+pn.set_busy(True)
+ok(not pn.b_report.isEnabled() and pn.lbl_report.text() == tsp.REPORT_NOTE, "while a study runs Copy report is off and the note of an earlier report is gone")
+pn.set_busy(False)
+ok(pn.b_report.isEnabled(), "and on again after")
 
 print("--- the panel: a warning, and the wire taken away")
 base2 = os.path.join(OUT, "sweep 2")

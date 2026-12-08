@@ -9,6 +9,7 @@ This folder keeps the designs we have agreed, as pictures you can open without a
 | Area | Folder | Status | Built in | Open items |
 |---|---|---|---|---|
 | Trainer, Trained models, Model testing, and the four blocks wired | [`trainer/`](trainer/README.md) | Approved by Ian, 2026-11-26. Built to the boards, local and not pushed; five differences for Ian to say are in its README | `88ab86b`, `01570a9`, `b03f554`, `d37321a`, `a25d364`, `612d624`; local: `6dcdb6a`, `404d675` | TRN-1, TRN-2 (done locally) |
+| Trainer parameter sweep (LiDAR network, in the Parametric Study window) | [`trainer-sweep/`](trainer-sweep/README.md) | Confirmed by Ian, 2026-12-08 12:47. Built and tested on made-up recordings; not yet run on a GPU or on Ian's recordings | `ee50d9f`, `3aaaaf7`, `02ea285`, `8a875cb`, and the Phase 5 commit | TRN-20 (done), TRN-21 |
 | Annotator redesign (ribbon, side panel, Analyse tab) | [`annotator/`](annotator/README.md) | The redesign Ian expects. Built; the window now matches board 1 (local, not pushed); three differences for Ian to say are in its README | `b828756`, `85513fc`; local: `8b39da8` | ANN-1 (done locally), ANN-2 |
 | Combined Physics window (Fluid, Thermal, Structural, Coupled, Viz) | [`combined-physics/`](combined-physics/README.md) | Built | `2ffb240`, `e9a58d7`, `970764c` | CPL-1 to CPL-4 |
 | 2D Static Structural (material per region, Supports and Loads pages, Mesh page) | [`static-structural-2d/`](static-structural-2d/README.md) | Built | `320c6f4` | none |

@@ -630,3 +630,84 @@ def data_warning(recs):
         seen.setdefault(k, set()).add(p["digest"])
     bad = [k for k, v in seen.items() if len(v) > 1]
     return ("Runs with the same held-out share, seed, Train on and Score on used different pictures: the Annotator's data changed during the sweep. Those runs cannot be compared.") if bad else None
+
+
+# ---------------------------------------------------------------- the report to send back
+EXPECTED_FILES = ("sweep_run.json", "model.oplm", "error_map.png", "bias_map.png", "count_map.png", "maps.npz", "dots_heldout.npz", "history.csv", "log.txt", "job.json", "result.json")
+SWEEP_FILES = ("sweep.json", "README.txt", "runs.csv")
+
+
+def _num(x, nd=2):
+    return "-" if x is None else (f"{float(x):.{nd}f}" if isinstance(x, (int, float)) and x == x else str(x))
+
+
+def report_text(base, header=None):
+    """One text about the sweep in the folder `base` that can be pasted into a message: what was set, every run (what it varied, its numbers, its files), and a verdict that lists what looks wrong
+    (a run that failed, a file that is missing, a number that is not a number, the pictures that changed during the sweep).  `header` is a list of lines put first (the program's and the training Python's versions).
+    -> (text, problems), `problems` a list of sentences ([] when nothing looks wrong)."""
+    problems = []
+    lines = ["OpenPara LiDAR sweep report", ""] + list(header or [])
+    try:
+        with open(os.path.join(base, "sweep.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        meta = {}
+    items = read_records(base)
+    recs = [r for r, _d in items]
+    lines += [f"sweep:      {meta.get('name') or os.path.basename(base)}  ({base})", f"started:    {meta.get('started', '?')}", f"Trainer:    {meta.get('trainer', '?')}, model {meta.get('model', '?')}, size in the Trainer {meta.get('size_in_the_trainer', '?')}",
+              f"python:     {meta.get('python', '?')}"]
+    d = meta.get("data") or {}
+    if d:
+        lines.append("pictures:   " + ", ".join(f"{k} {v}" for k, v in d.items() if isinstance(v, (int, float, str)) and k != "digest"))
+    st = meta.get("settings_in_the_trainer") or {}
+    if st:
+        lines.append("Trainer's settings: " + ", ".join(f"{k} {st[k]}" for k in sorted(st)))
+    lines.append("varied:     " + (", ".join(meta.get("varied") or []) or "?") + f";  fixed in every run: {meta.get('fixed_in_every_run')}")
+    n_ok = sum(1 for r in recs if r.get("status") == "ok")
+    secs = sum(float(r.get("seconds") or 0) for r in recs)
+    lines += [f"runs:       {len(recs)} ({n_ok} ok, {len(recs) - n_ok} failed), {secs / 60:.1f} minutes in all", ""]
+    if not recs:
+        problems.append("the folder holds no run")
+    for r, d_ in items:
+        o = case_outputs(r, [p["id"] for p in OUTPUTS])
+        v = r.get("values") or {}
+        what = ", ".join(f"{BY_ID[k]['label']} {v[k]}" for k in (p["id"] for p in PARAMS) if k in v) or "the Trainer's settings as they are"
+        name = os.path.basename(d_)
+        lines.append(f"run {int(r.get('index') or 0):02d}  {what}  -  {'OK' if r.get('status') == 'ok' else 'FAILED'}  ({name})")
+        if r.get("status") == "ok":
+            lines.append(f"    held-out error: best epoch {_num(o['err_best'])} % (epoch {o['best_epoch']}), last epoch {_num(o['err_last'])} %; within 20 %: {_num(o['within20'])} %; training frames: {_num(o['train_err'])} %")
+            lines.append(f"    {o['parameters']:,} parameters; {_num(r.get('seconds'), 1)} s for the run; pictures (train / held out): {o['pictures']}; worst map cell {_num(o['worst_cell'])} %, largest gap {_num(o['largest_gap'])} points")
+            for k in ("err_best", "err_last", "within20", "train_err", "parameters"):
+                if o[k] is None or (isinstance(o[k], float) and o[k] != o[k]):
+                    problems.append(f"run {int(r.get('index') or 0):02d}: {k} has no number")
+            here = set(os.listdir(d_)) if os.path.isdir(d_) else set()
+            gone = [n for n in EXPECTED_FILES if n not in here]
+            lines.append(f"    {len(EXPECTED_FILES) - len(gone)} of {len(EXPECTED_FILES)} expected files are in its folder" + (f"; MISSING: {', '.join(gone)}" if gone else ""))
+            if gone:
+                problems.append(f"run {int(r.get('index') or 0):02d}: missing files: {', '.join(gone)}")
+        else:
+            err = [x for x in str(r.get("error") or "no reason was recorded").splitlines() if x.strip()]
+            lines.append("    why: " + (err[0] if err else "no reason was recorded"))
+            lines += ["         " + x for x in err[1:4]]
+            tail = _tail(os.path.join(d_, "log.txt"), 8)
+            if tail:
+                lines += ["    end of its log:"] + ["        " + x for x in tail.splitlines()]
+            problems.append(f"run {int(r.get('index') or 0):02d} failed: {err[0] if err else 'no reason was recorded'}")
+    lines.append("")
+    here = set(os.listdir(base)) if os.path.isdir(base) else set()
+    missing = [n for n in SWEEP_FILES if n not in here]
+    if recs and n_ok and "maps_sheet.png" not in here:
+        missing.append("maps_sheet.png")
+    lines.append("the sweep's own files: " + (", ".join(n for n in SWEEP_FILES + ("maps_sheet.png",) if n in here) or "none") + (f";  MISSING: {', '.join(missing)}" if missing else ""))
+    if missing:
+        problems.append("missing in the sweep folder: " + ", ".join(missing))
+    keys = [r.get("key") for r in recs if r.get("status") == "ok"]
+    if len(set(keys)) != len(keys):
+        problems.append("two runs of the same settings on the same pictures were made (the table has a row twice)")
+    w = data_warning(recs)
+    if w:
+        problems.append(w)
+    lines.append("")
+    lines.append("VERDICT: " + ("nothing looks wrong." if not problems else f"{len(problems)} thing{'s' if len(problems) != 1 else ''} to look at:"))
+    lines += ["  - " + p for p in problems]
+    return "\n".join(lines) + "\n", problems

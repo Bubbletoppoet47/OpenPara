@@ -10,7 +10,10 @@ of the Trainer as an input, the numbers of a run as outputs, and a row of its ta
 The study window asks the Trainer's window for `study_member()`: this module's SweepMember, which stands where the window of an analysis stands (path, tab, host) and offers the study adapter
 (study_iface's interface, as study_fea.py has it for an FEA window).  No widget is made here for a plain study: the panel of the sweep (quick fills, output folder) is in trainer_sweep_panel.py.
 """
+import json
 import os
+import platform
+import sys
 import traceback
 import types
 
@@ -40,6 +43,21 @@ def default_out():
     home = os.path.expanduser("~")
     docs = os.path.join(home, "Documents")
     return os.path.join(docs if os.path.isdir(docs) else home, "OpenPara LiDAR sweeps")
+
+
+def report_header():
+    """The lines put first in a sweep's report: the versions of the program and of the Trainer add-on, and the program's Python."""
+    try:
+        import version
+        program = version.__version__
+    except Exception:                                              # noqa: BLE001
+        program = "?"
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "addon.json"), encoding="utf-8") as f:
+            addon = json.load(f).get("version", "?")
+    except (OSError, ValueError):
+        addon = "?"
+    return [f"OpenPara {program}, Trainer add-on {addon}, the program's Python {sys.version.split()[0]}, {platform.platform()}"]
 
 
 class SweepTab:

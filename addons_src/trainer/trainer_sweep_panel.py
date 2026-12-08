@@ -10,7 +10,7 @@ import os
 
 from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QToolButton, QVBoxLayout
+from PyQt6.QtWidgets import QApplication, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QToolButton, QVBoxLayout
 
 import lidar_sweep as sw
 import study_core as core
@@ -21,6 +21,7 @@ FIRST_INPUTS = ("size", "epochs", "stride_train", "stride_val")                 
 NOTE = "color:#53647c; font-size:11px;"
 RED = "color:#b00020; font-size:11px;"
 AMBER = "color:#a05000; font-size:11px;"
+REPORT_NOTE = "One text about the last sweep (what was set, every run, its numbers and files, and what looks wrong) to paste into a message."
 
 
 def entries(text, pid):
@@ -93,6 +94,8 @@ class Extension:
         self.busy = bool(on)
         if self.box is not None:
             self.box.setEnabled(not on)
+            if on:
+                self.lbl_report.setText(REPORT_NOTE)                # (a report copied before is not this sweep's)
         self.update_buttons()
 
     def run_finished(self, stopped):
@@ -234,6 +237,12 @@ class Extension:
         self.b_open = QPushButton("Open folder")
         self.b_open.clicked.connect(lambda _c=False: self.open_folder())
         g.addWidget(self.b_open, 1, 2)
+        self.lbl_report = self.note(REPORT_NOTE)
+        g.addWidget(self.lbl_report, 2, 0, 1, 2)
+        self.b_report = QPushButton("Copy report")
+        self.b_report.setToolTip("Puts the report of the last sweep on the clipboard and saves it as report.txt in the sweep's folder.")
+        self.b_report.clicked.connect(lambda _c=False: self.report())
+        g.addWidget(self.b_report, 2, 2)
         g.setColumnStretch(1, 1)
         v.addLayout(g)
         self.lbl_where = self.note("")
@@ -352,6 +361,7 @@ class Extension:
         self.b_fill.setToolTip(problem or ("Choose a size or type a list first." if not n else "Replaces the table below with every combination of the sizes, the Epochs and the Train on / Score on pairs."))
         self.b_resume.setEnabled(not self.busy and bool(self.resumable()) and not self.blocked())
         self.b_open.setEnabled(bool(self.folder_now()))
+        self.b_report.setEnabled(bool(self.resumable()))
         self.study.refresh_run_buttons()
 
     # ------------------------------------------------------------------ folders
@@ -400,6 +410,24 @@ class Extension:
             QMessageBox.information(self.box, "Open folder", "There is no output folder yet: it is made when a sweep starts.")
             return False
         return QDesktopServices.openUrl(QUrl.fromLocalFile(p))
+
+    def report(self):
+        """The report of the last sweep goes on the clipboard and into report.txt of its folder.  -> its text (None when no sweep is there)."""
+        base = self.resumable()
+        if not base:
+            QMessageBox.information(self.box, "Copy report", "No sweep has been run from this study yet (or its folder is not there any more).")
+            return None
+        text, problems = sw.report_text(base, header=ts.report_header())
+        saved = ""
+        try:
+            with open(os.path.join(base, "report.txt"), "w", encoding="utf-8") as f:
+                f.write(text)
+            saved = f" It is also saved as {os.path.join(base, 'report.txt')}."
+        except OSError as ex:
+            saved = f" It could not be saved in the sweep's folder ({ex})."
+        QApplication.clipboard().setText(text)
+        self.lbl_report.setText(f"Report of {os.path.basename(base)} copied: " + ("nothing looks wrong." if not problems else f"{len(problems)} thing{'s' if len(problems) != 1 else ''} to look at (they are listed at its end).") + saved)
+        return text
 
     # ------------------------------------------------------------------ actions
     def fill(self, confirm=True):
