@@ -10,8 +10,13 @@ Visible only in Full dev mode while it is being worked on. The PDF editor add-on
 * **Import check** (right-hand panel): how many of the PDF's words are in the document, reading order, scanned pages, two-column pages, and for the block under the cursor the
   original page with the block outlined, plus the importer's notes about what it was unsure of. Nothing is claimed that was not checked.
 * **Edit**: font, size, bold, italic, underline, sub/superscript, highlight, colour, bullets and numbers (Tab / Shift+Tab to change level), alignment, styles (title,
-  headings 1-6, caption), tables (insert, add/delete rows and columns, merge/split), pictures (insert or paste), page breaks, find, an outline pane, paper size and margin.
-* **Save** as `.opdoc` (a zip: `document.json`, `media/*`, and the original PDF when there is one) or **Save as PDF** (PyMuPDF `Story`: headings become bookmarks).
+  headings 1-6, caption), line spacing (single, 1.5 lines, double: Home > Style), tables (insert, add/delete rows and columns, merge/split), pictures (insert or paste), page breaks,
+  find, an outline pane, paper size and margin.
+* **Pages**: the text is laid out on sheets of US Letter (8.5 x 11 in, portrait, the default) or A4, with the margin on all four sides, and runs on to the next sheet when one is full, as in a
+  word processor. The status line says *Page n of m*. A page break starts a new sheet. The sheets are Qt's own layout (`QTextDocument` with a page size).
+* **Save** as `.opdoc` (a zip: `document.json`, `media/*`, and the original PDF when there is one) or **Save as PDF**: the PDF is printed from the same Qt layout that is on the screen
+  (`dc_qtpdf.py`), so it has the same pages: the same text on each, the same page range, the same line spacing. Headings become bookmarks (added with PyMuPDF; without it the PDF is the same
+  but has no bookmarks). The old PyMuPDF `Story` route (`dc_export.to_pdf`) is still in the code for what has no page open, but Save as PDF does not use it.
 
 ## In a Workbench
 The Workbench has a **Document** block (Component Tools): double-click opens this tab on the block's own `.opdoc`. In that tab Save writes into the block; opening an `.opdoc` or reading a PDF replaces what is in the block (it asks first when there is something in it); Save as writes a copy elsewhere and leaves the block as it is. Everything else is the same as here. (`DocumentsTab.attach_block_file`.)
@@ -30,9 +35,13 @@ File > **Claude** has a **Claude may** box per document: *Off* (the default), *C
 * Not yet: no pictures can be added through the door, a whole table cannot be deleted (delete its rows, or its text, in OpenPara), a block right before a table cannot be deleted (empty it instead), and merged cells cannot be made or changed. A cloud Claude session cannot reach this computer's door.
 
 ## What it does not do yet
-No exact page layout (a page break is a grey line, not a page edge), no zoom, no find-and-replace, no headers/footers, comments or tracked changes, no text recognition
+No zoom, no page numbers printed on the paper, no find-and-replace, no headers/footers, comments or tracked changes, no text recognition
 (OCR) for scanned pages, no `.docx`. A paragraph that continues from the left column to the right is not joined, and a two-column layout that is really a table may be split.
 A picture in the middle of a line, a table inside a table and text frames cannot be kept by the model; saving as PDF says so.
+Pages: text inside a table cell is always single-spaced (the model has no line spacing for a cell); a picture wider than the text is scaled to the text's width when the document is opened,
+but one that is made too wide afterwards (a wider margin) is cut at the page edge on the screen and in the PDF; a table row is not split across two sheets (Qt moves it whole); the sheets
+and the PDF are checked to agree on this computer's fonts, offscreen: how a particular Windows font breaks lines is the same for the screen and the PDF by design (device-independent
+text metrics) but has not been looked at on Windows.
 
 ## Files
 | file | what |
@@ -41,7 +50,8 @@ A picture in the middle of a line, a table inside a table and text frames cannot
 | `dc_file.py` | `.opdoc` read/write (zip, atomic save, plain-words errors). No Qt. |
 | `dc_import.py` | PDF to document (PyMuPDF), with the import report. No Qt. |
 | `dc_link.py` | tables and pictures that follow a Sheets block of the Workbench: put in, write again (one undo step), the same for a closed file. |
-| `dc_export.py` | document to HTML and to PDF. No Qt. |
+| `dc_export.py` | document to HTML, and to PDF the older way (PyMuPDF `Story`). No Qt. |
+| `dc_qtpdf.py` | Save as PDF: the page's own Qt layout printed with `QPdfWriter` (same pages as the screen), bookmarks added with PyMuPDF. |
 | `dc_qt.py` | the document in and out of a `QTextDocument`; the editing helpers the ribbon calls. |
 | `dc_tab.py` | the tab: ribbon, page, outline, import check, files. `make_tab(path)` is the factory in `addon.json`. |
 | `dc_icons.py` | the ribbon pictures, drawn in code. |
@@ -53,4 +63,4 @@ A picture in the middle of a line, a table inside a table and text frames cannot
 | `dc_gate_mcpb.py` | makes the Claude Desktop extension (`.mcpb`): manifest, the Node bridge, the texts. No Qt. |
 | `dc_gate_dialog.py` | File > Claude > Connect...: whether the door is open, the Add to Claude Desktop button with its Waiting/Connected line, and the lines for the other ways. |
 
-Tests (repository root): `test_documents_core.py` (no Qt), `test_documents_bridge.py` (model <-> Qt), `test_documents_tab.py` (the tab, driven like the ribbon), `test_documents_format.py` (Stage 2a: how the document looks, through the door), `test_documents_gate.py` (the door, its safety checks, the tools on real tabs, the real MCP client library and the bridge), `test_documents_mcpb.py` (the extension file, the Node bridge against the Python one - also behind two stand-in wrappers for stdin and stdout, with input in pieces and a log that has no secrets - a stub door and the real door with a real document, the Connect dialog; Anthropic's `mcpb` tool checks the manifest when it is on the PATH, `node` is needed for the Node parts), `test_wb_document.py` (the Document block).
+Tests (repository root): `test_documents_core.py` (no Qt), `test_documents_bridge.py` (model <-> Qt), `test_documents_tab.py` (the tab, driven like the ribbon), `test_documents_pages.py` (the sheets, page breaks, line spacing, and that the PDF has the screen's pages), `test_documents_format.py` (Stage 2a: how the document looks, through the door), `test_documents_gate.py` (the door, its safety checks, the tools on real tabs, the real MCP client library and the bridge), `test_documents_mcpb.py` (the extension file, the Node bridge against the Python one - also behind two stand-in wrappers for stdin and stdout, with input in pieces and a log that has no secrets - a stub door and the real door with a real document, the Connect dialog; Anthropic's `mcpb` tool checks the manifest when it is on the PATH, `node` is needed for the Node parts), `test_wb_document.py` (the Document block).

@@ -10,7 +10,8 @@ A document is one dict (this is what goes into document.json inside an .opdoc fi
 
 A block is a dict with an "id" ("b1", "b2" ... never reused inside a document) and a "kind":
 
-    title | heading (level 1-6) | paragraph | caption      "runs": [run], "align": left | center | right | justify
+    title | heading (level 1-6) | paragraph | caption      "runs": [run], "align": left | center | right | justify, "line": line spacing as a multiple of single (1.0 when absent;
+                                                           1.5 and 2.0 are the usual others; 0.5 to 3.0 is accepted)
     list_item                                              "runs", "ordered": bool, "depth": 0-5   (paragraphs may also have "indent": first-line indent in points)
     table                                                  "rows", "cols", "header": bool, "cells": [{"r", "c", "rs", "cs", "runs", "fill", "align"}]
     figure                                                 "image": "media/<name>.png", "w", "h" (points), "alt", "eq": bool (a picture of an equation)
@@ -33,6 +34,7 @@ VERSION = 1
 TEXT_KINDS = ("title", "heading", "paragraph", "caption", "list_item")
 KINDS = TEXT_KINDS + ("table", "figure", "page_break")
 ALIGNS = ("left", "center", "right", "justify")
+LINE_MIN, LINE_MAX = 0.5, 3.0                                       # line spacing as a multiple of single spacing
 RUN_FLAGS = ("b", "i", "u", "sup", "sub", "math")
 RUN_COLOURS = ("hl", "color")
 RUN_VALUES = RUN_COLOURS + ("font", "size")
@@ -196,6 +198,8 @@ def validate(doc):
             _check_runs(b.get("runs"), where)
             if b.get("align", "left") not in ALIGNS:
                 raise DocError(f"{where} is aligned {b.get('align')!r} (left, center, right or justify).")
+            if "line" in b and not (isinstance(b["line"], (int, float)) and not isinstance(b["line"], bool) and LINE_MIN <= b["line"] <= LINE_MAX):
+                raise DocError(f"{where} has line spacing {b.get('line')!r} (a multiple of single spacing, {LINE_MIN:g} to {LINE_MAX:g}).")
             if k == "heading" and not 1 <= int(b.get("level", 0)) <= MAX_LEVEL:
                 raise DocError(f"{where} is a heading of level {b.get('level')!r} (1 to {MAX_LEVEL}).")
             if k == "list_item" and not 0 <= int(b.get("depth", 0)) <= MAX_DEPTH:

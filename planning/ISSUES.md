@@ -16,7 +16,7 @@ every chat and every build sees the same list.
 - Design choices and mock-ups are in `planning/design/` (start with its `README.md`), and an item can point to them.
 - Dates are the day it was reported or done (Phoenix time).
 
-Areas: ANN Annotator, TRN Trainer, WB Workbench, DRW Drawings, VIS Visualize, CPL Coupled Physics, VW 3D view (look and selection), SLC Slicer, PA printed-part analysis, GEN whole program and tests.
+Areas: ANN Annotator, TRN Trainer, WB Workbench, DRW Drawings, DOC Documents, VIS Visualize, CPL Coupled Physics, VW 3D view (look and selection), SLC Slicer, PA printed-part analysis, GEN whole program and tests.
 
 ---
 
@@ -112,6 +112,24 @@ Areas: ANN Annotator, TRN Trainer, WB Workbench, DRW Drawings, VIS Visualize, CP
   - **DRW-5 Tables.** A **Table** button on the Annotation page puts a bill of materials (Item, Qty, Part number, Description, three empty rows) where the person clicks; the cells are typed in the table's Details (a grid: type, Tab, Ctrl+V pastes cells copied from a spreadsheet, Delete empties the cells picked), rows and columns are added and removed, every column has an alignment (left, centre, right) and a least width (0 = fit the text; a column is never narrower than its text), the first row may be a header with a rule twice as heavy under it (no bold), one text size (10 pt to start). A table is selected, dragged, deleted, undone, kept in the file and written in the PDF (rules as vectors, text as text). At most 100 rows and 12 columns. Not included, by Ian's choice or for later: importing a file, formulas, merged cells, a bill of materials made from an assembly, a table split over two sheets.
   *Tests:* `test_dr_weights.py`, `test_dr_centerdim.py`, `test_dr_table.py` (new), the other `test_dr_*.py` still pass. *Mine:* none of this has been in front of Ian's eyes: every check runs headless (Qt offscreen), and the screen look is checked as pixels and in the PDF only. Not tried on Windows. The row height and the margins of a table are my choice (a capital's height and half an em above and below): say if they should be tighter.
 - 2026-11-26 `5592b67` (local, not pushed) **DRW-1** and **DRW-2** Every view has **Turn left 90°** / **Turn right 90°** (ribbon and the view's details): the picture turns on the sheet like a sheet of paper, the orientation label stays, four presses give the original back, left and right cancel, the dimensions, marks, balloons and note leaders of the view turn with it, only that view turns, the turn is kept in the file and in undo. A projected view is a model view of its own once it is put down (own orientation, scale, style, position, turn; nothing else moves with it); a model that changes still draws every view again; an old drawing opens with its projected views free, where they were. *Tests:* `test_dr_turn.py` (new), `test_dr_model.py`, `test_dr_annot.py`, `test_dr_tab.py`, `test_dr_view_panels.py`. *Mine:* choosing an orientation (or the one the view already has) puts the view upright again; a view projected from an Isometric view is called *Custom*.
+
+---
+
+## DOC: Documents
+
+### Open
+
+- **DOC-4 (limit)** Text inside a table cell is always single-spaced (the model keeps line spacing per paragraph, not per cell), and a table row is not split across two sheets (Qt moves it whole to the next sheet).
+- **DOC-5 (limit)** A picture wider than the text is scaled to the text's width when the document is opened, but a margin made wider afterwards can leave one cut at the page edge (on the screen and in the PDF alike).
+- **DOC-6** The sheets and the PDF agree on this computer (Linux, offscreen, one substitute font). They are laid out with device-independent text metrics so that they should agree on Windows too, but that has **not been looked at on Ian's computer** with his fonts and screen scaling. *Fixed when:* Ian saves a paper as PDF and the page where each paragraph starts is the same on the screen and in the PDF.
+
+### Done
+
+- 2026-12-07 **DOC-1**, **DOC-2** and **DOC-3** (asked for by Ian, Mon 22:05, 22:28, 22:45 and 22:47; the plan agreed, then "go ahead" at 22:47) **Automatic pages, Save as PDF with the pages of the screen, line spacing.**
+  - **DOC-1 Pages on the screen.** The text is laid out on sheets of US Letter (816 x 1056 px, the default) or A4 with the margin on all four sides and flows on to the next sheet like a word processor; the desk shows between sheets; the status line says *Page n of m*; a page break starts a new sheet. Qt's own pagination (`QTextDocument` page size), re-applied whenever the editor resizes (Qt resets it); the sheet is the PDF writer's own pixel size of the paper.
+  - **DOC-2 Save as PDF is the screen.** The PDF is printed from a copy of the same Qt layout with `QPdfWriter` (`dc_qtpdf.py`): the same text width, margins, line breaking, line spacing and page breaks, so the page range is the screen's. Before this it was laid out again by PyMuPDF's Story, which broke lines and pages differently (6 pages against Qt's 5 on the same essay). The grey page-break line is a blank line in the PDF. Title and heading bookmarks are added with PyMuPDF (the heading's sheet is read from the layout, not searched for).
+  - **DOC-3 Line spacing.** Single, 1.5 lines and double (Home > Style); `"line"` on a text block in the model (absent = single, 0.5 to 3 accepted), kept in the `.opdoc`, in undo, by Enter and by a style change; in the PDF the line pitch is exactly 1, 1.5 and 2 times single (12.75, 19.13 and 25.50 pt for 11 pt text). Claude's door reads it (`line spacing 1.5` with formats, and the page count in read_document) and sets it (`line_spacing`, and `line` on an inserted block).
+  *Tests:* `test_documents_pages.py` (new; fails with the old exporter, 11 checks), the other `test_documents_*.py` still pass. *Mine:* checked headless only (Qt offscreen, one substitute font); not looked at on Windows (DOC-6).
 
 ---
 

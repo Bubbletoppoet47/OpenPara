@@ -4,6 +4,8 @@ dc_export.py - a document (dc_model) as a PDF, and as HTML.  No Qt.
     to_html(doc, media_prefix="")     the document as one HTML string (what the PDF is made from); pictures are <img src="media/...">
     to_pdf(doc, media, path=None)     -> the PDF bytes (also written to `path` when it is given).  Letter or A4 by doc["page"], margins from doc["page"]["margin_pt"].
 
+This is the older, model-only route (no Qt).  The Documents tab's "Save as PDF" no longer uses it: it prints the page's own layout (dc_qtpdf), so that the PDF has the pages of the screen;
+this one lays the text out again with PyMuPDF's Story, which breaks lines and pages in its own way.  It stays for what has no page open.
 The PDF is laid out by PyMuPDF's Story (flowing text over as many pages as it takes).  It keeps headings, bold, italic, underline, super- and subscript, colours, highlights,
 alignment, bullet and numbered lists (nested), tables with their borders and cell fills, pictures and page breaks.  Fonts are the PDF base fonts (Helvetica-like) unless the
 system has a better match for what a run says.  The PDF has a title, and the headings become its outline (bookmarks).
@@ -74,6 +76,8 @@ def _style(b):
         st.append(f"text-align:{b['align']}")
     if b.get("indent"):
         st.append(f"text-indent:{float(b['indent']):.0f}pt")
+    if b.get("line") and abs(float(b["line"]) - 1.0) > 0.004:
+        st.append(f"line-height:{1.25 * float(b['line']):g}")                  # (single spacing is the body's 1.25)
     return f' style="{";".join(st)}"' if st else ""
 
 

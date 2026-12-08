@@ -104,7 +104,7 @@ def formatted_runs(runs, limit=12):
 
 
 def look_lines(b):
-    """The extra lines of read_document(formats=true) for one block: alignment, indent, formatted text, table cells with a fill, an alignment or formatted text."""
+    """The extra lines of read_document(formats=true) for one block: alignment, indent, line spacing, formatted text, table cells with a fill, an alignment or formatted text."""
     out = []
     if b["kind"] in M.TEXT_KINDS:
         default = "center" if b["kind"] == "title" else "left"
@@ -113,6 +113,8 @@ def look_lines(b):
             bits.append(f"align {b['align']}")
         if b.get("indent"):
             bits.append(f"indent {b['indent']:g} pt")
+        if abs(float(b.get("line", 1.0)) - 1.0) > 0.004:
+            bits.append(f"line spacing {b['line']:g}")
         fr = formatted_runs(b.get("runs"))
         if bits:
             out.append("     look: " + ", ".join(bits))
@@ -145,7 +147,8 @@ def render(tab, snap, start=1, max_chars=60000, formats=False):
     """-> (the text of the document from block number `start`, the number of the first block left out or None).  formats=True adds how it looks (see look_lines)."""
     mode = GATE.access(tab)
     words = M.word_count(snap.model)
-    head = (f"Document {GATE.id_of(tab)}: \"{tab.title()}\"  -  version {snap.rev}, {len(snap.blocks)} blocks, {words} words, "
+    pages = max(1, tab.qdoc.pageCount())
+    head = (f"Document {GATE.id_of(tab)}: \"{tab.title()}\"  -  version {snap.rev}, {len(snap.blocks)} blocks, {words} words, {pages} page{'s' if pages != 1 else ''}, "
             f"{'has unsaved changes' if tab.is_dirty() else 'saved'}.  Your access: {LABELS.get(mode, mode).lower()}.")
     lines, used, nxt = [head, ""], len(head), None
     if formats:
@@ -250,6 +253,14 @@ def format_props(e, where, need=False):
     return props
 
 
+def _line_arg(e, where):
+    """'line' of an edit: the line spacing as a multiple of single spacing (1 = single, 1.5, 2 = double)."""
+    v = e.get("line")
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not M.LINE_MIN <= v <= M.LINE_MAX:
+        raise Refuse(f"{where}: 'line' must be the line spacing as a number from {M.LINE_MIN:g} to {M.LINE_MAX:g} (1 is single spacing, 1.5, 2 is double).")
+    return float(v)
+
+
 def _dims(snap, cache, bid):
     """[rows, cols, has merged cells] of a table as the edits of this call have left it so far."""
     if bid not in cache:
@@ -329,6 +340,10 @@ def check_edits(snap, edits):
             level_check()
             if "align" in e and e["align"] not in S.ALIGNS:
                 raise Refuse(f"{where}: 'align' must be one of {', '.join(S.ALIGNS)}.")
+            if "line" in e:
+                if e["kind"] == "page_break":
+                    raise Refuse(f"{where}: a page break has no lines to space.")
+                _line_arg(e, where)
             props = format_props(e, where)
             if props and e["kind"] == "page_break":
                 raise Refuse(f"{where}: a page break has no text to format.")
@@ -372,6 +387,9 @@ def check_edits(snap, edits):
                 cell_args(b)
             elif e.get("row") is not None or e.get("col") is not None:
                 raise Refuse(f"{where}: 'row' and 'col' are for tables; block {e['block']} is a {kind_label(b)}.")
+        elif op == "line_spacing":
+            need(kinds=TEXT_OK)
+            _line_arg(e, where)
         elif op == "indent":
             need(kinds=("paragraph",))
             v = e.get("points")
@@ -512,6 +530,8 @@ def _apply_insert(tab, snap, e, where, touched, notes):
     spec = {"kind": kind, "level": level, "id": M.next_id(tab.doc)}      # (stamped, so that the block keeps this id when the page is read again)
     if "align" in e:
         spec["align"] = e["align"]
+    if "line" in e:
+        spec["line"] = float(e["line"])
     bf = Q.block_format(spec, st)
     if kind == "page_break":                                         # (the grey line of the Insert tab's Page break: dc_qt.load_into draws it the same way)
         text = Q.BREAK_TEXT
@@ -791,6 +811,15 @@ def _apply_align(tab, snap, e, where, touched, notes):
     touched.append(QTextCursor(blocks[0]) if blocks else None)
 
 
+def _apply_line_spacing(tab, snap, e, where, touched, notes):
+    block = _live(snap.by_id[e["block"]][1], where)
+    c = QTextCursor(block)
+    bf = c.blockFormat()
+    Q.set_line(bf, float(e["line"]))
+    c.setBlockFormat(bf)
+    touched.append(QTextCursor(block))
+
+
 def _apply_indent(tab, snap, e, where, touched, notes):
     block = _live(snap.by_id[e["block"]][1], where)
     c = QTextCursor(block)
@@ -940,7 +969,7 @@ def _apply_set_page(tab, e):
 
 
 APPLY = {"set_text": _apply_set_text, "replace": _apply_replace, "insert": _apply_insert, "delete": _apply_delete, "set_cell": _apply_set_cell, "set_kind": _apply_set_kind,
-         "format": _apply_format, "align": _apply_align, "indent": _apply_indent, "set_list": _apply_set_list, "insert_table": _apply_insert_table,
+         "format": _apply_format, "align": _apply_align, "line_spacing": _apply_line_spacing, "indent": _apply_indent, "set_list": _apply_set_list, "insert_table": _apply_insert_table,
          "add_rows": _apply_table_shape, "delete_rows": _apply_table_shape, "add_cols": _apply_table_shape, "delete_cols": _apply_table_shape,
          "fill": _apply_fill, "header": _apply_header}
 

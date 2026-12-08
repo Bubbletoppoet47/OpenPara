@@ -2,8 +2,9 @@
 dc_tab.py - the Document tab: a ribbon (Home, Insert, File, View), a page to type on, an outline pane and, for a document that was read from a PDF, an import check.
 
 Files: .opdoc (see dc_file).  A PDF opens as a new, unsaved document (dc_import) and is saved as .opdoc; "Save as PDF" writes a PDF from the document (dc_export).
-What it does not do yet (and says so where it matters): exact page layout (a page break is a grey line, not a page edge), zoom, find and replace, comments, tracked changes,
-headers and footers, .docx.
+The page is laid out in pages, as in a word processor: Qt breaks the text onto sheets of the paper size (US Letter or A4) with the margins on all four sides, and "Save as PDF" prints
+the same Qt layout (dc_qtpdf), so the PDF has the same pages as the screen.  A page break puts what follows on a new page.  Paragraphs have line spacing: single, 1.5 or double.
+What it does not do yet (and says so where it matters): zoom, find and replace, comments, tracked changes, headers and footers, page numbers on the paper, .docx.
 
 The tab follows the protocol the program's window expects of a document tab: title(), is_dirty(), save(as_new), can_close(), shutdown(), path, host.
 In a Workbench block (attach_block_file) the tab works on the block's own file: Save writes it, a document or PDF that is opened or read replaces what is in it (after asking),
@@ -13,8 +14,8 @@ The model is dc_model; Qt is only the editor (dc_qt moves a document into it and
 import os
 import re
 
-from PyQt6.QtCore import QSize, Qt, QTimer
-from PyQt6.QtGui import QColor, QFont, QImage, QKeySequence, QPixmap, QShortcut, QTextCharFormat, QTextCursor, QTextDocument
+from PyQt6.QtCore import QRectF, QSize, QSizeF, Qt, QTimer
+from PyQt6.QtGui import QColor, QFont, QImage, QKeySequence, QPainter, QPixmap, QShortcut, QTextCharFormat, QTextCursor, QTextDocument
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFontComboBox, QFormLayout, QFrame,
                              QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget, QTextEdit,
                              QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
@@ -27,6 +28,7 @@ import dc_import as IMP
 import dc_link as L
 import dc_model as M
 import dc_qt as Q
+import dc_qtpdf as QP
 import ui_kit
 
 CHIP = ui_kit.ACCENT
@@ -34,6 +36,9 @@ FILTER = "OpenPara document (*.opdoc);;All files (*)"
 OPEN_FILTER = "Documents and PDF files (*.opdoc *.pdf);;OpenPara document (*.opdoc);;PDF file (*.pdf);;All files (*)"
 PICTURE_FILTER = "Pictures (*.png *.jpg *.jpeg *.bmp *.gif);;All files (*)"
 HIGHLIGHT = ui_kit.WARN
+DESK, EDGE = "#cbd3e0", "#8793ad"                                  # the grey desk the pages lie on, and the edge of a page
+PAGE_GAP = 14                                                      # pixels of desk drawn between two pages
+LINE_CHOICES = (("Single", 1.0), ("1.5 lines", 1.5), ("Double", 2.0))
 STYLES = [("Paragraph", "paragraph", 1), ("Title", "title", 1), ("Heading 1", "heading", 1), ("Heading 2", "heading", 2), ("Heading 3", "heading", 3),
           ("Heading 4", "heading", 4), ("Heading 5", "heading", 5), ("Heading 6", "heading", 6), ("Caption", "caption", 1)]
 SIZES = ["8", "9", "10", "10.5", "11", "12", "14", "16", "18", "20", "24", "28", "36", "48", "72"]
@@ -187,8 +192,43 @@ class TableDialog(QDialog):
 
 
 class Editor(QTextEdit):
-    """The page.  Tab and Shift+Tab move a list item in and out; a picture that is pasted goes to the tab as a picture block."""
+    """The pages.  Tab and Shift+Tab move a list item in and out; a picture that is pasted goes to the tab as a picture block.  The text is laid out on sheets of `page` (a QSizeF in
+    pixels, set by the tab): Qt makes the editor lay the document out on one endless page as wide as the window whenever the window's width changes, so the sheet size is put back
+    after each such change.  The desk between two sheets is drawn over the margins where one sheet ends and the next begins."""
     image_pasted = None                                                    # set by the tab: called with a QImage
+    page = None                                                            # the QSizeF of one sheet, or None (not laid out in pages)
+
+    def apply_page_size(self):
+        if self.page is not None and self.document().pageSize() != self.page:
+            self.document().setPageSize(self.page)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.apply_page_size()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self.apply_page_size()
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        if self.page is None or self.page.height() <= 0:
+            return
+        n = self.document().pageCount()
+        if n < 2:
+            return
+        p = QPainter(self.viewport())
+        top = -self.verticalScrollBar().value()
+        for k in range(1, n):
+            y = top + k * self.page.height()
+            gap = QRectF(0.0, y - PAGE_GAP / 2.0, float(self.viewport().width()), float(PAGE_GAP))
+            if not gap.intersects(QRectF(ev.rect())):
+                continue
+            p.fillRect(gap, QColor(DESK))
+            p.setPen(QColor(EDGE))
+            p.drawLine(0, round(gap.top()), self.viewport().width(), round(gap.top()))
+            p.drawLine(0, round(gap.bottom()) - 1, self.viewport().width(), round(gap.bottom()) - 1)
+        p.end()
 
     def keyPressEvent(self, ev):
         if ev.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab) and not self.textCursor().currentTable():
@@ -262,6 +302,7 @@ class DocumentsTab(QWidget):
         bottom.setContentsMargins(0, 0, 8, 0)
         self.status = ui_kit.StatusLine("")
         bottom.addWidget(self.status, 1)
+        self.n_words = 0
         self.count_lbl = QLabel("")
         self.count_lbl.setStyleSheet(f"color:{ui_kit.MUTED};")
         bottom.addWidget(self.count_lbl)
@@ -276,6 +317,7 @@ class DocumentsTab(QWidget):
         self.qdoc.contentsChange.connect(self.on_change)      # (unlike contentsChanged it is silent when an edit block changed nothing)
         self.qdoc.modificationChanged.connect(lambda _m: self.update_title())
         self.qdoc.documentLayout().documentSizeChanged.connect(lambda _s: self.fit_height())
+        self.qdoc.documentLayout().pageCountChanged.connect(lambda _n: self.fit_height())
         for key, fn in (("Ctrl+B", self.toggle_bold), ("Ctrl+I", self.toggle_italic), ("Ctrl+U", self.toggle_underline), ("Ctrl+F", self.show_find)):
             sc = QShortcut(QKeySequence(key), self.edit)
             sc.setContext(Qt.ShortcutContext.WidgetShortcut)
@@ -387,13 +429,19 @@ class DocumentsTab(QWidget):
         self.style_box.addItems([s[0] for s in STYLES])
         self.style_box.setFixedWidth(120)
         self.style_box.activated.connect(lambda i: self.apply_style_index(i))
+        self.line_box = QComboBox()
+        for text, mult in LINE_CHOICES:
+            self.line_box.addItem(text, mult)
+        self.line_box.setFixedWidth(120)
+        self.line_box.setToolTip("Line spacing of the paragraphs: single, 1.5 lines or double. Text inside a table keeps single spacing.")
+        self.line_box.activated.connect(lambda _i: self.set_line_spacing(self.line_box.currentData()))
         home = self.page([
             self.group("Undo", [[self.b_undo, self.b_redo]]),
             self.group("Clipboard", [[b("paste", "Paste", lambda: self.edit.paste()), b("cut", "Cut", lambda: self.edit.cut(), small=True),
                                       b("copy", "Copy", lambda: self.edit.copy(), small=True)]]),
             self.group("Font", [[self.font_box, self.size_box], [self.b_bold, self.b_ital, self.b_under, self.b_sup, self.b_sub, self.b_hl, self.b_col]]),
             self.group("Paragraph", [[self.b_bul, self.b_num, self.b_out, self.b_in], list(self.aligns.values())]),
-            self.group("Style", [[self.style_box]]),
+            self.group("Style", [[self.style_box], [self.line_box]]),
             self.group("Find", [[b("find", "Find", self.show_find)]]),
         ])
         self.b_table = b("table", "Table", self.insert_table_dialog)
@@ -473,16 +521,16 @@ class DocumentsTab(QWidget):
         self.desk = QScrollArea()
         self.desk.setWidgetResizable(True)
         self.desk.setFrameShape(QFrame.Shape.NoFrame)
-        self.desk.setStyleSheet("QScrollArea{background:#cbd3e0;}")
+        self.desk.setStyleSheet(f"QScrollArea{{background:{DESK};}}")
         holder = QWidget()
-        holder.setStyleSheet("background:#cbd3e0;")
+        holder.setStyleSheet(f"background:{DESK};")
         h = QHBoxLayout(holder)
         h.setContentsMargins(16, 16, 16, 16)
         h.addStretch(1)
         self.edit.setFrameShape(QFrame.Shape.NoFrame)
         self.edit.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.edit.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.edit.setStyleSheet("QTextEdit{background:white; color:black; border:1px solid #8793ad;}")
+        self.edit.setStyleSheet(f"QTextEdit{{background:white; color:black; border:1px solid {EDGE};}}")
         self.edit.setAcceptRichText(True)
         h.addWidget(self.edit, 0, Qt.AlignmentFlag.AlignTop)
         h.addStretch(1)
@@ -491,20 +539,36 @@ class DocumentsTab(QWidget):
 
     # ------------------------------------------------------------------ the page
     def page_px(self):
-        w, h = M.PAGE_SIZES[self.doc.get("page", {}).get("size", "letter")]
-        return w * Q.PX, h * Q.PX
+        """(width, height) of one sheet in pixels: whole pixels, the same ones that the PDF's pages have (dc_qtpdf), so that a line breaks in the same place on both."""
+        return Q.page_pixels(self.doc.get("page", {}).get("size", "letter"))
 
     def apply_page(self):
         w, h = self.page_px()
         self.qdoc.setDocumentMargin(float(self.doc["page"].get("margin_pt", 72)) * Q.PX)
-        self.edit.setFixedWidth(round(w) + 2)
+        self.edit.setFixedWidth(round(w) + 2)                         # (+2: the border of the sheet)
+        self.edit.page = QSizeF(w, h)
+        self.edit.apply_page_size()
+        self.qdoc.setUseDesignMetrics(True)
         self.fit_height()
 
     def fit_height(self):
+        """The editor is as tall as its sheets: as many as the text needs, and at least one."""
         w, h = self.page_px()
         lay = self.qdoc.documentLayout()
-        need = lay.documentSize().height() if lay is not None else 0
-        self.edit.setFixedHeight(max(round(h), round(need) + 4))
+        pages = max(1, lay.pageCount() if lay is not None else 1)
+        self.edit.setFixedHeight(int(pages * h + 0.999) + 2)
+        self.update_counts()
+        self.edit.viewport().update()
+
+    def page_of_cursor(self):
+        """The number of the sheet the cursor is on (1 is the first)."""
+        w, h = self.page_px()
+        r = self.edit.cursorRect()
+        return max(1, min(int((r.center().y() + self.edit.verticalScrollBar().value()) // h) + 1, max(1, self.qdoc.pageCount())))
+
+    def update_counts(self):
+        n = max(1, self.qdoc.pageCount())
+        self.count_lbl.setText(f"Page {self.page_of_cursor()} of {n}, {self.n_words:,} words")
 
     def page_changed(self):
         size = "a4" if self.page_size.currentText() == "A4" else "letter"
@@ -659,8 +723,8 @@ class DocumentsTab(QWidget):
 
     def export_pdf(self, p):
         try:
-            doc, media = self.current_model()
-            X.to_pdf(doc, media, p)
+            doc, _media = self.current_model()
+            QP.to_pdf(self.qdoc, doc, p)
         except (M.DocError, OSError, RuntimeError, ValueError) as ex:
             self.status.say(f"Couldn't save the PDF: {ex}", "bad")
             return False
@@ -820,7 +884,8 @@ class DocumentsTab(QWidget):
                 stack.append((level, it))
             blk = blk.next()
         self.outline_tree.expandAll()
-        self.count_lbl.setText(f"{n_words:,} words")
+        self.n_words = n_words
+        self.update_counts()
 
     def nav_clicked(self, item, _col=0):
         pos = item.data(0, Qt.ItemDataRole.UserRole)
@@ -840,6 +905,7 @@ class DocumentsTab(QWidget):
     def on_cursor(self):
         self.sync_controls()
         self.follow_cursor()
+        self.update_counts()
         if self.check.isVisible():
             bf = self.edit.textCursor().blockFormat()
             tbl = self.edit.textCursor().currentTable()
@@ -886,6 +952,12 @@ class DocumentsTab(QWidget):
             b.blockSignals(True)
             b.setChecked(k == cur_al)
             b.blockSignals(False)
+        line = Q.line_of(cur.blockFormat())
+        li = next((i for i, (_t, m) in enumerate(LINE_CHOICES) if abs(m - line) < 0.01), -1)
+        self.line_box.blockSignals(True)
+        self.line_box.setCurrentIndex(li)
+        self.line_box.setPlaceholderText("" if li >= 0 else f"{line:g} lines")
+        self.line_box.blockSignals(False)
         kind, level = Q.kind_of_block(cur.block())
         idx = 0
         for i, (_n, k, lv) in enumerate(STYLES):
@@ -976,6 +1048,14 @@ class DocumentsTab(QWidget):
     def align(self, kind):
         self.edit.setAlignment(Q.ALIGN_TO_QT[kind])
         self.sync_controls()
+
+    def set_line_spacing(self, mult):
+        cur = self.edit.textCursor()
+        n = Q.set_line_spacing(cur, float(mult))
+        if not n:
+            self.status.say("Line spacing is for paragraphs outside tables; text in a table cell keeps single spacing.", "warn")
+        self.sync_controls()
+        self.edit.setFocus()
 
     def list_toggle(self, ordered):
         Q.toggle_list(self.edit.textCursor(), ordered)

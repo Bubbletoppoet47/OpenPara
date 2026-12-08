@@ -21,7 +21,7 @@ import re
 from collections import namedtuple
 
 from PyQt6.QtCore import QUrl, Qt
-from PyQt6.QtGui import (QBrush, QColor, QFont, QImage, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextImageFormat, QTextListFormat,
+from PyQt6.QtGui import (QBrush, QColor, QFont, QImage, QPageSize, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextImageFormat, QTextListFormat,
                          QTextTable, QTextTableFormat, QTextLength)
 
 import dc_model as M
@@ -37,6 +37,14 @@ ALIGN_TO_QT = {"left": Qt.AlignmentFlag.AlignLeft, "center": Qt.AlignmentFlag.Al
 Style = namedtuple("Style", "size bold italic align before after")
 HEADING_STYLES = {1: Style(18, True, False, "left", 14, 6), 2: Style(14, True, False, "left", 12, 5), 3: Style(12, True, False, "left", 10, 4),
                   4: Style(11, True, False, "left", 8, 3), 5: Style(11, True, True, "left", 8, 3), 6: Style(10, True, False, "left", 8, 3)}
+
+
+def page_pixels(size):
+    """(width, height) of a sheet of paper ("letter" or "a4") in the document's pixels (96 to the inch), in whole pixels: the very numbers the PDF writer has for the same paper
+    (dc_qtpdf), so that the text is laid out on the same width for the screen and for the PDF."""
+    pid = QPageSize.PageSizeId.A4 if size == "a4" else QPageSize.PageSizeId.Letter
+    s = QPageSize(pid).sizePixels(96)
+    return float(s.width()), float(s.height())
 
 
 def style_of(kind, level=1):
@@ -100,9 +108,26 @@ def block_format(b, st=None):
         f.setHeadingLevel(int(b.get("level", 1)))
     if b.get("indent"):
         f.setTextIndent(float(b["indent"]) * PX)
+    if b.get("line") and abs(float(b["line"]) - 1.0) > 0.004:
+        set_line(f, float(b["line"]))
     if kind == "page_break":
         f.setPageBreakPolicy(QTextBlockFormat.PageBreakFlag.PageBreak_AlwaysAfter)
     return f
+
+
+def set_line(fmt, mult):
+    """Line spacing of a block format as a multiple of single spacing (Qt: proportional height, in percent of the font's own line height; 1.0 is single)."""
+    if abs(mult - 1.0) <= 0.004:
+        fmt.setLineHeight(0.0, QTextBlockFormat.LineHeightTypes.SingleHeight.value)
+    else:
+        fmt.setLineHeight(round(mult * 100.0, 1), QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+
+
+def line_of(fmt):
+    """The line spacing of a block format as a multiple of single spacing (1.0 for single)."""
+    if fmt.lineHeightType() == QTextBlockFormat.LineHeightTypes.ProportionalHeight.value and fmt.lineHeight() > 0:
+        return round(fmt.lineHeight() / 100.0, 2)
+    return 1.0
 
 
 def _insert_runs(cursor, runs, base):
@@ -119,6 +144,8 @@ def load_into(qdoc, doc, media):
     for name, data in media.items():
         img = QImage.fromData(data)
         qdoc.addResource(QTextDocument.ResourceType.ImageResource, QUrl(name), img)
+    pg = doc.get("page", {})
+    avail = max(36.0, M.PAGE_SIZES.get(pg.get("size", "letter"), M.PAGE_SIZES["letter"])[0] - 2 * float(pg.get("margin_pt", 72)))     # the text's width in points
     cur = QTextCursor(qdoc)
     fresh = True                                                     # the (empty) block the cursor is in has not been used yet
     lists = {}                                                       # depth -> the QTextList that the next item of that depth joins
@@ -161,8 +188,11 @@ def load_into(qdoc, doc, media):
         elif kind == "figure":
             f = QTextImageFormat()
             f.setName(b["image"])
-            f.setWidth(float(b["w"]) * PX)
-            f.setHeight(float(b["h"]) * PX)
+            fw, fh = float(b["w"]), float(b["h"])
+            if fw > avail and fw > 0:                                # a picture wider than the text is scaled to the text's width (it would be cut at the page edge)
+                fh, fw = fh * avail / fw, avail
+            f.setWidth(fw * PX)
+            f.setHeight(fh * PX)
             cur.insertImage(f)
             cur.block()
             bf2 = cur.blockFormat()
@@ -323,6 +353,8 @@ def _block_to_model(block, doc, seen):
         st = style_of(kind, level)
         out["runs"] = _runs_of_block(block, st)
         out["align"] = _align_name(bf)
+        if abs(line_of(bf) - 1.0) > 0.004:
+            out["line"] = line_of(bf)
         if kind == "heading":
             out["level"] = min(max(int(level), 1), 6)
         if kind == "list_item":
@@ -572,6 +604,23 @@ def insert_page_break(cursor):
     cursor.insertText(BREAK_TEXT, cf)
     cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
     cursor.endEditBlock()
+
+
+def set_line_spacing(cursor, mult):
+    """Gives the paragraphs the cursor (or its selection) touches the line spacing `mult` (1.0, 1.5, 2.0 ...).  Text in a table cell is left as it is: a cell has no line spacing in the
+    document.  Returns how many paragraphs were changed."""
+    n = 0
+    cursor.beginEditBlock()
+    for blk in blocks_in(cursor):
+        if QTextCursor(blk).currentTable() is not None:
+            continue
+        c = QTextCursor(blk)
+        bf = c.blockFormat()
+        set_line(bf, float(mult))
+        c.setBlockFormat(bf)
+        n += 1
+    cursor.endEditBlock()
+    return n
 
 
 def list_kind(cursor):
