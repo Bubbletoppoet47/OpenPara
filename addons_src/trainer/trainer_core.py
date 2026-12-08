@@ -1613,9 +1613,10 @@ class TrainingProject:
         return {"train": len(rows["train"]), "val": len(rows["val"]), "gap": plan["split"].get("gap", 0), "stats": stats, "camera": cam, "calibration": report, "slam": slam_report, "fixes": fix_report,
                 "timing": {"link_s": t1 - t0, "stats_s": t2 - t1, "threads": threads}}
 
-    def _start_lidar(self, m, spec, python, me_name, tell, stop):
+    def _start_lidar(self, m, spec, python, me_name, tell, stop, sweep=None):
         """The LiDAR network: no boxes and no distorted copies, the frames with a depth image (all of them, annotated or not: from the wired Annotator where there is one, else the
-        project's own), split into training and held-out, then the job."""
+        project's own), split into training and held-out, then the job.
+        sweep (a parameter sweep's run, lidar_sweep): the run saves no model into the project's models (the sweep copies the run's own model out) and, with "raw_dots", keeps every dot."""
         prm = self.lidar_params(m.get("params"))
         tell("copy")
         plan = self.lidar_plan(prm)
@@ -1657,6 +1658,10 @@ class TrainingProject:
                "prep": dict(plan.get("timing") or {}, **(out.get("timing") or {})),
                "distortions": lidar_distortions(self.settings["distortions"]),
                "geo_models": [v["path"] for v in self.list_distance_models() if v.get("family") != lidar_model().FAMILY and str(v["path"]).lower().endswith(DISTANCE_EXT)]}
+        if sweep:
+            job["models_dirs"] = []                                  # a sweep's runs are not models of the project
+            job["raw_dots"] = bool(sweep.get("raw_dots", True))
+            job["sweep"] = True
         with open(os.path.join(run_dir, "job.json"), "w", encoding="utf-8") as f:
             json.dump(job, f, indent=2)
         if stop and stop():
@@ -1678,6 +1683,7 @@ class TrainingProject:
             if progress_cb:
                 progress_cb(stage, done, total)
         s = self.settings
+        sweep = overrides.pop("sweep", None)                         # a parameter sweep's run (LiDAR network only): see _start_lidar
         m = dict(s["model"])
         m.update({k: v for k, v in overrides.items() if v is not None})
         m["type"] = OLD_TYPES.get(m["type"], m["type"])
@@ -1703,7 +1709,7 @@ class TrainingProject:
         if m["size"] not in spec["sizes"]:
             m["size"] = spec["default_size"]
         if spec.get("lidar"):
-            return self._start_lidar(m, spec, python, me_name, tell, stop)
+            return self._start_lidar(m, spec, python, me_name, tell, stop, sweep=sweep)
         names = [c for c in self.data.classes if m.get("classes") is None or c in m["classes"]]
         if prev and prev["classes"] != names:
             raise ValueError("The model you are continuing from knows these classes:\n    " + ", ".join(prev["classes"])
