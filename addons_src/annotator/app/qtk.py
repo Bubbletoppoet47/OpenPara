@@ -51,6 +51,33 @@ def ask_dir(parent, title, initial=None):
     return os.path.normpath(d) if d else None
 
 
+def dirs_dialog(parent, title, initial=None):
+    """A folder picker in which several folders can be picked at once (Ctrl-click, Shift-click).  Windows' own folder picker takes one folder only, so this is Qt's own dialog
+    with extended selection switched on in both of its lists (the way Qt allows it).  Not shown yet: dlg.exec() shows it, dlg.selectedFiles() holds what was picked."""
+    from PyQt6.QtWidgets import QAbstractItemView, QListView, QTreeView
+    dlg = QFileDialog(parent, title, initial or "")
+    dlg.setFileMode(QFileDialog.FileMode.Directory)
+    dlg.setOption(QFileDialog.Option.ShowDirsOnly, True)
+    dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+    for view in dlg.findChildren(QListView) + dlg.findChildren(QTreeView):
+        if view.objectName() in ("listView", "treeView"):                      # the dialog's two file lists (not the side bar, not the completer's)
+            view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+    return dlg
+
+
+def picked_dirs(dlg):
+    """The folders picked in a dirs_dialog, sorted, each once, only those that are folders."""
+    return sorted({os.path.normpath(p) for p in dlg.selectedFiles() if os.path.isdir(p)})
+
+
+def ask_dirs(parent, title, initial=None):
+    """One or more folders ([] when cancelled): Ctrl-click and Shift-click pick several."""
+    dlg = dirs_dialog(parent, title, initial)
+    if dlg.exec() != int(QFileDialog.DialogCode.Accepted):
+        return []
+    return picked_dirs(dlg)
+
+
 def ask_files(parent, title, pattern):
     files, _ = QFileDialog.getOpenFileNames(parent, title, "", pattern)
     return [os.path.normpath(f) for f in files]
