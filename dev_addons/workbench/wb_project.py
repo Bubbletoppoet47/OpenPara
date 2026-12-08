@@ -149,8 +149,8 @@ register("annotator", "Annotator", "Component Tools",
          "Pictures with labels, for training; the project folder is kept as a link.  Its Dataset and Distances can be wired into a Trainer", "folder")
 register("trainer", "Trainer", "Component Tools",
          [CellSpec("dataset", "Dataset", "import", (), ("dataset",)), CellSpec("distances", "Distances", "import", (), ("distances",), optional=True),
-          ("setup", "Setup", "data"), ("training", "Training", "data"), ("models", "Models", "view", ("models",))],
-         "Trains models on the Dataset (and Distances) of the Annotator wired into it; the models are kept in the project", "folder")
+          ("setup", "Parameters", "data", ("analysis",)), ("training", "Training", "data"), ("models", "Models", "view", ("models",))],
+         "Trains models on the Dataset (and Distances) of the Annotator wired into it; the models are kept in the project.  Its Parameters (the LiDAR network's settings) can be wired into a Parametric Study", "folder")
 # Trained models: ONE list of every model there is - the ones trained in the Trainers wired into its From trainers cell, the ones imported into it (kept inside the project file up to
 # 500 MB each, a bigger one is linked) and the ones in the shared Models folder (the ones downloaded from GitHub).  Nothing is copied from a Trainer: the list follows the wires.
 # From trainers takes any number of Trainers (none is fine), Library is the list (ready when there is a model in it; its stamp grows when the list changes, a model of a wired Trainer

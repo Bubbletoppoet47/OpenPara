@@ -129,7 +129,9 @@ class StudyHost:
                 if open_missing:
                     out.append(m)
                 continue
-            m.sw = sw
+            member = getattr(sw, "study_member", None)             # a window that is not a simulation tab says what stands for it in a study (the Trainer's LiDAR sweep)
+            m.sw = member() if callable(member) else sw
+            sw = m.sw
             fn = getattr(getattr(sw, "tab", None), "study_adapter", None)
             if not callable(fn):
                 m.why = f"'{src.title}' has no parametric study."
@@ -236,6 +238,9 @@ class MultiAdapter:
         for a in self.ana:
             if a.why:
                 return a.why
+        alone = [a for a in self.usable() if getattr(a.ad, "alone", False)]
+        if alone and (len(self.ana) > 1 or self.prts):
+            return (f"{alone[0].name} is a sweep that runs by itself: wire only its Parameters into this study (no other analysis, no part), and make another study for the others.")
         for a in self.usable():
             why = a.ad.ready()
             if why:
@@ -264,7 +269,7 @@ class MultiAdapter:
                 e["group"] = f"{a.name}: {d['group']}"
                 e["label"] = f"{a.label}: {d['label']}"
                 out.append(e)
-            if self.host.geometry_source(a) not in wired:     # the part is not wired into the study: its dimensions stay among the analysis's own inputs
+            if getattr(a.ad, "has_geometry", True) and self.host.geometry_source(a) not in wired:     # the part is not wired into the study: its dimensions stay among the analysis's own inputs
                 for key, label, now in study_tab.geo_candidates(a.sw):
                     is_bool = key.startswith("s:")
                     out.append({"id": prefixed(a.label, core.GEO + key), "group": f"{a.name}: Part dimensions (changes the geometry)", "label": f"{a.label}: {label}",
@@ -316,7 +321,9 @@ class MultiAdapter:
                             if "beam.prof." + pkey + "." + k in own:
                                 plain["beam.prof." + pkey + "." + k] = v
                 st = self.state_of(a, geo, ctx) if geo else None
-                sp = a.ad.prepare(plain, ctx.setdefault("m:" + a.label, {}), st)
+                mctx = ctx.setdefault("m:" + a.label, {})
+                mctx["label"] = ctx.get("label")                    # (a sweep names the folder of a run by the number of its row)
+                sp = a.ad.prepare(plain, mctx, st)
                 if sp.get("error"):
                     raise ValueError(f"{a.name}: {sp['error']}")
                 plan.append((a, sp, st))
@@ -377,6 +384,16 @@ class MultiAdapter:
             sh = getattr(front.sw, "shell", None)
             if sh is not None and hasattr(sh, "tabs"):
                 sh.tabs.setCurrentWidget(front.sw)
+
+    def sweeping(self):
+        """The member that is a sweep (it runs by itself and brings its own panel), or None."""
+        return next((a for a in self.usable() if getattr(a.ad, "alone", False)), None)
+
+    def extension(self):
+        """What the study window adds for a sweep (its panel); None for every other study."""
+        a = self.sweeping()
+        fn = getattr(a.ad, "extension", None) if a is not None else None
+        return fn() if callable(fn) else None
 
     def mesh_refinement(self):
         """Only where one analysis is wired: its refinement, with the letter in front of every id."""

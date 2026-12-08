@@ -1085,6 +1085,7 @@ class StudyTab(QWidget):
         geo = {p: v for p, v in vals.items() if p.startswith(core.GEO)}
         plain = {p: v for p, v in vals.items() if p not in geo}
         spec = {"label": label, "values": dict(vals), "run": None, "error": None, "state": None}
+        self.ctx["label"] = label                                       # (an adapter that names what it makes by the row says so from here)
         try:
             st = self.geo_state(geo) if geo else None
             sp = self.adapter.prepare(plain, self.ctx, st)

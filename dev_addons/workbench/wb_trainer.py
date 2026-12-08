@@ -201,6 +201,27 @@ class TrainerAdapter(nodes.Adapter):
                 "Wire an Annotator's Dataset into it to train on that, or import a dataset zip in its window."))
         return w
 
+    def open_editor(self, tab, node, front=True, hosted=True):
+        """The window of the Trainer (opened when it is not), as the analyses give theirs: a Parametric Study opens the blocks wired into it behind itself (front False)."""
+        w = tab.editor_of(node.id)
+        if w is not None:
+            return w
+        h = tab.host
+        front_w = h.tabs.currentWidget() if h is not None and hasattr(h, "tabs") else None
+        w = self.open_cell(tab, node, "setup")
+        if w is not None and not front and front_w is not None:
+            h.tabs.setCurrentWidget(front_w)
+        return w
+
+    def model_type(self, tab, node):
+        """The type of model the Trainer is set to (its window's, or the block's saved settings when the window is closed): "lidar_net", "yolo" ..."""
+        w = tab.editor_of(node.id)
+        tp = getattr(w, "tp", None)
+        s = tp.settings if tp is not None else (node.data.get("settings") or {})
+        t = (s.get("model") or {}).get("type") or "yolo"
+        tc = trainer_core()
+        return tc.OLD_TYPES.get(t, t) if tc is not None else t
+
     def look(self, tab, node, folder):
         """Reads the settings and the models of the training project; the cells Setup and Training are ready when there is something in them.  -> the keys of the cells that changed."""
         tc = trainer_core()

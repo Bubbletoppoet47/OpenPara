@@ -117,6 +117,21 @@ class StudyAdapter(nodes.Adapter):
     def wired(self, tab, node):
         return tab.project.has_wire_of(tab.project.incoming_all(node.id, "setup"), ("analysis",))
 
+    def refusal(self, tab, node):
+        """Why a study of a Trainer cannot be opened: a sweep needs the Trainer's model to be the LiDAR network (else None).  Nothing is changed: the wire and the saved table stay."""
+        prj = tab.project
+        ad = nodes.adapter_for("trainer")
+        if ad is None:
+            return None
+        for k in prj.incoming_all(node.id, "setup"):
+            src = prj.node(k.a)
+            if src is not None and src.kind == "trainer" and ad.model_type(tab, src) != "lidar_net":
+                import trainer_study
+                label = trainer_study.model_label(ad.model_type(tab, src))
+                return (f"{node.label} {node.title}: {src.label} {src.title} is set to {label}. A sweep needs the model {trainer_study.sw.SHORT_LABEL}. "
+                        f"Open {src.label} {src.title}, choose it under Model, then open the study again.")
+        return None
+
     def open_study(self, tab, node, front=True):
         """The study window of the block (made when it is not open; it opens the analyses wired in behind it).  -> the widget, or None (the reason is said)."""
         w = tab.editor_of(node.id)
@@ -127,6 +142,10 @@ class StudyAdapter(nodes.Adapter):
             return w
         if not self.wired(tab, node):
             tab.say(NEEDS)
+            return None
+        why = self.refusal(tab, node)
+        if why:
+            tab.say(why)
             return None
         import study_tab
         import wb_multi
@@ -209,6 +228,8 @@ class StudyAdapter(nodes.Adapter):
             why = w.adapter.ready()
             if why:
                 return why
+            if getattr(w.adapter, "sweeping", lambda: None)() is not None:
+                return "A LiDAR sweep takes hours: it is started with Run in the study window (Results), never by Update Project."
             if not w.data.rows:
                 return "The table of design points is empty: add rows in the study first."
             if w.run_all() is False and not w.running():

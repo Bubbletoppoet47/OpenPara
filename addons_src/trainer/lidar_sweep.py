@@ -37,7 +37,7 @@ ALWAYS = {"patience": 0}                              # what a sweep fixes (ever
 KEEP = ("job.json", "log.txt", "result.json", "history.json", "diagnostic.txt", "frame_errors.json", "boxes.json", "baseline.json", "error_map.png", "bias_map.png", "gap_map.png",
         "count_map.png", "examples.png", "examples.json", "maps.csv", "maps.npz", "dots_heldout.npz", "dots_train.npz")      # copied out of the Trainer's run folder
 SIZE_CHOICES = [(k, n) for k, n in lm.SIZE_NAMES.items() if k != "baseline"]
-GROUPS = {"net": "LiDAR network", "train": "LiDAR training", "data": "LiDAR data (how many pictures)"}
+GROUP = "inputs"                                      # (the study lists them as "<block>: inputs")
 
 
 class Stopped(Exception):
@@ -49,8 +49,8 @@ class Stopped(Exception):
 PARAMS = [
     {"id": "size", "label": "Size", "group": "net", "kind": "choice", "choices": [n for _k, n in SIZE_CHOICES]},
     {"id": "epochs", "label": "Epochs", "group": "train", "kind": "int", "lo": 1, "hi": 5000},
-    {"id": "stride_train", "label": "Train on (one in N pictures)", "group": "data", "kind": "int", "lo": 1, "hi": 100000},
-    {"id": "stride_val", "label": "Score on (one in N pictures)", "group": "data", "kind": "int", "lo": 1, "hi": 100000},
+    {"id": "stride_train", "label": "Train on", "group": "data", "kind": "int", "lo": 1, "hi": 100000},
+    {"id": "stride_val", "label": "Score on", "group": "data", "kind": "int", "lo": 1, "hi": 100000},
     {"id": "share", "label": "Held out (recordings, %)", "group": "data", "kind": "int", "lo": 1, "hi": 90},
     {"id": "lr", "label": "Learning rate", "group": "train", "kind": "float", "lo": 1e-6, "hi": 1.0},
     {"id": "weight_decay", "label": "Weight decay", "group": "train", "kind": "choice", "choices": list(ld.WEIGHT_DECAY)},
@@ -147,7 +147,7 @@ def now_values(params, model_size):
 def study_params(params, model_size):
     """The inputs the study offers (study_iface's form) with the value the Trainer holds now."""
     now = now_values(params, model_size)
-    return [{"id": p["id"], "group": GROUPS[p["group"]], "label": p["label"], "kind": p["kind"] if p["kind"] in ("bool", "choice") else "text",
+    return [{"id": p["id"], "group": GROUP, "label": p["label"], "kind": p["kind"] if p["kind"] in ("bool", "choice") else "text",
              "choices": ([n for _k, n in SIZE_CHOICES] if p["id"] == "size" else list(p["choices"])) if p["kind"] == "choice" else None, "now": now[p["id"]]} for p in PARAMS]
 
 
@@ -215,6 +215,34 @@ def next_sweep_name(root, wanted=None):
     while os.path.exists(os.path.join(root, f"sweep {n}")):
         n += 1
     return f"sweep {n}"
+
+
+def unique_sweep_name(root, wanted=None):
+    """The name of a NEW sweep in `root`: `wanted` (made safe for a folder) when no folder of that name is there, else it with 2, 3 ... after it ("sweep 2"); no wanted name: the first free "sweep N".
+    A sweep is never written over."""
+    if not (wanted or "").strip():
+        return next_sweep_name(root)
+    name = clean_name(wanted)
+    if not os.path.exists(os.path.join(root, name)):
+        return name
+    n = 2
+    while os.path.exists(os.path.join(root, f"{name} {n}")):
+        n += 1
+    return f"{name} {n}"
+
+
+def begin_sweep(root, name, meta=None):
+    """Makes the folder <root>/<name> and writes README.txt and (with `meta`: what was set) sweep.json into it, unless they are there (a resumed sweep keeps its own).  -> the folder."""
+    base = os.path.join(root, name)
+    os.makedirs(base, exist_ok=True)
+    sj = os.path.join(base, "sweep.json")
+    if meta is not None and not os.path.exists(sj):
+        with open(sj, "w", encoding="utf-8") as f:
+            json.dump(dict(meta, format="openpara-sweep", name=name, started=time.strftime("%Y-%m-%d %H:%M:%S")), f, indent=1, default=str)
+    if not os.path.exists(os.path.join(base, "README.txt")):
+        with open(os.path.join(base, "README.txt"), "w", encoding="utf-8") as f:
+            f.write(README)
+    return base
 
 
 def run_folder_name(index, values):
@@ -558,13 +586,7 @@ def update_sweep_files(root, sweep, meta=None):
         return []
     items = read_records(base)
     recs = [r for r, _d in items]
-    sj = os.path.join(base, "sweep.json")
-    if meta is not None and not os.path.exists(sj):
-        with open(sj, "w", encoding="utf-8") as f:
-            json.dump(dict(meta, format="openpara-sweep", name=sweep, started=time.strftime("%Y-%m-%d %H:%M:%S")), f, indent=1, default=str)
-    if not os.path.exists(os.path.join(base, "README.txt")):
-        with open(os.path.join(base, "README.txt"), "w", encoding="utf-8") as f:
-            f.write(README)
+    begin_sweep(root, sweep, meta)
     if not recs:
         return recs
     tmp = os.path.join(base, "runs.csv.tmp")

@@ -2245,6 +2245,13 @@ class TrainerTab(QWidget):
         self.refresh_bar()
         self._summary()                                                 # (the Data page says where the pictures will come from; the LiDAR page counts the Annotator's frames)
 
+    def study_member(self):
+        """What a Parametric Study of the Workbench keeps as this window: it runs the LiDAR network again and again with other settings (trainer_study.py, lidar_sweep.py)."""
+        if getattr(self, "_study_member", None) is None:
+            import trainer_study
+            self._study_member = trainer_study.SweepMember(self)
+        return self._study_member
+
     def _models_changed_here(self):
         fn = (self.workbench_block or {}).get("changed")
         if callable(fn):
