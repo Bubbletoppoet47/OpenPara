@@ -16,6 +16,9 @@ What it does, in order:
        dots around the box, and by each geo model (.opdm) of the project; boxes.json in the run folder.  The plain-interpolation size does this too, without the network.
     6  the diagnostic (lidar_diag): one plain-text report of where the best epoch's error sits (by distance, recording, place in the picture, scale, alignment ...), written to diagnostic.txt in
        the run folder and kept in the model file's header (trained.diagnostic), for the Trainer's Diagnostic window; it never fails a run
+    6b the maps (lidar_maps): where in the picture the best epoch's error sits, as pictures (error_map.png, bias_map.png, gap_map.png, count_map.png, examples.png) and as numbers
+       (maps.csv, maps.npz) in the run folder, made from the dots the diagnostic read; with "raw_dots" in the job (a sweep sets it) every dot is kept too (dots_heldout.npz, dots_train.npz);
+       it never fails a run
     7  the model file (.oplm, lidar_model) in the project's Distance folder, and result.json for the Trainer
 """
 import json
@@ -87,9 +90,10 @@ def prep_text(prep):
     return ["getting the frames ready: " + ", ".join(bits) + (f" ({int(prep['threads'])} threads)" if prep.get("threads") else "")]
 
 
-def diagnostic_text(lnet, net, res, cfg, job, fr, train_rows, val_rows, extra, size_name, native, torch_version):
+def diagnostic_text(lnet, net, res, cfg, job, fr, train_rows, val_rows, extra, size_name, native, torch_version, keep=None):
     """The text of the diagnostic (lidar_diag.build_report) for the network `net` (the best epoch's): it reads every held-out dot and the dots of the same training frames the training error
-    is read at, and says what the network answers there.  `extra` = [(title, lines)] the log already printed (baseline, boxes, calibration, weights)."""
+    is read at, and says what the network answers there.  `extra` = [(title, lines)] the log already printed (baseline, boxes, calibration, weights).
+    `keep`, a dict, is given what was read ("held", "train" and the training frames "probe") so the maps (lidar_maps) are made from the same dots without reading them again."""
     import lidar_diag as dg
     import lidar_distort as lx
     device = next(net.parameters()).device
@@ -99,6 +103,8 @@ def diagnostic_text(lnet, net, res, cfg, job, fr, train_rows, val_rows, extra, s
     held = lnet.collect_dots(net, val_rows, w, h, range_m, device, shifts=dg.SHIFTS, per_frame_cap=dg.per_frame_cap(len(val_rows)), **kw)
     probe = ld.evenly_spaced(train_rows, ld.PROBE_FRAMES)
     train = lnet.collect_dots(net, probe, w, h, range_m, device, per_frame_cap=dg.per_frame_cap(len(probe)), **kw) if probe else None
+    if keep is not None:
+        keep.update(held=held, train=train, probe=probe)
     split = fr.get("split") or {}
     head = res.get("head")
     hist = res["history"]
@@ -136,6 +142,55 @@ def frame_error_file(lnet, net, cfg, train_rows, val_rows, run_dir, best_epoch):
     out = lf.frame_errors(col, rows, sides, range_m, ld.DMIN)
     lf.write_errors(run_dir, out, best_epoch, range_m)
     return len(out)
+
+
+def examples_for(lnet, net, cfg, val_rows, range_m, pw, ph):
+    """The pictures of examples.png: lidar_maps.EXAMPLES held-out pictures evenly spaced through the ones this run scores, each with its picture, the error at its dots and the network's depth map."""
+    import lidar_diag as dg
+    import lidar_maps as lmaps
+    from PIL import Image
+    rows = ld.evenly_spaced(val_rows, lmaps.EXAMPLES)
+    if not rows:
+        return []
+    device = next(net.parameters()).device
+    kw = dict(batch=max(1, min(16, int(cfg["batch"]) * 2)), workers=0, amp=device.type == "cuda", cal=None, threads=1, seed=int(cfg["seed"]))
+    d = dg.prep(lnet.collect_dots(net, rows, int(cfg["width"]), int(cfg["height"]), range_m, device, per_frame_cap=1500, **kw), range_m)
+    items = []
+    for k, r in enumerate(rows):
+        sel = (d["frame"] == k) if d is not None else np.zeros(0, bool)
+        rel = d["rel"][sel] if d is not None else np.zeros(0)
+        items.append({"id": r["id"], "session": r.get("session", ""), "photo": Image.open(r["image"]).convert("RGB"),
+                      "dots": (d["fu"][sel], d["fv"][sel], rel) if d is not None else ([], [], []), "depth": lnet.predict(net, {"input": [pw, ph]}, r["image"]),
+                      "median": float(np.median(rel)) if len(rel) else None})
+    return items
+
+
+def maps_step(lnet, net, res, cfg, job, fr, train_rows, val_rows, keep, size_name, say, pw, ph):
+    """Where in the picture the network is wrong (lidar_maps): the error, bias, gap and count maps as pictures, the numbers behind them, six held-out pictures, and (when the job says
+    raw_dots, as a sweep does) every dot read.  Made from the dots the diagnostic read, for the network of the best epoch, in the run folder.  -> what lidar_maps.write_all gave, or None."""
+    import lidar_maps as lmaps
+    if not keep.get("held"):
+        say("\n(No maps: the held-out dots were not read.)")
+        return None
+    split = fr.get("split") or {}
+    best = next((r for r in res["history"] if r["epoch"] == res["best_epoch"]), {})
+    title = (f"{size_name}, best epoch {res['best_epoch']} of {cfg['epochs']}, one in {split.get('train_stride', 1)} pictures trains, one in {split.get('val_stride', 1)} is scored"
+             f"  |  held-out error {100 * best.get('val_median_rel', float('nan')):.1f} %")
+    meta = {"title": title, "size": cfg["size"], "size_name": size_name, "epochs": int(cfg["epochs"]), "best_epoch": int(res["best_epoch"]), "parameters": int(res["params"]), "seed": int(cfg["seed"]),
+            "lr": float(cfg["lr"]), "train_stride": split.get("train_stride", 1), "val_stride": split.get("val_stride", 1), "frames_train": len(train_rows), "frames_val": len(val_rows),
+            "held_out_median": best.get("val_median_rel"), "train_median": best.get("train_median_rel"), "network": "the best epoch's (the one in the model file)"}
+    items = None
+    try:
+        items = examples_for(lnet, net, cfg, val_rows, float(cfg["range_m"]), pw, ph)
+    except Exception as e:  # noqa: BLE001  the pictures are a courtesy; the maps stand without them
+        traceback.print_exc()
+        say(f"\n(The example pictures could not be made: {type(e).__name__}: {e}.)")
+    out = lmaps.write_all(job["run_dir"], keep["held"], keep.get("train"), float(cfg["range_m"]), meta=meta, examples=items, raw=bool(job.get("raw_dots")),
+                          frame_ids_held=[r["id"] for r in val_rows], frame_ids_train=[r["id"] for r in (keep.get("probe") or [])])
+    say("")
+    for line in out["notes"]:
+        say(line)
+    return out
 
 
 def run(job, say=None):
@@ -252,18 +307,28 @@ def run(job, say=None):
         traceback.print_exc()
         say(f"\n(The per-picture errors could not be made: {type(e).__name__}: {e}. The network and its model file are not affected.)")
     diag = None
+    keep = {}                                                         # what the diagnostic reads, kept for the maps
     try:                                                              # the diagnostic can say it could not be made; it never fails the run or the model file
         t0 = time.time()
         extra = [("the baseline (plain interpolation at the hidden dots)", ld.baseline_text(base)), ("box by box", le.boxes_text(bx) + le.box_verdict(bx)),
                  ("calibration of the recordings", lcal.result_text(fr.get("calibration"))), ("the weights", ld.weights_text(cal)), ("the distances of the dots", ld.hist_text(stats, range_m)),
                  ("the camera", list(camera.get("warnings", [])) or ["no warnings"])]
-        diag = diagnostic_text(lnet, net, res, cfg, job, fr, train_rows, val_rows, extra, lm.SIZE_NAMES.get(size, size), (W, H), torch.__version__)
+        diag = diagnostic_text(lnet, net, res, cfg, job, fr, train_rows, val_rows, extra, lm.SIZE_NAMES.get(size, size), (W, H), torch.__version__, keep=keep)
         with open(os.path.join(run_dir, "diagnostic.txt"), "w", encoding="utf-8") as f:
             f.write(diag)
         say(f"\nDiagnostic report: {len(diag.splitlines())} lines, made in {time.time() - t0:.0f} s (the Diagnostic button of the Trainer shows it, with Copy and Save as; it is also kept in the model file and as diagnostic.txt in the run folder).")
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         say(f"\n(The diagnostic report could not be made: {type(e).__name__}: {e}. The network and its model file are not affected.)")
+    maps = None
+    try:                                                              # the maps of where the error sits; they never fail the run or the model file either
+        t0 = time.time()
+        maps = maps_step(lnet, net, res, cfg, job, fr, train_rows, val_rows, keep, lm.SIZE_NAMES.get(size, size), say, pw, ph)
+        if maps and maps["files"]:
+            say(f"Maps: {len(maps['files'])} files made in {time.time() - t0:.0f} s (error_map.png, bias_map.png, gap_map.png, count_map.png, examples.png, maps.csv, maps.npz in the run folder).")
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        say(f"\n(The maps could not be made: {type(e).__name__}: {e}. The network and its model file are not affected.)")
     scores = {"dist_median_err": round(sh["median_rel"], 4), "dist_within_20": round(sh["within_20"], 4), "dist_mae_m": round(sh["mae_m"], 3)} if sh["n"] else {}
     best_row = next((r for r in res["history"] if r["epoch"] == res["best_epoch"]), {})
     cam = {k: camera.get(k) for k in ("image_size", "camera_matrix", "warnings", "consistent", "calibration")}
@@ -293,7 +358,8 @@ def run(job, say=None):
     with open(os.path.join(run_dir, "history.json"), "w", encoding="utf-8") as f:
         json.dump(res["history"], f, indent=1)
     jc.write_result(job, ok=True, kind="lidar_net", best=model_path, info=info, saved=saved, finished=time.time(), by_range=sh["bins"], baseline=base_rows, range_m=range_m,
-                    history=res["history"], boxes=le.compact(bx), cell_weights=cal, by_trust=sc.get("by_trust") if sc else None)
+                    history=res["history"], boxes=le.compact(bx), cell_weights=cal, by_trust=sc.get("by_trust") if sc else None,
+                    maps={"files": maps["files"], "summary": maps["summary"]} if maps and maps["files"] else None)
     say(f"\nDone. Best epoch {res['best_epoch']} of {cfg['epochs']}: median error {100 * sh['median_rel']:.1f} % at the hidden dots ({100 * sh['within_20']:.0f} % within 20 %)."
         + (f" At that epoch the training frames scored {100 * best_row['train_median_rel']:.1f} % ({100 * best_row['train_within_20']:.0f} % within 20 %)." if best_row.get("train_median_rel") is not None else ""))
     for p in saved:
@@ -341,11 +407,17 @@ def selftest():
     folder = tempfile.mkdtemp(prefix="lidar_selftest_")
     try:
         job = make_selftest_job(folder)
+        job["raw_dots"] = True
         print("self test: made-up pictures of a flat ground, 3 epochs of the smallest network", flush=True)
         code = run(job)
         if code:
             print("SELF TEST FAILED: the run did not finish (see above)")
             return code
+        import lidar_maps as lmaps
+        missing = [n for n in lmaps.FILES + ("dots_heldout.npz", "dots_train.npz") if not os.path.exists(os.path.join(folder, n))]
+        if missing:
+            print(f"SELF TEST FAILED: the maps are not all there (missing: {', '.join(missing)})")
+            return 1
         saved = (json.load(open(os.path.join(folder, "result.json"), encoding="utf-8")).get("saved") or [None])[0]
         import lidar_net as lnet
         model, header = lnet.load(saved)
@@ -355,7 +427,7 @@ def selftest():
         if m.shape != (h, w) or not np.isfinite(m).all() or m.min() < ld.DMIN * 0.99 or m.max() > header["range_m"] * 1.01:
             print(f"SELF TEST FAILED: the map has the wrong shape or values ({m.shape}, {m.min():.2f} to {m.max():.2f} m)")
             return 1
-        print(f"SELF TEST OK: a model file was written ({os.path.getsize(saved):,} bytes), read back, and gave a {w} x {h} map from {m.min():.1f} to {m.max():.1f} m")
+        print(f"SELF TEST OK: a model file was written ({os.path.getsize(saved):,} bytes), read back, and gave a {w} x {h} map from {m.min():.1f} to {m.max():.1f} m; the maps and the raw dots were written")
         return 0
     finally:
         shutil.rmtree(folder, ignore_errors=True)
