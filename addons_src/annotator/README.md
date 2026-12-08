@@ -29,6 +29,8 @@ its place. *Dataset location* reopens the new dataset in the same tab instead of
 Tests: `test_annotator_qt.py` (projects, zips, add-on buttons), `test_annotator_ribbon.py` (ribbon, side panel, thumbnails, stand-alone fallback),
 `test_annotator_analyse.py` (the Analyse tab), `test_annotator_backfill_engine.py`, `test_annotator_backfill_queue.py` and `test_annotator_backfill.py` (the Backfill tab: the engine, the queue file, the screen and the export, on simulated recordings), `test_distance_geo.py` and `test_annotator_distance_model_qt.py` (distance models), `test_distance_assist.py` and `test_annotator_distance_assist_qt.py` (distance assist).
 
+**Import Gimble session copies several samples at once** (`annotator_core.import_workers()`: the computer's logical cores minus 2, at least 2, at most 32). Only the files of a sample are copied by the workers; the project's record is filled in in the order of `index.csv`, so the result is the same for any number of workers (`test_import_parallel.py`). The progress text is updated at most ten times a second.
+
 **Backfill tab: raw Gimble recordings into the project.** *Add recordings* takes a recording folder (or a folder that has several in it, which asks which; folders can also be
 dropped on the list) into a queue that is saved with the Annotator's settings (`backfill_queue.json`). A recording's folder is only read. Picking one reads it in the
 background and shows a picture with the LiDAR dots *backfilled* (the points of the second before the picture, each moved to where it would have been measured if the rig

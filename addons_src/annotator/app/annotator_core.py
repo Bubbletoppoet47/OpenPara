@@ -50,7 +50,10 @@ least-altered version of every annotated photo the whole time. Keep
 label_path()'s subdir logic identical to image_path()'s.
 """
 
+import collections
+import concurrent.futures
 import io
+import itertools
 import json
 import os
 import random
@@ -98,6 +101,43 @@ def read_gimble_index(session_dir):
 
 
 _INVALID_ID_CHARS = set('<>:"/\\|?* ')
+
+
+# -- Gimble session import: how many samples are copied at once --------------------------------------------------------
+IMPORT_SPARE_CORES = 2               # left free for Windows and the window while an import runs
+IMPORT_WORKERS_MIN, IMPORT_WORKERS_MAX = 2, 32
+IMPORT_QUEUE_PER_WORKER = 8          # samples handed to the pool ahead of the one being waited for (a failure stops within this many)
+PROGRESS_INTERVAL = 0.1              # seconds: the import tells its caller how far it is at most this often (and always at the end)
+
+
+def import_workers(cores=None):
+    """How many samples the Gimble import copies at once: the computer's logical cores (os.cpu_count) minus IMPORT_SPARE_CORES,
+    never fewer than IMPORT_WORKERS_MIN nor more than IMPORT_WORKERS_MAX.  `cores` stands in for the computer's own count (tests)."""
+    if cores is None:
+        cores = (getattr(os, "process_cpu_count", None) or os.cpu_count)() or 1
+    return max(IMPORT_WORKERS_MIN, min(IMPORT_WORKERS_MAX, int(cores) - IMPORT_SPARE_CORES))
+
+
+def _ordered_map(fn, items, workers):
+    """fn(item) for every item, handed back in the order of `items` while `workers` of them run at once (one worker: in this thread, one after the other).
+    Only a few items are ahead of the one being waited for, so nothing piles up and a failure stops the work soon: the first error is raised here
+    (the items still waiting are not started; the ones running finish first)."""
+    if workers <= 1:
+        for item in items:
+            yield fn(item)
+        return
+    it = iter(items)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="gimble-import") as pool:
+        pending = collections.deque(pool.submit(fn, item) for item in itertools.islice(it, workers * IMPORT_QUEUE_PER_WORKER))
+        try:
+            while pending:
+                result = pending.popleft().result()
+                for item in itertools.islice(it, 1):
+                    pending.append(pool.submit(fn, item))
+                yield result
+        finally:
+            for f in pending:
+                f.cancel()
 
 
 def depth_colors(z_m, near=0.5, far=6.0):
@@ -1090,7 +1130,35 @@ class Project:
                 counts[sid] = counts.get(sid, 0) + 1
         return sorted(counts.items())
 
-    def import_gimble_session(self, session_dir, stride=1, copy_lidar=True, progress_cb=None, source_path=None, extra=None):
+    def _copy_gimble_sample(self, session_dir, row, img_id, copy_lidar):
+        """The files of ONE sample of a session folder into the project: None when its image file is not there, else (width, height, has_depth).
+        It touches only this sample's own files (the paths are plain arithmetic), never the project's record: that is why several run at once."""
+        src_img = os.path.join(session_dir, row['image'])
+        if not os.path.exists(src_img):
+            return None
+        dst_img = os.path.join(self.images_dir, self.UNANNOTATED_SUBDIR, f"{img_id}.jpg")
+        with Image.open(src_img) as im:
+            w, h = im.size
+            if im.format == 'JPEG':
+                shutil.copyfile(src_img, dst_img)      # byte-identical, no re-encode
+            else:
+                im.convert('RGB').save(dst_img, quality=95)
+
+        has_depth = False
+        src_depth = os.path.join(session_dir, row.get('depth') or '')
+        if row.get('depth') and os.path.exists(src_depth):
+            with Image.open(src_depth) as dm:
+                ok = dm.size == (w, h)
+            if ok:
+                shutil.copyfile(src_depth, self.depth_path(img_id))
+                has_depth = True
+        if copy_lidar and row.get('lidar'):
+            src_lidar = os.path.join(session_dir, row['lidar'])
+            if os.path.exists(src_lidar):
+                shutil.copyfile(src_lidar, self.lidar_path(img_id))
+        return w, h, has_depth
+
+    def import_gimble_session(self, session_dir, stride=1, copy_lidar=True, progress_cb=None, source_path=None, extra=None, workers=None):
         """Imports a session folder written by gimble_pi.py: every `stride`-th sample becomes an
         image in images/unannotated/ with id "gim_<session>_<idx:06d>", and its LiDAR depth
         (depth/<id>.png, plus lidar/<id>.npz when copy_lidar) travels with it so the depth
@@ -1105,6 +1173,9 @@ class Project:
 
         source_path: what the set's record says it came from, when that is not `session_dir` itself (the Backfill tab builds the session in a
         temporary folder and says the recording it was made from); extra: more keys for that record (a dict).
+
+        workers: how many samples are copied at once; None (what every caller uses) = import_workers(): the computer's cores minus 2 (2 to 32). The result is the same for any number:
+        the same ids in the same order, the same record, the same files. progress_cb(done, total) is called from this thread, at most every PROGRESS_INTERVAL seconds and at the end.
 
         Returns dict: new_ids, skipped_existing, missing (sample indices whose image file wasn't
         there), no_depth (indices imported without usable depth), session_id."""
@@ -1128,41 +1199,36 @@ class Project:
                 shutil.copyfile(src, os.path.join(sess_out, name))
 
         picked = [r for n, r in enumerate(rows) if n % stride == 0]
+        workers = import_workers() if workers is None else max(1, int(workers))
+        total = len(picked)
         new_ids, skipped, missing, no_depth = [], 0, [], []
-        for done, row in enumerate(picked, 1):
-            idx = int(row['idx'])
-            img_id = f"gim_{session_id}_{idx:06d}"
-            if progress_cb:
-                progress_cb(done, len(picked))
-            if img_id in self.manifest['images']:
+        todo, seen = [], set()                         # the samples to copy: the ones the project does not have yet (found here, one by one, in order)
+        for row in picked:
+            img_id = f"gim_{session_id}_{int(row['idx']):06d}"
+            if img_id in self.manifest['images'] or img_id in seen:
                 skipped += 1
-                continue
-            src_img = os.path.join(session_dir, row['image'])
-            if not os.path.exists(src_img):
+            else:
+                seen.add(img_id)
+                todo.append((row, img_id))
+        last_say = [None]
+
+        def say(done, force=False):                    # how far it is: at most every PROGRESS_INTERVAL seconds (a fast import would drown a window in them)
+            if progress_cb and total and (force or last_say[0] is None or time.monotonic() - last_say[0] >= PROGRESS_INTERVAL):
+                last_say[0] = time.monotonic()
+                progress_cb(done, total)
+
+        say(skipped, force=skipped == total)
+        # the copying: several samples at once (the files only); everything that goes into the project's record happens here, one sample after the other in file order
+        copied = _ordered_map(lambda item: self._copy_gimble_sample(session_dir, item[0], item[1], copy_lidar), todo, workers)
+        for n, ((row, img_id), got) in enumerate(zip(todo, copied), 1):
+            idx = int(row['idx'])
+            say(skipped + n, force=skipped + n == total)
+            if got is None:
                 missing.append(idx)
                 continue
-            dst_img = os.path.join(self.images_dir, self.UNANNOTATED_SUBDIR, f"{img_id}.jpg")
-            with Image.open(src_img) as im:
-                w, h = im.size
-                if im.format == 'JPEG':
-                    shutil.copyfile(src_img, dst_img)      # byte-identical, no re-encode
-                else:
-                    im.convert('RGB').save(dst_img, quality=95)
-
-            has_depth = False
-            src_depth = os.path.join(session_dir, row.get('depth') or '')
-            if row.get('depth') and os.path.exists(src_depth):
-                with Image.open(src_depth) as dm:
-                    ok = dm.size == (w, h)
-                if ok:
-                    shutil.copyfile(src_depth, self.depth_path(img_id))
-                    has_depth = True
+            w, h, has_depth = got
             if not has_depth:
                 no_depth.append(idx)
-            if copy_lidar and row.get('lidar'):
-                src_lidar = os.path.join(session_dir, row['lidar'])
-                if os.path.exists(src_lidar):
-                    shutil.copyfile(src_lidar, self.lidar_path(img_id))
 
             def _num(key, cast, default):
                 try:
