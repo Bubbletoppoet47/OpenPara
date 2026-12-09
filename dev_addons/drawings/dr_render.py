@@ -216,7 +216,7 @@ class Renderer:
                 if a["type"] in ("center_mark", "centerline"):
                     self._paint_mark(p, A.mark_shape(a, s, o), H, col, floor)
                 else:
-                    self._paint_dim(p, a, A.shape(a, s, o), H, col, floor)
+                    self._paint_dim(p, a, A.shape(a, s, o, self.number_width(self.text_of(a))), H, col, floor)
             except (KeyError, ValueError, IndexError, ZeroDivisionError):      # a record that cannot be drawn (a damaged file) is skipped
                 continue
         for a in self.d.balloons + self.d.notes + self.d.lines + self.d.tables:
@@ -240,7 +240,13 @@ class Renderer:
 
     def shape(self, a):
         """The shape of anything drawn over the views: what is painted and what is picked."""
+        if a.get("type") in A.DIM_KINDS:
+            return self.dim_shape(a)
         return self.d.item_shape(a, self.metrics)
+
+    def dim_shape(self, a):
+        """The lines and the number of a dimension on the sheet, made with the real width of its number (a number that is moved off its dimension is joined to it up to where it ends)."""
+        return self.d.dim_shape(a, self.number_width(self.text_of(a)))
 
     def handles_of(self, a):
         """What can be dragged on an item: a note's or a balloon's leader tip, the handles of a line / rectangle / circle / arc.  [(name, (x, y) on the sheet)]"""
@@ -400,8 +406,9 @@ class Renderer:
                     if v is None:
                         continue
                     is_mark = a["type"] in ("center_mark", "centerline")
-                    shp = A.mark_shape(a, v["scale"], v["origin"]) if is_mark else A.shape(a, v["scale"], v["origin"])
-                    d = A.distance(shp, (x, y), None if is_mark else self.number_width(self.text_of(a)))
+                    wd = None if is_mark else self.number_width(self.text_of(a))
+                    shp = A.mark_shape(a, v["scale"], v["origin"]) if is_mark else A.shape(a, v["scale"], v["origin"], wd)
+                    d = A.distance(shp, (x, y), wd)
             except (KeyError, ValueError, IndexError, ZeroDivisionError, TypeError, DrawingError):
                 continue
             if d <= bd:

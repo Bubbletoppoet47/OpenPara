@@ -16,8 +16,11 @@ the new lines (rematch).  Where it is drawn is kept in paper millimetres (how fa
     text(dim, fmt, dec, to_disp)     what the dimension says: "100", "⌀12", "R6", "45°"  (fmt shows a length in the units of the program).  The person can override it: dim["text"] is
                                      shown exactly as typed; without it the measured text is made with dim["dec"] decimals, else the document's `dec`, else (Auto) 4 significant digits
     measured_text(...)               the same, ignoring dim["text"] (what "Reset to measured" brings back)
-    shape(dim, s, o)                 {"segs": [(N, 2) arrays], "kinds", "heads": [(tip, inward, size)], "at", "dir", "anchor"} on the sheet for a view of scale s with its origin at o
-    place(dim, s, o, pointer)        sets where the dimension is drawn from where the pointer is (sheet mm); what it measures does not change
+    shape(dim, s, o, width)          {"segs": [(N, 2) arrays], "kinds", "heads": [(tip, inward, size)], "at", "dir", "anchor"} on the sheet for a view of scale s with its origin at o; `width` is how wide
+                                     the number is (sheet mm: the renderer measures it with the font; without it, TEXT_W a character).  A number that has been moved off its dimension (a linear one
+                                     past an extension line, an angle's past one of its lines) is joined to it: the dimension line (the arc) runs on to under the number, kind "lead"
+    place(dim, s, o, pointer, number) sets where the dimension is drawn from where the pointer is (sheet mm); what it measures does not change.  `number`: the pointer holds the NUMBER of an
+                                     angle, which slides along the arc (dim["t"], radians from the middle of it) without changing the quadrant
     new_mark(kind, refs, bbox) / mark_kind_for(refs) / mark_shape(mark, s, o)    center marks (a circle) and centerlines (two parallel lines)
     mark_ref(mark) / pick_mark(marks, p, tol, s)     a dimension can be taken off a centerline (its axis, a line that carries "mark": the id of the centerline) or off the cross of a
                                      center mark (the centre of its circle, a plain point); pick(..., marks=) finds them with the model's own lines, the nearer one wins.  A dimension
@@ -37,6 +40,7 @@ EDGE_MIN = 3.0               # a dimension line that measures from an edge keeps
 TEXT_H = 3.5                 # height of the numbers (ISO 3.5)
 TEXT_LIFT = 0.9              # the numbers sit this far above their line
 TEXT_W = 2.8                 # the width of one character of a number (for keeping a number clear of a line that is not straight under it)
+LEAD_PAD = 1.0               # a dimension line that runs on to a number moved off it ends this far past the number
 MARK_OVER = 3.0              # a center mark / centerline reaches this far beyond the circle / the lines
 TAU = 2 * math.pi
 
@@ -282,7 +286,7 @@ def new_dim(refs, bbox, kind=None, mode=None):
     elif kind in ("diameter", "radius"):
         d.update({"lab": [6.0, 6.0]})
     else:
-        d.update({"s1": 1, "s2": 1, "rho": 14.0})
+        d.update({"s1": 1, "s2": 1, "rho": 14.0, "t": 0.0})
     return d
 
 
@@ -413,13 +417,18 @@ def _head(tip, inward, size=ARROW):
     return (tuple(tip), tuple(inward), size)
 
 
-def shape(dim, s, o):
+def shape(dim, s, o, width=None):
     t = dim["type"]
     if t == "linear":
-        return _linear(dim, s, o)
+        return _linear(dim, s, o, width)
     if t in ("diameter", "radius"):
         return _round(dim, s, o)
-    return _angle(dim, s, o)
+    return _angle(dim, s, o, width)
+
+
+def _number_width(dim, width):
+    """How wide the number of a dimension is (sheet mm): what the caller measured, else TEXT_W for each character."""
+    return TEXT_W * len(text(dim)) if width is None else float(width)
 
 
 def _sheet_items(dim, s, o):
@@ -435,7 +444,7 @@ def edge_dist(dim, dist):
     return float(dist)
 
 
-def _linear(dim, s, o):
+def _linear(dim, s, o, width=None):
     sit, u = _sheet_items(dim, s, o)
     n = (-u[1], u[0])
     side, dist = dim.get("side", 1), edge_dist(dim, dim.get("dist", 8.0))
@@ -448,6 +457,7 @@ def _linear(dim, s, o):
     ts = [tt(it[1]) for it in sit]
     lo, hi = min(ts), max(ts)
     segs, kinds, heads = [], [], []
+    dlo, dhi = lo, hi                                              # where the dimension line itself ends
     for it, t_ in zip(sit, ts):
         if it[0] == "p":
             e = q(it[1])
@@ -468,9 +478,17 @@ def _linear(dim, s, o):
             segs.append(np.array([pt(lo), pt(hi)]))
         else:                                                      # too short for the arrows between the lines: they point in from outside
             heads += [_head(pt(lo), (-u[0], -u[1])), _head(pt(hi), u)]
-            segs.append(np.array([pt(lo - 2.2 * ARROW), pt(hi + 2.2 * ARROW)]))
+            dlo, dhi = lo - 2.2 * ARROW, hi + 2.2 * ARROW
+            segs.append(np.array([pt(dlo), pt(dhi)]))
         kinds.append("dim")
     tm = (lo + hi) / 2.0 + dim.get("t", 0.0)
+    w = _number_width(dim, width)
+    if tm > hi + 1e-9 and tm + w / 2.0 + LEAD_PAD > dhi + 1e-9:    # the number is past an extension line: the dimension line runs on from its end to under the number
+        segs.append(np.array([pt(dhi), pt(tm + w / 2.0 + LEAD_PAD)]))
+        kinds.append("lead")
+    elif tm < lo - 1e-9 and tm - w / 2.0 - LEAD_PAD < dlo - 1e-9:
+        segs.append(np.array([pt(dlo), pt(tm - w / 2.0 - LEAD_PAD)]))
+        kinds.append("lead")
     ud = u
     if ud[0] < -1e-9 or (abs(ud[0]) <= 1e-9 and ud[1] < 0):        # the numbers read left to right (or bottom to top), never upside down
         ud = (-u[0], -u[1])
@@ -509,7 +527,7 @@ def _round(dim, s, o):
     return {"segs": segs, "kinds": ["dim"], "heads": heads, "at": at, "dir": (1.0, 0.0), "anchor": anchor, "ang": 0.0, "c": C, "r": rs, "ref": L}
 
 
-def _angle(dim, s, o):
+def _angle(dim, s, o, width=None):
     fr = angle_frame(dim)
     if fr is None:
         return {"segs": [], "kinds": [], "heads": [], "at": (0.0, 0.0), "dir": (1.0, 0.0), "anchor": "center", "ang": 0.0}
@@ -532,17 +550,27 @@ def _angle(dim, s, o):
     for a, d in ((a1, 1.0), (a1 + da, -1.0)):
         tip = (Is[0] + rho * math.cos(a), Is[1] + rho * math.sin(a))
         heads.append(_head(tip, (-math.sin(a) * sg * d, math.cos(a) * sg * d), sz))
-    th = a1 + da / 2.0
-    w = TEXT_W * len(text(dim))                                    # the number is a box: keep its nearest corner, not its middle, clear of the arc
+    lo_, hi_ = (a1, a1 + da) if da > 0 else (a1 + da, a1)
+    th = a1 + da / 2.0 + dim.get("t", 0.0)                         # the number sits at the middle of the arc, or where it was slid to along it
+    w = _number_width(dim, width)                                  # the number is a box: keep its nearest corner, not its middle, clear of the arc
     rr = rho + TEXT_LIFT + abs(math.cos(th)) * w / 2.0 + abs(math.sin(th)) * TEXT_H / 2.0
+    if th > hi_ + 1e-9 or th < lo_ - 1e-9:                         # past one of the lines: the arc runs on, from where it ends to under the number
+        half = (abs(math.sin(th)) * w / 2.0 + abs(math.cos(th)) * TEXT_H / 2.0 + LEAD_PAD) / rho      # (how far the number reaches along the arc, as an angle)
+        e0, e1 = (hi_, th + half) if th > hi_ else (lo_, th - half)
+        k = max(8, int(abs(e1 - e0) / TAU * 96))
+        segs.append(np.array([(Is[0] + rho * math.cos(e0 + (e1 - e0) * i / k), Is[1] + rho * math.sin(e0 + (e1 - e0) * i / k)) for i in range(k + 1)]))
+        kinds.append("lead")
     return {"segs": segs, "kinds": kinds, "heads": heads, "at": (Is[0] + rr * math.cos(th), Is[1] + rr * math.sin(th)), "dir": (1.0, 0.0), "anchor": "center", "ang": 0.0,
             "corner": Is, "ref": (Is[0] + rho * math.cos(th), Is[1] + rho * math.sin(th))}
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- placing
-def place(dim, s, o, pointer):
+def place(dim, s, o, pointer, number=False):
     """Puts the dimension where the pointer is (sheet mm): how far the dimension line is from what it measures, on which side, where along it; the quadrant and the radius of an angle;
-    the label of a circle.  What it measures (horizontally, vertically, along the line) was chosen with the type and stays."""
+    the label of a circle.  What it measures (horizontally, vertically, along the line) was chosen with the type and stays.
+    `number`: the pointer holds the number of an ANGLE: the number slides along the arc to where the pointer is (dim["t"], from the middle of the arc, and past the lines as far as it
+    goes), the arc follows its distance from the corner, and the quadrant stays.  Held by the arc (or placed), an angle takes the quadrant the pointer is in; the number goes back to
+    the middle of it when that changes."""
     t = dim["type"]
     if t == "linear":
         sit, u = _sheet_items(dim, s, o)
@@ -568,15 +596,23 @@ def place(dim, s, o, pointer):
         I = _T(fr[0], s, o)
         d = (pointer[0] - I[0], pointer[1] - I[1])
         theta = math.atan2(d[1], d[0])
-        for s1 in (1, -1):
-            for s2 in (1, -1):
-                f = angle_frame(dim, s1, s2)
-                if f is None:
-                    continue
-                a1, da = f[1], f[2]
-                lo, hi = (a1, a1 + da) if da > 0 else (a1 + da, a1)
-                if _in_arc(lo, hi, theta):
-                    dim["s1"], dim["s2"] = s1, s2
+        if number:
+            cur = angle_frame(dim)
+            if cur is not None and math.hypot(*d) > 1e-9:
+                dim["t"] = _wrap(theta - (cur[1] + cur[2] / 2.0))
+        else:
+            was = (dim["s1"], dim["s2"])
+            for s1 in (1, -1):
+                for s2 in (1, -1):
+                    f = angle_frame(dim, s1, s2)
+                    if f is None:
+                        continue
+                    a1, da = f[1], f[2]
+                    lo, hi = (a1, a1 + da) if da > 0 else (a1 + da, a1)
+                    if _in_arc(lo, hi, theta):
+                        dim["s1"], dim["s2"] = s1, s2
+            if (dim["s1"], dim["s2"]) != was:
+                dim["t"] = 0.0
         dim["rho"] = max(2.0, math.hypot(*d))
 
 

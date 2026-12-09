@@ -424,7 +424,7 @@ class SheetCanvas(QWidget):
     def _on_number(self, a, x, y):
         """True when a click at (x, y) is on the number of the dimension (the box of its digits, not its lines): dragging it then moves the whole dimension, the line with it."""
         try:
-            shp = self.d.dim_shape(a)
+            shp = self.r.dim_shape(a)
             return A.number_distance(shp, (x, y), self.r.number_width(self.r.text_of(a))) <= 0.6
         except Exception:                                          # noqa: BLE001
             return False
@@ -432,7 +432,7 @@ class SheetCanvas(QWidget):
     def _grab_of(self, a, x, y):
         """How far the pointer is from the part of the dimension that follows it (sheet mm): grabbed by its number, the number stays under the pointer instead of jumping to it."""
         try:
-            ref = self.d.dim_shape(a).get("ref")
+            ref = self.r.dim_shape(a).get("ref")
         except Exception:                                          # noqa: BLE001
             ref = None
         return (ref[0] - x, ref[1] - y) if ref is not None else (0.0, 0.0)
@@ -1031,7 +1031,7 @@ class SheetCanvas(QWidget):
                 a = self.d.annot(self.drag["aid"])
                 keep = {k: a[k] for k in ("t", "dist", "side", "mode") if k in a}
                 gx, gy = self.drag.get("grab", (0.0, 0.0))
-                self.d.place_annot(a["id"], (x + gx, y + gy))
+                self.d.place_annot(a["id"], (x + gx, y + gy), number=bool(self.drag["text"]))      # (an angle held by its number: the number slides along the arc)
                 if a["type"] == "linear":
                     if self.drag["text"]:                          # grabbed by the number: the whole dimension moves with it; Shift holds the line and slides the number along it
                         if ev.modifiers() & Qt.KeyboardModifier.ShiftModifier:

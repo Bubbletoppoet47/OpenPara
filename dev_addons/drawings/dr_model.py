@@ -750,12 +750,12 @@ class Drawing:
         self.marks.append(m)
         return m
 
-    def place_annot(self, aid, pointer):
-        """Draws a dimension where the pointer is (sheet mm)."""
+    def place_annot(self, aid, pointer, number=False):
+        """Draws a dimension where the pointer is (sheet mm).  `number`: the pointer holds the number of an angle (it slides along the arc: A.place)."""
         a = self.annot(aid)
         if "refs" in a and a.get("type") in ("linear", "diameter", "radius", "angle"):
             v = self.view(a["view"])
-            A.place(a, v["scale"], v["origin"], pointer)
+            A.place(a, v["scale"], v["origin"], pointer, number)
         return a
 
     def set_dim(self, aid, text=False, dec=False):
@@ -796,9 +796,10 @@ class Drawing:
         """The dimensions and marks whose geometry is not in the model any more."""
         return [a for a in self.dims + self.marks if a.get("lost")]
 
-    def dim_shape(self, a):
+    def dim_shape(self, a, width=None):
+        """The lines and the number of a dimension or mark on the sheet.  `width`: how wide the number is (sheet mm) when the caller measured it with the font (Renderer.dim_shape does)."""
         v = self.view(a["view"])
-        return A.mark_shape(a, v["scale"], v["origin"]) if a["type"] in ("center_mark", "centerline") else A.shape(a, v["scale"], v["origin"])
+        return A.mark_shape(a, v["scale"], v["origin"]) if a["type"] in ("center_mark", "centerline") else A.shape(a, v["scale"], v["origin"], width)
 
     def item_shape(self, a, mt=None):
         """The shape of any item drawn over the views (what is painted, picked): a dimension, a mark, a note, a balloon, a drawing item.  `mt` measures text (the renderer's font)."""
