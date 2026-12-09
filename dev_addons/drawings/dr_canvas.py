@@ -22,7 +22,7 @@ Annotation tools (tool_begin(name): "dim" Dimension, "center_mark", "centerline"
           move on), the strips beside the table pick a whole row or column, the "+" on its rules adds one, the right click is the menu (cut, copy, paste, insert, delete, clear), Delete clears the
           picked cells, and the grip at its corner (or its outer rule) moves it.  Delete with the whole table picked (the grip) takes it away.
 
-Signals:  edit_requested(id)  a note or a balloon was double-clicked   options_changed()  the canvas changed an option of a tool (the next balloon number)
+Signals:  edit_requested(id)  a note, a balloon or a dimension was double-clicked   options_changed()  the canvas changed an option of a tool (the next balloon number)
           selection_changed(vid or None)   changed(what)  the document changed ("move", "place", "delete", "dim", "mark", "annot_move", "annot_delete" ...)   hint(text)
           coords(x, y)  the pointer on the sheet, mm   placing(on)  True while a view follows the pointer   annot_selected(id or None)   tool_changed(name or None)
 """
@@ -399,7 +399,7 @@ class SheetCanvas(QWidget):
         """True when a click at (x, y) is on the number of the dimension (the box of its digits, not its lines): dragging it then moves the whole dimension, the line with it."""
         try:
             shp = self.d.dim_shape(a)
-            return A.number_distance(shp, (x, y), self.r.number_width(A.text(a, self.r.fmt))) <= 0.6
+            return A.number_distance(shp, (x, y), self.r.number_width(self.r.text_of(a))) <= 0.6
         except Exception:                                          # noqa: BLE001
             return False
 
@@ -879,7 +879,7 @@ class SheetCanvas(QWidget):
             if self.te.double_click(x, y):                                 # a cell of a table: its text is typed in
                 return
             aid = self.r.hit_annot(x, y, PICK_PX / self.k)
-            if aid is not None and any(b["id"] == aid for b in self.d.notes + self.d.balloons):
+            if aid is not None and any(b["id"] == aid for b in self.d.notes + self.d.balloons + self.d.dims):
                 self.drag = None
                 self.set_selected_annot(aid)
                 self.edit_requested.emit(aid)

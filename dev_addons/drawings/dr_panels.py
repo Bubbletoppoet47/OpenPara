@@ -1,6 +1,7 @@
 """dr_panels.py - the panels of the Drawings window.
 
     NewDrawingDialog(sheet)       the first thing a new drawing asks: the sheet (standard sizes only, landscape or portrait, a preview) and the kind of projection
+    DimTextDialog(dim, ...)       a dimension double-clicked: the text it says (typed over the measurement; Reset to measured brings the measurement back) and its own decimals
     ModelViewPanel(tab)           Model View: the models, the nine orientations, the display style, the scale; picking an orientation lets the view follow the pointer to the sheet.
                                   The style buttons and the scale field work on ONE view: the one that follows the pointer or is selected (undo takes it back); with none, they set
                                   what the next view starts with
@@ -187,6 +188,82 @@ class NewDrawingDialog(QDialog):
 
     def result_sheet(self):
         return {"size": self.size_key(), "landscape": self.land.isChecked(), "first_angle": bool(self.proj.currentData())}
+
+
+def fixed_sample(k):
+    return A.fixed(12.3456, k)
+
+
+def dec_combo(first_text):
+    """A box of decimals: the first line is what has none of its own (the document's setting; Auto for the document), then 0 .. A.DEC_MAX."""
+    c = QComboBox()
+    c.addItem(first_text, None)
+    for k in range(A.DEC_MAX + 1):
+        c.addItem(f"{k}   ({fixed_sample(k)})", k)
+    return c
+
+
+def dec_label(n):
+    return "Auto" if n is None else str(n)
+
+
+class DimTextDialog(QDialog):
+    """A dimension double-clicked: what it says, and how many decimals it measures with.  The text starts as what it says; typing over it overrides the measurement (the text is shown
+    as typed); Reset to measured brings the measurement back.  The decimals are the dimension's own, over the document's setting; a measurement follows them as they are picked."""
+
+    def __init__(self, dim, measure, doc_dec, current, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Dimension text")
+        self.measure = measure                                     # measure(dec or None) -> what the dimension measures, as text
+        self.measured = self.measure(dim.get("dec"))
+        lay = QVBoxLayout(self)
+        lay.addWidget(ui_kit.note("The text is what the dimension says on the sheet.  Type over it to change it; the model keeps its own value."))
+        form = QFormLayout()
+        self.edit = QLineEdit(current)
+        self.edit.selectAll()
+        form.addRow("Says", self.edit)
+        self.dec = dec_combo(f"Document setting ({dec_label(doc_dec)})")
+        self.dec.setCurrentIndex(max(0, self.dec.findData(dim.get("dec"))))
+        form.addRow("Decimals", self.dec)
+        lay.addLayout(form)
+        row = QHBoxLayout()
+        self.meas = QLabel("")
+        self.reset = QPushButton("Reset to measured")
+        self.reset.clicked.connect(lambda _c=False: self.edit.setText(self.measured))
+        row.addWidget(self.meas, 1)
+        row.addWidget(self.reset)
+        lay.addLayout(row)
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        self.ok = ui_kit.primary(QPushButton("OK"))
+        self.ok.clicked.connect(self.accept)
+        self.ok.setDefault(True)
+        btns.addWidget(cancel)
+        btns.addWidget(self.ok)
+        lay.addLayout(btns)
+        self.dec.activated.connect(lambda _i: self.decimals_picked())
+        self.edit.textChanged.connect(lambda _t: self.sync())
+        self.sync()
+
+    def decimals_picked(self):
+        """A measurement that was not typed over follows the decimals; text that was typed stays."""
+        was_measured = self.edit.text().strip() == self.measured
+        self.measured = self.measure(self.dec.currentData())
+        if was_measured:
+            self.edit.setText(self.measured)
+        self.sync()
+
+    def sync(self):
+        over = self.edit.text().strip() not in ("", self.measured)
+        self.meas.setText(f"Measured  {self.measured}" if over else "It says what it measures.")
+        self.reset.setEnabled(over)
+
+    def result_values(self):
+        """(the text typed over the measurement or None, the decimals of the dimension or None)."""
+        t = self.edit.text().strip()
+        return (None if t in ("", self.measured) else t), self.dec.currentData()
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- Model View
@@ -838,14 +915,14 @@ def annot_icon(a):
     return ANNOT_ICON.get(a.get("type"), "dr_dim")
 
 
-def annot_text(a, fmt=None):
+def annot_text(a, say=None):
     """How an item reads in the Outline: 'Diameter  ⌀6', 'Center Mark', 'Balloon  3', the first line of a note, 'Line', '... (lost)'."""
     if a.get("type") in ("note", "balloon", "table") + IT.DRAW_TYPES:
         return IT.label(a)
     t = annot_label(a)
     if a.get("type") in ("linear", "diameter", "radius", "angle"):
         try:
-            t += "   " + A.text(a, fmt)
+            t += "   " + (say(a) if say else A.text(a))
         except (KeyError, ValueError, IndexError, ZeroDivisionError):
             pass
     return t + ("   (lost)" if a.get("lost") else "")
@@ -923,6 +1000,10 @@ class OutlinePanel(QWidget):
         f.addRow("Size", self.sh_size)
         f.addRow("Direction", self.sh_land)
         f.addRow("Projection", self.sh_proj)
+        self.sh_dec = dec_combo("Auto")
+        self.sh_dec.setToolTip("How many decimals the dimensions show.  Auto: four significant digits (an angle two decimals).  A number keeps the zeros: 12.30.  A dimension can have its own.")
+        self.sh_dec.activated.connect(lambda _i: self.decimals_edited())
+        f.addRow("Decimals", self.sh_dec)
         return w
 
     def _page_model(self):
@@ -1008,12 +1089,28 @@ class OutlinePanel(QWidget):
     def _page_annot(self):
         w, f, lay = self._wrap("Dimension")
         self.a_type = QLabel("")
-        self.a_value = QLabel("")
+        self.a_value = QLineEdit()                                # what it says: type over it to change the text (the measurement stays what the model says)
+        self.a_value.setToolTip("What the dimension says.  Type over it to change the text; Reset to measured brings the model's value back.")
+        self.a_value.editingFinished.connect(self.dim_text_edited)
+        self.a_ovr = QWidget()                                    # shown while the text is typed over the measurement
+        ol = QHBoxLayout(self.a_ovr)
+        ol.setContentsMargins(0, 0, 0, 0)
+        self.a_meas = QLabel("")
+        self.a_reset = QPushButton("Reset to measured")
+        self.a_reset.setToolTip("Say what the model measures again.")
+        self.a_reset.clicked.connect(lambda _c=False: self.tab.set_dim(self.cur_id, text=None))
+        ol.addWidget(self.a_meas, 1)
+        ol.addWidget(self.a_reset)
+        self.a_dec = dec_combo("Document setting")
+        self.a_dec.setToolTip("How many decimals this dimension shows.  It wins over the Decimals of the sheet.")
+        self.a_dec.activated.connect(lambda _i: self.dim_decimals_edited())
         self.a_view = QLabel("")
         self.a_state = QLabel("")
         self.a_state.setWordWrap(True)
         f.addRow("Kind", self.a_type)
         f.addRow("Says", self.a_value)
+        f.addRow(self.a_ovr)
+        f.addRow("Decimals", self.a_dec)
         f.addRow("On", self.a_view)
         f.addRow("", self.a_state)
         self.a_del = QPushButton("Delete")
@@ -1194,7 +1291,7 @@ class OutlinePanel(QWidget):
             it.setData(0, Qt.ItemDataRole.UserRole, ("view", v["id"]))
             items[v["id"]] = it
             for a in d.view_items(v["id"]):
-                at = QTreeWidgetItem(it, [annot_text(a, self.tab.canvas.r.fmt)])
+                at = QTreeWidgetItem(it, [annot_text(a, self.tab.canvas.r.text_of)])
                 at.setIcon(0, I.icon(annot_icon(a), 18))
                 at.setData(0, Qt.ItemDataRole.UserRole, ("annot", a["id"]))
                 aitems[a["id"]] = at
@@ -1207,7 +1304,7 @@ class OutlinePanel(QWidget):
             folder.setIcon(0, I.icon(icon, 18))
             folder.setData(0, Qt.ItemDataRole.UserRole, ("folder", None))
             for a in recs:
-                at = QTreeWidgetItem(folder, [annot_text(a, self.tab.canvas.r.fmt)])
+                at = QTreeWidgetItem(folder, [annot_text(a, self.tab.canvas.r.text_of)])
                 at.setIcon(0, I.icon(annot_icon(a), 18))
                 at.setData(0, Qt.ItemDataRole.UserRole, ("annot", a["id"]))
                 aitems[a["id"]] = at
@@ -1295,6 +1392,7 @@ class OutlinePanel(QWidget):
                 self.sh_size.setCurrentIndex(max(0, self.sh_size.findData(d.sheet["size"])))
                 self.sh_land.setCurrentIndex(0 if d.sheet["landscape"] else 1)
                 self.sh_proj.setCurrentIndex(1 if d.sheet["first_angle"] else 0)
+                self.sh_dec.setCurrentIndex(max(0, self.sh_dec.findData(d.decimals)))
                 self.details.setCurrentIndex(1)
             elif k == "model":
                 m = d.model(self.cur_id)
@@ -1351,7 +1449,16 @@ class OutlinePanel(QWidget):
             elif k == "annot":
                 a = d.annot(self.cur_id)
                 self.a_type.setText(annot_label(a))
-                self.a_value.setText(A.text(a, self.tab.canvas.r.fmt) if a["type"] in ("linear", "diameter", "radius", "angle") else "-")
+                is_dim = a["type"] in A.DIM_KINDS
+                self.a_value.setText(self.tab.canvas.r.text_of(a) if is_dim else "-")
+                self.a_value.setEnabled(is_dim)
+                over = is_dim and bool(str(a.get("text") or "").strip())
+                self.a_ovr.setVisible(over)
+                if over:
+                    self.a_meas.setText("Measured  " + self.tab.dim_measure(a, a.get("dec")))
+                self.a_dec.setEnabled(is_dim)
+                self.a_dec.setItemText(0, f"Document setting ({dec_label(d.decimals)})")
+                self.a_dec.setCurrentIndex(max(0, self.a_dec.findData(a.get("dec"))))
                 self.a_view.setText(d.view(a["view"])["name"])
                 self.a_state.setText("Its geometry is not in the model any more.  Delete it, or change the model back." if a.get("lost") else "")
                 self.a_state.setStyleSheet("color:#c0392b;")
@@ -1363,6 +1470,29 @@ class OutlinePanel(QWidget):
         self.busy = False
 
     # ---- edits
+    def decimals_edited(self):
+        if self.busy:
+            return
+        self.tab.set_decimals(self.sh_dec.currentData())
+
+    def dim_text_edited(self):
+        """The text of the dimension was typed over (or made the measurement again by typing it): the box says what it says."""
+        if self.busy or self.cur_kind != "annot":
+            return
+        try:
+            a = self.tab.d.annot(self.cur_id)
+        except M.DrawingError:
+            return
+        t = self.a_value.text().strip()
+        meas = self.tab.dim_measure(a, a.get("dec"))
+        self.tab.set_dim(self.cur_id, text=None if t in ("", meas) else t)
+        self.show_details()                                        # (an empty box, or what it measures, is nothing to change: the box says what the dimension says again)
+
+    def dim_decimals_edited(self):
+        if self.busy or self.cur_kind != "annot":
+            return
+        self.tab.set_dim(self.cur_id, dec=self.a_dec.currentData())
+
     def sheet_edited(self):
         if self.busy:
             return

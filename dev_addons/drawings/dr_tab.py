@@ -628,7 +628,7 @@ class DrawingTab(QWidget):
         return v if ok else None
 
     def edit_item_text(self, aid):
-        """A note or a balloon was double-clicked: ask for its text."""
+        """A note, a balloon or a dimension was double-clicked: ask for its text."""
         try:
             a = self.d.annot(aid)
         except M.DrawingError:
@@ -641,6 +641,63 @@ class DrawingTab(QWidget):
             v = self.ask_text("Balloon", "Number in the balloon", a["text"], False)
             if v is not None:
                 self.set_balloon_text(aid, v)
+        elif a.get("type") in A.DIM_KINDS:
+            got = self.ask_dim(a)
+            if got is not None:
+                self.set_dim(aid, text=got[0], dec=got[1])
+
+    # ------------------------------------------------------------------------------------------------------------------------ what a dimension says
+    def dim_measure(self, a, dec):
+        """What the dimension `a` measures, written with `dec` decimals (None: the document's); the text that comes back when it is reset."""
+        r = self.canvas.r
+        return A.measured_text(dict(a, dec=dec), r.fmt, self.d.decimals, r.to_disp)
+
+    def ask_dim(self, a):
+        """The text and the decimals of a dimension in a small dialog -> (text or None, decimals or None); None when it was cancelled (a test replaces this)."""
+        dlg = PN.DimTextDialog(a, lambda dec: self.dim_measure(a, dec), self.d.decimals, self.canvas.r.text_of(a), self)
+        return dlg.result_values() if dlg.exec() else None
+
+    def set_dim(self, aid, text=False, dec=False):
+        """What a dimension says changed (the Details, the dialog): `text` is what was typed over the measurement (None or blank: it measures again), `dec` its own decimals (None: the
+        document's); what is left False stays.  One step to undo; nothing happens when it already is so."""
+        try:
+            a = self.d.annot(aid)
+        except M.DrawingError:
+            return
+        if text is not False:
+            t = None if text is None else str(text).strip()
+            text = False if (t or None) == (a.get("text") or None) else t
+        if dec is not False:
+            try:
+                k = A.clean_dec(dec)
+            except ValueError as ex:
+                self.status.say(str(ex), "bad")
+                self.after_change()
+                return
+            dec = False if k == a.get("dec") else k
+        if text is False and dec is False:
+            return
+        ok, _ = self.guard(self.d.set_dim, aid, text, dec)
+        if ok:
+            self.commit("dimension")
+        else:
+            self.after_change()
+
+    def set_decimals(self, n):
+        """The decimals of every dimension that has none of its own (Sheet details): None for Auto, or 0..5."""
+        try:
+            k = A.clean_dec(n)
+        except ValueError as ex:
+            self.status.say(str(ex), "bad")
+            self.after_change()
+            return
+        if k == self.d.decimals:
+            return
+        ok, _ = self.guard(self.d.set_decimals, k)
+        if ok:
+            self.commit("decimals")
+        else:
+            self.after_change()
 
     def set_note(self, aid, text, size, leader):
         """The text, the size (points) or the leader (None, "straight", "bent") of a note changed (the Details, the dialog)."""

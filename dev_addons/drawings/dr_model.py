@@ -23,6 +23,9 @@ annotations.  Saved as an .opdraw file (JSON).
                                                 where the view has none of its own); d.set_weights_all(vis, hid) gives every view the same
     d.add_dim / add_mark / remove_annot         a dimension may be taken off a centerline (its refs carry "mark": the id of the centerline, dr_annot.mark_ref); removing the
                                                 centerline removes those dimensions too (-> their ids)
+    d.set_decimals(n) / d.decimals              how many decimals the dimensions of the document show (None: Auto, 4 significant digits and 2 decimals for an angle; else 0..5, the zeros
+                                                kept); d.set_dim(aid, text=, dec=) overrides the text of one dimension (text: what it says, "" / None: what it measures again) and
+                                                its own decimals (None: the document's); the typed text is shown as typed
     d.add_note / set_note / add_balloon / set_balloon_text / add_item / set_tip / move_item / drag_handle      notes, balloons and the lines, rectangles, circles and arcs of the sheet
     d.add_table(pos, rows=None, ...) / set_table / set_table_cells / set_table_format / paste_table / table_insert / table_remove / set_table_col      tables typed by hand (a bill of materials to start
                                                 from); the cells are as wide and as tall as their text
@@ -127,6 +130,7 @@ class Drawing:
         self.notes, self.dims, self.balloons, self.marks, self.lines, self.tables = [], [], [], [], [], []
         self.counter = {"view": 0, "model": 0, "dim": 0, "mark": 0, "note": 0, "balloon": 0, "draw": 0, "table": 0}
         self.scale = 1.0                                          # what a new model view starts at (set by the first view); every view then has its own scale
+        self.decimals = None                                      # decimals of the dimensions: None = Auto, or 0..A.DEC_MAX (a dimension may have its own: dim["dec"])
         self.cache = {}                                           # model id -> its build123d shape (not saved)
         self._pcache = {}                                         # view id -> (its geom, the Projection made of it) (not saved)
 
@@ -146,6 +150,14 @@ class Drawing:
             for v in self.views:                                  # a projected view shows the side it is on: the other projection shows the other side
                 if v["kind"] == "projected":
                     self.reproject(v)
+
+    def set_decimals(self, n):
+        """How many decimals every dimension shows unless it has its own: None (Auto) or 0..A.DEC_MAX."""
+        try:
+            self.decimals = A.clean_dec(n)
+        except ValueError as ex:
+            raise DrawingError(str(ex))
+        return self.decimals
 
     # ---- the models
     def model(self, mid):
@@ -586,6 +598,30 @@ class Drawing:
             A.place(a, v["scale"], v["origin"], pointer)
         return a
 
+    def set_dim(self, aid, text=False, dec=False):
+        """Changes what a dimension says: `text` is what the person typed over the measurement (None or blank: it says what it measures again), `dec` is its own number of decimals
+        (None: the document's).  Whatever is left False stays.  -> the dimension."""
+        a = self.annot(aid)
+        if a.get("type") not in ("linear", "diameter", "radius", "angle"):
+            raise DrawingError("That is not a dimension.")
+        if dec is not False:
+            try:
+                k = A.clean_dec(dec)
+            except ValueError as ex:
+                raise DrawingError(str(ex))
+        if text is not False:
+            t = None if text is None else str(text).strip()
+            if t:
+                a["text"] = t
+            else:
+                a.pop("text", None)
+        if dec is not False:
+            if k is None:
+                a.pop("dec", None)
+            else:
+                a["dec"] = k
+        return a
+
     def remove_annot(self, aid):
         """Takes an item off the drawing.  A centerline that goes takes the dimensions that were taken off it (they measure from nothing now); -> the ids of those dimensions."""
         a = self.annot(aid)
@@ -975,7 +1011,7 @@ class Drawing:
 
     # ---- the file
     def to_json(self):
-        d = {"format": FORMAT, "version": VERSION, "sheet": dict(self.sheet), "scale": self.scale, "counter": dict(self.counter), "models": self.models, "views": self.views,
+        d = {"format": FORMAT, "version": VERSION, "sheet": dict(self.sheet), "scale": self.scale, "decimals": self.decimals, "counter": dict(self.counter), "models": self.models, "views": self.views,
              "notes": self.notes, "dims": self.dims, "balloons": self.balloons, "marks": self.marks, "lines": self.lines, "tables": self.tables}
         return json.dumps(d, separators=(",", ":"), default=_plain)
 
@@ -994,6 +1030,10 @@ class Drawing:
         o.set_sheet(sh.get("size", S.DEFAULT) if sh.get("size") in [s[0] for s in S.SIZES] else S.DEFAULT, sh.get("landscape", True), False)
         o.sheet["first_angle"] = bool(sh.get("first_angle", False))
         o.scale = float(d.get("scale") or 1.0)
+        try:
+            o.decimals = A.clean_dec(d.get("decimals"))
+        except ValueError:                                         # (a damaged file: Auto)
+            o.decimals = None
         o.counter.update({k: int(v) for k, v in (d.get("counter") or {}).items() if k in o.counter})
         o.models = [dict(m) for m in d.get("models", []) if isinstance(m, dict) and "id" in m]
         ids = {m["id"] for m in o.models}
@@ -1002,6 +1042,18 @@ class Drawing:
                 o.views.append(v)
         for k in ("dims", "marks"):
             setattr(o, k, [dict(x) for x in d.get(k, []) if isinstance(x, dict)])
+        for a in o.dims:                                           # what a person typed over a dimension, and its own decimals: whatever is damaged goes, the dimension stays
+            if "text" in a and not (isinstance(a["text"], str) and a["text"].strip()):
+                a.pop("text")
+            if "dec" in a:
+                try:
+                    k = A.clean_dec(a["dec"])
+                except ValueError:
+                    k = None
+                if k is None:
+                    a.pop("dec")
+                else:
+                    a["dec"] = k
         for k in ("notes", "balloons", "lines", "tables"):         # what is not a whole record is left out: the rest of the drawing opens
             setattr(o, k, [dict(x) for x in d.get(k, []) if isinstance(x, dict) and IT.valid(x)])
         for n in o.notes:                                          # a pattern that is damaged goes; the note is kept
@@ -1029,11 +1081,12 @@ class Drawing:
 
     def snapshot(self):
         """Everything that can change, as a value to come back to (undo): the models are shared, not copied (their data never changes in place)."""
-        return {"sheet": dict(self.sheet), "scale": self.scale, "counter": dict(self.counter), "models": [dict(m) for m in self.models], "views": copy.deepcopy(self.views),
+        return {"sheet": dict(self.sheet), "scale": self.scale, "decimals": self.decimals, "counter": dict(self.counter), "models": [dict(m) for m in self.models], "views": copy.deepcopy(self.views),
                 "annot": {k: copy.deepcopy(getattr(self, k)) for k in ANNOT}}
 
     def restore(self, snap):
         self.sheet, self.scale, self.counter = dict(snap["sheet"]), snap["scale"], dict(snap["counter"])
+        self.decimals = snap.get("decimals")
         self.models = [dict(m) for m in snap["models"]]
         self.views = copy.deepcopy(snap["views"])
         for k in ANNOT:

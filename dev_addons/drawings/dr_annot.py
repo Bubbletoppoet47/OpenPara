@@ -13,7 +13,9 @@ the new lines (rematch).  Where it is drawn is kept in paper millimetres (how fa
     new_dim(refs, bbox, kind, mode)  a dimension record from what was picked; None when the picks do not make a dimension.  A linear dimension measures horizontally ("h"), vertically
                                      ("v") or along the two points ("a") as the person chose: nothing guesses it from where the pointer is
     value(dim)                       the measured number, in the model's units (mm) or degrees
-    text(dim, fmt)                   what the dimension says: "100", "⌀12", "R6", "45°"  (fmt shows a length in the units of the program)
+    text(dim, fmt, dec, to_disp)     what the dimension says: "100", "⌀12", "R6", "45°"  (fmt shows a length in the units of the program).  The person can override it: dim["text"] is
+                                     shown exactly as typed; without it the measured text is made with dim["dec"] decimals, else the document's `dec`, else (Auto) 4 significant digits
+    measured_text(...)               the same, ignoring dim["text"] (what "Reset to measured" brings back)
     shape(dim, s, o)                 {"segs": [(N, 2) arrays], "kinds", "heads": [(tip, inward, size)], "at", "dir", "anchor"} on the sheet for a view of scale s with its origin at o
     place(dim, s, o, pointer)        sets where the dimension is drawn from where the pointer is (sheet mm); what it measures does not change
     new_mark(kind, refs, bbox) / mark_kind_for(refs) / mark_shape(mark, s, o)    center marks (a circle) and centerlines (two parallel lines)
@@ -27,6 +29,7 @@ import math
 
 import numpy as np
 
+DIM_KINDS = ("linear", "diameter", "radius", "angle")
 ARROW = 3.0                  # mm on paper
 GAP = 1.0                    # the space between the geometry and the start of an extension line
 OVER = 1.6                   # how far an extension line goes past the dimension line
@@ -323,18 +326,56 @@ def number_text(x, digits=4):
     return "0" if s in ("", "-0") else s
 
 
-def text(dim, fmt=None):
-    """What the dimension says.  `fmt(mm)` shows a length in the units of the program (File > Units); without it, millimetres."""
+DEC_MAX = 5                  # the most decimals a dimension can be asked to show
+
+
+def clean_dec(n):
+    """A number of decimals as the document and the dimensions keep it: None (Auto: 4 significant digits, an angle 2 decimals) or a whole number from 0 to DEC_MAX."""
+    if n is None or n == "":
+        return None
+    try:
+        k = int(n)
+    except (TypeError, ValueError):
+        raise ValueError(f"'{n}' is not a number of decimals.")
+    if k != n and not (isinstance(n, str) and n.strip() == str(k)) or not 0 <= k <= DEC_MAX:
+        raise ValueError(f"Decimals go from 0 to {DEC_MAX}.")
+    return k
+
+
+def fixed(x, dec):
+    """x with `dec` decimals, the trailing zeros kept (the usual drafting look: 12.30)."""
+    s = f"{x:.{int(dec)}f}"
+    return s[1:] if s.startswith("-") and float(s) == 0 else s
+
+
+def measured_text(dim, fmt=None, dec=None, to_disp=None):
+    """What the dimension measures, as text.  `dec` is the document's decimals (None: Auto); the dimension's own "dec" wins over it.  `to_disp(mm)` turns a length into the units of the
+    program (without it, millimetres); `fmt(mm)` is the Auto way of writing a length."""
+    own = dim.get("dec")
+    if own is not None:
+        dec = own
     v = value(dim)
     t = dim["type"]
     if t == "angle":
-        return number_text(v, 2) + "°"
-    show = fmt or number_text
+        return (number_text(v, 2) if dec is None else fixed(v, dec)) + "\u00b0"
+    if dec is None:
+        show = fmt or number_text
+    else:
+        conv = to_disp or (lambda mm: mm)
+        show = lambda mm: fixed(conv(mm), dec)
     if t == "diameter":
-        return "⌀" + show(v)
+        return "\u2300" + show(v)
     if t == "radius":
         return "R" + show(v)
     return show(v)
+
+
+def text(dim, fmt=None, dec=None, to_disp=None):
+    """What the dimension says: the text the person typed over it when there is one (as typed), else what it measures (measured_text)."""
+    over = dim.get("text")
+    if over is not None and str(over).strip():
+        return str(over)
+    return measured_text(dim, fmt, dec, to_disp)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the lines of a dimension

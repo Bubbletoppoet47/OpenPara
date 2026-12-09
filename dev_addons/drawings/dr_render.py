@@ -17,6 +17,7 @@ are text in the PDF (the same text as on the screen), at ISO 3.5 mm.
     r.hit_annot(x, y, tol)                                the id of the dimension / mark the point is on (its lines or its number within tol mm), None when there is none
     r.paint_ref(p, vid, ref, col, ...)                    a picked point / line / circle / arc of a view, highlighted
     r.fmt(mm)                                             how a length reads in a dimension (the units of the program); settable
+    r.text_of(dim)                                        what a dimension says (its typed text, else its measurement with the decimals of it or of the document)
     r.shape(a) / r.metrics(size)                          the shape of any item drawn over the views (notes, balloons, drawing items too), text measured with the real font
     r.paint_shape(p, shp, col, floor)                     one shape (a draft that is not in the document yet)
     r.handles_of(a)                                       the points of an item a person can drag: [(name, (x, y))] - the tip of a leader, the ends of a line ...
@@ -78,6 +79,15 @@ def default_fmt(mm):
         return A.number_text(mm)
 
 
+def default_to_disp(mm):
+    """A length of the model (mm) in the units of the program (File > Units), as a number."""
+    try:
+        import unitctl
+        return unitctl.to_disp(mm)
+    except Exception:                                              # noqa: BLE001 (no units module: millimetres)
+        return mm
+
+
 class Renderer:
     def __init__(self, drawing, fmt=None):
         self.d = drawing
@@ -85,6 +95,7 @@ class Renderer:
         self.shades = {}                                          # view id -> (mesh text, scale, pixels per sheet mm, QImage, Shaded) the picture of a shaded view
         self.shade_cap = SHADE_SCREEN_PX                          # the most pixels to the sheet mm of a picture (a PDF sets it to 200 dpi)
         self.fmt = fmt or default_fmt
+        self.to_disp = default_to_disp                             # (with a fixed number of decimals, a length is turned into the units of the program here, then written)
         self._metrics = {}
 
     # ---- the lines of a view on the sheet
@@ -316,7 +327,7 @@ class Renderer:
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(col))
         self._heads(p, shp["heads"], H)
-        self._text(p, A.text(a, self.fmt), shp["at"], shp["ang"], shp["anchor"], col, H)
+        self._text(p, self.text_of(a), shp["at"], shp["ang"], shp["anchor"], col, H)
 
     def _heads(self, p, heads, H):
         for tip, inward, size in heads:
@@ -324,6 +335,10 @@ class Renderer:
             bx, by = tip[0] + inward[0] * size, tip[1] + inward[1] * size
             half = size / 6.0
             p.drawPolygon(QPolygonF([QPointF(tip[0], H - tip[1]), QPointF(bx + nx * half, H - (by + ny * half)), QPointF(bx - nx * half, H - (by - ny * half))]))
+
+    def text_of(self, a):
+        """What a dimension says: the text typed over it, else what it measures with its decimals (its own, else the document's)."""
+        return A.text(a, self.fmt, self.d.decimals, self.to_disp)
 
     def number_width(self, text):
         """How wide the number of a dimension is on the sheet (mm): the width of the text in the sheet font, scaled the way _text scales it to TEXT_H."""
@@ -362,7 +377,7 @@ class Renderer:
                         continue
                     is_mark = a["type"] in ("center_mark", "centerline")
                     shp = A.mark_shape(a, v["scale"], v["origin"]) if is_mark else A.shape(a, v["scale"], v["origin"])
-                    d = A.distance(shp, (x, y), None if is_mark else self.number_width(A.text(a, self.fmt)))
+                    d = A.distance(shp, (x, y), None if is_mark else self.number_width(self.text_of(a)))
             except (KeyError, ValueError, IndexError, ZeroDivisionError, TypeError, DrawingError):
                 continue
             if d <= bd:
