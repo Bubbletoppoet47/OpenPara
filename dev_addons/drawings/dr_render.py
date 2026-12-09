@@ -50,16 +50,22 @@ SHADE_STEP = 1.5                 # the zoom a picture is made for is rounded up 
 SHADE_KEEP = 4.0                 # a picture that is up to this many times finer than needed is used as it is
 
 
-def sheet_font():
-    """The font of everything written on the sheet: the numbers of a dimension, notes, balloons.  The alternate letter forms that depend on the neighbours (a raised colon between capitals ...) are
-    off: they have no letter of their own, so a PDF would hand a strange character to whoever copies the text."""
-    f = QFont()
+def sheet_font(family=None, bold=False, italic=False, underline=False):
+    """The font of everything written on the sheet: the numbers of a dimension, notes, balloons, tables.  The alternate letter forms that depend on the neighbours (a raised colon between capitals ...) are
+    off: they have no letter of their own, so a PDF would hand a strange character to whoever copies the text.  A table's cell may ask for a family, bold, italic and underline."""
+    f = QFont(family) if family else QFont()
     f.setPixelSize(FONT_PX)
     for tag in ("calt", "case"):
         try:
             f.setFeature(QFont.Tag(tag), 0)
         except (AttributeError, TypeError):                           # a Qt without font features: the plain font
             break
+    if bold:
+        f.setBold(True)
+    if italic:
+        f.setItalic(True)
+    if underline:
+        f.setUnderline(True)
     return f
 
 
@@ -186,14 +192,15 @@ class Renderer:
                 continue
 
     # ---- notes, balloons and drawing items
-    def metrics(self, size):
-        """How big text of `size` points is (dr_items.Metrics), measured with the font the text is painted in."""
-        m = self._metrics.get(size)
+    def metrics(self, size, font=None, bold=False, italic=False):
+        """How big text of `size` points is (dr_items.Metrics), measured with the font the text is painted in (the sheet font, or a family, bold, italic of a table's cell)."""
+        key = (size, font or "", bool(bold), bool(italic))
+        m = self._metrics.get(key)
         if m is None:
-            fm = QFontMetricsF(sheet_font())
+            fm = QFontMetricsF(sheet_font(font, bold, italic))
             k = size * IT.PT / FONT_PX
             m = IT.Metrics(size, width=lambda t: fm.horizontalAdvance(t) * k, cap=(fm.capHeight() or fm.ascent() * 0.72) * k, pitch=fm.lineSpacing() * k)
-            self._metrics[size] = m
+            self._metrics[key] = m
         return m
 
     def shape(self, a):
@@ -231,6 +238,8 @@ class Renderer:
             path.arcTo(QRectF(cx - r, H - cy - r, 2 * r, 2 * r), math.degrees(a0), math.degrees(a1 - a0))
             p.drawPath(path)
         else:
+            for x0, y0, x1, y1, fc in shp.get("fills", []):          # the backgrounds of a table's cells, under the rules and the text
+                p.fillRect(QRectF(x0, H - y1, x1 - x0, y1 - y0), QColor(fc))
             if kind == "balloon":
                 (cx, cy), r = shp["circle"]
                 p.drawEllipse(QPointF(cx, H - cy), r, r)
@@ -243,7 +252,18 @@ class Renderer:
         self._heads(p, shp["heads"], H)
         for (x, y), r in shp["dots"]:
             p.drawEllipse(QPointF(x, H - y), r, r)
-        if shp["lines"]:
+        if shp.get("cells"):                                       # a table: every cell in its own size, family, weight and colour
+            for c in shp["cells"]:
+                f = sheet_font(c["font"] or None, c["bold"], c["italic"], c["underline"])
+                k = c["size"] * IT.PT / FONT_PX
+                p.save()
+                p.translate(QPointF(c["pos"][0], H - c["pos"][1]))
+                p.scale(k, k)
+                p.setFont(f)
+                p.setPen(QColor(c["color"]) if c["color"] else col)
+                p.drawText(QPointF(0, 0), c["text"])
+                p.restore()
+        elif shp["lines"]:
             f = sheet_font()
             k = shp["size"] * IT.PT / FONT_PX
             for text, (x, y) in shp["lines"]:
@@ -305,6 +325,12 @@ class Renderer:
             half = size / 6.0
             p.drawPolygon(QPolygonF([QPointF(tip[0], H - tip[1]), QPointF(bx + nx * half, H - (by + ny * half)), QPointF(bx - nx * half, H - (by - ny * half))]))
 
+    def number_width(self, text):
+        """How wide the number of a dimension is on the sheet (mm): the width of the text in the sheet font, scaled the way _text scales it to TEXT_H."""
+        fm = QFontMetricsF(sheet_font())
+        cap = fm.capHeight() or fm.ascent() * 0.72
+        return fm.horizontalAdvance(text) * A.TEXT_H / cap
+
     def _text(self, p, text, at, ang, anchor, col, H):
         """The numbers of a dimension: real text (a PDF keeps it as text), TEXT_H tall in capitals, centred / left / right of `at`, turned by ang (radians, y up)."""
         f = sheet_font()
@@ -334,8 +360,9 @@ class Renderer:
                     v = self._view_of(a)
                     if v is None:
                         continue
-                    shp = A.mark_shape(a, v["scale"], v["origin"]) if a["type"] in ("center_mark", "centerline") else A.shape(a, v["scale"], v["origin"])
-                    d = A.distance(shp, (x, y))
+                    is_mark = a["type"] in ("center_mark", "centerline")
+                    shp = A.mark_shape(a, v["scale"], v["origin"]) if is_mark else A.shape(a, v["scale"], v["origin"])
+                    d = A.distance(shp, (x, y), None if is_mark else self.number_width(A.text(a, self.fmt)))
             except (KeyError, ValueError, IndexError, ZeroDivisionError, TypeError, DrawingError):
                 continue
             if d <= bd:

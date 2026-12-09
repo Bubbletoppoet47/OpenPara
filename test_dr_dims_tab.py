@@ -12,8 +12,8 @@ import tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "dev_addons", "drawings"), os.path.join(HERE, "dev_addons", "workbench"), os.path.join(HERE, "shared"), HERE]
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QEvent, QPointF, Qt
+from PyQt6.QtGui import QColor, QMouseEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -369,6 +369,41 @@ QTest.mouseRelease(cv, Qt.MouseButton.LeftButton, pos=at(*S((70, 87.65))))
 settle()
 dn = t.d.dims[0]
 ok(near(abs(dn["t"]), 20.0, 2 * tol) and near(dn["dist"], dist_before, 1e-9) and len(t.undo_stack) == n8 + 1, f"dragged by its number: the number slid 20 mm along the line, the line stayed ({dn['t']:.1f}, {dn['dist']:.1f})")
+# the number is a box: its far ends can be grabbed, not only the middle of it; and what is grabbed by it moves the whole dimension (the line with it)
+tw = cv.r.number_width(A.text(dn, cv.r.fmt))
+shn = t.d.dim_shape(dn)
+ok(tw > 2 * A.TEXT_H * 0.5 and A.number_distance(shn, (shn["at"][0] + tw / 2 - 0.3, shn["at"][1]), tw) == 0.0 and A.number_distance(shn, (shn["at"][0] + tw / 2 + 3.0, shn["at"][1]), tw) > 2.0,
+   f"the number is as wide as its digits ({tw:.1f} mm): the end of them is on it, 3 mm past them is not")
+cv.set_selected_annot(None)
+nx, ny = shn["at"]
+n9 = len(t.undo_stack)
+t_before, side_before = dn["t"], dn["side"]
+px0 = (nx + tw / 2 - 0.4, ny)
+QTest.mousePress(cv, Qt.MouseButton.LeftButton, pos=at(*px0))
+ok(cv.drag is not None and cv.drag.get("text") is True, "pressed on the far end of the digits: that is the number")
+QTest.mouseMove(cv, at(px0[0] + 5, px0[1] + 5))
+QTest.mouseMove(cv, at(px0[0] + 10, px0[1] + 10))
+QTest.mouseRelease(cv, Qt.MouseButton.LeftButton, pos=at(px0[0] + 10, px0[1] + 10))
+settle()
+dn = t.d.dims[0]
+ok(near(abs(dn["t"] - t_before), 10.0, 2 * tol) and near(dn["dist"], dist_before + 10.0, 2 * tol) and len(t.undo_stack) == n9 + 1,
+   f"dragged by the number 10 mm along and 10 mm away: the number and the line both moved, one undo step (t {dn['t']:.1f}, dist {dn['dist']:.1f})")
+t.do_undo()
+settle()
+ok(near(t.d.dims[0]["dist"], dist_before, 2 * tol) and near(t.d.dims[0]["t"], t_before, 2 * tol), "undo puts both back")
+# Shift keeps the line where it is and slides the number along it (what a drag by the number did before)
+shn = t.d.dim_shape(t.d.dims[0])
+px1 = tuple(shn["at"])
+QTest.mousePress(cv, Qt.MouseButton.LeftButton, pos=at(*px1))
+for dx, dy in ((5, 5), (10, 10)):
+    sp_ = cv.to_screen(px1[0] + dx, px1[1] + dy)
+    app.sendEvent(cv, QMouseEvent(QEvent.Type.MouseMove, sp_, cv.mapToGlobal(sp_), Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier))
+QTest.mouseRelease(cv, Qt.MouseButton.LeftButton, pos=at(px1[0] + 10, px1[1] + 10))
+settle()
+dn = t.d.dims[0]
+ok(near(dn["dist"], dist_before, 2 * tol) and near(abs(dn["t"] - t_before), 10.0, 2 * tol), f"with Shift: the line stays ({dn['dist']:.1f}) and the number slides 10 mm along it ({dn['t'] - t_before:.1f})")
+t.do_undo()
+settle()
 cv.set_selected_annot(None)
 click(*S((20, 85)))
 ok(cv.sel_annot == d1id, "it is where it was dragged to")

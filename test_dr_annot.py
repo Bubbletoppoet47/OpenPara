@@ -172,7 +172,12 @@ ok(nearp(sp["segs"][0][0], (100 + A.GAP, 0)) and nearp(sp["segs"][0][1], (120 + 
    "the extension lines start a gap past the END of each line and go on past the dimension line")
 dp["dist"] = -50.0
 spi = A.shape(dp, 1.0, (0, 0))
-ok(spi["kinds"] == ["dim"] and nearp(spi["segs"][0][0], (50, 0)) and nearp(spi["segs"][0][1], (50, 10)), "placed between the lines (x = 50): just the dimension line, no extension lines")
+ok(spi["kinds"] == ["ext", "ext", "dim"] and nearp(spi["segs"][2][0], (100 + A.EDGE_MIN, 0)) and nearp(spi["segs"][2][1], (100 + A.EDGE_MIN, 10)),
+   "stored between the lines (x = 50): the dimension line is kept outside the edges it measures (EDGE_MIN past their ends), so its extension lines show what it measures")
+ok(near(dp["dist"], -50.0), "and what was stored is not touched")
+dp1 = A.new_dim([A.ref_of(line((0, 0), (100, 0)))], (0, 0, 100, 0))
+dp1["side"], dp1["dist"] = 1, -2.0
+ok(near(A.edge_dist(dp1, -2.0), -2.0), "a dimension of one line (its two ends) may keep a distance below EDGE_MIN: its extension lines are drawn anyway")
 
 # a circle: diameter and radius
 dc = A.new_dim([C1], (0, 0, 100, 10))
@@ -235,7 +240,20 @@ pp = A.new_dim([L1, L2], (0, 0, 100, 10))
 A.place(pp, 1.0, (0, 0), (130, 5))
 ok(near(pp["dist"], 30.0) and A.shape(pp, 1.0, (0, 0))["segs"][-1][0][0] == 130, "two parallel lines: the dimension line goes where the pointer is, 30 mm beyond their ends")
 A.place(pp, 1.0, (0, 0), (40, 5))
-ok(near(pp["dist"], -40.0) and nearp(A.shape(pp, 1.0, (0, 0))["segs"][-1][0], (40, 0)), "or between them")
+ok(near(pp["dist"], A.EDGE_MIN) and pp["side"] == 1 and nearp(A.shape(pp, 1.0, (0, 0))["segs"][-1][0], (-A.EDGE_MIN, 0)),
+   "the pointer between the lines: the dimension line goes to just outside the nearer end (never across the edges), with its extension lines")
+A.place(pp, 1.0, (0, 0), (70, 5))
+ok(near(pp["dist"], A.EDGE_MIN) and pp["side"] == -1 and nearp(A.shape(pp, 1.0, (0, 0))["segs"][-1][0], (100 + A.EDGE_MIN, 0)) and sum(k == "ext" for k in A.shape(pp, 1.0, (0, 0))["kinds"]) == 2,
+   "nearer the other end: just outside that one")
+# the case that was seen on a sheet: two edges of a plate, the pointer inside the plate, a horizontal and a vertical dimension
+W_, H_ = 6.75, 3.27
+for mode, a_, b_, want in (("h", (0, 0), (0, H_), W_), ("v", (0, 0), (W_, 0), H_)):
+    e1 = A.ref_of(line(a_, b_))
+    e2 = A.ref_of(line((W_, 0) if mode == "h" else (0, H_), (W_, H_)))
+    dq = A.new_dim([e1, e2], (0, 0, W_, H_), "linear", mode)
+    A.place(dq, 1.0, (0, 0), (W_ / 2, H_ / 2))
+    shq = A.shape(dq, 1.0, (0, 0))
+    ok(near(A.value(dq), want) and sum(k == "ext" for k in shq["kinds"]) == 2, f"two edges, type {mode}, the pointer in the middle of the plate: measures {want} and has both extension lines")
 pc = A.new_dim([C1], (0, 0, 100, 10))
 A.place(pc, 2.0, (10.0, 20.0), (50.0, 40.0))
 ok(near(pc["lab"][0], 50 - (10 + 2 * 30)) and near(pc["lab"][1], 40 - (20 + 2 * 5)), "a circle: the label goes where the pointer is, kept from the centre")

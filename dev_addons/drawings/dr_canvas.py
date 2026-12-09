@@ -18,6 +18,9 @@ Annotation tools (tool_begin(name): "dim" Dimension, "center_mark", "centerline"
           line, rect, circle, arc    drawn on the sheet by clicking points (they snap to the corners of the views and to the ends of what is already drawn); a line carries on from its end
           A click on a dimension / mark / note / balloon / drawn item with no tool selects it (blue); drag it to move it, drag the squares on it (a leader's tip, the ends of a line, the radius of a
           circle ...) to change it; double-click a note or a balloon to edit its text; Delete removes it.
+          A table is edited where it lies (dr_tabledit.TableEditor, `canvas.te`): click a cell to pick it (type to replace, F2 / Enter / double-click to change what it says, Tab / Enter / the arrows
+          move on), the strips beside the table pick a whole row or column, the "+" on its rules adds one, the right click is the menu (cut, copy, paste, insert, delete, clear), Delete clears the
+          picked cells, and the grip at its corner (or its outer rule) moves it.  Delete with the whole table picked (the grip) takes it away.
 
 Signals:  edit_requested(id)  a note or a balloon was double-clicked   options_changed()  the canvas changed an option of a tool (the next balloon number)
           selection_changed(vid or None)   changed(what)  the document changed ("move", "place", "delete", "dim", "mark", "annot_move", "annot_delete" ...)   hint(text)
@@ -25,7 +28,7 @@ Signals:  edit_requested(id)  a note or a balloon was double-clicked   options_c
 """
 import math
 
-from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QCursor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import QWidget
 
@@ -33,6 +36,7 @@ import dr_annot as A
 import dr_items as IT
 import dr_render as R
 from dr_model import DrawingError
+from dr_tabledit import TableEditor
 
 CANVAS = QColor("#a9b1bf")
 SHEET = QColor("#ffffff")
@@ -89,6 +93,7 @@ class SheetCanvas(QWidget):
         self.snap_mark = None                       # where it snapped to
         self.pattern_note = None                    # the note the pattern tool is working on
         self.pattern_pick = 0                       # 1 or 2: the next click on a line of a view gives the direction of that direction of the pattern
+        self.te = TableEditor(self)                 # the tables are edited on the sheet (cells, rows, columns, the "+"), see dr_tabledit
 
     # ---- coordinates
     def sheet_h(self):
@@ -138,6 +143,8 @@ class SheetCanvas(QWidget):
         if self.float_annot is not None and not any(a.get("id") == self.float_annot for a in self.d.sheet_items()):
             self.float_annot = None
         self.picks = [pk for pk in self.picks if any(v["id"] == pk[0] for v in self.d.views)]
+        self.te.on_annot_selected(self.sel_annot)
+        self.te.sync()
         self.update()
 
     def set_selected(self, vid, emit=True):
@@ -158,6 +165,7 @@ class SheetCanvas(QWidget):
         if aid == self.sel_annot:
             return
         self.sel_annot = aid
+        self.te.on_annot_selected(aid)
         if emit:
             self.annot_selected.emit(aid)
         self.update()
@@ -388,13 +396,20 @@ class SheetCanvas(QWidget):
         return (vid, ref) if ref is not None else None
 
     def _on_number(self, a, x, y):
-        """True when a click at (x, y) is on the number of the dimension (not on its lines): dragging it then slides the number along its line."""
+        """True when a click at (x, y) is on the number of the dimension (the box of its digits, not its lines): dragging it then moves the whole dimension, the line with it."""
         try:
             shp = self.d.dim_shape(a)
+            return A.number_distance(shp, (x, y), self.r.number_width(A.text(a, self.r.fmt))) <= 0.6
         except Exception:                                          # noqa: BLE001
             return False
-        at = shp.get("at")
-        return at is not None and math.hypot(x - at[0], y - at[1]) <= A.TEXT_H * 1.2
+
+    def _grab_of(self, a, x, y):
+        """How far the pointer is from the part of the dimension that follows it (sheet mm): grabbed by its number, the number stays under the pointer instead of jumping to it."""
+        try:
+            ref = self.d.dim_shape(a).get("ref")
+        except Exception:                                          # noqa: BLE001
+            ref = None
+        return (ref[0] - x, ref[1] - y) if ref is not None else (0.0, 0.0)
 
     def _tool_press(self, x, y):
         if self.tool == "note":
@@ -638,7 +653,7 @@ class SheetCanvas(QWidget):
         self.changed.emit("table")
         self.tool_changed.emit(None)
         self.set_selected_annot(t["id"])
-        self.hint.emit("Table added.  Type the cells in its Details on the left; drag it to move it.")
+        self.hint.emit("Table added.  Click a cell and type; the grip at its corner moves it.")
         self.update()
 
     def _balloon_press(self, x, y):
@@ -742,6 +757,7 @@ class SheetCanvas(QWidget):
 
     # ---- painting
     def paintEvent(self, ev):
+        self.te.sync_editor()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.fillRect(self.rect(), CANVAS)
@@ -765,6 +781,7 @@ class SheetCanvas(QWidget):
             except DrawingError:
                 pass
         self._paint_tool(p)
+        self.te.paint(p, self.sheet_h())
         p.restore()
         if not self.d.views and self.float_id is None:
             self._empty(p, sheet)
@@ -798,6 +815,9 @@ class SheetCanvas(QWidget):
                 self.tool_cancel()
             elif self.mode != "select":
                 self.end_place()
+            else:
+                x, y = self.to_sheet(pos)
+                self.te.context_menu(x, y, ev.globalPosition().toPoint())
             return
         if ev.button() != Qt.MouseButton.LeftButton:
             return
@@ -814,12 +834,16 @@ class SheetCanvas(QWidget):
             self.drag = {"item": self.sel_annot, "handle": h, "last": (x, y), "moved": False}
             self.setCursor(Qt.CursorShape.CrossCursor)
             return
+        if self.te.press(x, y, ev):                                        # a table: its cells, strips, "+" and grip
+            return
+        self.te.close_edit(commit=True)
         aid = self.r.hit_annot(x, y, PICK_PX / self.k)
         if aid is not None:
             self.set_selected_annot(aid)
             a = next((a for a in self.d.dims if a["id"] == aid), None)
             if a is not None:
-                self.drag = {"aid": aid, "moved": False, "text": self._on_number(a, x, y)}
+                on_num = self._on_number(a, x, y)
+                self.drag = {"aid": aid, "moved": False, "text": on_num, "grab": self._grab_of(a, x, y) if on_num else (0.0, 0.0)}
                 self.setCursor(Qt.CursorShape.SizeAllCursor)
             elif any(b["id"] == aid for b in self.d.notes + self.d.balloons + self.d.lines + self.d.tables):
                 self.drag = {"item": aid, "handle": None, "last": (x, y), "moved": False}
@@ -851,6 +875,9 @@ class SheetCanvas(QWidget):
     def mouseDoubleClickEvent(self, ev):
         if ev.button() == Qt.MouseButton.LeftButton and not self.tool and self.mode == "select":
             x, y = self.to_sheet(ev.position())
+            self.drag = None
+            if self.te.double_click(x, y):                                 # a cell of a table: its text is typed in
+                return
             aid = self.r.hit_annot(x, y, PICK_PX / self.k)
             if aid is not None and any(b["id"] == aid for b in self.d.notes + self.d.balloons):
                 self.drag = None
@@ -871,14 +898,22 @@ class SheetCanvas(QWidget):
             self.fitted = False
             self.update()
             return
+        if self.te.pick is not None and not self.drag:                      # the button is down on cells, a row or a column of a table: the pick grows
+            self.te.move(x, y, ev)
+            return
         if self.drag and "aid" in self.drag:
             try:
                 a = self.d.annot(self.drag["aid"])
                 keep = {k: a[k] for k in ("t", "dist", "side", "mode") if k in a}
-                self.d.place_annot(a["id"], (x, y))
-                if a["type"] == "linear":                          # the number slides along its line, or the line moves: not both
-                    for k in (("dist", "side", "mode") if self.drag["text"] else ("t",)):
-                        a[k] = keep[k]
+                gx, gy = self.drag.get("grab", (0.0, 0.0))
+                self.d.place_annot(a["id"], (x + gx, y + gy))
+                if a["type"] == "linear":
+                    if self.drag["text"]:                          # grabbed by the number: the whole dimension moves with it; Shift holds the line and slides the number along it
+                        if ev.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                            for k in ("dist", "side", "mode"):
+                                a[k] = keep[k]
+                    else:                                          # grabbed by a line: the line moves, the number keeps its place along it
+                        a["t"] = keep["t"]
                 self.drag["moved"] = True
             except Exception:                                      # noqa: BLE001
                 pass
@@ -913,6 +948,11 @@ class SheetCanvas(QWidget):
         if self.mode != "select":
             self._follow((x, y))
             return
+        if self.te.move(x, y, ev):                                         # over a table: its strips and "+" show
+            if self.hover_annot is not None or self.hover is not None:
+                self.hover_annot, self.hover = None, None
+                self.update()
+            return
         ha = self.r.hit_annot(x, y, PICK_PX / self.k)
         if ha != self.hover_annot:
             self.hover_annot = ha
@@ -923,6 +963,7 @@ class SheetCanvas(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, ev):
+        self.te.release()
         if self.drag:
             moved = self.drag.get("moved")
             self._last_drag, self.drag = self.drag, None
@@ -934,6 +975,7 @@ class SheetCanvas(QWidget):
             self.update()
 
     def leaveEvent(self, ev):
+        self.te.leave()
         if self.hover is not None:
             self.hover = None
             self.update()
@@ -942,6 +984,8 @@ class SheetCanvas(QWidget):
         if ev.key() == Qt.Key.Key_Space and not ev.isAutoRepeat():
             self.space = True
             self.setCursor(Qt.CursorShape.OpenHandCursor)
+            return
+        if self.mode == "select" and not self.tool and self.te.key(ev):    # a picked cell of a table takes the keys first
             return
         if ev.key() == Qt.Key.Key_Escape:
             if self.tool:
@@ -960,6 +1004,19 @@ class SheetCanvas(QWidget):
             return
         super().keyPressEvent(ev)
 
+    def focusNextPrevChild(self, nxt):
+        """Tab belongs to the table while a cell is picked: it moves to the next cell instead of leaving the sheet."""
+        if self.te.active() and self.mode == "select" and not self.tool:
+            return False
+        return super().focusNextPrevChild(nxt)
+
+    def event(self, ev):
+        """The keys the table uses are not left to the shortcuts of the window (Delete, Backspace, Tab, Ctrl+C / X / V ...) while a cell is picked."""
+        if ev.type() == QEvent.Type.ShortcutOverride and self.te.active() and self.mode == "select" and not self.tool and self.te.wants(ev):
+            ev.accept()
+            return True
+        return super().event(ev)
+
     def keyReleaseEvent(self, ev):
         if ev.key() == Qt.Key.Key_Space and not ev.isAutoRepeat():
             self.space = False
@@ -974,6 +1031,7 @@ class SheetCanvas(QWidget):
         if self.sel_annot:
             aid = self.sel_annot
             self.sel_annot = None
+            self.te.reset()
             try:
                 gone = self.d.remove_annot(aid)
             except Exception:                                      # noqa: BLE001

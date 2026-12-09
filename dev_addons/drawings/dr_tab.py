@@ -740,6 +740,27 @@ class DrawingTab(QWidget):
             return
         self.table_edit(self.d.set_table_col, aid, col, new_al, new_w)
 
+    def set_table_format(self, aid, cells, reset=False, **style):
+        """How cells look (font, size, bold, italic, underline, color, fill, align): cells = [(row, column)]; one step to undo.  -> True when it was done."""
+        return self.table_edit(self.d.set_table_format, aid, cells, reset, **style)
+
+    def table_remove_many(self, aid, kind, indices):
+        """Takes away several rows (kind "row") or columns ("col") of a table in one step to undo; the last row / column cannot go."""
+        try:
+            t = self.d.table(aid)
+        except M.DrawingError:
+            return False
+        have = len(t["rows"]) if kind == "row" else len(t["rows"][0])
+        idx = sorted({int(i) for i in indices}, reverse=True)
+        if not idx or len(idx) >= have:
+            self.status.say(f"A table keeps at least one {'row' if kind == 'row' else 'column'}: delete the table instead.", "bad")
+            return False
+
+        def go():
+            for i in idx:
+                self.d.table_remove(aid, kind, i)
+        return self.table_edit(go)
+
     def set_balloon_text(self, aid, text):
         try:
             b = self.d.annot(aid)

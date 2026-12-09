@@ -30,6 +30,7 @@ import numpy as np
 ARROW = 3.0                  # mm on paper
 GAP = 1.0                    # the space between the geometry and the start of an extension line
 OVER = 1.6                   # how far an extension line goes past the dimension line
+EDGE_MIN = 3.0               # a dimension line that measures from an edge keeps at least this far outside the edges it measures (so its extension lines always show what it measures)
 TEXT_H = 3.5                 # height of the numbers (ISO 3.5)
 TEXT_LIFT = 0.9              # the numbers sit this far above their line
 TEXT_W = 2.8                 # the width of one character of a number (for keeping a number clear of a line that is not straight under it)
@@ -355,10 +356,18 @@ def _sheet_items(dim, s, o):
     return [(it[0],) + tuple(_T(p, s, o) for p in it[1:]) for it in items], u
 
 
+def edge_dist(dim, dist):
+    """How far a linear dimension's line is from the farthest of what it measures.  When it measures from an EDGE (a line), the dimension line stays outside the edges, at least EDGE_MIN
+    away, so that the extension lines are there and show what is measured; a dimension of points may go anywhere (its extension lines are always drawn)."""
+    if any(r.get("k") == "line" for r in dim.get("refs", [])) and len(dim.get("refs", [])) > 1:
+        return max(float(dist), EDGE_MIN)
+    return float(dist)
+
+
 def _linear(dim, s, o):
     sit, u = _sheet_items(dim, s, o)
     n = (-u[1], u[0])
-    side, dist = dim.get("side", 1), dim.get("dist", 8.0)
+    side, dist = dim.get("side", 1), edge_dist(dim, dim.get("dist", 8.0))
     q = lambda P: _dot(P, n)
     tt = lambda P: _dot(P, u)
     qs = [q(P) for it in sit for P in it[1:]]
@@ -398,7 +407,7 @@ def _linear(dim, s, o):
     lift = TEXT_LIFT + TEXT_H / 2.0
     m = pt(tm)
     return {"segs": segs, "kinds": kinds, "heads": heads, "at": (m[0] + nd[0] * lift, m[1] + nd[1] * lift), "dir": ud, "anchor": "center", "ang": math.atan2(ud[1], ud[0]),
-            "span": (lo, hi), "q": qL, "u": u, "n": n}
+            "span": (lo, hi), "q": qL, "u": u, "n": n, "ref": m}
 
 
 def _round(dim, s, o):
@@ -426,7 +435,7 @@ def _round(dim, s, o):
     else:
         mid = C if dim["type"] == "diameter" else ((C[0] + P[0]) / 2.0, (C[1] + P[1]) / 2.0)
         at, anchor = (mid[0] - e[1] * lift, mid[1] + e[0] * lift), "center"
-    return {"segs": segs, "kinds": ["dim"], "heads": heads, "at": at, "dir": (1.0, 0.0), "anchor": anchor, "ang": 0.0, "c": C, "r": rs}
+    return {"segs": segs, "kinds": ["dim"], "heads": heads, "at": at, "dir": (1.0, 0.0), "anchor": anchor, "ang": 0.0, "c": C, "r": rs, "ref": L}
 
 
 def _angle(dim, s, o):
@@ -456,7 +465,7 @@ def _angle(dim, s, o):
     w = TEXT_W * len(text(dim))                                    # the number is a box: keep its nearest corner, not its middle, clear of the arc
     rr = rho + TEXT_LIFT + abs(math.cos(th)) * w / 2.0 + abs(math.sin(th)) * TEXT_H / 2.0
     return {"segs": segs, "kinds": kinds, "heads": heads, "at": (Is[0] + rr * math.cos(th), Is[1] + rr * math.sin(th)), "dir": (1.0, 0.0), "anchor": "center", "ang": 0.0,
-            "corner": Is}
+            "corner": Is, "ref": (Is[0] + rho * math.cos(th), Is[1] + rho * math.sin(th))}
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- placing
@@ -472,9 +481,9 @@ def place(dim, s, o, pointer):
         hi, lo = max(qs), min(qs)
         qp = _dot(pointer, n)
         if qp >= (hi + lo) / 2.0:
-            dim["side"], dim["dist"] = 1, qp - hi
+            dim["side"], dim["dist"] = 1, edge_dist(dim, qp - hi)
         else:
-            dim["side"], dim["dist"] = -1, lo - qp
+            dim["side"], dim["dist"] = -1, edge_dist(dim, lo - qp)
         ts = [_dot(it[1], u) for it in sit]
         dim["t"] = _dot(pointer, u) - (min(ts) + max(ts)) / 2.0
     elif t in ("diameter", "radius"):
@@ -683,13 +692,32 @@ def turn_annot(a, step):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- hit test
-def distance(shp, p):
-    """How far p is from the lines of a dimension / mark (and from its number): sheet mm."""
+def number_box(shp, width):
+    """The box of a dimension's number in its own frame: (x0, x1, y0, y1) about shp["at"], turned by shp["ang"]; `width` is how wide the number is (sheet mm)."""
+    anchor = shp.get("anchor", "center")
+    x0 = -width / 2.0 if anchor == "center" else 0.0 if anchor == "left" else -width
+    return x0, x0 + width, -TEXT_H / 2.0, TEXT_H / 2.0
+
+
+def number_distance(shp, p, width):
+    """How far p is from the number of a dimension (0 on it): the real box of the digits, turned with the dimension, not a circle about the middle of it."""
+    at = shp.get("at")
+    if at is None:
+        return 1e9
+    ca, sa = math.cos(shp.get("ang", 0.0)), math.sin(shp.get("ang", 0.0))
+    dx, dy = p[0] - at[0], p[1] - at[1]
+    lx, ly = dx * ca + dy * sa, -dx * sa + dy * ca                 # p in the number's own frame
+    x0, x1, y0, y1 = number_box(shp, width)
+    return math.hypot(max(x0 - lx, 0.0, lx - x1), max(y0 - ly, 0.0, ly - y1))
+
+
+def distance(shp, p, width=None):
+    """How far p is from the lines of a dimension / mark (and from its number): sheet mm.  `width` is the width of the number (sheet mm) when the caller knows it (the renderer measures it
+    with the font); without it a number is as wide as TEXT_W says for the four digits it usually has."""
     best = 1e9
     for sg in shp.get("segs", []):
         for i in range(len(sg) - 1):
             best = min(best, _seg_dist(p, sg[i], sg[i + 1]))
-    at = shp.get("at")
-    if at is not None:
-        best = min(best, max(0.0, math.hypot(p[0] - at[0], p[1] - at[1]) - TEXT_H))
+    if shp.get("at") is not None:
+        best = min(best, number_distance(shp, p, width if width is not None else TEXT_W * 4))
     return best

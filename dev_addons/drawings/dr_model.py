@@ -24,7 +24,7 @@ annotations.  Saved as an .opdraw file (JSON).
     d.add_dim / add_mark / remove_annot         a dimension may be taken off a centerline (its refs carry "mark": the id of the centerline, dr_annot.mark_ref); removing the
                                                 centerline removes those dimensions too (-> their ids)
     d.add_note / set_note / add_balloon / set_balloon_text / add_item / set_tip / move_item / drag_handle      notes, balloons and the lines, rectangles, circles and arcs of the sheet
-    d.add_table(pos, rows=None, ...) / set_table / set_table_cells / paste_table / table_insert / table_remove / set_table_col      tables typed by hand (a bill of materials to start
+    d.add_table(pos, rows=None, ...) / set_table / set_table_cells / set_table_format / paste_table / table_insert / table_remove / set_table_col      tables typed by hand (a bill of materials to start
                                                 from); the cells are as wide and as tall as their text
     d.set_pattern(note, remove=False, a1=, s1=, c1=, a2=, s2=, c2=)     the Linear Note Pattern of a note: c1 notes s1 mm apart along a1 degrees, in c2 rows s2 mm apart along a2
     d.to_json() / Drawing.from_json(text)       the file; the lines of every view are in it (a drawing opens at once and shows without its models)
@@ -719,6 +719,45 @@ class Drawing:
             t["rows"][r][c] = IT.clean_cell(txt)
         return t
 
+    def set_table_format(self, aid, cells, reset=False, **style):
+        """Sets how cells look: cells = [(row, column), ...]; style any of font (a family), size (points), bold, italic, underline (true / false), color and fill ("#rrggbb"), align ("left" | "center" |
+        "right").  A value of None puts that one back to the table's own; reset=True puts them all back.  A cell that is not in the table, or a value out of range, is refused (and then none is changed)."""
+        t = self.table(aid)
+        nr, nc = len(t["rows"]), len(t["rows"][0])
+        cells = [(int(r), int(c)) for r, c in cells]
+        if not cells:
+            raise DrawingError("Pick the cells first.")
+        for (r, c) in cells:
+            if not (0 <= r < nr and 0 <= c < nc):
+                raise DrawingError("That cell is not in the table.")
+        bad = [k for k in style if k not in IT.TABLE_FMT_KEYS]
+        if bad:
+            raise DrawingError(f"A cell has {', '.join(IT.TABLE_FMT_KEYS)}; not '{bad[0]}'.")
+        if style.get("size") is not None:
+            try:
+                z = float(style["size"])
+            except (TypeError, ValueError):
+                raise DrawingError("The size of the text must be a number of points.")
+            if not (2.0 <= z <= 200.0):
+                raise DrawingError("The size of the text must be between 2 and 200 points.")
+        for k in ("color", "fill"):
+            if style.get(k) is not None and IT._hex(style[k]) is None:
+                raise DrawingError(f"The {k} is written like #ff8800.")
+        if style.get("align") is not None and style["align"] not in IT.TABLE_ALIGNS:
+            raise DrawingError("The alignment is left, center or right.")
+        if style.get("font") is not None and not str(style["font"]).strip():
+            raise DrawingError("The font needs a name.")
+        IT.sync_fmt(t)
+        for (r, c) in cells:
+            cur = {} if reset else dict(t["fmt"][r][c] or {})
+            for k, v in style.items():
+                if v is None or v is False:
+                    cur.pop(k, None)
+                else:
+                    cur[k] = v
+            t["fmt"][r][c] = IT.clean_fmt(cur)
+        return t
+
     def paste_table(self, aid, row, col, text):
         """Puts text copied from a spreadsheet (tabs between cells, a new line between rows) into the table with its first cell at (row, col); the table grows to take it, up to
         IT.TABLE_MAX_ROWS rows and IT.TABLE_MAX_COLS columns.  -> (rows, columns, clipped): what went in, and whether the rest did not fit."""
@@ -736,6 +775,7 @@ class Drawing:
         t["rows"].extend([[""] * new_c for _ in range(new_r - nr)])
         t["align"].extend(["left"] * (new_c - nc))
         t["widths"].extend([0.0] * (new_c - nc))
+        IT.sync_fmt(t)
         done_r = done_c = 0
         for i, line in enumerate(cells):
             if row + i >= new_r:
@@ -755,13 +795,21 @@ class Drawing:
             if nr >= IT.TABLE_MAX_ROWS:
                 raise DrawingError(f"A table has at most {IT.TABLE_MAX_ROWS} rows.")
             at = max(0, min(nr, int(at)))
+            IT.sync_fmt(t)
+            near = at - 1 if at > 0 else 0                         # the new row looks like the one above it (the first row like the one under it), except a header: that one is its own
+            src = t["fmt"][near] if not (t.get("header") and near == 0 and nr > 1) else [None] * nc
             t["rows"].insert(at, [""] * nc)
+            t["fmt"].insert(at, [dict(f) if f else None for f in src])
         elif kind == "col":
             if nc >= IT.TABLE_MAX_COLS:
                 raise DrawingError(f"A table has at most {IT.TABLE_MAX_COLS} columns.")
             at = max(0, min(nc, int(at)))
-            for r in t["rows"]:
+            IT.sync_fmt(t)
+            near = at - 1 if at > 0 else 0
+            for i, r in enumerate(t["rows"]):
+                f = t["fmt"][i][near]
                 r.insert(at, "")
+                t["fmt"][i].insert(at, dict(f) if f else None)
             t["align"].insert(at, "left")
             t["widths"].insert(at, 0.0)
         else:
@@ -777,14 +825,18 @@ class Drawing:
                 raise DrawingError("A table keeps at least one row: delete the table instead.")
             if not 0 <= at < nr:
                 raise DrawingError("That row is not in the table.")
+            IT.sync_fmt(t)
             del t["rows"][at]
+            del t["fmt"][at]
         elif kind == "col":
             if nc <= 1:
                 raise DrawingError("A table keeps at least one column: delete the table instead.")
             if not 0 <= at < nc:
                 raise DrawingError("That column is not in the table.")
-            for r in t["rows"]:
+            IT.sync_fmt(t)
+            for i, r in enumerate(t["rows"]):
                 del r[at]
+                del t["fmt"][i][at]
             del t["align"][at]
             del t["widths"][at]
         else:

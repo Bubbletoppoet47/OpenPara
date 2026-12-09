@@ -8,16 +8,16 @@
                                   just put down is the one they change
     ToolPanel(tab)                Dimension (the person picks the type: Horizontal, Vertical, Aligned, Diameter, Radius, Angle) / Center Mark / Centerline / Note / Balloon / Linear Note Pattern / Line / Rectangle / Circle / Arc: what to click, the options of the tool
                                   (a note's text, size and leader; the number of the next balloon; the direction, spacing and number of a note pattern), and ✔ OK to leave the tool
-    TableGrid                     the grid a table is typed in (in the Details of a table): cells as in a spreadsheet; Ctrl+V pastes cells copied from one, Delete empties the cells picked
+    ColorButton                   a colour for the text or the background of table cells: a small palette, none, and More colours...
     OutlinePanel(tab)             the tree of the drawing (sheet, models, views and what is drawn on each, the notes, what is drawn on the sheet) with the Details of the selected item below it
 
 A panel never changes the document itself: it asks the tab (dr_tab.DrawingTab), which keeps the undo and the dirty mark.
 """
 from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QKeySequence, QPainter, QPen
-from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                             QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QStackedWidget, QTableWidget, QTableWidgetItem, QToolButton, QTreeWidget,
-                             QTreeWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPen, QPixmap
+from PyQt6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel,
+                             QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QStackedWidget, QToolButton, QTreeWidget, QTreeWidgetItem,
+                             QVBoxLayout, QWidget)
 
 import dr_annot as A
 import dr_icons as I
@@ -29,6 +29,8 @@ import ui_kit
 
 STYLE_BUTTONS = [("wireframe", "Wireframe"), ("hlv", "Hidden Lines\nVisible"), ("hlr", "Hidden Lines\nRemoved"), ("shaded_edges", "Shaded With\nEdges"), ("shaded", "Shaded")]
 DIM_ICON = {"h": "dr_dim_h", "v": "dr_dim_v", "a": "dr_dim_len", "dia": "dr_dim_dia", "rad": "dr_dim_rad", "ang": "dr_dim_ang"}
+TEXT_COLORS = [("Black", "#000000"), ("Dark grey", "#555555"), ("Red", "#c0392b"), ("Orange", "#d35400"), ("Green", "#1e8449"), ("Blue", "#1f5fbf"), ("Purple", "#7d3c98")]
+FILL_COLORS = [("Light yellow", "#fff2a8"), ("Light green", "#d5f5d0"), ("Light blue", "#d6e6ff"), ("Light red", "#ffd6d6"), ("Light orange", "#ffe0b8"), ("Light grey", "#e6e6e6")]
 BIG_QSS = "QToolButton{font-size:11px; padding:2px;} QToolButton:checked{background:#cfe3fb; border:1px solid #6aa0e0;} QToolButton:disabled{color:#a0a0a0;}"
 
 
@@ -491,24 +493,60 @@ class FocusTextEdit(QPlainTextEdit):
         self.finished.emit()
 
 
-class TableGrid(QTableWidget):
-    """The cells of a table, typed as in a spreadsheet: click a cell and type, Tab and the arrows move.  Ctrl+V puts cells copied from a spreadsheet (or text with tabs between the cells) in
-    from the cell picked (pasted(row, column, text)); Delete empties the cells picked (cleared([(row, column)]))."""
-    pasted = pyqtSignal(int, int, str)
-    cleared = pyqtSignal(list)
+class ColorButton(QToolButton):
+    """The colour of the text or of the background of table cells: the button shows the colour that is in use, and opens a small palette with the choice of none (the automatic text colour, no
+    background) and More colours...; picked(colour) gives "#rrggbb" or None."""
+    picked = pyqtSignal(object)
 
-    def keyPressEvent(self, ev):
-        if ev.matches(QKeySequence.StandardKey.Paste):
-            self.pasted.emit(max(0, self.currentRow()), max(0, self.currentColumn()), QApplication.clipboard().text())
-            ev.accept()
-            return
-        if ev.key() == Qt.Key.Key_Delete and self.state() != QAbstractItemView.State.EditingState:
-            cells = sorted({(i.row(), i.column()) for i in self.selectedIndexes()})
-            if cells:
-                self.cleared.emit(cells)
-                ev.accept()
-                return
-        super().keyPressEvent(ev)
+    def __init__(self, glyph, swatches, none_label, tip):
+        super().__init__()
+        self.glyph, self.color = glyph, None
+        self.setToolTip(tip)
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.setAutoRaise(True)
+        menu = QMenu(self)
+        a = menu.addAction(none_label)
+        a.triggered.connect(lambda _c=False: self.picked.emit(None))
+        menu.addSeparator()
+        for name, hx in swatches:
+            act = menu.addAction(self._swatch(hx), name)
+            act.triggered.connect(lambda _c=False, h=hx: self.picked.emit(h))
+        menu.addSeparator()
+        more = menu.addAction("More colours...")
+        more.triggered.connect(self._more)
+        self.setMenu(menu)
+        self.set_color(None)
+
+    @staticmethod
+    def _swatch(hx):
+        pm = QPixmap(16, 16)
+        pm.fill(QColor(hx))
+        return QIcon(pm)
+
+    def _more(self):
+        c = QColorDialog.getColor(QColor(self.color or "#000000"), self, "Colour")
+        if c.isValid():
+            self.picked.emit(c.name())
+
+    def set_color(self, hx):
+        """Shows the colour in use (None: the automatic one / no background; and when the picked cells differ)."""
+        self.color = hx
+        pm = QPixmap(22, 22)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        f = QFont(self.font())
+        f.setBold(True)
+        f.setPixelSize(14)
+        p.setFont(f)
+        p.setPen(QColor("#2a3447"))
+        p.drawText(QRectF(0, 0, 22, 17), Qt.AlignmentFlag.AlignCenter, self.glyph)
+        if hx:
+            p.fillRect(QRectF(3, 17, 16, 4), QColor(hx))
+        else:
+            p.setPen(QPen(QColor("#9aa3b2"), 1))
+            p.drawRect(QRectF(3, 17, 15, 3))
+        p.end()
+        self.setIcon(QIcon(pm))
 
 
 class PatternDirection(QWidget):
@@ -584,7 +622,7 @@ class ToolPanel(QWidget):
              "center_mark": "Pick as many as you like, then OK.", "centerline": "Pick pairs of lines, one pair after another, then OK.",
              "note": "Double-click a note later to change its text.  Drag the square at the end of its leader to point it somewhere else.",
              "balloon": "Drag the square at the end of the leader to point it at something else.  Double-click a balloon to change its number.",
-             "table": "The table is selected when it is down: type its cells in the Details on the left, add rows and columns, set the alignment and the width of each column.  Drag it to move it.",
+             "table": "The table is selected when it is down: click a cell and type in it, hover its left rule or its top rule and click the + to add a row or a column, right-click for more.  The Details on the left set the font, the size, the colours and the alignment of the picked cells.  The grip at its corner moves it.",
              "note_pattern": "The first note is the one you clicked; the others are copies of it, so changing its text changes them all.  A negative spacing goes the other way.",
              "line": "Points snap to the corners of the views and to the ends of what is drawn.  Drag the squares on a selected line to change it.",
              "rect": "Points snap to the corners of the views and to the ends of what is drawn.  Drag the squares on a selected rectangle to change it.",
@@ -846,6 +884,7 @@ class OutlinePanel(QWidget):
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
         lay.addWidget(split)
+        tab.canvas.te.changed.connect(self.table_state_changed)
         self.rebuild()
 
     # ---- the Details pages
@@ -1043,53 +1082,81 @@ class OutlinePanel(QWidget):
 
     def _page_table(self):
         w, f, lay = self._wrap("Table")
-        self.t_grid = TableGrid()
-        self.t_grid.setMinimumHeight(150)
-        self.t_grid.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.t_grid.cellChanged.connect(self.table_cell_edited)
-        self.t_grid.currentCellChanged.connect(lambda _r, _c, _pr, _pc: self.table_column_shown())
-        self.t_grid.pasted.connect(self.table_pasted)
-        self.t_grid.cleared.connect(self.table_cleared)
-        self.t_grid.setToolTip("Click a cell and type.  Ctrl+V puts in cells copied from a spreadsheet; Delete empties the cells picked.")
-        lay.insertWidget(1, self.t_grid)
-        self.t_header = QCheckBox("First row is a header (heavier rule under it)")
-        self.t_header.toggled.connect(lambda _on: self.table_set_edited())
+        lay.insertWidget(1, ui_kit.note("Click a cell and type.  Drag across cells, or click the strip beside a row or above a column, to pick more.  The + on a rule adds a row or a column; "
+                                        "right-click for more.  Delete empties the picked cells; the grip at the corner moves the table."))
+        self.t_pick = QLabel("")
+        self.t_pick.setStyleSheet("font-weight:600; color:#2a3447;")
+        self.t_font = QComboBox()
+        self.t_font.addItem("Default", "")
+        for fam in QFontDatabase.families():
+            self.t_font.addItem(fam, fam)
+        ui_kit.tame_combo(self.t_font, 18)
+        self.t_font.setToolTip("The font of the picked cells.  Default is the font of the sheet.")
+        self.t_font.activated.connect(lambda _i: self.table_look(font=self.t_font.currentData() or None))
         self.t_size = QComboBox()
         self.t_size.setEditable(True)
+        self.t_size.setMaximumWidth(70)
         for pt in IT.NOTE_SIZES:
             self.t_size.addItem(str(pt), float(pt))
-        self.t_size.activated.connect(lambda _i: self.table_set_edited())
-        self.t_size.lineEdit().editingFinished.connect(self.table_set_edited)
-        self.t_size.setToolTip("The size of the text of the whole table, in points.")
-        self.t_col = QLabel("")
-        self.t_align = QComboBox()
-        for label, key in (("Left", "left"), ("Center", "center"), ("Right", "right")):
-            self.t_align.addItem(label, key)
-        self.t_align.activated.connect(lambda _i: self.table_column_edited())
+        self.t_size.activated.connect(lambda _i: self.table_size_edited())
+        self.t_size.lineEdit().editingFinished.connect(self.table_size_edited)
+        self.t_size.setToolTip("The size of the text of the picked cells, in points.  With the whole table picked it is the size of the table.")
+        top = QHBoxLayout()
+        top.addWidget(self.t_font, 1)
+        top.addWidget(self.t_size)
+        self.t_bold, self.t_italic, self.t_under = QToolButton(), QToolButton(), QToolButton()
+        for b_, text, key, tip in ((self.t_bold, "B", "bold", "Bold (Ctrl+B)"), (self.t_italic, "I", "italic", "Italic (Ctrl+I)"), (self.t_under, "U", "underline", "Underline (Ctrl+U)")):
+            b_.setText(text)
+            b_.setCheckable(True)
+            b_.setAutoRaise(True)
+            b_.setToolTip(tip)
+            fnt = QFont(b_.font())
+            fnt.setBold(key == "bold")
+            fnt.setItalic(key == "italic")
+            fnt.setUnderline(key == "underline")
+            b_.setFont(fnt)
+            b_.setMinimumWidth(28)
+            b_.clicked.connect(lambda on, k=key: self.table_look(**{k: bool(on)}))
+        self.t_color = ColorButton("A", TEXT_COLORS, "Automatic", "The colour of the text of the picked cells.")
+        self.t_color.picked.connect(lambda hx: self.table_look(color=hx))
+        self.t_fill = ColorButton("\u25a7", FILL_COLORS, "No fill", "The background of the picked cells (highlight).")
+        self.t_fill.picked.connect(lambda hx: self.table_look(fill=hx))
+        self.t_al = {}
+        for key, label, tip in (("left", "Left", "Align the text of the picked cells to the left."), ("center", "Center", "Center the text of the picked cells."),
+                                ("right", "Right", "Align the text of the picked cells to the right.")):
+            b_ = QToolButton()
+            b_.setText(label)
+            b_.setCheckable(True)
+            b_.setAutoRaise(True)
+            b_.setToolTip(tip)
+            b_.clicked.connect(lambda _on, k=key: self.table_look(align=k))
+            self.t_al[key] = b_
+        row = QHBoxLayout()
+        row.setSpacing(2)
+        for b_ in (self.t_bold, self.t_italic, self.t_under, self.t_color, self.t_fill):
+            row.addWidget(b_)
+        row.addStretch(1)
+        row2 = QHBoxLayout()
+        row2.setSpacing(2)
+        for b_ in self.t_al.values():
+            row2.addWidget(b_)
+        row2.addStretch(1)
+        f.addRow("Picked", self.t_pick)
+        f.addRow(top)
+        f.addRow(row)
+        f.addRow(row2)
+        self.t_header = QCheckBox("First row is a header (heavier rule under it)")
+        self.t_header.toggled.connect(lambda _on: self.table_header_edited())
         self.t_width = QDoubleSpinBox()
         self.t_width.setRange(0.0, IT.TABLE_MAX_COL)
         self.t_width.setDecimals(1)
         self.t_width.setSuffix(" mm")
         self.t_width.setSpecialValueText("Fit the text")
         self.t_width.setKeyboardTracking(False)
-        self.t_width.setToolTip("The least width of this column.  It is never narrower than its text; 'Fit the text' makes it exactly as wide as its widest cell.")
-        self.t_width.valueChanged.connect(lambda _v: self.table_column_edited())
-        f.addRow("Size (pt)", self.t_size)
+        self.t_width.setToolTip("The least width of the picked columns.  A column is never narrower than its text; 'Fit the text' makes it exactly as wide as its widest cell.")
+        self.t_width.valueChanged.connect(lambda _v: self.table_width_edited())
         f.addRow("", self.t_header)
-        f.addRow("Column", self.t_col)
-        f.addRow("Align", self.t_align)
-        f.addRow("Width", self.t_width)
-        grid = QGridLayout()
-        self.t_btn = {}
-        for i, (key, label, tip) in enumerate((("row+", "Add row", "A new row under the row picked (at the end when none is picked)."),
-                                                ("col+", "Add column", "A new column to the right of the column picked (at the end when none is picked)."),
-                                                ("row-", "Remove row", "Takes away the row picked."), ("col-", "Remove column", "Takes away the column picked."))):
-            b = QPushButton(label)
-            b.setToolTip(tip)
-            b.clicked.connect(lambda _c=False, k=key: self.table_structure(k))
-            grid.addWidget(b, i // 2, i % 2)
-            self.t_btn[key] = b
-        f.addRow(grid)
+        f.addRow("Column width", self.t_width)
         self.t_del = QPushButton("Delete table")
         self.t_del.clicked.connect(lambda _c=False: self.tab.delete_annot(self.cur_id))
         lay.insertWidget(3, self.t_del)
@@ -1315,37 +1382,11 @@ class OutlinePanel(QWidget):
             return
         self.tab.set_balloon_text(self.cur_id, self.bl_text.text())
 
-    # ---- a table's Details: the grid and what goes with it
+    # ---- a table's Details: how the picked cells look (the cells themselves are typed on the sheet)
     def show_table(self, t):
-        """The cells of the table into the grid (only when they are not there already, so that typing is not interrupted), then the rest of its details."""
-        g = self.t_grid
-        rows = t["rows"]
-        nr, nc = len(rows), len(rows[0])
-        same = g.rowCount() == nr and g.columnCount() == nc and all((g.item(r, c).text() if g.item(r, c) is not None else "") == rows[r][c] for r in range(nr) for c in range(nc))
-        g.blockSignals(True)
-        if not same:
-            cur = (g.currentRow(), g.currentColumn())
-            g.setRowCount(nr)
-            g.setColumnCount(nc)
-            for r in range(nr):
-                for c in range(nc):
-                    it = g.item(r, c)
-                    if it is None:
-                        it = QTableWidgetItem()
-                        g.setItem(r, c, it)
-                    it.setText(rows[r][c])
-            if 0 <= cur[0] < nr and 0 <= cur[1] < nc:
-                g.setCurrentCell(*cur)
-        g.setHorizontalHeaderLabels([chr(65 + c) for c in range(nc)])
-        g.setVerticalHeaderLabels((["Header"] + [str(i) for i in range(1, nr)]) if t.get("header") else [str(i + 1) for i in range(nr)])
-        g.blockSignals(False)
+        """The tools of the Details show what the picked cells look like (the table is edited on the sheet, see dr_tabledit)."""
         self.t_header.setChecked(bool(t.get("header")))
-        self.t_size.setEditText(A.number_text(t.get("size", IT.TABLE_SIZE), 2))
-        self.table_column_shown()
-        self.t_btn["row-"].setEnabled(nr > 1)
-        self.t_btn["col-"].setEnabled(nc > 1)
-        self.t_btn["row+"].setEnabled(nr < IT.TABLE_MAX_ROWS)
-        self.t_btn["col+"].setEnabled(nc < IT.TABLE_MAX_COLS)
+        self.table_toolbar_state()
 
     def table_now(self):
         """The table the Details show, None when it is not one."""
@@ -1357,84 +1398,82 @@ class OutlinePanel(QWidget):
             return None
         return t if t.get("type") == "table" else None
 
-    def table_column(self):
+    def table_editor(self):
+        """The canvas's table editor, when it is working in the table the Details show."""
         t = self.table_now()
-        return None if t is None else max(0, min(len(t["rows"][0]) - 1, self.t_grid.currentColumn()))
+        te = self.tab.canvas.te
+        return te if t is not None and te.tid == t["id"] else None
 
-    def table_column_shown(self):
-        """The alignment and the width of the column the cursor is in."""
-        t = self.table_now()
-        if t is None:
+    def table_toolbar_state(self):
+        """The buttons show what the picked cells look like (mixed: nothing is shown as set)."""
+        te = self.table_editor()
+        if te is None:
             return
-        c = self.table_column()
+        st = te.format_state()
+        if st is None:
+            return
         was = self.busy
         self.busy = True
         try:
-            name = t["rows"][0][c].strip()
-            self.t_col.setText(chr(65 + c) + (f"  ({name})" if name else ""))
-            self.t_align.setCurrentIndex(max(0, self.t_align.findData(t["align"][c])))
-            self.t_width.setValue(float(t["widths"][c]))
+            self.t_pick.setText(te.describe())
+            if st["font"] is None:
+                self.t_font.setCurrentIndex(-1)
+            else:
+                i = self.t_font.findData(st["font"])
+                if i < 0:                                                      # a font this computer does not have: still shown, as it is in the file
+                    self.t_font.addItem(st["font"], st["font"])
+                    i = self.t_font.count() - 1
+                self.t_font.setCurrentIndex(i)
+            self.t_size.setEditText("" if st["size"] is None else A.number_text(st["size"], 2))
+            for b_, k in ((self.t_bold, "bold"), (self.t_italic, "italic"), (self.t_under, "underline")):
+                b_.setChecked(bool(st[k]))
+            self.t_color.set_color(st["color"])
+            self.t_fill.set_color(st["fill"])
+            for k, b_ in self.t_al.items():
+                b_.setChecked(st["align"] == k)
+            t = te.table()
+            cols = te.columns()
+            ws = {float(t["widths"][c]) for c in cols}
+            self.t_width.setValue(ws.pop() if len(ws) == 1 else 0.0)
         finally:
             self.busy = was
 
-    def table_cell_edited(self, r, c):
-        if self.busy:
+    def table_state_changed(self):
+        """What is picked on the sheet (or what the picked cells look like) changed."""
+        if self.busy or self.table_editor() is None:
             return
-        t = self.table_now()
-        it = self.t_grid.item(r, c)
-        if t is not None and it is not None:
-            self.tab.set_table_cells(t["id"], {(r, c): it.text()})
+        self.table_toolbar_state()
 
-    def table_pasted(self, r, c, text):
-        t = self.table_now()
-        if t is not None:
-            self.tab.paste_table(t["id"], r, c, text)
-
-    def table_cleared(self, cells):
-        t = self.table_now()
-        if t is not None:
-            self.tab.set_table_cells(t["id"], {tuple(x): "" for x in cells})
-
-    def table_set_edited(self):
-        if self.busy:
+    def table_look(self, **style):
+        """A tool of the Details: the looks of the picked cells."""
+        te = self.table_editor()
+        if self.busy or te is None:
             return
-        t = self.table_now()
-        if t is None:
+        te.apply_format(**style)
+        self.table_toolbar_state()
+
+    def table_size_edited(self):
+        if self.busy:
             return
         try:
             size = float(self.t_size.currentText().replace(",", "."))
         except ValueError:
-            size = None
-        self.tab.set_table(t["id"], size, self.t_header.isChecked())
+            self.table_toolbar_state()
+            return
+        self.table_look(size=size)
 
-    def table_column_edited(self):
+    def table_header_edited(self):
         if self.busy:
             return
         t = self.table_now()
         if t is not None:
-            self.tab.set_table_col(t["id"], self.table_column(), self.t_align.currentData(), self.t_width.value())
+            self.tab.set_table(t["id"], None, self.t_header.isChecked())
 
-    def table_structure(self, key):
-        """Add row / Add column / Remove row / Remove column, at the cell the cursor is in."""
-        t = self.table_now()
-        if t is None:
+    def table_width_edited(self):
+        te = self.table_editor()
+        if self.busy or te is None:
             return
-        r, c = self.t_grid.currentRow(), self.t_grid.currentColumn()
-        nr, nc = len(t["rows"]), len(t["rows"][0])
-        if key == "row+":
-            at = nr if r < 0 else r + 1
-            if self.tab.table_edit(self.tab.d.table_insert, t["id"], "row", at):
-                self.t_grid.setCurrentCell(at, max(0, c))
-        elif key == "col+":
-            at = nc if c < 0 else c + 1
-            if self.tab.table_edit(self.tab.d.table_insert, t["id"], "col", at):
-                self.t_grid.setCurrentCell(max(0, r), at)
-        elif key == "row-":
-            if self.tab.table_edit(self.tab.d.table_remove, t["id"], "row", nr - 1 if r < 0 else r):
-                self.t_grid.setCurrentCell(min(max(r, 0), nr - 2), max(0, c))
-        elif key == "col-":
-            if self.tab.table_edit(self.tab.d.table_remove, t["id"], "col", nc - 1 if c < 0 else c):
-                self.t_grid.setCurrentCell(max(0, r), min(max(c, 0), nc - 2))
+        te.apply_width(self.t_width.value())
 
     def view_renamed(self):
         if self.busy or self.cur_kind != "view":

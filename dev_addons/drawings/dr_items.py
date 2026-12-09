@@ -11,11 +11,14 @@
     A table:   {"id": "t1", "type": "table", "pos": [x, y] (the top-left corner, sheet mm, y up), "size": points (one text size for the whole table), "rows": [[text, ...], ...]
                 (every row has as many cells as the first; text only), "header": bool (the first row is a header: a heavier rule under it), "align": ["left" | "center" | "right"]
                 for every column, "widths": [mm, ...] for every column (0 = as wide as its text needs; a number is the least width: a column is never narrower than its text)}
-               typed by hand (no import); the cells are as wide as the text and the rows as tall as the text, so what is typed always fits
+               typed by hand (no import); the cells are as wide as the text and the rows as tall as the text, so what is typed always fits.
+               "fmt": [[None | {...}, ...], ...] the style of every cell (the same shape as "rows"; None = the table's own): "font" (family; none = the sheet font), "size" (points),
+               "bold", "italic", "underline" (true), "color" (text, "#rrggbb"), "fill" (the background, "#rrggbb"), "align" (this cell's own, over its column's)
     An item:   {"id": "l1", "type": "line" | "rect" | "circle" | "arc", ...} in sheet mm:  line "p": [[x, y], [x, y]];  rect "p": [[xmin, ymin], [xmax, ymax]];  circle "c", "r";
                arc "c", "r", "a0", "a1" (counter-clockwise from a0 to a1, radians, a1 - a0 in (0, 2 pi])
 
     new_table(pos, rows, size, header, align, widths) / clean_table(t) / bom_starter() / parse_paste(text) / table_layout(t, metrics) / table_shape(t, metrics)    tables
+    cell_style(t, r, c) / clean_fmt(f) / sync_fmt(t) / cell_at(t, p, metrics) / table_gutters(t, metrics)    the style a cell has, a style mended, "fmt" the shape of "rows", the cell under a point
     note_shape(n, tip, metrics) / balloon_shape(b, tip, metrics) / item_shape(it)     what is painted: "segs" (polylines), "heads" [(tip, direction away from the tip along the line, size)],
         "dots" [(point, radius)], "lines" [(text, (x, baseline y))], "size" (points), "box" (all of it), "boxes" (one for each copy of a note), "circle" (c, r), "arc" (c, r, a0, a1), "kind"
     distance(shape, p)                  how far a point is from it (0 on a note's text, inside a balloon)
@@ -47,6 +50,7 @@ TABLE_ALIGNS = ("left", "center", "right")
 TABLE_MIN_COL = 4.0                 # a column is at least this wide (mm)
 TABLE_MAX_COL = 400.0
 TABLE_CELL_CHARS = 200
+TABLE_FMT_KEYS = ("font", "size", "bold", "italic", "underline", "color", "fill", "align")
 MAX_COPIES = 400                    # a pattern of notes is at most this many
 MIN_SPACING = 0.1
 
@@ -55,20 +59,21 @@ MIN_SPACING = 0.1
 class Metrics:
     """How big text of a size (points) is, in mm: width(line), cap (a capital's height), pitch (one line to the next)."""
 
-    def __init__(self, size, width=None, cap=None, pitch=None):
+    def __init__(self, size, width=None, cap=None, pitch=None, bold=False):
         em = size * PT
         self.size = size
         self.em = em
         self.cap = cap if cap is not None else 0.72 * em
         self.pitch = pitch if pitch is not None else 1.3 * em
         self._w = width
+        self._bold = bold
 
     def width(self, line):
-        return self._w(line) if self._w is not None else 0.55 * self.em * len(line)
+        return self._w(line) if self._w is not None else (0.59 if self._bold else 0.55) * self.em * len(line)
 
 
-def default_metrics(size):
-    return Metrics(size)
+def default_metrics(size, font=None, bold=False, italic=False):
+    return Metrics(size, bold=bool(bold))
 
 
 def _hyp(a, b):
@@ -200,7 +205,69 @@ def clean_table(t):
     except (TypeError, ValueError):
         t["size"] = TABLE_SIZE
     t["header"] = bool(t.get("header", False))
+    fm = t.get("fmt")
+    fm = fm if isinstance(fm, (list, tuple)) else []
+    t["fmt"] = [[clean_fmt(fm[i][j]) if i < len(fm) and isinstance(fm[i], (list, tuple)) and j < len(fm[i]) else None for j in range(n)] for i in range(len(t["rows"]))]
     return t
+
+
+def _hex(x):
+    """'#rrggbb' (lower case) from a colour written as '#rgb' or '#rrggbb'; None when it is not one."""
+    if not isinstance(x, str):
+        return None
+    h = x.strip().lstrip("#").lower()
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    if len(h) != 6 or any(c not in "0123456789abcdef" for c in h):
+        return None
+    return "#" + h
+
+
+def clean_fmt(f):
+    """The style of one cell mended: only the keys that are known, with values in range (bold, italic, underline only when true).  None when nothing is set."""
+    if not isinstance(f, dict):
+        return None
+    out = {}
+    for k, v in f.items():
+        if k == "font" and isinstance(v, str) and v.strip():
+            out[k] = v.strip()[:80]
+        elif k == "size":
+            try:
+                z = float(v)
+            except (TypeError, ValueError):
+                continue
+            if z == z and 2.0 <= z <= 200.0:
+                out[k] = z
+        elif k in ("bold", "italic", "underline") and v is True:
+            out[k] = True
+        elif k in ("color", "fill") and _hex(v) is not None:
+            out[k] = _hex(v)
+        elif k == "align" and v in TABLE_ALIGNS:
+            out[k] = v
+    return out or None
+
+
+def sync_fmt(t):
+    """Makes "fmt" the shape of "rows" again after rows or columns were added (new cells have no style of their own)."""
+    nr, nc = len(t["rows"]), len(t["rows"][0])
+    fm = t.get("fmt") if isinstance(t.get("fmt"), list) else []
+    fm = [list(r) if isinstance(r, list) else [] for r in fm][:nr]
+    fm += [[] for _ in range(nr - len(fm))]
+    t["fmt"] = [(r + [None] * nc)[:nc] for r in fm]
+
+
+def cell_style(t, r, c):
+    """What a cell looks like: {"font" ("" = the sheet font), "size", "bold", "italic", "underline", "color" (None = the line colour), "fill" (None = no fill), "align"}: its own style over the
+    table's (the size of the whole table, the alignment of its column)."""
+    f = None
+    try:
+        f = t["fmt"][r][c]
+    except (KeyError, IndexError, TypeError):
+        f = None
+    f = f or {}
+    al = t.get("align") or []
+    return {"font": f.get("font", ""), "size": clean_size(f.get("size", t.get("size", TABLE_SIZE))), "bold": bool(f.get("bold")), "italic": bool(f.get("italic")),
+            "underline": bool(f.get("underline")), "color": f.get("color"), "fill": f.get("fill"), "align": f.get("align") or (al[c] if c < len(al) else "left")}
 
 
 def bom_starter():
@@ -225,32 +292,50 @@ def parse_paste(text):
     return [[clean_cell(c) for c in line.split("\t")] for line in s.split("\n")]
 
 
+def _cell_metrics(mt, st):
+    """The metrics of a cell's text; a metrics function that only knows sizes is asked for the size alone when the cell has no font of its own."""
+    if st["font"] or st["bold"] or st["italic"]:
+        try:
+            return mt(st["size"], st["font"] or None, st["bold"], st["italic"])
+        except TypeError:
+            pass
+    return mt(st["size"])
+
+
 def table_layout(t, mt=default_metrics):
-    """Where the rules of a table are: {"m": metrics, "colw": [mm], "rowh": mm, "xs": [x of each vertical rule, one more than columns], "ys": [y of each horizontal rule, from the top
-    down, one more than rows]}.  A column is as wide as its widest text and its two margins (or the width asked for, when that is more), a row as tall as a capital and its margins."""
+    """Where the rules of a table are: {"m": metrics (of the table's own size), "colw": [mm], "rowh": mm (a row of the table's own size), "rowhs": [mm for every row], "xs": [x of each vertical
+    rule, one more than columns], "ys": [y of each horizontal rule, from the top down, one more than rows], "styles": [[cell style]], "cm": [[metrics of each cell's text]]}.  A column is as wide as its
+    widest text and its two margins (or the width asked for, when that is more), a row as tall as its tallest cell: a capital and its margins."""
     m = mt(clean_size(t.get("size", TABLE_SIZE)))
     padx, pady = 0.6 * m.em, 0.5 * m.em
     rows = t["rows"]
     ncol = len(rows[0])
+    styles = [[cell_style(t, i, j) for j in range(ncol)] for i in range(len(rows))]
+    plain = all(not (st["font"] or st["bold"] or st["italic"]) and abs(st["size"] - m.size) < 1e-9 for r_ in styles for st in r_)
+    cm = [[m if plain else _cell_metrics(mt, st) for st in r_] for r_ in styles]
     asked = list(t.get("widths") or [])
     colw = []
     for c in range(ncol):
-        need = max(m.width(r[c]) for r in rows) + 2.0 * padx
+        need = max(cm[i][c].width(rows[i][c]) + 1.2 * cm[i][c].em for i in range(len(rows)))
         colw.append(max(need, TABLE_MIN_COL, float(asked[c]) if c < len(asked) else 0.0))
     rowh = m.cap + 2.0 * pady
+    rowhs = [max(cm[i][j].cap + 1.0 * cm[i][j].em for j in range(ncol)) for i in range(len(rows))]
     x0, y0 = t["pos"]
     xs = [x0]
     for w in colw:
         xs.append(xs[-1] + w)
-    ys = [y0 - i * rowh for i in range(len(rows) + 1)]
-    return {"m": m, "colw": colw, "rowh": rowh, "xs": xs, "ys": ys, "padx": padx, "pady": pady}
+    ys = [y0]
+    for h in rowhs:
+        ys.append(ys[-1] - h)
+    return {"m": m, "colw": colw, "rowh": rowh, "rowhs": rowhs, "xs": xs, "ys": ys, "padx": padx, "pady": pady, "styles": styles, "cm": cm}
 
 
 def table_shape(t, mt=default_metrics):
     """A table as lines: "segs" (the rules), "heavy" (the rule under the header), "lines" (the text of every cell, aligned), "box" (all of it), "boxes" (the text of each cell: what a
-    click on a table hits besides the rules)."""
+    click on a table hits besides the rules), "fills" ([(x0, y0, x1, y1, "#rrggbb")]: the backgrounds, painted first) and "cells" (the text of every cell with what it looks like: [{"r", "c", "text",
+    "pos" (the baseline's start), "size", "font", "bold", "italic", "underline", "color"}] - what the renderer paints)."""
     L = table_layout(t, mt)
-    m, xs, ys, rows = L["m"], L["xs"], L["ys"], t["rows"]
+    xs, ys, rows = L["xs"], L["ys"], t["rows"]
     left, right, top, bottom = xs[0], xs[-1], ys[0], ys[-1]
     segs = [[(left, top), (right, top), (right, bottom), (left, bottom), (left, top)]]
     heavy = []
@@ -259,20 +344,35 @@ def table_shape(t, mt=default_metrics):
         (heavy if (t.get("header") and i == 1) else segs).append(sg)
     for j in range(1, len(xs) - 1):
         segs.append([(xs[j], top), (xs[j], bottom)])
-    lines, boxes = [], []
-    al = t.get("align") or []
+    lines, boxes, cells, fills = [], [], [], []
     for i, r in enumerate(rows):
-        base = ys[i] - L["pady"] - m.cap
         for j, txt in enumerate(r):
+            st, cm = L["styles"][i][j], L["cm"][i][j]
+            cx0, cx1 = xs[j], xs[j + 1]
+            if st["fill"]:
+                fills.append((cx0, ys[i + 1], cx1, ys[i], st["fill"]))
             if txt == "":
                 continue
-            w = m.width(txt)
-            a = al[j] if j < len(al) else "left"
-            cx0, cx1 = xs[j], xs[j + 1]
-            x = cx0 + L["padx"] if a == "left" else cx1 - L["padx"] - w if a == "right" else (cx0 + cx1) / 2.0 - w / 2.0
+            w = cm.width(txt)
+            a = st["align"]
+            base = (ys[i] + ys[i + 1]) / 2.0 - cm.cap / 2.0
+            x = cx0 + 0.6 * cm.em if a == "left" else cx1 - 0.6 * cm.em - w if a == "right" else (cx0 + cx1) / 2.0 - w / 2.0
             lines.append((txt, (x, base)))
-            boxes.append((x, base, x + w, base + m.cap))
-    return _empty("table", segs=segs, heavy=heavy, lines=lines, size=m.size, box=(left, bottom, right, top), boxes=boxes)
+            boxes.append((x, base, x + w, base + cm.cap))
+            cells.append({"r": i, "c": j, "text": txt, "pos": (x, base), "size": st["size"], "font": st["font"], "bold": st["bold"], "italic": st["italic"], "underline": st["underline"],
+                          "color": st["color"], "w": w})
+    return _empty("table", segs=segs, heavy=heavy, lines=lines, size=L["m"].size, box=(left, bottom, right, top), boxes=boxes, fills=fills, cells=cells)
+
+
+def cell_at(t, p, mt=default_metrics):
+    """(row, column) of the cell under the sheet point p; None when p is outside the table."""
+    L = table_layout(t, mt)
+    xs, ys = L["xs"], L["ys"]
+    if not (xs[0] <= p[0] <= xs[-1] and ys[-1] <= p[1] <= ys[0]):
+        return None
+    c = max(j for j in range(len(xs) - 1) if p[0] >= xs[j] - 1e-12)
+    r = max(i for i in range(len(ys) - 1) if p[1] <= ys[i] + 1e-12)
+    return r, c
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- linear note patterns
@@ -308,7 +408,7 @@ def clean_pattern(pat):
 
 # ---------------------------------------------------------------------------------------------------------------------------- shapes
 def _empty(kind, **kw):
-    out = {"kind": kind, "segs": [], "heavy": [], "heads": [], "dots": [], "lines": [], "size": 0.0, "box": None, "boxes": [], "circle": None, "arc": None}
+    out = {"kind": kind, "segs": [], "heavy": [], "heads": [], "dots": [], "lines": [], "size": 0.0, "box": None, "boxes": [], "circle": None, "arc": None, "fills": [], "cells": []}
     out.update(kw)
     return out
 
@@ -414,7 +514,10 @@ def distance(shp, p):
     if kind == "table":
         for sg in shp["heavy"]:
             best = min(best, A._seg_dist(p, sg[0], sg[1]))
-    if kind in ("note", "table"):
+    if kind == "table" and shp["box"] is not None:                 # anywhere in a table is the table (its cells are clicked, not only its rules and its text)
+        x0, y0, x1, y1 = shp["box"]
+        best = min(best, math.hypot(max(x0 - p[0], 0.0, p[0] - x1), max(y0 - p[1], 0.0, p[1] - y1)))
+    elif kind == "note":
         for x0, y0, x1, y1 in shp["boxes"]:
             best = min(best, math.hypot(max(x0 - p[0], 0.0, p[0] - x1), max(y0 - p[1], 0.0, p[1] - y1)))
     elif kind == "balloon":
