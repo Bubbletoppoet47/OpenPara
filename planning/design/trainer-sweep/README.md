@@ -38,4 +38,4 @@ The board files need the Design artifact runtime to open, so they are not copied
 
 ## Not known yet
 
-Real GPU runs, Ian's recordings, a table of many rows, how long a table takes (a 12 to 18 run table can take many hours), and what freezing the pictures costs per run. See TRN-21.
+Ian's first real sweeps (2026-12-08: three tables of four runs, his GPU, 12 of 12 runs ok) answered the GPU and his-recordings questions. A table of many rows has not been run, and a 12 to 18 run table can take many hours (a run took 2.8 to 20.5 minutes there). See TRN-21.
