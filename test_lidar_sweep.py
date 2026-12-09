@@ -118,8 +118,8 @@ ok(sw.epoch_progress("noise\n" + line, st) == "epoch 3/40, held out 18.4 %", f"t
 ok(sw.epoch_progress("more text\n", st) == "epoch 3/40, held out 18.4 %" and sw.epoch_progress("epoch 4/40  loss 1.0  held out: median error 17.0 %, 5 % within 20 %\n", st) == "epoch 4/40, held out 17.0 %", "and is kept until the next one")
 ok(sw.stage_text("copy", 10, 120) == "getting the pictures ready 10/120" and sw.stage_text("start", 0, 0) == "starting the training", "the stages of getting a run ready are said in words")
 hist = [{"epoch": 1, "loss": 2.0, "val_median_rel": 0.30, "val_within_20": 0.2, "val_mae_m": 3.0, "train_median_rel": 0.28, "train_within_20": 0.22, "seconds": 30.0},
-        {"epoch": 2, "loss": 1.0, "val_median_rel": 0.15, "val_within_20": 0.5, "val_mae_m": 1.9, "train_median_rel": 0.10, "train_within_20": 0.6, "seconds": 61.0},
-        {"epoch": 3, "loss": 0.9, "val_median_rel": 0.17, "val_within_20": 0.45, "val_mae_m": 2.0, "train_median_rel": 0.08, "train_within_20": 0.7, "seconds": 92.0}]
+        {"epoch": 2, "loss": 1.0, "val_median_rel": 0.15, "val_within_20": 0.5, "val_mae_m": 1.9, "train_median_rel": 0.10, "train_within_20": 0.6, "seconds": 31.0},
+        {"epoch": 3, "loss": 0.9, "val_median_rel": 0.17, "val_within_20": 0.45, "val_mae_m": 2.0, "train_median_rel": 0.08, "train_within_20": 0.7, "seconds": 31.0}]          # each epoch row holds that epoch's OWN seconds (a real run: 28 s, 28 s, ...)
 res = {"ok": True, "history": hist, "info": {"epoch": 2, "total_epochs": 3, "dist_mae_m": 1.9}}
 m = sw.metrics_of(res)
 ok(m["err_best"] == 0.15 and m["err_last"] == 0.17 and m["within20"] == 0.5 and m["train_err"] == 0.10 and m["best_epoch"] == 2 and m["epochs_run"] == 3 and m["seconds"] == 92.0, f"the numbers of a run: best epoch's and last epoch's error, within 20 %, training error: {m}")
@@ -127,6 +127,9 @@ rec = {"index": 1, "status": "ok", "metrics": m, "seconds": 130.0, "parameters":
 o = sw.case_outputs(rec, [x["id"] for x in sw.OUTPUTS])
 ok(o["err_best"] == 15.0 and o["err_last"] == 17.0 and o["within20"] == 50.0 and o["train_err"] == 10.0 and o["best_epoch"] == 2 and o["minutes"] == 1.5 and o["parameters"] == 12345
    and o["worst_cell"] == 31.0 and o["largest_gap"] == 12.0 and o["pictures"] == "1,200 / 300" and o["folder"] == "x", f"the study's table takes them in per cent, minutes and points: {o}")
+m40 = sw.metrics_of({"history": [{"epoch": i + 1, "val_median_rel": 0.1, "seconds": 28.0} for i in range(40)], "info": {"epoch": 29}})
+ok(m40["seconds"] == 1120.0 and sw.case_outputs({"metrics": m40}, ["minutes"])["minutes"] == 18.7, f"the training time of 40 epochs of 28 s is 18.7 minutes, not one epoch's half minute: {m40['seconds']}")
+ok(sw.metrics_of({"history": [{"epoch": 1, "val_median_rel": 0.1}], "info": {}})["seconds"] is None, "a history with no times gives no training time (nothing is made up)")
 ok(set(sw.case_outputs({"status": "failed"}, ["err_best", "minutes", "pictures"]).values()) == {None}, "a run that failed has no numbers (nothing is made up)")
 ok(sw.metrics_of({"history": [], "info": {}})["err_best"] is None, "a result with no history gives no error rather than a crash")
 

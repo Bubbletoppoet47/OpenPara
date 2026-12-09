@@ -139,6 +139,12 @@ ok(second == tuple(int(x) for x in lm.ramp(lm.ERR_STOPS, 1.0)), "and a worse run
 nx, ny = x0 + (GW * 8 + 12), y0 + (GH * 8 + 12) + 6
 ok(sheet.getpixel((nx + 4, ny)) == lm.NO_DATA, "a pair that was not run is a grey box, not a blank")
 
+foot = "columns: Train on / Score on (one in N pictures); rows: size and epochs; one colour scale"
+one = lm.render_sheet(entries[:1], "sweep 1: where in the picture each run is wrong", foot)
+from PIL import Image as _Im, ImageDraw as _ID
+need = 70 + _ID.Draw(_Im.new("RGB", (1, 1))).textlength(foot, font=lm._font(12))
+ok(one.size[0] >= need and one.size[0] >= 70 + 420, f"a sheet of one column is wide enough for its notes under the colour bar and for the scale's labels ({one.size[0]} px; the notes need {need:.0f})")
+
 # ---------------------------------------------------------------- the files
 out = os.path.join(TMP, "run1")
 res = lm.write_all(out, held, train, 30.0, meta={"title": "Speck, test", "size": "s"}, frame_ids_held=[f"h{i}" for i in range(7)], frame_ids_train=[f"t{i}" for i in range(7)])

@@ -305,6 +305,12 @@ def write_record(folder, rec):
     os.replace(tmp, record_path(folder))
 
 
+def _training_seconds(hist):
+    """The training's own time: the sum of the epochs' times (each epoch row of the history holds that epoch's own seconds, not the time so far).  None when no row says."""
+    secs = [float(r["seconds"]) for r in hist if isinstance(r, dict) and r.get("seconds") is not None]
+    return round(sum(secs), 1) if secs else None
+
+
 def metrics_of(result):
     """The numbers of a finished run (fractions) from its result.json."""
     hist = result.get("history") or []
@@ -314,7 +320,7 @@ def metrics_of(result):
     last = hist[-1] if hist else {}
     return {"err_best": best.get("val_median_rel"), "err_last": last.get("val_median_rel"), "within20": best.get("val_within_20"), "within20_last": last.get("val_within_20"),
             "train_err": best.get("train_median_rel"), "train_err_last": last.get("train_median_rel"), "best_epoch": ep, "epochs": info.get("total_epochs"), "epochs_run": len(hist),
-            "mae_m": info.get("dist_mae_m"), "seconds": last.get("seconds")}
+            "mae_m": info.get("dist_mae_m"), "seconds": _training_seconds(hist)}
 
 
 def case_outputs(rec, keys):
@@ -324,7 +330,7 @@ def case_outputs(rec, keys):
 
     def pct(x):
         return None if x is None else round(100.0 * float(x), 2)
-    secs = m.get("seconds") if m.get("seconds") is not None else (rec or {}).get("seconds")           # the training's own time (the last epoch's), else the whole run's
+    secs = m.get("seconds") if m.get("seconds") is not None else (rec or {}).get("seconds")           # the training's own time (all its epochs), else the whole run's
     out = {"err_best": pct(m.get("err_best")), "err_last": pct(m.get("err_last")), "within20": pct(m.get("within20")), "train_err": pct(m.get("train_err")), "best_epoch": m.get("best_epoch"),
            "minutes": None if secs is None else round(float(secs) / 60.0, 1), "parameters": (rec or {}).get("parameters"),
            "worst_cell": pct(mp.get("worst_cell_error")), "largest_gap": None if mp.get("largest_gap") is None else round(100.0 * float(mp["largest_gap"]), 2),

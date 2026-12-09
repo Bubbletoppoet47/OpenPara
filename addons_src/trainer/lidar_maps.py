@@ -241,7 +241,11 @@ def render_sheet(entries, title, footer="", cell=8):
     mw, mh, pad = gw * cell, gh * cell, 12
     label_w = max(70, 8 * max([len(r) for r in rows] + [4]))
     col_h = 34
-    W = max(label_w + len(cols) * (mw + pad) + pad, 460)
+    caption = "median held-out error by part of the picture; one colour scale for every map; grey = too few dots"
+    bar_w = max(420, min(440, len(cols) * (mw + pad) - pad))             # wide enough that '30 %' and '40 % or more' do not run into each other
+    meas = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    text_w = max(meas.textlength(t, font=f_small) for t in (caption, footer or " "))
+    W = int(max(label_w + len(cols) * (mw + pad) + pad, label_w + bar_w + 70, label_w + text_w + pad, 460))   # (a one-column sheet is narrow: its notes must still fit)
     Hh = 56 + col_h + len(rows) * (mh + pad) + 78 + (17 if footer else 0)
     img = Image.new("RGB", (W, Hh), BG)
     dr = ImageDraw.Draw(img)
@@ -266,8 +270,8 @@ def render_sheet(entries, title, footer="", cell=8):
                     dr.rectangle([x + b * cell, y + a * cell, x + (b + 1) * cell - 1, y + (a + 1) * cell - 1], fill=rgb)
             dr.rectangle([x, y, x + mw - 1, y + mh - 1], outline=INK)
     by = 56 + col_h + len(rows) * (mh + pad) + 14
-    _bar(dr, label_w, by, min(360, len(cols) * (mw + pad) - pad if len(cols) > 1 else 240), 12, spec, f_small)
-    _text(dr, (label_w, by + 12 + 34), "median held-out error by part of the picture; one colour scale for every map; grey = too few dots", f_small, SOFT)
+    _bar(dr, label_w, by, bar_w, 12, spec, f_small)
+    _text(dr, (label_w, by + 12 + 34), caption, f_small, SOFT)
     if footer:
         _text(dr, (label_w, by + 12 + 51), footer, f_small, SOFT)
     return img
