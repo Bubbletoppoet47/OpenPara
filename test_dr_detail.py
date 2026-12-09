@@ -312,6 +312,18 @@ dr.set_style(dv["id"], "shaded_edges")
 img2, _ = render(dr)
 ok(ring(img2, c[0], c[1], rad + 1.5, rad + 6.0, 0, 180) == 0 and ring(img2, c[0], c[1], 0, rad - 2.0, 0, 360) > 300, "Shaded With Edges: the picture of the surface is cut at the circle as well")
 dr.set_style(dv["id"], "hlv")
+# DRW-10: what the Dimension tool picked is coloured only inside the circle (the whole edge of the model runs on beyond it)
+blue_img = QImage(int(W * PXMM), int(H * PXMM), QImage.Format.Format_ARGB32)
+blue_img.fill(QColor("white"))
+bp = QPainter(blue_img)
+bp.setRenderHint(QPainter.RenderHint.Antialiasing)
+bp.scale(PXMM, PXMM)
+rend.paint_ref(bp, dv["id"], {"k": "line", "a": (0.0, 0.0), "b": (0.0, 90.0)}, QColor(0, 0, 255), 0.9)
+bp.end()
+isblue = lambda x, y: (lambda q: q.blue() > 150 and q.red() < 110)(blue_img.pixelColor(int(round(x * PXMM)), int(round((H - y) * PXMM))))
+half = math.sqrt(rad ** 2 - (c[0] - line_x) ** 2)                             # how far the circle reaches along the edge, up and down from the middle
+ok(isblue(line_x, c[1]) and isblue(line_x, c[1] + half - 3.0), "a picked edge of the detail view is coloured inside the circle")
+ok(not isblue(line_x, c[1] + half + 3.0) and not isblue(line_x, c[1] + rad + 40.0), "and not outside it (the edge of the plate runs on above the circle: the colour does not)")
 
 # the PDF: vector, clipped, with the text
 import dr_pdf
@@ -485,6 +497,38 @@ ok(dm["view"] == DID and A.text(dm) == "⌀3" and cv.float_annot is None, "put d
 cv.tool_end()
 settle()
 ok(any("⌀3" in out.items[DID].child(i).text(0) for i in range(out.items[DID].childCount())), "the Outline lists it under the detail view")
+
+# DRW-10: Horizontal, from the centre of a hole to the long edge of the plate, in the detail view: the dimension line goes where the pointer is, anywhere in the circle
+nu = len(t.undo_stack)
+t.start_tool("dim", "h")
+settle()
+edge_x = t.d.view(DID)["origin"][0]                                            # the left edge of the plate (x = 0) on the sheet
+click(hx, hy)
+click(edge_x, hy + 14.0)
+dm2 = t.d.annot(cv.float_annot) if cv.float_annot else None
+ok(dm2 is not None and dm2["type"] == "linear" and dm2["mode"] == "h" and [r["k"] for r in dm2["refs"]] == ["pt", "line"], "a hole centre and the edge of the plate: a Horizontal dimension follows the pointer")
+ok(dm2 is not None and abs(math.hypot(*(dm2["refs"][1]["b"][i] - dm2["refs"][1]["a"][i] for i in (0, 1)))) > 80.0, "(the edge it holds is the whole edge of the model, much longer than the circle shows)")
+yline = lambda: [sg for sg, k in zip(t.d.dim_shape(t.d.annot(cv.float_annot))["segs"], t.d.dim_shape(t.d.annot(cv.float_annot))["kinds"]) if k == "dim"][0]
+res = []
+for dy in (-30.0, -15.0, 0.0, 12.0, 25.0, 38.0):
+    move(hx - 8.0, hy + dy)
+    seg = yline()
+    px_tol = 1.5 / cv.k                                                        # (the mouse is on whole pixels: the pointer is where the pixel is)
+    res.append(abs(float(seg[0][1]) - (hy + dy)) < px_tol and abs(float(seg[1][1]) - (hy + dy)) < px_tol)
+ok(all(res), f"the pointer anywhere inside the circle (above, level with, below the hole): the dimension line is at the pointer's height ({res})")
+move(hx - 8.0, hy + 12.0)
+click(hx - 8.0, hy + 12.0)
+dd = t.d.dims[-1]
+ok(cv.float_annot is None and dd["view"] == DID and len(t.d.dims) == 2, "a click puts it down there")
+q0 = t.d.dim_shape(dd)["q"]
+r_before = t.d.view(DID)["region"]["r"]
+t.d.set_detail(DID, radius=r_before * 0.5)
+ok(abs(t.d.dim_shape(dd)["q"] - q0) < 1e-9, "a smaller circle for the detail view does not move the dimension")
+t.d.set_detail(DID, radius=r_before)
+cv.tool_end()
+t.do_undo()
+settle()
+ok(len(t.d.dims) == 1 and len(t.undo_stack) == nu, "(undo takes it away again)")
 
 # the parent turns, the detail with it; the parent's Details do not offer detail rows
 cv.set_selected(PID)

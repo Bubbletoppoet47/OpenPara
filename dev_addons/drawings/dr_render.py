@@ -216,7 +216,7 @@ class Renderer:
                 if a["type"] in ("center_mark", "centerline"):
                     self._paint_mark(p, A.mark_shape(a, s, o), H, col, floor)
                 else:
-                    self._paint_dim(p, a, A.shape(a, s, o, self.number_width(self.text_of(a))), H, col, floor)
+                    self._paint_dim(p, a, self.d.dim_shape(a, self.number_width(self.text_of(a))), H, col, floor)
             except (KeyError, ValueError, IndexError, ZeroDivisionError):      # a record that cannot be drawn (a damaged file) is skipped
                 continue
         for a in self.d.balloons + self.d.notes + self.d.lines + self.d.tables:
@@ -407,7 +407,7 @@ class Renderer:
                         continue
                     is_mark = a["type"] in ("center_mark", "centerline")
                     wd = None if is_mark else self.number_width(self.text_of(a))
-                    shp = A.mark_shape(a, v["scale"], v["origin"]) if is_mark else A.shape(a, v["scale"], v["origin"], wd)
+                    shp = A.mark_shape(a, v["scale"], v["origin"]) if is_mark else self.d.dim_shape(a, wd)
                     d = A.distance(shp, (x, y), wd)
             except (KeyError, ValueError, IndexError, ZeroDivisionError, TypeError, DrawingError):
                 continue
@@ -436,6 +436,15 @@ class Renderer:
         pen = QPen(col)
         pen.setWidthF(w)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.save()
+        if v.get("kind") == "detail":                              # a detail view shows only what is inside its circle: so does the colour of what was picked (the whole edge of the model runs on)
+            try:
+                g = self.d.detail_geometry(v)
+                clip = QPainterPath()
+                clip.addEllipse(QPointF(g["c"][0], H - g["c"][1]), g["r"], g["r"])
+                p.setClipPath(clip, Qt.ClipOperation.IntersectClip)
+            except (KeyError, DrawingError):
+                pass
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
         if k == "line":
@@ -450,6 +459,7 @@ class Renderer:
             path.moveTo(QPointF(ox + s * c[0] + r * math.cos(a0), H - (oy + s * c[1] + r * math.sin(a0))))
             path.arcTo(QRectF(ox + s * c[0] - r, H - (oy + s * c[1]) - r, 2 * r, 2 * r), math.degrees(a0), math.degrees(ref["a1"] - a0))
             p.drawPath(path)
+        p.restore()
 
     def shade_of(self, v, k):
         """The picture of a shaded view for a zoom of k pixels to the sheet mm: (QImage, Shaded), made when there is none that is as good; None without triangles."""

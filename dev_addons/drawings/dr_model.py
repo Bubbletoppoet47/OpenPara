@@ -799,7 +799,7 @@ class Drawing:
     def dim_shape(self, a, width=None):
         """The lines and the number of a dimension or mark on the sheet.  `width`: how wide the number is (sheet mm) when the caller measured it with the font (Renderer.dim_shape does)."""
         v = self.view(a["view"])
-        return A.mark_shape(a, v["scale"], v["origin"]) if a["type"] in ("center_mark", "centerline") else A.shape(a, v["scale"], v["origin"], width)
+        return A.mark_shape(a, v["scale"], v["origin"]) if a["type"] in ("center_mark", "centerline") else A.shape(a, v["scale"], v["origin"], width, self.clip_of(v))      # (a detail view: its lines end at its circle)
 
     def item_shape(self, a, mt=None):
         """The shape of any item drawn over the views (what is painted, picked): a dimension, a mark, a note, a balloon, a drawing item.  `mt` measures text (the renderer's font)."""

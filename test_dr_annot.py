@@ -172,12 +172,12 @@ ok(nearp(sp["segs"][0][0], (100 + A.GAP, 0)) and nearp(sp["segs"][0][1], (120 + 
    "the extension lines start a gap past the END of each line and go on past the dimension line")
 dp["dist"] = -50.0
 spi = A.shape(dp, 1.0, (0, 0))
-ok(spi["kinds"] == ["ext", "ext", "dim"] and nearp(spi["segs"][2][0], (100 + A.EDGE_MIN, 0)) and nearp(spi["segs"][2][1], (100 + A.EDGE_MIN, 10)),
-   "stored between the lines (x = 50): the dimension line is kept outside the edges it measures (EDGE_MIN past their ends), so its extension lines show what it measures")
+ok(spi["kinds"] == ["dim"] and nearp(spi["segs"][0][0], (50, 0)) and nearp(spi["segs"][0][1], (50, 10)),
+   "DRW-10: stored over the lines (x = 50): the dimension line is there, from one line to the other; it crosses both, so there is no extension line to draw")
 ok(near(dp["dist"], -50.0), "and what was stored is not touched")
 dp1 = A.new_dim([A.ref_of(line((0, 0), (100, 0)))], (0, 0, 100, 0))
 dp1["side"], dp1["dist"] = 1, -2.0
-ok(near(A.edge_dist(dp1, -2.0), -2.0), "a dimension of one line (its two ends) may keep a distance below EDGE_MIN: its extension lines are drawn anyway")
+ok(near(A.shape(dp1, 1.0, (0, 0))["q"], -2.0), "a dimension of one line (its two ends) may be 2 mm over it: its extension lines are drawn anyway")
 
 # a circle: diameter and radius
 dc = A.new_dim([C1], (0, 0, 100, 10))
@@ -240,11 +240,14 @@ pp = A.new_dim([L1, L2], (0, 0, 100, 10))
 A.place(pp, 1.0, (0, 0), (130, 5))
 ok(near(pp["dist"], 30.0) and A.shape(pp, 1.0, (0, 0))["segs"][-1][0][0] == 130, "two parallel lines: the dimension line goes where the pointer is, 30 mm beyond their ends")
 A.place(pp, 1.0, (0, 0), (40, 5))
-ok(near(pp["dist"], A.EDGE_MIN) and pp["side"] == 1 and nearp(A.shape(pp, 1.0, (0, 0))["segs"][-1][0], (-A.EDGE_MIN, 0)),
-   "the pointer between the lines: the dimension line goes to just outside the nearer end (never across the edges), with its extension lines")
+ok(near(pp["dist"], -40.0) and pp["side"] == 1 and nearp(A.shape(pp, 1.0, (0, 0))["segs"][-1][0], (40, 0)) and A.shape(pp, 1.0, (0, 0))["kinds"] == ["dim"],
+   "DRW-10: the pointer over the lines: the dimension line goes right there (x = 40), across both of them, with no extension line")
 A.place(pp, 1.0, (0, 0), (70, 5))
-ok(near(pp["dist"], A.EDGE_MIN) and pp["side"] == -1 and nearp(A.shape(pp, 1.0, (0, 0))["segs"][-1][0], (100 + A.EDGE_MIN, 0)) and sum(k == "ext" for k in A.shape(pp, 1.0, (0, 0))["kinds"]) == 2,
-   "nearer the other end: just outside that one")
+ok(near(pp["dist"], -30.0) and pp["side"] == -1 and nearp(A.shape(pp, 1.0, (0, 0))["segs"][-1][0], (70, 0)) and A.shape(pp, 1.0, (0, 0))["kinds"] == ["dim"],
+   "nearer the other end: there too (x = 70)")
+A.place(pp, 1.0, (0, 0), (101.5, 5))
+ok(sum(k == "ext" for k in A.shape(pp, 1.0, (0, 0))["kinds"]) == 2 and nearp(A.shape(pp, 1.0, (0, 0))["segs"][-1][0], (101.5, 0)),
+   "1.5 mm past the end: it goes there as well (no minimum distance), with its two extension lines")
 # the case that was seen on a sheet: two edges of a plate, the pointer inside the plate, a horizontal and a vertical dimension
 W_, H_ = 6.75, 3.27
 for mode, a_, b_, want in (("h", (0, 0), (0, H_), W_), ("v", (0, 0), (W_, 0), H_)):
@@ -253,7 +256,12 @@ for mode, a_, b_, want in (("h", (0, 0), (0, H_), W_), ("v", (0, 0), (W_, 0), H_
     dq = A.new_dim([e1, e2], (0, 0, W_, H_), "linear", mode)
     A.place(dq, 1.0, (0, 0), (W_ / 2, H_ / 2))
     shq = A.shape(dq, 1.0, (0, 0))
-    ok(near(A.value(dq), want) and sum(k == "ext" for k in shq["kinds"]) == 2, f"two edges, type {mode}, the pointer in the middle of the plate: measures {want} and has both extension lines")
+    seg_ = shq["segs"][-1]
+    on_pointer = all(abs(p_[1] - H_ / 2) < 1e-9 for p_ in seg_) if mode == "h" else all(abs(p_[0] - W_ / 2) < 1e-9 for p_ in seg_)
+    ok(near(A.value(dq), want) and sum(k == "ext" for k in shq["kinds"]) == 0 and on_pointer,
+       f"two edges, type {mode}, the pointer in the middle of the plate (DRW-10): measures {want}, the dimension line is where the pointer is, on both edges, so it has no extension lines")
+    A.place(dq, 1.0, (0, 0), (W_ / 2, -5.0) if mode == "h" else (-5.0, H_ / 2))
+    ok(sum(k == "ext" for k in A.shape(dq, 1.0, (0, 0))["kinds"]) == 2, f"two edges, type {mode}, the pointer past the ends of the edges: both extension lines")
 pc = A.new_dim([C1], (0, 0, 100, 10))
 A.place(pc, 2.0, (10.0, 20.0), (50.0, 40.0))
 ok(near(pc["lab"][0], 50 - (10 + 2 * 30)) and near(pc["lab"][1], 40 - (20 + 2 * 5)), "a circle: the label goes where the pointer is, kept from the centre")
@@ -264,6 +272,48 @@ A.place(pn, 1.0, (0, 0), (20, 5))
 ok(near(A.value(pn), 45.0) and near(pn["rho"], math.hypot(20, 5)), "inside the first quadrant: 45°, the arc as far out as the pointer")
 A.place(pn, 1.0, (0, 0), (5, -20))
 ok(near(A.value(pn), 135.0), "below the first line: the supplement (135°)")
+
+# DRW-10: a dimension from a line goes where the pointer goes, whatever the type and whatever it measures to (it used to jump to just outside the ends of the lines)
+V1_, V3_ = {"k": "line", "a": (0.0, 0.0), "b": (0.0, 40.0)}, {"k": "line", "a": (6.0, 20.0), "b": (6.0, 40.0)}
+H1_, H2_ = {"k": "line", "a": (0.0, 0.0), "b": (40.0, 0.0)}, {"k": "line", "a": (20.0, 6.0), "b": (40.0, 6.0)}
+D1_, D2_ = {"k": "line", "a": (10.0, 10.0), "b": (50.0, 40.0)}, {"k": "line", "a": (30.0, 0.0), "b": (70.0, 30.0)}
+PT_, CI_, AR_ = {"k": "pt", "p": (20.0, 25.0)}, {"k": "circle", "c": (20.0, 25.0), "r": 4.0}, {"k": "arc", "c": (20.0, 25.0), "r": 4.0, "a0": 0.0, "a1": 1.5}
+cases = [("h", [V1_, V3_]), ("h", [V1_, PT_]), ("h", [V1_, CI_]), ("h", [V1_, AR_]), ("v", [H1_, H2_]), ("v", [H1_, PT_]), ("v", [H1_, CI_]), ("a", [V1_, V3_]), ("a", [D1_, D2_]),
+         ("a", [D1_, PT_]), ("a", [D1_, CI_]), ("a", [H1_, AR_])]
+bad = []
+for dtype, refs in cases:
+    for sc, org in ((1.0, (0.0, 0.0)), (2.0, (37.5, -12.0)), (1.0 / 7.0, (210.0, 150.0))):
+        dn = A.new_dim(refs, (0, 0, 80, 60), *A.dim_make(dtype, refs))
+        for gx in range(-6, 16):
+            for gy in range(-6, 16):
+                P_ = (org[0] + sc * (-30 + gx * 7.0), org[1] + sc * (-30 + gy * 7.0))
+                A.place(dn, sc, org, P_)
+                shn = A.shape(dn, sc, org)
+                if abs(shn["q"] - (P_[0] * shn["n"][0] + P_[1] * shn["n"][1])) > 1e-6:
+                    bad.append((dtype, [r["k"] for r in refs], sc, P_))
+ok(not bad, f"{len(cases)} kinds of linear dimension from a line (Horizontal, Vertical, Length / distance; to a line, a point, a circle, an arc), 3 scales, 484 pointer places each: the dimension line is always where the pointer is ({bad[:2]})")
+# lines that do not reach as far as each other: an extension line only for the one the dimension line does not reach
+dpo = A.new_dim([V1_, V3_], (0, 0, 6, 40))                                      # the long one runs 0..40, the short one 20..40
+for py, want in ((30.0, ["dim"]), (10.0, ["ext", "dim"]), (60.0, ["ext", "ext", "dim"]), (-5.0, ["ext", "ext", "dim"])):
+    A.place(dpo, 1.0, (0, 0), (3.0, py))
+    ok(A.shape(dpo, 1.0, (0, 0))["kinds"] == want and abs(A.shape(dpo, 1.0, (0, 0))["segs"][-1][0][1] - py) < 1e-9, f"a long line and a short one, the pointer at y = {py:g}: the dimension line is there, with {want.count('ext')} extension line(s)")
+# a point and a line: put level with the point, nothing to extend
+dpl = A.new_dim([V1_, PT_], (0, 0, 20, 40))
+A.place(dpl, 1.0, (0, 0), (10.0, 25.0))
+sg_ = A.shape(dpl, 1.0, (0, 0))["segs"][-1]
+ok(A.shape(dpl, 1.0, (0, 0))["kinds"] == ["dim"] and sorted([tuple(map(float, sg_[0])), tuple(map(float, sg_[1]))]) == [(0.0, 25.0), (20.0, 25.0)],
+   "a point and a line, the pointer level with the point: the dimension line runs through the point to the line, no extension lines")
+# a detail view: a line that runs out of the circle is shown, and so extended, only as far as the circle
+clip_ = (14.0, 13.0, 20.0)                                                      # the circle of the detail, view frame; scale 2
+dcl = A.new_dim([{"k": "line", "a": (0.0, 90.0), "b": (0.0, 0.0)}, {"k": "pt", "p": (10.0, 10.0)}], (-6, -7, 34, 33), "linear", "h")
+A.place(dcl, 2.0, (0.0, 0.0), (20.0, 70.0))                                     # sheet mm: above the circle's cut of the edge (the edge itself runs to y = 180)
+sh_full, sh_cut = A.shape(dcl, 2.0, (0.0, 0.0)), A.shape(dcl, 2.0, (0.0, 0.0), None, clip_)
+ok(sum(k == "ext" for k in sh_full["kinds"]) == 1 and sum(k == "ext" for k in sh_cut["kinds"]) == 2,
+   "a detail view: the dimension line above where the circle cuts the edge gets an extension line for the edge (the whole edge would have been crossed: none)")
+ex_ = [sg for sg, k in zip(sh_cut["segs"], sh_cut["kinds"]) if k == "ext" and abs(sg[0][0] - 0.0) < 1e-6][0]
+cy_cut = 26.0 + math.sqrt(40.0 ** 2 - 28.0 ** 2)                                # where the circle (centre (28, 26), r 40 on the sheet) cuts the edge x = 0, the upper cut
+ok(abs(ex_[0][1] - (cy_cut + A.GAP)) < 1e-6, f"and it starts a gap past the cut ({ex_[0][1]:.2f} = {cy_cut + A.GAP:.2f})")
+ok(abs(sh_full["q"] - sh_cut["q"]) < 1e-9 and A.value(dcl) == 10.0, "where the dimension line is, and the number, do not depend on the circle (so changing the circle does not move a dimension)")
 
 # ----------------------------------------------------------------------------------------------------------------------------------- picking an annotation back
 ok(A.distance(sh, (50, 10)) < 1e-9 and A.distance(sh, (50, 60)) > 15, "the distance from a dimension: on its line, and away from it")

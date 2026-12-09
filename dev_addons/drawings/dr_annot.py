@@ -16,8 +16,10 @@ the new lines (rematch).  Where it is drawn is kept in paper millimetres (how fa
     text(dim, fmt, dec, to_disp)     what the dimension says: "100", "⌀12", "R6", "45°"  (fmt shows a length in the units of the program).  The person can override it: dim["text"] is
                                      shown exactly as typed; without it the measured text is made with dim["dec"] decimals, else the document's `dec`, else (Auto) 4 significant digits
     measured_text(...)               the same, ignoring dim["text"] (what "Reset to measured" brings back)
-    shape(dim, s, o, width)          {"segs": [(N, 2) arrays], "kinds", "heads": [(tip, inward, size)], "at", "dir", "anchor"} on the sheet for a view of scale s with its origin at o; `width` is how wide
-                                     the number is (sheet mm: the renderer measures it with the font; without it, TEXT_W a character).  A number that has been moved off its dimension (a linear one
+    shape(dim, s, o, width, clip)    {"segs": [(N, 2) arrays], "kinds", "heads": [(tip, inward, size)], "at", "dir", "anchor"} on the sheet for a view of scale s with its origin at o; `width` is how wide
+                                     the number is (sheet mm: the renderer measures it with the font; without it, TEXT_W a character).  `clip` = the circle of a DETAIL view (a line that runs
+                                     out of it is shown only as far as the circle: its extension line starts there).  The dimension line of a linear dimension goes where the person put it:
+                                     over the lines it measures (no extension line for a line it crosses) or past their ends.  A number that has been moved off its dimension (a linear one
                                      past an extension line, an angle's past one of its lines) is joined to it: the dimension line (the arc) runs on to under the number, kind "lead"
     place(dim, s, o, pointer, number) sets where the dimension is drawn from where the pointer is (sheet mm); what it measures does not change.  `number`: the pointer holds the NUMBER of an
                                      angle, which slides along the arc (dim["t"], radians from the middle of it) without changing the quadrant
@@ -36,7 +38,6 @@ DIM_KINDS = ("linear", "diameter", "radius", "angle")
 ARROW = 3.0                  # mm on paper
 GAP = 1.0                    # the space between the geometry and the start of an extension line
 OVER = 1.6                   # how far an extension line goes past the dimension line
-EDGE_MIN = 3.0               # a dimension line that measures from an edge keeps at least this far outside the edges it measures (so its extension lines always show what it measures)
 TEXT_H = 3.5                 # height of the numbers (ISO 3.5)
 TEXT_LIFT = 0.9              # the numbers sit this far above their line
 TEXT_W = 2.8                 # the width of one character of a number (for keeping a number clear of a line that is not straight under it)
@@ -417,10 +418,12 @@ def _head(tip, inward, size=ARROW):
     return (tuple(tip), tuple(inward), size)
 
 
-def shape(dim, s, o, width=None):
+def shape(dim, s, o, width=None, clip=None):
+    """The lines of a dimension on the sheet.  `clip` = (x, y, r): the circle a DETAIL view is cut to (view frame, model mm; Drawing.clip_of): a line that runs out of the circle is shown only
+    as far as the circle, so for the extension lines it ends there."""
     t = dim["type"]
     if t == "linear":
-        return _linear(dim, s, o, width)
+        return _linear(dim, s, o, width, clip)
     if t in ("diameter", "radius"):
         return _round(dim, s, o)
     return _angle(dim, s, o, width)
@@ -436,18 +439,30 @@ def _sheet_items(dim, s, o):
     return [(it[0],) + tuple(_T(p, s, o) for p in it[1:]) for it in items], u
 
 
-def edge_dist(dim, dist):
-    """How far a linear dimension's line is from the farthest of what it measures.  When it measures from an EDGE (a line), the dimension line stays outside the edges, at least EDGE_MIN
-    away, so that the extension lines are there and show what is measured; a dimension of points may go anywhere (its extension lines are always drawn)."""
-    if any(r.get("k") == "line" for r in dim.get("refs", [])) and len(dim.get("refs", [])) > 1:
-        return max(float(dist), EDGE_MIN)
-    return float(dist)
+def _clip_seg(p0, p1, c, r):
+    """The part of the segment p0-p1 that is inside the circle (centre c, radius r); the segment itself when it does not meet the circle (nothing to cut)."""
+    d = (p1[0] - p0[0], p1[1] - p0[1])
+    a = d[0] * d[0] + d[1] * d[1]
+    if a < 1e-18:
+        return p0, p1
+    f = (p0[0] - c[0], p0[1] - c[1])
+    b = 2.0 * (f[0] * d[0] + f[1] * d[1])
+    k = f[0] * f[0] + f[1] * f[1] - r * r
+    disc = b * b - 4.0 * a * k
+    if disc < 0.0:
+        return p0, p1
+    root = math.sqrt(disc)
+    t0, t1 = max(0.0, (-b - root) / (2.0 * a)), min(1.0, (-b + root) / (2.0 * a))
+    if t0 > t1:
+        return p0, p1
+    return (p0[0] + d[0] * t0, p0[1] + d[1] * t0), (p0[0] + d[0] * t1, p0[1] + d[1] * t1)
 
 
-def _linear(dim, s, o, width=None):
+def _linear(dim, s, o, width=None, clip=None):
     sit, u = _sheet_items(dim, s, o)
     n = (-u[1], u[0])
-    side, dist = dim.get("side", 1), edge_dist(dim, dim.get("dist", 8.0))
+    side, dist = dim.get("side", 1), float(dim.get("dist", 8.0))                  # (the dimension line goes where the person put it, over the lines it measures or past their ends)
+    cs = None if clip is None else (_T((clip[0], clip[1]), s, o), s * clip[2])
     q = lambda P: _dot(P, n)
     tt = lambda P: _dot(P, u)
     qs = [q(P) for it in sit for P in it[1:]]
@@ -462,7 +477,10 @@ def _linear(dim, s, o, width=None):
         if it[0] == "p":
             e = q(it[1])
         else:
-            qa, qb = q(it[1]), q(it[2])
+            p0, p1 = it[1], it[2]
+            if cs is not None:                                     # a detail view: the line is shown only as far as its circle, so it ends there
+                p0, p1 = _clip_seg(p0, p1, cs[0], cs[1])
+            qa, qb = q(p0), q(p1)
             qlo, qhi = min(qa, qb), max(qa, qb)
             if qlo <= qL <= qhi:
                 continue                                           # the dimension line crosses the line itself: nothing to extend
@@ -579,10 +597,10 @@ def place(dim, s, o, pointer, number=False):
         qs = [q(P) for it in sit for P in it[1:]]
         hi, lo = max(qs), min(qs)
         qp = _dot(pointer, n)
-        if qp >= (hi + lo) / 2.0:
-            dim["side"], dim["dist"] = 1, edge_dist(dim, qp - hi)
+        if qp >= (hi + lo) / 2.0:                                  # (kept from the end it is nearer to: over the lines it is a negative distance, so it can go anywhere the pointer does)
+            dim["side"], dim["dist"] = 1, qp - hi
         else:
-            dim["side"], dim["dist"] = -1, edge_dist(dim, lo - qp)
+            dim["side"], dim["dist"] = -1, lo - qp
         ts = [_dot(it[1], u) for it in sit]
         dim["t"] = _dot(pointer, u) - (min(ts) + max(ts)) / 2.0
     elif t in ("diameter", "radius"):
