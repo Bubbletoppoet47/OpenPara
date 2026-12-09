@@ -93,6 +93,7 @@ class SheetCanvas(QWidget):
         self.snap_mark = None                       # where it snapped to
         self.pattern_note = None                    # the note the pattern tool is working on
         self.pattern_pick = 0                       # 1 or 2: the next click on a line of a view gives the direction of that direction of the pattern
+        self.detail = None                          # the Detail View tool: {"par": the view, "c": the centre in its frame, "float": the detail view that follows the pointer, or None}
         self.te = TableEditor(self)                 # the tables are edited on the sheet (cells, rows, columns, the "+"), see dr_tabledit
 
     # ---- coordinates
@@ -143,6 +144,8 @@ class SheetCanvas(QWidget):
         if self.float_annot is not None and not any(a.get("id") == self.float_annot for a in self.d.sheet_items()):
             self.float_annot = None
         self.picks = [pk for pk in self.picks if any(v["id"] == pk[0] for v in self.d.views)]
+        if self.detail is not None and not any(v["id"] == self.detail["par"] for v in self.d.views):
+            self._detail_drop()
         self.te.on_annot_selected(self.sel_annot)
         self.te.sync()
         self.update()
@@ -267,6 +270,7 @@ class SheetCanvas(QWidget):
                  "rect": "Click one corner of the rectangle, then the opposite corner.  Esc ends.",
                  "circle": "Click the centre of the circle, then a point on it.  Esc ends.",
                  "note_pattern": "Click the note to repeat.  Then set the direction, the spacing and the number of copies in the panel.  Esc ends.",
+                 "detail": "Click the centre of the detail on a view, then a point on its circle, then where the detail view goes.  Esc ends.",
                  "arc": "Click the centre of the arc, then where it starts, then where it ends (counter-clockwise from the start).  Esc ends."}
     DRAW_TOOLS = ("line", "rect", "circle", "arc")
     DRAW_NEED = {"line": 2, "rect": 2, "circle": 2, "arc": 3}
@@ -321,6 +325,12 @@ class SheetCanvas(QWidget):
             return f"{A.DIM_LABEL[t]}: {A.DIM_NEED[t]}, then where it goes.  Esc ends."
         if name == "note_pattern" and self.pattern_pick:
             return "Click a line of a view: the copies go along it.  Esc takes this back."
+        if name == "detail" and self.detail is not None:
+            if self.detail.get("float"):
+                return "Click where the detail view goes.  Esc takes it back."
+            return "Click a point on the circle: the circle reaches as far from the centre as that.  Esc takes the centre back."
+        if name == "detail":
+            return "Click the centre of the detail on a view (a corner or the middle of a circle snaps).  Esc ends."
         if name == "note" and self.opts.get("leader") in ("straight", "bent"):
             return "Click what the leader points at (an edge of a view, or anywhere).  Then click where the text goes.  Esc ends."
         return self.TOOL_HINT.get(name, "")
@@ -330,6 +340,7 @@ class SheetCanvas(QWidget):
         if self.tool is None:
             return
         self._drop_float()
+        self._detail_drop()
         self.tool, self.picks, self.hover_pick = None, [], None
         self.draft, self.tool_pt, self.snap_mark = None, None, None
         self.pattern_note, self.pattern_pick = None, 0
@@ -338,6 +349,15 @@ class SheetCanvas(QWidget):
             self.tool_changed.emit(None)
             self.hint.emit("")
         self.update()
+
+    def _detail_drop(self):
+        """What the Detail View tool has so far (the centre, the detail view that follows the pointer) is taken away."""
+        d, self.detail = self.detail, None
+        if d is not None and d.get("float"):
+            try:
+                self.d.remove_view(d["float"])
+            except Exception:                                      # noqa: BLE001
+                pass
 
     def _drop_float(self):
         if self.float_annot is not None:
@@ -361,6 +381,11 @@ class SheetCanvas(QWidget):
             self.options_changed.emit()
             self.hint.emit(self._tool_hint(self.tool))
             return
+        if self.detail is not None:
+            self._detail_drop()
+            self.hint.emit(self._tool_hint(self.tool))
+            self.update()
+            return
         if self.float_annot is not None or self.picks or self.draft:
             self._drop_float()
             self.picks, self.draft = [], None
@@ -380,17 +405,18 @@ class SheetCanvas(QWidget):
         pr = self.d.projection(v)
         q = ((x - ox) / s, (y - oy) / s)
         t = tol / s
+        clip = self.d.clip_of(v)                                     # (a detail view shows what is inside its circle: only that can be picked)
         if self.tool in ("dim",):
             marks = [m for m in self.d.marks if m.get("view") == vid] if self.dim_type not in ("dia", "rad") else None        # a centerline, the cross of a center mark
-            ref = A.pick(pr, q, t, points=self.dim_type in (None, "h", "v", "a"), marks=marks, s=s)        # a diameter, a radius or an angle is measured from lines and circles, not from corners
+            ref = A.pick(pr, q, t, points=self.dim_type in (None, "h", "v", "a"), marks=marks, s=s, clip=clip)        # a diameter, a radius or an angle is measured from lines and circles, not from corners
         elif self.tool == "center_mark":
-            ref = A.pick(pr, q, t)
+            ref = A.pick(pr, q, t, clip=clip)
             if ref is not None and ref["k"] == "pt":                 # the centre of a circle or an arc counts
                 ref = next((A.ref_of(e) for e in pr.vis if e["t"] in ("circle", "arc") and abs(e["c"][0] - ref["p"][0]) < 1e-6 and abs(e["c"][1] - ref["p"][1]) < 1e-6), None)
             if ref is not None and ref["k"] not in ("circle", "arc"):
                 ref = None
         else:
-            ref = A.pick(pr, q, t, points=False)
+            ref = A.pick(pr, q, t, points=False, clip=clip)
             if ref is not None and ref["k"] != "line":
                 ref = None
         return (vid, ref) if ref is not None else None
@@ -412,6 +438,9 @@ class SheetCanvas(QWidget):
         return (ref[0] - x, ref[1] - y) if ref is not None else (0.0, 0.0)
 
     def _tool_press(self, x, y):
+        if self.tool == "detail":
+            self._detail_press(x, y)
+            return
         if self.tool == "note":
             self._note_press(x, y)
             return
@@ -528,6 +557,9 @@ class SheetCanvas(QWidget):
         self.update()
 
     def _tool_move(self, x, y):
+        if self.tool == "detail":
+            self._detail_move(x, y)
+            return
         if self.tool == "note_pattern":
             self.hover_pick = self.pick_at(x, y) if self.pattern_pick else None
         elif self.tool in self.DRAW_TOOLS:
@@ -545,6 +577,94 @@ class SheetCanvas(QWidget):
             hit = self.pick_at(x, y)
             self.hover_pick = hit
         self.update()
+
+    # ---- the Detail View tool: the centre on a view, a point on the circle, then where the detail goes
+    DETAIL_MIN = 2.0                                               # the smallest circle (radius on the sheet, mm)
+
+    def _detail_press(self, x, y):
+        d = self.detail
+        tol = PICK_PX / self.k
+        if d is None:
+            vid = self.r.hit_view(x, y, tol)
+            v = self.d.view(vid) if vid else None
+            if v is None:
+                self.hint.emit("That is not on a view.  Click the view the detail is of.")
+                return
+            if v["kind"] != "model":
+                self.hint.emit("That is a detail view already.  Click the view it is a detail of, or another view." if v["kind"] == "detail" else "Put the view down first.")
+                return
+            s, (ox, oy) = v["scale"], v["origin"]
+            q = ((x - ox) / s, (y - oy) / s)
+            ref = A.pick(self.d.projection(v), q, tol / s, edges=False)            # (a corner, an end or the centre of a circle that is near: the circle is round that)
+            if ref is not None:
+                q = ref["p"]
+            self.detail = {"par": vid, "c": (float(q[0]), float(q[1])), "float": None}
+            self.hint.emit(self._tool_hint("detail"))
+            self.update()
+            return
+        if not d.get("float"):
+            try:
+                par = self.d.view(d["par"])
+            except DrawingError:
+                self._detail_drop()
+                return
+            s, (ox, oy) = par["scale"], par["origin"]
+            cx, cy = ox + s * d["c"][0], oy + s * d["c"][1]
+            rs = math.hypot(x - cx, y - cy)
+            if rs < self.DETAIL_MIN:
+                self.hint.emit("Click farther from the centre: the circle is too small.")
+                return
+            try:
+                v = self.d.add_detail(d["par"], d["c"], rs / s, pos=(x, y))
+            except DrawingError as ex:
+                self.hint.emit(str(ex))
+                return
+            d["float"] = v["id"]
+            self.hint.emit(self._tool_hint("detail"))
+            self.update()
+            return
+        vid = d["float"]                                                   # the click that puts it down
+        try:
+            self.d.center_view(vid, x, y)
+        except DrawingError:
+            return
+        self.detail = None                                                 # (it stays: tool_end would take it away)
+        self.tool_end()
+        self.set_selected(vid)
+        self.changed.emit("detail")
+        self.update()
+
+    def _detail_move(self, x, y):
+        d = self.detail
+        if d is not None and d.get("float"):
+            try:
+                self.d.center_view(d["float"], x, y)
+            except DrawingError:
+                pass
+        self.update()
+
+    def _paint_detail_tool(self, p, floor):
+        """The centre that was clicked, and the circle that follows the pointer (the radius is as far as the pointer is from the centre)."""
+        d = self.detail
+        if d is None or d.get("float") or self.cursor_mm is None:
+            return
+        try:
+            par = self.d.view(d["par"])
+        except DrawingError:
+            return
+        H = self.sheet_h()
+        s, (ox, oy) = par["scale"], par["origin"]
+        cx, cy = ox + s * d["c"][0], oy + s * d["c"][1]
+        r = math.hypot(self.cursor_mm[0] - cx, self.cursor_mm[1] - cy)
+        pen = QPen(R.SELECT)
+        pen.setWidthF(max(0.25, floor))
+        pen.setDashPattern([6, 3])
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(cx, H - cy), r, r)
+        half = 3.0 / self.k
+        p.drawLine(QPointF(cx - half, H - cy), QPointF(cx + half, H - cy))
+        p.drawLine(QPointF(cx, H - cy - half), QPointF(cx, H - cy + half))
 
     # ---- the pattern of a note
     def _pattern_pick_note(self, aid):
@@ -590,7 +710,7 @@ class SheetCanvas(QWidget):
         v = self.d.view(vid)
         s, (ox, oy) = v["scale"], v["origin"]
         q = ((x - ox) / s, (y - oy) / s)
-        ref = A.pick(self.d.projection(v), q, tol / s)
+        ref = A.pick(self.d.projection(v), q, tol / s, clip=self.d.clip_of(v))
         if ref is None:
             return (vid, q, False)
         return (vid, IT.snap_on(ref, q), True)
@@ -608,7 +728,7 @@ class SheetCanvas(QWidget):
         if vid is not None:
             v = self.d.view(vid)
             s, (ox, oy) = v["scale"], v["origin"]
-            ref = A.pick(self.d.projection(v), ((x - ox) / s, (y - oy) / s), tol / s, edges=False)
+            ref = A.pick(self.d.projection(v), ((x - ox) / s, (y - oy) / s), tol / s, edges=False, clip=self.d.clip_of(v))
             if ref is not None:
                 q = (ox + s * ref["p"][0], oy + s * ref["p"][1])
                 dd = math.hypot(q[0] - x, q[1] - y)
@@ -727,6 +847,9 @@ class SheetCanvas(QWidget):
         if not self.tool:
             return
         floor = MIN_LINE_PX / self.k
+        if self.tool == "detail":
+            self._paint_detail_tool(p, floor)
+            return
         if self.tool in self.DRAW_TOOLS:
             self._paint_draft(p, floor)
             return
@@ -773,6 +896,8 @@ class SheetCanvas(QWidget):
         p.translate(self.pan)
         p.scale(self.k, self.k)
         ghost = (self.float_id,) if self.float_id is not None else ()
+        if self.detail is not None and self.detail.get("float"):          # (the detail view that follows the pointer)
+            ghost = ghost + (self.detail["float"],)
         self.r.paint(p, min_px=MIN_LINE_PX, selected=(self.sel,) if self.sel and self.sel not in ghost else (), hover=self.hover if not self.drag else None, ghost=ghost,
                      sel_annot=self.sel_annot, hover_annot=self.hover_annot if not self.drag else None, float_annot=self.float_annot)
         if self.sel_annot is not None and not self.tool:

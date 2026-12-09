@@ -685,7 +685,7 @@ class PatternDirection(QWidget):
 class ToolPanel(QWidget):
     """The PropertyManager of a tool: a title, what to click, the options of the tool, and OK (leave the tool)."""
     TITLES = {"dim": "Dimension", "center_mark": "Center Mark", "centerline": "Centerline", "note": "Note", "balloon": "Balloon", "table": "Table", "note_pattern": "Linear Note Pattern",
-              "line": "Line", "rect": "Rectangle", "circle": "Circle", "arc": "Arc"}
+              "line": "Line", "rect": "Rectangle", "circle": "Circle", "arc": "Arc", "detail": "Detail View"}
     HELP = {"dim": ["Pick the type first.", "Horizontal, Vertical, Length: a line or two points.", "Diameter, Radius: a circle or an arc.", "Angle: two lines that meet."],
             "center_mark": ["Click a circle or an arc (or its centre point): a cross is put on it."],
             "centerline": ["Click two parallel lines: a dash-dot line is put midway between them."],
@@ -694,6 +694,7 @@ class ToolPanel(QWidget):
             "table": ["Click where the top-left corner of the table goes.", "A bill of materials is put there: Item, Qty, Part number and Description, with three empty rows."],
             "note_pattern": ["Click the note to repeat.", "Set the direction, the spacing and how many notes in each direction.", "Direction 2 is a second row: leave it at 1 note for a single row."],
             "line": ["Click the start, then the end.  The next click carries on from the end."], "rect": ["Click one corner, then the opposite corner."],
+            "detail": ["Click the centre of the detail on a view: a corner, an end or the middle of a circle snaps.", "Click a point on the circle: it reaches as far from the centre as that.", "Click where the detail view goes."],
             "circle": ["Click the centre, then a point on the circle."], "arc": ["Click the centre, the start, then the end.  The arc runs counter-clockwise from the start."]}
     AFTER = {"dim": "After the picks, move the pointer to where the dimension should go and click.  What it measures is the type you picked, wherever you put it.  Drag a dimension later to move it; the number is always the model's, whatever the scale.",
              "center_mark": "Pick as many as you like, then OK.", "centerline": "Pick pairs of lines, one pair after another, then OK.",
@@ -704,7 +705,8 @@ class ToolPanel(QWidget):
              "line": "Points snap to the corners of the views and to the ends of what is drawn.  Drag the squares on a selected line to change it.",
              "rect": "Points snap to the corners of the views and to the ends of what is drawn.  Drag the squares on a selected rectangle to change it.",
              "circle": "Points snap to the corners of the views and to the ends of what is drawn.  Drag the squares on a selected circle to change it.",
-             "arc": "Points snap to the corners of the views and to the ends of what is drawn.  Drag the squares on a selected arc to change it."}
+             "arc": "Points snap to the corners of the views and to the ends of what is drawn.  Drag the squares on a selected arc to change it.",
+             "detail": "The detail view starts at twice the scale of its view: change the Scale, the letter or the radius of the circle in its Details.  Dimension it like any view.  It turns with its view and goes if its view looks another way."}
 
     def __init__(self, tab):
         super().__init__()
@@ -1059,6 +1061,21 @@ class OutlinePanel(QWidget):
         f.addRow("", self.v_turn)
         f.addRow("Style", self.v_style)
         f.addRow("Scale", self.v_scale)
+        self.v_det_of = QLabel("")                                # a detail view (DRW-8): the view it is a detail of, its letter and the radius of its circle
+        self.v_det_letter = QLineEdit()
+        self.v_det_letter.setMaxLength(3)
+        self.v_det_letter.setToolTip("The letter on the circle and under the detail view: A, B ...")
+        self.v_det_letter.editingFinished.connect(self.detail_letter_edited)
+        self.v_det_r = QDoubleSpinBox()
+        self.v_det_r.setRange(0.01, 100000.0)
+        self.v_det_r.setDecimals(2)
+        self.v_det_r.setSuffix(" mm")
+        self.v_det_r.setKeyboardTracking(False)
+        self.v_det_r.setToolTip("The radius of the circle on the model: what the detail view shows is what is inside it.")
+        self.v_det_r.valueChanged.connect(lambda _v: self.detail_radius_edited())
+        f.addRow("Detail of", self.v_det_of)
+        f.addRow("Letter", self.v_det_letter)
+        f.addRow("Circle radius", self.v_det_r)
         self.v_wvis = self._weight_box("The thickness of the visible edges of this view on paper, as a pen would draw them.  Make it thinner for a small part that looks heavy.")
         self.v_whid = self._weight_box("The thickness of the hidden (dashed) edges of this view on paper.")
         self.v_wvis.valueChanged.connect(lambda _v: self.weights_edited())
@@ -1286,8 +1303,16 @@ class OutlinePanel(QWidget):
 
         def add(v, parent):
             turned = M.TURN_TEXT[int(v.get("turn", 0)) % 4]
-            it = QTreeWidgetItem(parent, [f"{v['name']}   {v['orient']}, {M.scale_text(v['scale'])}" + (f", {turned}" if turned else "")])
-            it.setIcon(0, I.icon(I.ORIENT_ICON.get(v["orient"], "dr_view"), 18))
+            if v["kind"] == "detail":
+                try:
+                    of = d.view(v["of"])["name"]
+                except M.DrawingError:
+                    of = "-"
+                it = QTreeWidgetItem(parent, [f"{v['name']}   of {of}, {M.scale_text(v['scale'])}"])
+                it.setIcon(0, I.icon("dr_detail", 18))
+            else:
+                it = QTreeWidgetItem(parent, [f"{v['name']}   {v['orient']}, {M.scale_text(v['scale'])}" + (f", {turned}" if turned else "")])
+                it.setIcon(0, I.icon(I.ORIENT_ICON.get(v["orient"], "dr_view"), 18))
             it.setData(0, Qt.ItemDataRole.UserRole, ("view", v["id"]))
             items[v["id"]] = it
             for a in d.view_items(v["id"]):
@@ -1415,6 +1440,14 @@ class OutlinePanel(QWidget):
                 self.v_turn_r.setEnabled(v["kind"] == "model")
                 self.v_style.setCurrentIndex(max(0, self.v_style.findData(v["style"])))
                 self.v_scale.setCurrentText(M.scale_text(v["scale"]))
+                is_det = v["kind"] == "detail"
+                for wdg in (self.v_det_of, self.v_det_letter, self.v_det_r):
+                    self.v_form.setRowVisible(wdg, is_det)
+                self.v_orient.setEnabled(not is_det)               # (a detail looks the way its parent looks)
+                if is_det:
+                    self.v_det_of.setText(d.view(v["of"])["name"])
+                    self.v_det_letter.setText(v["letter"])
+                    self.v_det_r.setValue(v["region"]["r"])
                 w_vis, w_hid = d.weights(v)
                 self.v_wvis.setValue(w_vis)
                 self.v_whid.setValue(w_hid)
@@ -1614,6 +1647,16 @@ class OutlinePanel(QWidget):
         if self.busy or self.cur_kind != "view":
             return
         self.tab.set_view_scale(self.cur_id, self.v_scale.currentText())
+
+    def detail_letter_edited(self):
+        if self.busy or self.cur_kind != "view":
+            return
+        self.tab.set_detail(self.cur_id, letter=self.v_det_letter.text())
+
+    def detail_radius_edited(self):
+        if self.busy or self.cur_kind != "view":
+            return
+        self.tab.set_detail(self.cur_id, radius=self.v_det_r.value())
 
     def weights_edited(self, everywhere=False):
         if self.busy or self.cur_kind != "view":

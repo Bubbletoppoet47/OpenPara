@@ -18,6 +18,11 @@ annotations.  Saved as an .opdraw file (JSON).
     d.move_view(vid, x, y)                      moves a view (a view that is still being placed only along its axis)
     d.turn_view(vid, quarters)                  turns the picture of a view on the sheet, like a sheet of paper: +1 = 90 degrees to the left, -1 = to the right (DRW-1); the
                                                 orientation does not change; what is fixed to the view turns with it
+    d.add_detail(parent, center, radius, pos=None, scale=None)     a DETAIL view (DRW-8): a circle of a model view (its centre in the parent's frame, its radius in model mm) shown
+                                                again, clipped to the circle, at `scale` (the parent's x 2 until set) with its centre at `pos` on the sheet.  It has its parent's
+                                                model, direction and style, a letter (A, B ...) and the name "Detail A"; the parent shows the circle and the letter, the detail
+                                                says DETAIL A / SCALE 2:1.  Dimensions, marks, balloons and notes attach to it like to any view.  d.set_detail(vid, letter=, radius=),
+                                                d.details_of(vid), d.detail_geometry(v), d.detail_label(v)
     d.set_scale(vid, s), d.set_style(vid, style), d.set_orient(vid, name)
     d.set_weights(vid, vis=None, hid=None)      the thickness of the visible / hidden edges of a view, mm on paper (WEIGHT_MIN..WEIGHT_MAX); d.weights(v) -> (vis, hid) (the default
                                                 where the view has none of its own); d.set_weights_all(vis, hid) gives every view the same
@@ -32,11 +37,14 @@ annotations.  Saved as an .opdraw file (JSON).
     d.set_pattern(note, remove=False, a1=, s1=, c1=, a2=, s2=, c2=)     the Linear Note Pattern of a note: c1 notes s1 mm apart along a1 degrees, in c2 rows s2 mm apart along a2
     d.to_json() / Drawing.from_json(text)       the file; the lines of every view are in it (a drawing opens at once and shows without its models)
 
-A view has: id, name ("Drawing View1"), kind ("model"; "projected" only while it is being placed), model, orient (a standard orientation, or "Custom" for a direction that is none of
+A view has: id, name ("Drawing View1"), kind ("model"; "projected" only while it is being placed; "detail"), model, orient (a standard orientation, or "Custom" for a direction that is none of
 them: a view projected from an isometric one), turn (0..3 quarter turns to the left since the orientation was set), eye / up (the direction it looks from, and the direction that is
 up on the sheet, in the model's frame), parent, side, origin (where the model's
 origin is on the sheet, mm: the lines are drawn at origin + scale * point), scale (a number: 2 means 2:1, 0.5 means 1:2), style, geom (the projection), and, only when it was
-changed, w_vis / w_hid (the thickness of its visible / hidden edges, mm: a view without them has the defaults, so a drawing from before keeps its look).
+changed, w_vis / w_hid (the thickness of its visible / hidden edges, mm: a view without them has the defaults, so a drawing from before keeps its look).  A detail view also has: of (the
+id of the model view it is a detail of), region {"c": the centre of the circle as a point of the MODEL (a point of the parent's frame: right * x + up * y), "r": its radius, model mm} and
+letter.  Its lines are the model's from the direction of its parent (kept the same: a detail turns with its parent, and goes when the parent looks another way); it shows only what is
+inside the circle.
 """
 import copy
 import hashlib
@@ -69,6 +77,8 @@ SIDES = ("right", "left", "up", "down")
 CUSTOM = "Custom"                                                 # the orientation of a view whose direction is none of the nine
 TURN_TEXT = ("", "turned 90 degrees left", "turned 180 degrees", "turned 90 degrees right")
 OPPOSITE = {"right": "left", "left": "right", "up": "down", "down": "up"}
+DETAIL_FACTOR = 2.0                                               # a detail view starts at this many times the scale of its parent
+DETAIL_LETTERS = "ABCDEFGHJKLMNPRTUVWY"                           # (not I, O, Q, S, X, Z: they are taken for 1, 0, 0, 5, a cross and 2)
 
 
 class DrawingError(Exception):
@@ -205,10 +215,11 @@ class Drawing:
         self.cache.pop(mid, None)
         out = []
         try:
-            for v in self.views:
-                if v["model"] == mid:
+            for v in list(self.views):
+                if v["model"] == mid and v["kind"] != "detail":        # (a detail view is drawn again with its parent)
                     self.reproject(v)
                     out.append(v["id"])
+            out += [d["id"] for d in self.views if d["kind"] == "detail" and d["model"] == mid]
         except Exception:                                          # the new model cannot be built: the drawing keeps the model and the views it had
             m["data"], m["hash"], m["name"] = old[0], old[1], old[2]
             if old[3] is not None:
@@ -255,6 +266,10 @@ class Drawing:
     def children(self, vid):
         return [v for v in self.views if v.get("parent") == vid]
 
+    def details_of(self, vid):
+        """The detail views of a view."""
+        return [v for v in self.views if v.get("kind") == "detail" and v.get("of") == vid]
+
     def descendants(self, vid):
         out, todo = [], [vid]
         while todo:
@@ -289,7 +304,10 @@ class Drawing:
         return pr
 
     def bbox(self, v):
-        """(xmin, ymin, xmax, ymax) of the view's visible lines on the SHEET (mm)."""
+        """(xmin, ymin, xmax, ymax) of the view's visible lines on the SHEET (mm); of a detail view, of its circle."""
+        if v.get("kind") == "detail":
+            g = self.detail_geometry(v)
+            return (g["c"][0] - g["r"], g["c"][1] - g["r"], g["c"][0] + g["r"], g["c"][1] + g["r"])
         x0, y0, x1, y1 = self.projection(v).bbox()
         s, (ox, oy) = v["scale"], v["origin"]
         return (ox + s * x0, oy + s * y0, ox + s * x1, oy + s * y1)
@@ -331,6 +349,8 @@ class Drawing:
         if side not in SIDES:
             raise DrawingError(f"'{side}' is not a side: right, left, up or down.")
         par = self.view(parent_id)
+        if par["kind"] == "detail":
+            raise DrawingError("A detail view is not projected from: pick the view it is a detail of.")
         eye, up = self.projected_axes(par, side)
         v = self._new_view("projected", par["model"], "Projected", eye, up, par["scale"] if scale is None else float(scale), style or par["style"])
         v["parent"], v["side"] = par["id"], side
@@ -367,16 +387,124 @@ class Drawing:
             v["kind"], v["parent"], v["side"] = "model", None, None
         return v
 
+    # ---- detail views
+    def detail_letter(self):
+        """The next letter that no detail view has: A, B, C ... then A1, B1 ..."""
+        used = {v.get("letter") for v in self.views if v.get("kind") == "detail"}
+        k = 0
+        while True:
+            t = DETAIL_LETTERS[k % len(DETAIL_LETTERS)] + (str(k // len(DETAIL_LETTERS)) if k >= len(DETAIL_LETTERS) else "")
+            if t not in used:
+                return t
+            k += 1
+
+    @staticmethod
+    def _frame_point(v, c3):
+        """Where a point of the model is in the frame of a view: (x, y) in model mm, the view's own frame (x to the right, y up)."""
+        _eye, up, right = P.frame_of(v["eye"], v["up"])
+        return (float(sum(a * b for a, b in zip(c3, right))), float(sum(a * b for a, b in zip(c3, up))))
+
+    def detail_geometry(self, v):
+        """The circle of a detail view, on the sheet (mm): {"c": its centre, "r": its radius} where the detail is, {"pc", "pr"} where it is on the parent (the boundary that is drawn there)."""
+        par = self.view(v["of"])
+        reg = v["region"]
+        fx, fy = self._frame_point(v, reg["c"])
+        px, py = self._frame_point(par, reg["c"])
+        s, (ox, oy) = v["scale"], v["origin"]
+        ps, (pox, poy) = par["scale"], par["origin"]
+        return {"c": (ox + s * fx, oy + s * fy), "r": s * reg["r"], "pc": (pox + ps * px, poy + ps * py), "pr": ps * reg["r"], "frame": (fx, fy)}
+
+    def frame_box(self, v):
+        """(xmin, ymin, xmax, ymax) of what a view shows, in its own frame (model mm): its lines; of a detail view, its circle.  A dimension is placed against this box."""
+        if v.get("kind") == "detail":
+            fx, fy = self._frame_point(v, v["region"]["c"])
+            r = v["region"]["r"]
+            return (fx - r, fy - r, fx + r, fy + r)
+        return self.projection(v).bbox()
+
+    def clip_of(self, v):
+        """The circle a detail view is cut to, in its own frame: (x, y, r) model mm; None for a view that is not cut."""
+        if v.get("kind") != "detail":
+            return None
+        fx, fy = self._frame_point(v, v["region"]["c"])
+        return (fx, fy, float(v["region"]["r"]))
+
+    def detail_label(self, v):
+        """The two lines under a detail view: ('DETAIL A', 'SCALE 2:1')."""
+        return (f"DETAIL {v['letter']}", f"SCALE {scale_text(v['scale'])}")
+
+    def add_detail(self, parent_id, center, radius, pos=None, scale=None):
+        """A detail view of the circle at `center` = (x, y) of the parent's own frame (model mm) with radius `radius` (model mm).  It starts at DETAIL_FACTOR times the scale of its parent
+        (or `scale`), with the middle of its circle at `pos` on the sheet (beside the parent when none is given).  -> the view."""
+        par = self.view(parent_id)
+        if par["kind"] != "model":
+            raise DrawingError("A detail view is made from a model view: pick a view that is down on the sheet, not a detail view.")
+        r = float(radius)
+        if not (r > 0) or math.isinf(r):
+            raise DrawingError("The circle of a detail view needs a radius over zero.")
+        _eye, up, right = P.frame_of(par["eye"], par["up"])
+        c3 = [float(x) for x in (right * float(center[0]) + up * float(center[1]))]
+        sc = par["scale"] * DETAIL_FACTOR if scale is None else (parse_scale(scale) if isinstance(scale, str) else float(scale))
+        if not (sc > 0):
+            raise DrawingError("A scale must be over zero.")
+        v = self._new_view("detail", par["model"], par["orient"], par["eye"], par["up"], sc, par["style"])
+        v["turn"] = int(par.get("turn", 0))
+        v["of"], v["region"], v["letter"] = parent_id, {"c": c3, "r": r}, self.detail_letter()
+        v["name"] = f"Detail {v['letter']}"
+        for k in ("w_vis", "w_hid"):
+            if k in par:
+                v[k] = par[k]
+        self.project(v)
+        if pos is None:                                            # beside its parent, to the right
+            g0 = self.bbox(par)
+            pos = (g0[2] + sc * r + 12.0, (g0[1] + g0[3]) / 2.0)
+        fx, fy = self._frame_point(v, c3)
+        v["origin"] = [float(pos[0]) - sc * fx, float(pos[1]) - sc * fy]
+        self.views.append(v)
+        return v
+
+    def set_detail(self, vid, letter=None, radius=None):
+        """The letter (A, B ...: up to three characters, one for each detail view) and / or the radius (model mm) of a detail view; its circle stays where it is."""
+        v = self.view(vid)
+        if v.get("kind") != "detail":
+            raise DrawingError("That is not a detail view.")
+        if letter is not None:
+            t = str(letter).strip().upper()
+            if not t or len(t) > 3 or not re.fullmatch(r"[A-Z0-9]+", t):
+                raise DrawingError("The letter of a detail view is one to three letters or digits, like A.")
+            if any(w.get("kind") == "detail" and w["id"] != vid and w.get("letter") == t for w in self.views):
+                raise DrawingError(f"Another detail view is already called {t}.")
+        if radius is not None:
+            r = float(radius)
+            if not (r > 0) or math.isinf(r):
+                raise DrawingError("The radius of the circle must be over zero.")
+        if letter is not None:
+            if v["name"] == f"Detail {v['letter']}":
+                v["name"] = f"Detail {t}"
+            v["letter"] = t
+        if radius is not None:
+            v["region"]["r"] = r
+        return v
+
     def turn_view(self, vid, quarters):
         """Turns the picture of a view on the sheet by `quarters` quarter turns, like a piece of paper: +1 = 90 degrees to the left (counter-clockwise), -1 = to the right; it can be
         done again and again.  The orientation (Isometric, Front ...) does not change; the view stays where its middle is.  The dimensions and marks of the view, its balloons and the leaders
-        of notes that point into it turn with it.  -> the view."""
+        of notes that point into it turn with it, and so do its detail views.  -> the view."""
         v = self.view(vid)
+        if v["kind"] == "detail":
+            raise DrawingError("A detail view turns with its parent: turn the view it is a detail of.")
         if v["kind"] != "model":
             raise DrawingError("Put the view down first.")
         q = int(quarters) % 4
         if q == 0:
             return v
+        self._turn_by(v, q)
+        for det in self.details_of(vid):                           # (the circle is a place of the model: a detail looks the way its parent looks, turned the same)
+            self._turn_by(det, q)
+        return v
+
+    def _turn_by(self, v, q):
+        vid = v["id"]
         steps = [-1] if q == 3 else [1] * q
         bx0, by0, bx1, by1 = self.bbox(v)
         centre = ((bx0 + bx1) / 2.0, (by0 + by1) / 2.0)                 # (the middle of the lines on the sheet: it does not move)
@@ -398,11 +526,14 @@ class Drawing:
                     b["pos"] = [centre[0] + rx, centre[1] + ry]
         v["turn"] = (int(v.get("turn", 0)) + q) % 4
         pr = self.project(v)
-        x0, y0, x1, y1 = pr.bbox()
         s = v["scale"]
-        v["origin"] = [centre[0] - s * (x0 + x1) / 2.0, centre[1] - s * (y0 + y1) / 2.0]
+        if v["kind"] == "detail":                                  # the middle of its circle stays
+            fx, fy = self._frame_point(v, v["region"]["c"])
+            v["origin"] = [centre[0] - s * fx, centre[1] - s * fy]
+        else:
+            x0, y0, x1, y1 = pr.bbox()
+            v["origin"] = [centre[0] - s * (x0 + x1) / 2.0, centre[1] - s * (y0 + y1) / 2.0]
         self._annots_follow(v, True)
-        return v
 
     def side_of(self, parent_id, pos):
         """Which side of the parent a click at `pos` is on: the larger of the horizontal and the vertical distance from the middle of its lines decides."""
@@ -419,10 +550,19 @@ class Drawing:
             par = self.view(v["parent"])
             eye, up = self.projected_axes(par, v["side"])
             v["eye"], v["up"] = [float(x) for x in eye], [float(x) for x in up]
+        elif v["kind"] == "detail":                                # it looks the way its parent looks
+            par = self.view(v["of"])
+            v["eye"], v["up"], v["turn"] = list(par["eye"]), list(par["up"]), int(par.get("turn", 0))
         self.project(v)
-        self._annots_follow(v, _same_dir(before, (v["eye"], v["up"])))
+        same = _same_dir(before, (v["eye"], v["up"]))
+        self._annots_follow(v, same)
         for c in self.children(v["id"]):
             self.reproject(c)
+        for det in self.details_of(v["id"]):
+            if same:
+                self.reproject(det)
+            else:                                                  # the circle was of the old direction: it has nothing to show now
+                self.remove_view(det["id"])
 
     def move_view(self, vid, x, y):
         """Puts the ORIGIN of a view's lines at (x, y)... as a move: a model view goes where it is put; a projected view only along its axis (the other coordinate stays the
@@ -458,6 +598,12 @@ class Drawing:
         s = parse_scale(scale) if isinstance(scale, str) else float(scale)
         if not (s > 0):
             raise DrawingError("A scale must be over zero.")
+        if v["kind"] == "detail":                                  # the middle of its circle stays where it is
+            g = self.detail_geometry(v)
+            v["scale"] = s
+            fx, fy = self._frame_point(v, v["region"]["c"])
+            v["origin"] = [g["c"][0] - s * fx, g["c"][1] - s * fy]
+            return s
         c0 = self.bbox(v)
         mid = ((c0[0] + c0[2]) / 2.0, (c0[1] + c0[3]) / 2.0)
         v["scale"] = s
@@ -526,20 +672,34 @@ class Drawing:
 
     def set_orient(self, vid, name):
         v = self.view(vid)
+        if v["kind"] == "detail":
+            raise DrawingError("A detail view looks the way its parent looks: change the orientation of the view it is a detail of.")
         if v["kind"] != "model":
             raise DrawingError("A projected view looks along its parent: change the orientation of the parent.")
         eye, up, _r = P.view_axes(name)
         before = (v["eye"], v["up"])
         v["orient"], v["turn"], v["eye"], v["up"] = name, 0, [float(x) for x in eye], [float(x) for x in up]          # (a standard orientation starts upright)
         self.project(v)
-        self._annots_follow(v, _same_dir(before, (v["eye"], v["up"])))
+        same = _same_dir(before, (v["eye"], v["up"]))
+        self._annots_follow(v, same)
         for c in self.children(vid):
             self.reproject(c)
+        for det in self.details_of(vid):                           # a circle of the old direction: it goes when the view looks another way (and comes back with Undo)
+            if same:
+                det["turn"] = 0
+                self.reproject(det)
+            else:
+                self.remove_view(det["id"])
 
     def remove_view(self, vid):
-        """The view and the views projected from it."""
+        """The view, the views projected from it and its detail views."""
         self.view(vid)
         gone = {vid} | {c["id"] for c in self.descendants(vid)}
+        while True:                                                # (the details of the views that go, and of those: a detail has none)
+            more = {d["id"] for d in self.views if d.get("kind") == "detail" and d.get("of") in gone and d["id"] not in gone}
+            if not more:
+                break
+            gone |= more
         for n in self.notes:                                       # a leader that pointed into a view that goes keeps pointing at the same place on the sheet
             if n.get("leader") and n["leader"].get("view") in gone:
                 self._leader_to_sheet(n)
@@ -570,7 +730,7 @@ class Drawing:
         for r in refs:                                             # a dimension taken off a centerline: the centerline has to be on this view (and found)
             if r.get("mark") and not any(m.get("id") == r["mark"] and m.get("view") == vid and not m.get("lost") for m in self.marks):
                 raise DrawingError("That centerline is not on this view any more.")
-        d = A.new_dim(refs, self.projection(v).bbox(), kind, mode)
+        d = A.new_dim(refs, self.frame_box(v), kind, mode)
         if d is None:
             raise DrawingError("That does not make a dimension: pick a line, a circle, two points, a point and a line, or two lines.")
         self.counter["dim"] += 1
@@ -584,7 +744,7 @@ class Drawing:
         kind = A.mark_kind_for(refs)
         if kind is None:
             raise DrawingError("A center mark goes on a circle or an arc, a centerline between two parallel lines.")
-        m = A.new_mark(kind, refs, self.projection(v).bbox())
+        m = A.new_mark(kind, refs, self.frame_box(v))
         self.counter["mark"] += 1
         m["id"], m["view"] = f"k{self.counter['mark']}", vid
         self.marks.append(m)
@@ -1006,8 +1166,7 @@ class Drawing:
             self.dims = [a for a in self.dims if a.get("view") != v["id"]]
             self.marks = [a for a in self.marks if a.get("view") != v["id"]]
             return
-        pr = self.projection(v)
-        A.rematch(mine, pr, pr.bbox())
+        A.rematch(mine, self.projection(v), self.frame_box(v))
 
     # ---- the file
     def to_json(self):
@@ -1071,6 +1230,7 @@ class Drawing:
                     o.detach_view(v["id"])
                 except (DrawingError, KeyError, TypeError, ValueError):
                     v["kind"], v["parent"], v["side"], v["orient"] = "model", None, None, CUSTOM
+        o._check_details()
         view_ids = {v["id"] for v in o.views}
         o.balloons = [b for b in o.balloons if b["view"] in view_ids]
         have = {m.get("id") for m in o.marks if m.get("type") == "centerline"}
@@ -1078,6 +1238,31 @@ class Drawing:
             if any(isinstance(r, dict) and r.get("mark") and r["mark"] not in have for r in dm.get("refs", [])):
                 dm["lost"] = True
         return o
+
+    def _check_details(self):
+        """A file whose detail view is not whole (no circle, a parent that is not there, a parent that is a detail) opens without that view and without what was drawn on it."""
+        ok = {v["id"] for v in self.views if v.get("kind") != "detail"}
+        keep, dropped = [], set()
+        for v in self.views:
+            if v.get("kind") != "detail":
+                keep.append(v)
+                continue
+            try:
+                reg = v["region"]
+                good = (v.get("of") in ok and len(reg["c"]) == 3 and all(math.isfinite(float(x)) for x in reg["c"]) and float(reg["r"]) > 0 and math.isfinite(float(reg["r"]))
+                        and isinstance(v.get("letter"), str) and v["letter"].strip() != "" and float(v["scale"]) > 0)
+            except (KeyError, TypeError, ValueError):
+                good = False
+            if good:
+                reg["c"], reg["r"] = [float(x) for x in reg["c"]], float(reg["r"])
+                keep.append(v)
+            else:
+                dropped.add(v["id"])
+        if dropped:
+            self.views = keep
+            self.dims = [a for a in self.dims if a.get("view") not in dropped]
+            self.marks = [a for a in self.marks if a.get("view") not in dropped]
+            self.balloons = [b for b in self.balloons if b.get("view") not in dropped]
 
     def snapshot(self):
         """Everything that can change, as a value to come back to (undo): the models are shared, not copied (their data never changes in place)."""

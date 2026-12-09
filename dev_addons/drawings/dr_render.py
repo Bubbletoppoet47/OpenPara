@@ -5,10 +5,13 @@
                                       min_px: the thinnest a line may be on screen, in pixels (the lines are 0.5 / 0.25 mm on paper; a PDF passes None)
     r.view_box(v)                     (xmin, ymin, xmax, ymax) of the lines of a view on the sheet, mm (y up)
     r.hit_view(x, y, tol)             the id of the view the point is on (its lines within tol mm, else inside its box), None when there is none
-    r.segments(v)                     numpy (n, 2, 2) array of the visible segments of the view on the sheet (y up)
+    r.segments(v)                     numpy (n, 2, 2) array of the visible segments of the view on the sheet (y up); of a detail view, what is inside its circle, and the circle
 
 The shaded styles (Shaded With Edges, Shaded) put a picture of the surface under the lines (dr_shade: lit, grey, at most 200 dpi of the paper; the lines stay vectors): the picture is made
 once for a view, a scale and a zoom and kept; Shaded has no lines, Shaded With Edges has the visible ones.
+
+A detail view (DRW-8) is painted clipped to its circle (on the screen and in the PDF alike) with the circle round it and DETAIL A / SCALE 2:1 under it; the view it is a detail of shows the
+circle it came from as a thin chain line (long dash, dot) with the letter beside it.
 
 The line weights follow the usual drawing practice: visible edges thick, hidden edges thin and dashed; dimensions, extension lines and center lines thin; the numbers of a dimension
 are text in the PDF (the same text as on the screen), at ISO 3.5 mm.
@@ -43,6 +46,11 @@ HOVER = QColor("#6aa0e0")
 GHOST = QColor("#7a8fb5")
 LOST = QColor("#c0392b")
 DIM_W = 0.25                     # dimension, extension and center lines, mm on paper
+DETAIL_W = 0.35                  # the circle round a detail view, mm on paper
+BOUNDARY_DASH = (1.5, 0.4, 0.25, 0.4)   # the chain line of the circle a detail comes from on its parent: dash, gap, dot, gap (mm)
+LABEL_GAP = (7.0, 12.5)          # how far under the circle of a detail view its two label lines are (mm: DETAIL A, SCALE 2:1)
+LETTER_GAP = 4.2                 # how far outside the circle on the parent the letter is (mm), at 45 degrees
+CIRCLE_SEGS = 72                 # a circle is this many segments where it is only hit-tested
 MARK_DASH = (6.0, 1.2, 1.2, 1.2)  # a centerline: long dash, gap, short dash, gap (mm)
 FONT_PX = 100                    # the numbers are set at this size and scaled down to TEXT_H
 SHADE_DPI = 200.0                # the picture of a shaded view in a PDF has this many pixels to an inch of paper
@@ -100,6 +108,8 @@ class Renderer:
 
     # ---- the lines of a view on the sheet
     def _key(self, v):
+        if v.get("kind") == "detail":
+            return (id(v["geom"]), v["scale"], tuple(v["origin"]), v["style"], tuple(v["region"]["c"]), v["region"]["r"], v["up"][0], v["up"][1], v["up"][2])
         return (id(v["geom"]), v["scale"], tuple(v["origin"]), v["style"])
 
     def _entry(self, v):
@@ -116,6 +126,9 @@ class Renderer:
             pts = e["pts"]
             segs += [(pts[i], pts[i + 1]) for i in range(len(pts) - 1)]
         arr = np.array(segs, float) if segs else np.zeros((0, 2, 2))
+        if v.get("kind") == "detail":                              # only what is inside the circle can be hit; and the circle itself
+            g = self.d.detail_geometry(v)
+            arr = np.concatenate([_clip_segments(arr, g["c"], g["r"]), _circle_segments(g["c"], g["r"])])
         c = (key, vis, hid, arr)
         self.cache[v["id"]] = c
         return c
@@ -124,6 +137,8 @@ class Renderer:
         return self._entry(v)[3]
 
     def view_box(self, v):
+        if v.get("kind") == "detail":
+            return tuple(float(x) for x in self.d.bbox(v))
         seg = self.segments(v)
         if not len(seg):
             return (v["origin"][0], v["origin"][1], v["origin"][0], v["origin"][1])
@@ -143,6 +158,10 @@ class Renderer:
             x0, y0, x1, y1 = self.view_box(v)
             if not (x0 - tol <= x <= x1 + tol and y0 - tol <= y <= y1 + tol):
                 continue
+            if v.get("kind") == "detail":                          # inside its circle (a round box)
+                g = self.d.detail_geometry(v)
+                if math.hypot(x - g["c"][0], y - g["c"][1]) > g["r"] + tol:
+                    continue
             dist = _dist_to_segments(np.array([x, y]), seg)
             boxes.append(((x1 - x0) * (y1 - y0), v["id"]))
             if dist <= tol and (best_d is None or dist < best_d):
@@ -156,6 +175,7 @@ class Renderer:
         H = self.d.sheet_dims()[1]
         k = _scale_of(p)
         floor = (min_px / k) if (min_px and k > 0) else 0.0
+        cols = {}
         for v in self.d.views:
             col = INK
             if v["id"] in ghost:
@@ -164,7 +184,11 @@ class Renderer:
                 col = SELECT
             elif v["id"] == hover:
                 col = HOVER
+            cols[v["id"]] = col
             self._paint_view(p, v, H, col, floor)
+        for v in self.d.views:                                     # the circle a detail view was taken from, on its parent
+            if v.get("kind") == "detail":
+                self._paint_boundary(p, v, H, cols.get(v["id"], INK), floor)
         self._paint_annots(p, H, floor, sel_annot, hover_annot, float_annot)
         for vid in selected:
             try:
@@ -456,6 +480,41 @@ class Renderer:
         p.restore()
 
     def _paint_view(self, p, v, H, col, floor):
+        if v.get("kind") == "detail":
+            self._paint_detail(p, v, H, col, floor)
+            return
+        self._paint_lines(p, v, H, col, floor)
+
+    def _paint_detail(self, p, v, H, col, floor):
+        """A detail view: the lines of its model cut to its circle, the circle, and its label (DETAIL A / SCALE 2:1) under it."""
+        g = self.d.detail_geometry(v)
+        (cx, cy), r = g["c"], g["r"]
+        p.save()
+        clip = QPainterPath()
+        clip.addEllipse(QPointF(cx, H - cy), r, r)
+        p.setClipPath(clip, Qt.ClipOperation.IntersectClip)
+        self._paint_lines(p, v, H, col, floor)
+        p.restore()
+        p.setPen(self._pen(col, max(DETAIL_W, floor)))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(cx, H - cy), r, r)
+        for text, gap in zip(self.d.detail_label(v), LABEL_GAP):
+            self._text(p, text, (cx, cy - r - gap), 0.0, "center", col, H)
+
+    def _paint_boundary(self, p, v, H, col, floor):
+        """The circle a detail view was taken from, on its parent: a thin chain line, and the letter of the detail beside it."""
+        try:
+            g = self.d.detail_geometry(v)
+        except (KeyError, DrawingError):                           # a detail whose parent is not there (a damaged file)
+            return
+        (cx, cy), r = g["pc"], g["pr"]
+        p.setPen(self._pen(col, max(DIM_W, floor), BOUNDARY_DASH))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(cx, H - cy), r, r)
+        a = math.radians(45.0)
+        self._text(p, v["letter"], (cx + (r + LETTER_GAP) * math.cos(a), cy + (r + LETTER_GAP) * math.sin(a)), 0.0, "center", col, H)
+
+    def _paint_lines(self, p, v, H, col, floor):
         _key, vis, hid, _arr = self._entry(v)
         if v["style"] in SHADED:
             self._paint_shade(p, v, H, col == GHOST)
@@ -527,6 +586,36 @@ def _add_entity(path, e, H):
     path.moveTo(QPointF(pts[0][0], H - pts[0][1]))
     for x, y in pts[1:]:
         path.lineTo(QPointF(x, H - y))
+
+
+def _clip_segments(arr, c, r):
+    """The parts of the segments (n, 2, 2) that are inside the circle of centre c and radius r."""
+    if not len(arr):
+        return arr
+    c = np.asarray(c, float)
+    a = arr[:, 0, :] - c
+    d = arr[:, 1, :] - arr[:, 0, :]
+    qa = (d * d).sum(axis=1)
+    qb = 2.0 * (a * d).sum(axis=1)
+    qc = (a * a).sum(axis=1) - r * r
+    ok = qa > 1e-18
+    disc = qb * qb - 4.0 * qa * qc
+    ok &= disc > 0.0
+    root = np.sqrt(np.where(ok, disc, 0.0))
+    den = np.where(ok, 2.0 * qa, 1.0)
+    t0 = np.clip((-qb - root) / den, 0.0, 1.0)
+    t1 = np.clip((-qb + root) / den, 0.0, 1.0)
+    ok &= t1 > t0 + 1e-12
+    if not ok.any():
+        return np.zeros((0, 2, 2))
+    a, d, t0, t1 = a[ok], d[ok], t0[ok], t1[ok]
+    return np.stack([a + d * t0[:, None] + c, a + d * t1[:, None] + c], axis=1)
+
+
+def _circle_segments(c, r):
+    t = np.linspace(0.0, 2.0 * math.pi, CIRCLE_SEGS + 1)
+    pts = np.stack([c[0] + r * np.cos(t), c[1] + r * np.sin(t)], axis=1)
+    return np.stack([pts[:-1], pts[1:]], axis=1)
 
 
 def _dist_to_segments(q, seg):

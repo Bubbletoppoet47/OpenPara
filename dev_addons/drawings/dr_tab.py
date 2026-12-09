@@ -27,8 +27,8 @@ import ui_kit
 FILTER = "Drawing (*.opdraw);;All files (*)"
 RIBBON_QSS = "QToolButton{font-size:11px; padding:2px;} QToolButton:disabled{color:#a0a0a0;} QToolButton:checked{background:#cfe3fb; border:1px solid #6aa0e0;}"
 UNDO_LIMIT = 60
-TOOL_KEYS = ("dim", "center_mark", "centerline", "note", "balloon", "table", "note_pattern", "line", "rect", "circle", "arc")
-NEEDS_VIEW = ("dim", "center_mark", "centerline", "balloon")           # the tools that pick things on the views (the others work on the bare sheet)
+TOOL_KEYS = ("dim", "center_mark", "centerline", "note", "balloon", "table", "note_pattern", "line", "rect", "circle", "arc", "detail")
+NEEDS_VIEW = ("dim", "center_mark", "centerline", "balloon", "detail")           # the tools that pick things on the views (the others work on the bare sheet)
 
 
 class DrawingTab(QWidget):
@@ -68,6 +68,8 @@ class DrawingTab(QWidget):
         self.ribbon.addTab(self.ribbon_page([
             ("model", "dr_model_view", "Model\nView", "Put a view of a part or an assembly on the sheet", lambda: self.open_command("model")),
             ("projected", "dr_proj_view", "Projected\nView", "A view projected from another one: pick the view, move to a side, click", lambda: self.open_command("projected")),
+            ("detail", "dr_detail", "Detail\nView", "A magnified view of a circle on a view: click its centre, click a point on the circle, then click where the detail goes.  Dimension it like any view",
+             lambda: self.start_tool("detail")),
             "|",
             ("sheet", "dr_sheet", "Sheet\nSetup", "The size of the sheet (standard sizes), landscape or portrait, third or first angle", lambda: self.sheet_dialog()),
             ("fit", "dr_fit", "Fit to\nWindow", "Show the whole sheet", lambda: self.canvas.fit()),
@@ -367,6 +369,9 @@ class DrawingTab(QWidget):
         return self.save_to(self.path)
 
     def save_to(self, path):
+        if self.canvas.detail is not None:                         # a detail view that still follows the pointer is not part of the drawing yet
+            self.canvas._detail_drop()
+            self.canvas.hint.emit(self.canvas._tool_hint(self.canvas.tool))
         try:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(self.d.to_json())
@@ -484,8 +489,8 @@ class DrawingTab(QWidget):
     def refresh_views(self):
         n = 0
         for v in [v for v in self.d.views if v["kind"] == "model"]:
-            ok, _ = self.guard(self.d.reproject, v)
-            n += 1 if ok else 0
+            ok, _ = self.guard(self.d.reproject, v)                  # (its detail views are drawn again with it)
+            n += (1 + len(self.d.details_of(v["id"]))) if ok else 0
         self.canvas.r.cache.clear()
         self.commit("refresh")
         lost = len(self.d.lost_annots())
@@ -528,7 +533,7 @@ class DrawingTab(QWidget):
         self.props.setCurrentWidget(self.tool_panel)
         self.left.setCurrentIndex(1)
         if not self.d.views and name in NEEDS_VIEW:
-            self.status.say("There is no view on the sheet yet: " + ("a balloon points at a view." if name == "balloon" else "there is nothing to pick."), "warn")
+            self.status.say("There is no view on the sheet yet: " + ("a balloon points at a view." if name == "balloon" else "a detail is a detail of a view." if name == "detail" else "there is nothing to pick."), "warn")
         self.canvas.tool_begin(name, dim_type)
         self.tool_panel.sync()
         self.canvas.setFocus()
@@ -613,7 +618,7 @@ class DrawingTab(QWidget):
             self.start_projected(vid)
 
     def on_canvas_changed(self, what):
-        if what in ("place", "move", "delete", "dim", "mark", "annot_move", "annot_delete", "note", "balloon", "draw", "pattern", "table"):
+        if what in ("place", "move", "delete", "dim", "mark", "annot_move", "annot_delete", "note", "balloon", "draw", "pattern", "table", "detail"):
             self.commit(what)
         elif what == "place_end":
             self.after_change()
@@ -848,11 +853,28 @@ class DrawingTab(QWidget):
             return
         if self.canvas.mode != "select":
             self.canvas.end_place()
+        det = len(self.d.details_of(vid))
         ok, _ = self.guard(self.d.remove_view, vid)
         if ok:
             self.canvas.sel = None
             self.canvas.r.cache.pop(vid, None)
             self.commit("delete")
+            if det:
+                self.status.say(f"{'Its detail view' if det == 1 else f'Its {det} detail views'} went with it (Undo brings {'it' if det == 1 else 'them'} back).", "info")
+
+    def set_detail(self, vid, letter=None, radius=None):
+        """The letter and / or the circle radius (mm on the model) of a detail view (DRW-8)."""
+        v = self.d.view(vid)
+        if v.get("kind") != "detail":
+            return
+        if (letter is None or str(letter).strip().upper() == v["letter"]) and (radius is None or abs(float(radius) - v["region"]["r"]) < 1e-9):
+            return
+        ok, _ = self.guard(self.d.set_detail, vid, letter, radius)
+        if ok:
+            self.canvas.r.cache.clear()
+            self.commit("detail", merge=("detail", vid, letter is not None))
+        else:
+            self.after_change()
 
     # ---- the style buttons and the scale field of the Model View and Projected View panels: they change ONE view
     def panel_view(self, kind):
@@ -977,10 +999,15 @@ class DrawingTab(QWidget):
                 self.turn_view(vid, -int(v["turn"]))
             return
         had = len(self.d.annots()) + len(self.d.balloons)
+        had_det = len(self.d.details_of(vid))
         ok, _ = self.guard(self.d.set_orient, vid, name)
         if ok:
             self.canvas.r.cache.clear()
             self.commit("orientation")
+            if had_det:
+                n = had_det - len(self.d.details_of(vid))
+                if n:
+                    self.status.say(f"The view looks another way now: {'its detail view' if n == 1 else f'its {n} detail views'} had no circle to show and {'was' if n == 1 else 'were'} removed (Undo brings {'it' if n == 1 else 'them'} back).", "warn")
             gone = had - len(self.d.annots()) - len(self.d.balloons)
             if gone:
                 self.status.say(f"The view looks another way now: its {gone} dimension{'s' if gone != 1 else ''} / mark{'s' if gone != 1 else ''} / balloon{'s' if gone != 1 else ''} had nothing to hold on to and {'were' if gone != 1 else 'was'} removed (Undo brings {'them' if gone != 1 else 'it'} back).", "warn")

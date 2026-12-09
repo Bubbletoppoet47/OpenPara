@@ -83,6 +83,27 @@ def _arc_dist(p, e):
     return min(math.hypot(p[0] - pts[0][0], p[1] - pts[0][1]), math.hypot(p[0] - pts[-1][0], p[1] - pts[-1][1]))
 
 
+def _nearest_on(e, p):
+    """The point of an entity (line, circle, arc) that is nearest to p."""
+    t = e["t"]
+    if t == "line":
+        a, b = e["a"], e["b"]
+        ab = _sub(b, a)
+        L2 = _dot(ab, ab)
+        k = 0.0 if L2 < 1e-18 else max(0.0, min(1.0, _dot(_sub(p, a), ab) / L2))
+        return (a[0] + ab[0] * k, a[1] + ab[1] * k)
+    if t in ("circle", "arc"):
+        c, r = e["c"], e["r"]
+        dx, dy = p[0] - c[0], p[1] - c[1]
+        L = math.hypot(dx, dy)
+        ang = math.atan2(dy, dx) if L > 1e-12 else 0.0
+        if t == "circle" or _in_arc(e["a0"], e["a1"], ang):
+            return (c[0] + r * math.cos(ang), c[1] + r * math.sin(ang))
+        pts = e["pts"]
+        return min((tuple(pts[0]), tuple(pts[-1])), key=lambda q: math.hypot(p[0] - q[0], p[1] - q[1]))
+    return None
+
+
 def ref_of(e):
     """The reference an entity of a projection is kept as (view frame); None for a free-form line (nothing to measure on it)."""
     t = e["t"]
@@ -109,13 +130,18 @@ def points_of(proj):
     return out
 
 
-def pick(proj, p, tol, edges=True, points=True, marks=None, s=1.0):
+def pick(proj, p, tol, edges=True, points=True, marks=None, s=1.0, clip=None):
     """The thing nearest to p (view frame) within tol: a point wins over an edge when it is within 0.6 tol of the pointer; None when nothing is near.  `marks` (the center marks and
     centerlines of the view, `s` its scale) are picked too, as the reference a dimension takes from them (pick_mark): the cross of a center mark is its circle's centre (a point), a
-    centerline is a line; a line or a circle of the model that is as near as the mark wins."""
+    centerline is a line; a line or a circle of the model that is as near as the mark wins.  `clip` = (x, y, r), the circle a detail view is cut to (view frame): what is outside it is not
+    shown, so it cannot be picked (a corner outside it is not a point; the pointer has to be inside it)."""
+    if clip is not None and math.hypot(p[0] - clip[0], p[1] - clip[1]) > clip[2] + tol:
+        return None
     if points:
         best_pt, bd = None, tol * 0.6
         for q in points_of(proj):
+            if clip is not None and math.hypot(q[0] - clip[0], q[1] - clip[1]) > clip[2] + 1e-6:
+                continue
             d = math.hypot(p[0] - q[0], p[1] - q[1])
             if d <= bd:
                 best_pt, bd = q, d
@@ -135,6 +161,10 @@ def pick(proj, p, tol, edges=True, points=True, marks=None, s=1.0):
         else:
             continue
         if d <= bd:
+            if clip is not None:                                   # the part of it that is near the pointer has to be inside the circle (else it is not shown there)
+                q = _nearest_on(e, p)
+                if q is None or math.hypot(q[0] - clip[0], q[1] - clip[1]) > clip[2] + 1e-6:
+                    continue
             best, bd = e, d
     if marks:
         mref, md = pick_mark(marks, p, tol if best is None else bd, s, points)

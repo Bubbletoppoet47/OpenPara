@@ -57,6 +57,7 @@ DRAWINGS = {
     # the views
     "dr_model_view": ('<path class="p" d="M3 7h12v12H3z"/><path class="a" d="M3 7l4-4h12l-4 4z"/><path class="b" d="M15 7l4-4v12l-4 4z"/>', "feat"),
     "dr_proj_view": ('<path class="a" d="M3 8h8v8H3z"/><path class="p" d="M14 8h7v8h-7z"/><path class="n" stroke-width="1.800" d="M11.500 12h2M12.500 10.500L14 12l-1.500 1.500"/><path class="l" stroke-dasharray="1.500 1.500" d="M3 20h18"/>', "feat"),
+    "dr_detail": ('<path class="p" d="M2 11h11v11H2z"/><circle class="n" stroke-width="1.600" stroke-dasharray="2.500 1 1 1" cx="7.500" cy="16.500" r="3.300"/><circle class="a" cx="17" cy="7.500" r="5.500"/><path class="l" d="M10.300 13.600l3.400-3.700"/>', "feat"),
     "dr_part": ('<path class="p" d="M3 8h12v12H3z"/><path class="a" d="M3 8l4-4h12l-4 4z"/><path class="b" d="M15 8l4-4v12l-4 4z"/>', "feat"),
     "dr_assembly": ('<path class="p" d="M2 12h9v9H2z"/><path class="b" d="M2 12l3-3h9l-3 3z"/><path class="p" d="M12 4h9v9h-9z"/><path class="a" d="M12 4l3-3h9l-3 3z"/>', "asm"),
     "dr_view": ('<path class="p" d="M4 5h16v14H4z"/><path class="l" d="M7 8h10v8H7z"/><path class="n" stroke-width="1.800" d="M7 12h10M12 8v8"/>', "feat"),
