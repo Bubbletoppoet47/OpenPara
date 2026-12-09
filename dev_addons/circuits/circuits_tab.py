@@ -453,6 +453,10 @@ class CircuitsTab(QWidget):
     def is_dirty(self):
         return self.dirty
 
+    def rec_dump(self):
+        """(file extension, the circuit file's text) as it is now, for the recovery copy (no stamp: the keeper compares what it makes)."""
+        return ".opcirc", json.dumps(self.scene.to_json(), separators=(",", ":")).encode("utf-8")
+
     def save(self):
         if not self.path:
             return self.save_as()

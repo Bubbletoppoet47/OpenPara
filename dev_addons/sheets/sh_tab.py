@@ -382,6 +382,14 @@ class SheetsTab(QWidget):
     def is_dirty(self):
         return self.wb.version != self.saved_version or self.extra_dirty
 
+    # ---- the recovery copy and AutoSave (recovery_keeper.py, autosave.py): cheap questions that never change the workbook
+    def rec_stamp(self):
+        return (self.wb.version, self.extra_dirty)
+
+    def rec_dump(self):
+        """(file extension, the workbook file's text) as it is now, for the recovery copy.  A cell that is still being typed is not in it."""
+        return ".opsheet", json.dumps(self.wb.to_json(embed=True), separators=(",", ":")).encode("utf-8")
+
     def update_titles(self):
         self.title_lbl.setText(self.title() + (" *" if self.is_dirty() else ""))          # (the program's tab strip follows by its own timer)
 

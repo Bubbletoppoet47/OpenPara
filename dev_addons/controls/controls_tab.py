@@ -938,6 +938,10 @@ class ControlsTab(QWidget):
     def is_dirty(self):
         return self.dirty
 
+    def rec_dump(self):
+        """(file extension, the controls file's text) as it is now, for the recovery copy (no stamp: the keeper compares what it makes)."""
+        return ".opctl", json.dumps(self.to_json(), separators=(",", ":")).encode("utf-8")
+
     def save(self):
         if not self.path:
             return self.save_as()

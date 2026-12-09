@@ -611,14 +611,15 @@ class Assembly:
         return M
 
     # ------------------------------------------------------------------ files
-    def to_json(self):
+    def to_json(self, compact=False):
+        """The assembly file's text.  compact=True (the recovery copy) leaves out the indentation: the same data, much faster to make."""
         d = {"version": 1, "components": [c for c in self.components if not c.get("derived")], "mates": self.mates,
              "counter": self.counter,
              "patterns": self.patterns, "params": self.params, "kinds": self.param_kinds, "exprs": self.exprs, "cfg": self.cfg_snapshot(), "refs": self.refs, "world_show": self.world_show, "sims": self.sims, "renders": self.renders}
         used = {embed_key(c["path"]) for c in d["components"] if is_embedded(c["path"])}
         if used:                                                 # (an assembly with no embedded component writes exactly what it always did)
             d["parts"] = {k: v for k, v in self.parts.items() if k in used}
-        return json.dumps(d, indent=1)
+        return json.dumps(d, separators=(",", ":")) if compact else json.dumps(d, indent=1)
 
     def embed_part(self, name, kind, obj, link=None):
         """Keeps a copy of a part (kind "part", obj = the part file's JSON as an object) or of an assembly (kind "assembly") inside this assembly; -> the path a component

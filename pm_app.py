@@ -103,6 +103,20 @@ class MainWindow(QMainWindow):
     def is_dirty(self):
         return self.doc.to_json() != getattr(self, "saved_json", None)
 
+    # ---- the recovery copy and AutoSave (recovery_keeper.py, autosave.py): cheap questions that never change the document
+    rec_ver = 0                          # +1 at every edit / undo / rebuild: "something may have changed" without writing the document out to find out
+
+    def rec_stamp(self):
+        return self.rec_ver
+
+    def rec_dump(self):
+        """(file extension, the part file's text) of the part as it is now, for the recovery copy.  No rebuild, no change to the tab."""
+        return ".gpd", self.doc.to_json(compact=True).encode("utf-8")
+
+    def autosave_busy(self):
+        """True while saving the file would first rebuild the whole part (edits made inside a sketch are not built yet): AutoSave waits for the sketch to be left."""
+        return bool(self.stale)
+
     # ------------------------------------------------------------------ window
     def build_ui(self):
         # (the File / Edit / View menus live in the program window, gpd_app.py)
@@ -583,6 +597,7 @@ class MainWindow(QMainWindow):
         d.rebuild()
 
     def snapshot(self):
+        self.rec_ver += 1
         self.undo.append((self.doc.to_json(), self.sel))
         self.undo = self.undo[-60:]
         self.redo = []
@@ -609,6 +624,7 @@ class MainWindow(QMainWindow):
         self.redo = [(fix(js), sel) for js, sel in self.redo]
 
     def restore(self, js, sel):
+        self.rec_ver += 1
         self.doc = pm.Document.from_json(js)
         self.rg_edit = None
         self.sel, self.sel_face, self.sel_plane = sel, None, None
@@ -636,6 +652,7 @@ class MainWindow(QMainWindow):
             self.update_all(fit=True)
 
     def open_file(self, p):
+        self.rec_ver += 1
         try:
             self.doc = pm.Document.from_json(open(p, encoding="utf-8").read())
             self.path = p
@@ -657,8 +674,9 @@ class MainWindow(QMainWindow):
         import sim_links
         sim_links.rebase(self, old_base)
         import fileio
-        fileio.write_text(self.path, self.doc.to_json())
-        self.saved_json = self.doc.to_json()
+        text = self.doc.to_json()                        # (once: the file and "what was saved" are the same text)
+        fileio.write_text(self.path, text)
+        self.saved_json = text
         self.setWindowTitle(f"Parametric Modeller - {os.path.basename(self.path)}")
         also = sim_links.save_open(self)
         self.say(f"Saved {self.path}" + (f"  (and the simulation{'s' if len(also) > 1 else ''} {', '.join(also)})" if also else ""))
@@ -1849,6 +1867,7 @@ class MainWindow(QMainWindow):
     def update_all(self, fit=False, keep_props=False, light=False):
         """Rebuild and redraw.  light=True (an edit inside a sketch): only the sketch is rebuilt and drawn - the feature tree and the 3D part
         are rebuilt once, when the sketch is left (or before anything needs the part: Save, Export, mass properties ...)."""
+        self.rec_ver += 1
         if light and self.ed is not None and self.ed.active and self.ed.sk_id and self.doc.feature(self.ed.sk_id) is not None:
             self.doc.rebuild_sketch(self.ed.sk_id)
             self.stale = True

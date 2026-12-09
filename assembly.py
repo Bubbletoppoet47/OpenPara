@@ -548,12 +548,14 @@ class AssemblyWindow(QMainWindow):
 
     # ------------------------------------------------------------------ files / undo
     def snapshot(self):
+        self.rec_ver += 1
         self.sync_embedded()
         self.undo.append((self.asm.to_json(), self.sel_comp))
         del self.undo[:-60]
         self.redo.clear()
 
     def restore(self, js, sel):
+        self.rec_ver += 1
         a = am.Assembly.from_json(js)
         self.wire(a)
         self.doc_memo.clear()
@@ -582,6 +584,7 @@ class AssemblyWindow(QMainWindow):
         self.update_all(fit=True)
 
     def open_file(self, p):
+        self.rec_ver += 1
         try:
             self.asm = am.Assembly.from_json(open(p, encoding="utf-8").read())
             self.wire(self.asm)
@@ -620,8 +623,9 @@ class AssemblyWindow(QMainWindow):
             except ValueError:
                 pass
         import fileio
-        fileio.write_text(self.path, self.asm.to_json())
-        self.saved_json = self.asm.to_json()
+        text = self.asm.to_json()                        # (once: the file and "what was saved" are the same text)
+        fileio.write_text(self.path, text)
+        self.saved_json = text
         also = sim_links.save_open(self)
         self.say(f"Saved {self.path}" + (f"  (and the simulation{'s' if len(also) > 1 else ''} {', '.join(also)})" if also else ""))
         return True
@@ -629,6 +633,18 @@ class AssemblyWindow(QMainWindow):
     def is_dirty(self):
         self.sync_embedded()
         return self.asm.to_json() != getattr(self, "saved_json", am.Assembly().to_json())
+
+    # ---- the recovery copy and AutoSave (recovery_keeper.py, autosave.py): cheap questions that never change the document
+    rec_ver = 0                          # +1 at every edit / undo / rebuild
+
+    def rec_stamp(self):
+        """What changed since the last look, or None when a part that is edited in a tab of its own is part of this assembly (then only the real test tells)."""
+        return None if self.embed_edit else self.rec_ver
+
+    def rec_dump(self):
+        """(file extension, the assembly file's text) as it is now, for the recovery copy.  Nothing about the tab changes."""
+        self.sync_embedded()
+        return ".gpa", self.asm.to_json(compact=True).encode("utf-8")
 
     # ------------------------------------------------------------------ components that live inside the file (asm_embed.py)
     def sync_embedded(self):
@@ -690,6 +706,7 @@ class AssemblyWindow(QMainWindow):
         self.refresh_derived()
 
     def update_all(self, fit=False):
+        self.rec_ver += 1
         self.refresh_tree()
         self.rebuild_scene(fit)
         self.cfg_panel.refresh()

@@ -832,6 +832,15 @@ class DocumentsTab(QWidget):
     def is_dirty(self):
         return self.qdoc.isModified() or self.unsaved_import
 
+    # ---- the recovery copy and AutoSave (recovery_keeper.py, autosave.py): cheap questions that never change the document
+    def rec_stamp(self):
+        return (self.qdoc.revision(), self.qdoc.isModified(), self.unsaved_import)
+
+    def rec_dump(self):
+        """(file extension, the .opdoc file as bytes) of the document as it is on the page now, for the recovery copy.  Nothing about the tab changes."""
+        doc, media = self.current_model()
+        return ".opdoc", F.to_bytes(doc, media, self.original)
+
     def update_title(self):
         self.title_lbl.setText(self.title() + (" *" if self.is_dirty() else ""))
 

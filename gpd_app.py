@@ -288,6 +288,69 @@ class AppShell(QMainWindow):
                                     "that is not installed):\n\n" + "\n".join(failed))
         return opened
 
+    # ------------------------------------------------------------------ unsaved work that a crash left (recovery.py, recovery_keeper.py)
+    def ask_recovery(self, entries):
+        """The question at the start when recovery copies were found.  -> "restore" | "copies" | "discard" | None (not now: they are offered again next time)."""
+        import time as _t
+        lines = []
+        for e in entries[:12]:
+            when = _t.strftime("%b %d, %I:%M %p", _t.localtime(e.time)).replace(" 0", " ")
+            if e.path:
+                lines.append(f"   {os.path.basename(e.path)}  -  unsaved changes from {when}" + ("" if os.path.exists(e.path) else "  (the file is not there any more)"))
+            else:
+                lines.append(f"   {e.title or 'A document'}  -  never saved, from {when}")
+        if len(entries) > 12:
+            lines.append(f"   ... and {len(entries) - 12} more")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Recover unsaved work")
+        box.setText("OpenPara found work that was not saved when it last stopped:\n\n" + "\n".join(lines))
+        box.setInformativeText("Restore puts each one back in a tab, marked as not saved (your file stays as it is until you save).  \"Open as separate tabs\" brings it "
+                               "back as a new document that has no file yet.")
+        b_restore = box.addButton("Restore", QMessageBox.ButtonRole.AcceptRole)
+        b_copies = box.addButton("Open as separate tabs", QMessageBox.ButtonRole.ActionRole)
+        b_discard = box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("Not now", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(b_restore)
+        box.exec()
+        c = box.clickedButton()
+        return "restore" if c is b_restore else "copies" if c is b_copies else "discard" if c is b_discard else None
+
+    def offer_recovery(self):
+        """At the start: the recovery copies a crash left are offered back (Restore / Open as separate tabs / Discard / Not now).  -> how many tabs came back."""
+        import recovery
+        try:
+            entries = recovery.scan()
+        except Exception:                                 # noqa: BLE001 - never worth stopping the start
+            return 0
+        if not entries:
+            return 0
+        choice = self.ask_recovery(entries)
+        if choice is None:
+            return 0
+        if choice == "discard":
+            for e in entries:
+                recovery.drop(e.id)
+            recovery.flush(5.0)
+            return 0
+        opened, notes, failed = 0, [], []
+        for e in entries:
+            try:
+                w, note = self.autosave.keeper.restore(e, as_copy=(choice == "copies"))
+            except Exception:                             # noqa: BLE001 - one copy that cannot come back must not stop the others (it stays for next time)
+                import traceback
+                log_error("A recovery copy could not be brought back (" + e.id + "):\n" + traceback.format_exc())
+                w, note = None, ""
+            if w is None:
+                failed.append(e.title or e.id)
+            else:
+                opened += 1
+                if note:
+                    notes.append(note)
+        if notes or failed:
+            QMessageBox.information(self, "Recover unsaved work", "\n\n".join(notes + (["These could not be brought back (the copies are kept): " + ", ".join(failed)] if failed else [])))
+        return opened
+
     def close_for_restart(self):
         """Closes the window so that the program can start again (open documents are asked about first); the tabs are noted so that the next start puts
         them back.  -> True when the window closed (False: the user cancelled, the program keeps running as it was)."""
@@ -391,8 +454,8 @@ class AppShell(QMainWindow):
         add(fm, "Open Project Folder...", self.open_project_folder_dialog)          # always there: it offers the add-on that opens the folder
         self.recent_menu = fm.addMenu("Open Recent")
         self.recent_menu.aboutToShow.connect(self.fill_recent_menu)
-        self.acts["save"] = add(fm, "Save", lambda: self.cur_call("save"), "Ctrl+S")
-        self.acts["save_as"] = add(fm, "Save As...", lambda: self.cur_call("save", True), "Ctrl+Shift+S")
+        self.acts["save"] = add(fm, "Save", lambda: self.save_now(), "Ctrl+S")
+        self.acts["save_as"] = add(fm, "Save As...", lambda: self.save_now(True), "Ctrl+Shift+S")
         self.acts["save_all"] = add(fm, "Save All", self.save_all, "Ctrl+Alt+S")
         fm.addSeparator()
         add(fm, "Import STEP...", self.import_step)
@@ -608,7 +671,7 @@ class AppShell(QMainWindow):
         """A tab that has a file or a project folder goes to the top of the recent list the first time it is seen with that path (so a new
         document appears when it is first saved, and a project made by an add-on needs nothing from the add-on)."""
         p = getattr(w, "path", None)
-        if not isinstance(p, str) or not p or getattr(w, "no_session", False) or is_workspace_path(p):
+        if not isinstance(p, str) or not p or getattr(w, "no_session", False) or is_workspace_path(p) or os.path.basename(p).startswith(".opara-recovered-"):
             return
         try:
             key = os.path.normcase(os.path.abspath(p))
@@ -758,21 +821,42 @@ class AppShell(QMainWindow):
         """Parts, assemblies and add-on documents that have a file of their own to save."""
         return w is not None and callable(getattr(w, "save", None)) and callable(getattr(w, "is_dirty", None))
 
+    @staticmethod
+    def unsaved(w):
+        """True when the tab has unsaved changes (may raise).  A tab that was brought back from a recovery copy counts as unsaved until it is saved."""
+        return bool(w.__dict__.get("_force_dirty")) or bool(w.is_dirty())
+
     def tab_dirty(self, w):
         try:
-            return bool(w.is_dirty())
+            return self.unsaved(w)
         except Exception:
             return False
 
     def save_widget(self, w, as_new=False):
-        """Save one tab (asks for a name when it has none).  True when it was saved."""
+        """Save one tab (asks for a name when it has none).  True when it was saved.  The text beside the AutoSave switch says "Saved 1:52:07 PM" (or why not)."""
+        had_path = bool(getattr(w, "path", None))
         try:
             ok = w.save(as_new) if as_new else w.save()
         except Exception as ex:
             QMessageBox.warning(self, "Save", f"Could not save: {ex}")
+            self.autosave.note_failed(w, str(ex) or type(ex).__name__)
             return False
         self.refresh_titles()
+        if ok is not False and getattr(w, "path", None):
+            self.autosave.note_saved(w)
+        elif ok is False and had_path and not as_new:
+            self.autosave.note_failed(w, "")               # (a name that was asked for and cancelled says nothing; a file that could not be written does)
         return ok is not False
+
+    def save_now(self, as_new=False):
+        """Ctrl+S (Ctrl+Shift+S): saves the tab on screen at once - whatever the AutoSave timer is doing, whether or not it looks changed - and the text beside
+        the AutoSave switch says when.  A tab that has no file of its own to save keeps what it always did."""
+        w = self.cur()
+        if w is None:
+            return None
+        if not self.saveable(w):
+            return self.cur_call("save", True) if as_new else self.cur_call("save")
+        return self.save_widget(w, as_new)
 
     def has_docs(self):
         return self.tabs.count() > 0
@@ -1206,7 +1290,7 @@ class AppShell(QMainWindow):
         for i in (range(self.tabs.count()) if only is None else [only]):
             w = self.tabs.widget(i)
             try:
-                t = w.title() + (" *" if w.is_dirty() else "")
+                t = w.title() + (" *" if self.unsaved(w) else "")
             except Exception:
                 t = w.title()
             if self.tabs.tabText(i) != t:
@@ -1235,6 +1319,7 @@ class AppShell(QMainWindow):
             self.closed.append(p)                         # Window > Reopen closed tab (not an editor a Workbench project made: its file is a temporary one)
             del self.closed[:-20]
         self.tabs.removeTab(i)
+        self.autosave.keeper.forget(w)                    # saved or discarded: the recovery copy of the tab is not needed any more
         if hasattr(w, "shutdown"):
             try:
                 w.shutdown()
@@ -1296,10 +1381,7 @@ class AppShell(QMainWindow):
         ask = getattr(w, "can_close", None)               # a tab with work running in the background asks for itself
         if not asked and callable(ask) and not ask():
             return False
-        try:
-            dirty = w.is_dirty()
-        except Exception:
-            dirty = False
+        dirty = self.tab_dirty(w)
         if not dirty:
             return True
         r = QMessageBox.question(self, "Close", f"Save changes to {w.title()}?",
@@ -1314,6 +1396,10 @@ class AppShell(QMainWindow):
         if not self.confirm_exit():
             ev.ignore()
             return
+        self.autosave.timer.stop()                        # (nothing is looked at, saved or copied from here on)
+        self.autosave.keeper.forget_all()                 # the person has decided (saved or discarded) about every tab: no recovery copy is left behind
+        import recovery
+        recovery.flush(5.0)
         for i in range(self.tabs.count()):
             if hasattr(self.tabs.widget(i), "shutdown"):
                 try:
@@ -1497,7 +1583,8 @@ def main():
             QMessageBox.information(w, channel.app_name(), "Safe start: every add-on is switched off and nothing was installed or updated in this run.\n\n"
                                     "To get them back, close the program and start it the normal way.")
             return
-        w.restore_session()                                # the tabs of the last run (after an update) come back first ...
+        w.offer_recovery()                                 # unsaved work that a crash left (a copy of it) is offered first, so that it can come back into the right tab ...
+        w.restore_session()                                # ... the tabs of the last run (after an update) come back ...
         for fn in ext.hooks("shell.start"):                # ... an add-on may put a home tab of its own (the dev Workbench) ...
             try:
                 fn(w)

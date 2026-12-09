@@ -27,21 +27,39 @@ def _plain(doc):
     return {k: v for k, v in doc.items() if not k.startswith("_")}
 
 
-def save(path, doc, media, original=None):
+def _check(doc, media):
     M.validate(doc)
     missing = sorted(M.media_used(doc) - set(media))
     if missing:
         raise M.DocError("A picture is missing from the document: " + ", ".join(missing[:3]) + ("." if len(missing) <= 3 else " and more."))
+
+
+def _fill(z, doc, media, original, indent=1):
+    z.writestr(DOC_NAME, json.dumps(_plain(doc), ensure_ascii=False, indent=indent))
+    for name in sorted(M.media_used(doc)):
+        z.writestr(name, media[name], compress_type=zipfile.ZIP_STORED)                   # pictures are PNG or JPEG already
+    if original:
+        z.writestr(ORIGINAL_NAME, original, compress_type=zipfile.ZIP_STORED)
+
+
+def to_bytes(doc, media, original=None):
+    """The .opdoc file as bytes (the recovery copy): the same zip that save() writes, made in memory."""
+    import io
+    _check(doc, media)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        _fill(z, doc, media, original, indent=None)
+    return buf.getvalue()
+
+
+def save(path, doc, media, original=None):
+    _check(doc, media)
     folder = os.path.dirname(os.path.abspath(path)) or "."
     fd, tmp = tempfile.mkstemp(prefix=".opdoc-", suffix=".tmp", dir=folder)
     os.close(fd)
     try:
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr(DOC_NAME, json.dumps(_plain(doc), ensure_ascii=False, indent=1))
-            for name in sorted(M.media_used(doc)):
-                z.writestr(name, media[name], compress_type=zipfile.ZIP_STORED)           # pictures are PNG or JPEG already
-            if original:
-                z.writestr(ORIGINAL_NAME, original, compress_type=zipfile.ZIP_STORED)
+            _fill(z, doc, media, original)
         os.replace(tmp, path)
     except Exception:
         try:

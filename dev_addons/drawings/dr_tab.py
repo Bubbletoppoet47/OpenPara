@@ -302,6 +302,29 @@ class DrawingTab(QWidget):
     def is_dirty(self):
         return self.version != self.saved_version
 
+    # ---- the recovery copy and AutoSave (recovery_keeper.py, autosave.py): cheap questions that never change the drawing
+    def rec_stamp(self):
+        return self.version
+
+    def rec_dump(self):
+        """(file extension, the drawing file's text) as it is now, for the recovery copy.  What is still following the pointer (a view being put down, a
+        dimension being placed, the detail circle) is not part of the drawing yet and is left out; the tool the person is using is not touched."""
+        c = self.canvas
+        floats = {c.float_id, c.float_annot, (c.detail or {}).get("float")} - {None}
+        text = self.d.to_json()
+        if floats:
+            data = json.loads(text)
+            for k, v in data.items():
+                if isinstance(v, list):
+                    data[k] = [x for x in v if not (isinstance(x, dict) and x.get("id") in floats)]
+            text = json.dumps(data, separators=(",", ":"))
+        return M.EXT, text.encode("utf-8")
+
+    def autosave_busy(self):
+        """True while a tool is half done: saving the file ends the tool, so AutoSave waits (the recovery copy does not need to)."""
+        c = self.canvas
+        return c.tool is not None or c.mode != "select" or c.detail is not None
+
     def title(self):
         return os.path.basename(self.path) if self.path else self.title_text
 
@@ -373,8 +396,8 @@ class DrawingTab(QWidget):
             self.canvas._detail_drop()
             self.canvas.hint.emit(self.canvas._tool_hint(self.canvas.tool))
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(self.d.to_json())
+            import fileio
+            fileio.write_text(path, self.d.to_json())                  # (a temporary file, then renamed: a crash leaves the old file whole)
         except OSError as ex:
             self.status.say(f"Couldn't save: {ex}", "bad")
             return False

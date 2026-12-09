@@ -7,7 +7,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QFileDialog
 app = QApplication([])
-import autosave, fileio, pm_model as pm, sk_tools as sk, settings
+import autosave, fileio, pm_model as pm, sk_tools as sk, settings, recovery
 import gpd_app
 
 FAKE = [1000.0]
@@ -29,6 +29,7 @@ class playground:                       # the same tests as the Playground's, on
 
 tmp = tempfile.mkdtemp()
 autosave.STORE = os.path.join(tmp, "autosave.json")
+recovery.FOLDER = os.path.join(tmp, "recovery")           # (the recovery copies have their own tests: test_recovery.py)
 target = os.path.join(tmp, "part.gpd")
 QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (target, ""))
 
@@ -102,6 +103,8 @@ assert autosave.interval() == 300.0
 w.snapshot(); edit()
 calls = []
 real_dirty = pg.tab_dirty
+real_keeper_tick = A.keeper.tick
+A.keeper.tick = lambda: None                      # (this part is about the schedule of the AutoSave switch; the keeper tests the real test too)
 pg.tab_dirty = lambda t: (calls.append(1), real_dirty(t))[1]
 FAKE[0] += 1.0; A.tick()
 for _ in range(100): look(2.0)                    # 200 seconds of ticks
@@ -110,6 +113,7 @@ look(150.0); assert len(writes) == n + 1 and len(calls) == 1, ("written at 5:00,
 settings.set_many({"autosave_s": 1.0}, persist=False)
 assert autosave.interval() == 5.0, "never sooner than 5 seconds"
 pg.tab_dirty = real_dirty
+A.keeper.tick = real_keeper_tick
 settings.set_many({"autosave_s": 60.0}, persist=False)
 
 # --- the switch follows the tab on screen, and is disabled where there is no file
