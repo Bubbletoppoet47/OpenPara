@@ -12,6 +12,12 @@ import os
 import wb_project as wp
 
 ADAPTERS = {}
+ASSEMBLY_KINDS = ("assembly", "assembly2d")      # the blocks that give an assembly (node.data["asm"], the JSON of a .gpa) to the blocks wired out of them
+
+
+def is_assembly(kind):
+    """True for a block whose geometry cell gives an assembly: the 3D Assembly, and the 2D Assembly (the 3D assembly its layout stands for)."""
+    return kind in ASSEMBLY_KINDS
 
 
 def register(adapter):

@@ -1,0 +1,22 @@
+{
+ "name": "2D Assembly",
+ "order": 9,
+ "status": "workshopping",
+ "description": "Assemblies laid out flat: parts and assemblies are drawn as lines from one side (Top, Front, Right, Back, Left or Bottom; always hidden lines removed, it is not a drawing) and put on an open workspace where each one is a body that can be moved, turned, fixed and tied to the others with relations (coincident, concentric, collinear, parallel, perpendicular, horizontal, vertical, tangent, a typed distance or angle, a pinned point).  Dragging a body snaps it to the points and lines of the others and makes the relation when it is let go; what the relations leave free is followed (a body tied to a line slides along it), and the degrees of freedom left, redundant relations and relations that do not hold are shown.  In a Workbench block it works like the Assembly block: the parts wired into it are offered to Insert Component and follow their part; what it gives is a real 3D assembly that a Drawing, an analysis or another assembly can take.  Needs the Drawings add-on (it makes the lines).",
+ "tabs": [
+  {
+   "kind": "assembly2d",
+   "label": "2D Assembly",
+   "short": "2D Asm",
+   "module": "a2d_tab",
+   "factory": "make_tab",
+   "args": [
+    "path"
+   ],
+   "set_host": true,
+   "file_types": [
+    ".op2da"
+   ]
+  }
+ ]
+}

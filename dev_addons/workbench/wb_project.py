@@ -104,6 +104,11 @@ register("part", "Part", "Geometry", [("geometry", "Part", "data", ("geometry", 
 register("assembly", "Assembly", "Geometry",
          [CellSpec("parts", "Parts", "import", (), ("geometry", "truss"), False, True, (), True), ("geometry", "Assembly", "data", ("geometry",))],
          "Parts put together with mates; the parts wired into it can be inserted as linked components that follow the part, anything else is its own copy", ".gpa")
+# A 2D Assembly wires like the Assembly above: its Parts cell only OFFERS the Parts, Assemblies and Trusses wired into it to Insert Component (inserted linked: they follow their block), anything
+# else inserted is a plain copy; its Assembly cell gives a real 3D assembly (every body a component, put where the 2D layout puts it) to a Drawing, an analysis, a Slicer or another assembly.
+register("assembly2d", "2D Assembly", "Geometry",
+         [CellSpec("parts", "Parts", "import", (), ("geometry", "truss"), False, True, (), True), ("geometry", "Assembly", "data", ("geometry",))],
+         "Parts and assemblies laid out flat from one side, moved, fixed and tied together with relations; what it gives is a 3D assembly that follows the layout", ".op2da")
 # Analysis systems: the first cell takes the geometry (a link, or imported inside the analysis), then the setup, the solution and the results.
 # The geometry of an analysis comes ONLY from a wire (needs_link): without one the cell says incomplete and the window is empty.  A 1D Beam / Truss also takes any number of Parts
 # as the source of its profile sketches (cross-sections).

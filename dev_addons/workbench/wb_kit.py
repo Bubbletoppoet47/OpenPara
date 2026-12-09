@@ -45,6 +45,7 @@ SHAPES = {
     "wb_annotator": ('<rect class="p" x="3" y="4" width="18" height="16"/><rect class="a" x="7" y="8" width="10" height="8" style="opacity:.6"/><path class="l" d="M3 8V4h4M21 8V4h-4M3 16v4h4M21 16v4h-4"/>', "ai"),
     "wb_truss": ('<path class="b" d="M2 18L12 6l10 12z"/><path class="l" d="M7 12l5 6 5-6M12 6v12"/>', "feat"),
     "wb_slicer": ('<path class="l" d="M3 4.500h18"/><path class="a" d="M12 4.500v3"/><rect class="p" x="5" y="8.500" width="14" height="3" rx="1"/><rect class="p" x="5" y="12.500" width="14" height="3" rx="1"/><rect class="a" x="5" y="16.500" width="14" height="3" rx="1"/>', "ref"),
+    "wb_assembly2d": ('<path class="p" d="M3 5h10v7H3z"/><path class="a" d="M13 12h8v7h-8z"/><path class="n" stroke-width="2" d="M13 12l-2-2"/><circle class="d" cx="13" cy="12" r="1.600"/>', "asm"),
     "wb_drawing": ('<path class="p" d="M4 3h16v18H4z"/><path class="l" d="M7 6h10v6H7z"/><path class="a" d="M7 14.500h10v4H7z"/>', "ref"),
     "wb_document": ('<path class="p" d="M5 3h10l4 4v14H5z"/><path class="l" d="M15 3v4h4M8 13h8M8 16h8M8 19h4"/><path class="a" d="M8 9.500h4.500"/>', "dat"),
     "wb_models": ('<path class="p" d="M3 8h11v11H3z"/><path class="a" d="M3 8l4-4h11l-4 4z"/><path class="b" d="M14 8l4-4v11l-4 4z"/>', "feat"),
@@ -59,7 +60,7 @@ SHAPES = {
     "wb_failed": ('<circle class="p" cx="12" cy="12" r="9"/><path class="n" stroke-width="2.800" d="M8.500 8.500l7 7M15.500 8.500l-7 7"/>', "cut"),
 }
 
-KIND = {"part": "tab_part", "assembly": "assembly", "solid": "tab_solid", "thermal3d": "wb_thermal3d", "fluid3d": "wb_fluid3d", "coupled": "wb_coupled", "fea": "tab_fea", "thermal": "wb_thermal2d", "cfd": "tab_cfd",
+KIND = {"part": "tab_part", "assembly": "assembly", "assembly2d": "wb_assembly2d", "solid": "tab_solid", "thermal3d": "wb_thermal3d", "fluid3d": "wb_fluid3d", "coupled": "wb_coupled", "fea": "tab_fea", "thermal": "wb_thermal2d", "cfd": "tab_cfd",
         "beam": "tab_beam", "sheets": "wb_sheets", "pdf": "wb_pdf", "controls": "wb_controls", "circuits": "wb_circuits", "visualize": "wb_visualize", "motor": "wb_motor",
         "trainer": "wb_trainer", "trained_models": "wb_trained_models", "model_test": "wb_model_test", "annotator": "wb_annotator", "truss": "wb_truss", "study": "wb_params", "drawing": "wb_drawing", "slicer": "wb_slicer", "document": "wb_document"}
 STATUS = {"ok": "wb_ok", "incomplete": "wb_incomplete", "update": "wb_update", "refresh": "wb_refresh", "failed": "wb_failed"}
@@ -88,6 +89,8 @@ def cell_key(kind, key):
     if key == "geometry":
         if kind == "assembly":
             return "assembly"
+        if kind == "assembly2d":
+            return "wb_assembly2d"
         return "tab_part" if kind in ("part",) + SOLID_KINDS else "sketch"
     if key == "document":
         return KIND.get(kind, "wb_params")

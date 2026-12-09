@@ -278,7 +278,7 @@ def objects_of_source(src, tol=MESH_TOLERANCE, memo=None):
         except SlicerError as ex:
             raise SlicerError(f"'{src.title}' is empty: {ex}.") from None
         return [(src.id, stem, v, f)]
-    if src.kind == "assembly":
+    if nodes.is_assembly(src.kind):
         asm = src.data.get("asm")
         if asm is None:
             raise SlicerError(f"'{src.title}' is empty: there is nothing in the assembly.")
@@ -501,7 +501,7 @@ class SlicerAdapter(nodes.Adapter):
         if not src:
             return "There is no wire into this cell: nothing to print."
         for n in src:
-            if n.kind not in ("part", "assembly"):
+            if n.kind != "part" and not nodes.is_assembly(n.kind):
                 return f"'{n.title}' is a {n.kind}: only Parts and Assemblies can be printed."
             if n.data.get("doc" if n.kind == "part" else "asm") is None:
                 return f"'{n.title}' is empty: there is nothing to print."

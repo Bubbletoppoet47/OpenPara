@@ -23,7 +23,7 @@ import wb_project as wp
 
 # (block kind, tab kind of the add-on, extension, add-on, the document is a folder)
 TOOLS = (("sheets", "sheets", ".opsheet", "Sheets", False), ("document", "documents", ".opdoc", "Documents", False), ("drawing", "drawing", ".opdraw", "Drawings", False), ("controls", "controls", ".opctl", "Systems and Controls", False), ("circuits", "circuits", ".opcirc", "Circuits", False),
-         ("truss", "truss", ".truss", "Truss Generator", True))
+         ("truss", "truss", ".truss", "Truss Generator", True), ("assembly2d", "assembly2d", ".op2da", "2D Assembly", False))
 
 
 def fingerprint(path):
@@ -566,11 +566,11 @@ class DrawingAdapter(FileToolAdapter):
         out = []
         for k in prj.incoming_all(node.id, "models"):
             n = prj.nodes.get(k.a)
-            if n is None or n.kind not in ("part", "assembly") or any(it["src"] == n.id for it in out):
+            if n is None or (n.kind != "part" and not nodes.is_assembly(n.kind)) or any(it["src"] == n.id for it in out):
                 continue
             data = n.data.get("doc" if n.kind == "part" else "asm")
             if data is not None:
-                out.append({"src": n.id, "name": n.title, "kind": n.kind, "data": data})
+                out.append({"src": n.id, "name": n.title, "kind": "part" if n.kind == "part" else "assembly", "data": data})
         return out
 
     def open_cell(self, tab, node, key):
@@ -627,6 +627,158 @@ class DrawingAdapter(FileToolAdapter):
         finally:
             self.remove(f)
         return out
+
+
+class Assembly2DAdapter(FileToolAdapter):
+    """2D Assembly: wired like the Assembly block.  Its Parts cell takes the Parts, Assemblies and Trusses wired into it and only OFFERS them: Insert Component in its window lists them first and
+    inserts each LINKED (the model in the 2D assembly follows its block: it is drawn again on Rebuild / Refresh, and "Rebuild?" is asked when the tab is opened while one is stale); other parts of
+    the project, and "Browse for a file...", are inserted as plain copies.  What the block gives (its Assembly cell, node.data["asm"]) is a real 3D assembly made from the layout (every body a
+    component, put where the 2D assembly puts it), so a Drawing, an analysis, a Slicer or another assembly takes it like the output of an Assembly block.  node.data["file"] is the .op2da."""
+    first_cell = "geometry"
+
+    def available(self, tab):
+        try:
+            import addons
+            kinds = addons.tab_kinds()
+            ok = self.tab_kind in kinds and "drawing" in kinds
+        except Exception:                                        # noqa: BLE001
+            ok = False
+        return (True, "") if ok else (False, "This block needs the add-ons '2D Assembly' and 'Drawings' (the Drawings add-on makes its lines), which are not installed or are switched off (Add-ons).")
+
+    # ---- the content: the .op2da, and the 3D assembly it stands for
+    @staticmethod
+    def text_of(blob):
+        return wp.unpack_bytes(blob).decode("utf-8")
+
+    def layout_of(self, node):
+        """The 2D assembly (a2d_model.Assembly2D) in the block's file, or None."""
+        if not node.data.get(self.slot):
+            return None
+        import a2d_model
+        return a2d_model.Assembly2D.from_json(self.text_of(node.data[self.slot]))
+
+    def take_assembly(self, tab, node, a):
+        """The block's output is the 3D assembly of the layout `a`; the cell is ready when there is a body."""
+        try:
+            node.data["asm"] = a.to_assembly()
+        except Exception as ex:                                  # noqa: BLE001
+            tab.say(f"'{node.title}': the 3D assembly could not be made from the layout: {ex}")
+            tab.project.set_ready(node.id, self.first_cell, False)
+            return False
+        tab.project.set_ready(node.id, self.first_cell, bool(a.bodies))
+        return True
+
+    def created(self, tab, node):
+        """A new block starts with an empty assembly to give; one made with a file (an import) has it made from the file."""
+        if node.data.get(self.slot):
+            try:
+                self.take_assembly(tab, node, self.layout_of(node))
+            except Exception as ex:                              # noqa: BLE001
+                tab.say(f"'{node.title}' could not be read: {ex}")
+            return
+        if node.data.get("asm") is None:
+            import asm_model as am
+            node.data["asm"] = json.loads(am.Assembly().to_json())
+
+    # ---- the window
+    def open_cell(self, tab, node, key):
+        w = super().open_cell(tab, node, key)
+        if w is not None and hasattr(w, "link_rebuild"):
+            w.link_hook = wb_parts.LinkHook(tab, node)           # the parts wired into the Parts cell: what linked models follow
+            w.insert_hook = lambda win, t=tab, n=node: wb_parts.choose_and_insert(t, n, win)
+            w.link_rebuild(ask=True)                             # a wired part changed since the layout was last here: "Rebuild?"
+            w.after_change()
+        return w
+
+    def sync(self, tab, node):
+        st = tab.node_state.get(node.id)
+        out = None
+        if st and "base" in st:
+            w = tab.editor_of(node.id)
+            f = st.get("file")
+            if w is not None:
+                try:
+                    if w.is_dirty():
+                        w.save()
+                except Exception as ex:                          # noqa: BLE001
+                    tab.say(f"'{node.title}' could not be saved into the project: {ex}")
+            if f and self.exists(f):
+                d = self.fingerprint(f)
+                if d != st["base"]:
+                    st["base"] = d
+                    node.data[self.slot] = self.pack(f)
+                    try:
+                        self.take_assembly(tab, node, self.layout_of(node))
+                    except Exception as ex:                      # noqa: BLE001
+                        tab.say(f"'{node.title}' could not be read back: {ex}")
+                    out = [self.first_cell]
+        self.relink(tab, node)                                   # models that were just inserted linked have taken what is wired: nothing waits
+        return out
+
+    def stale_now(self, tab, node):
+        """The models of the layout that follow a block whose part is not what the copy is."""
+        w = tab.editor_of(node.id)
+        a = w.a if w is not None and hasattr(w, "a") else self.layout_of(node)
+        if a is None:
+            return []
+        return a.link_state(wb_parts.link_sources_of(tab, node))[0]
+
+    def relink(self, tab, node):
+        """A wire was made or removed (or anything else was edited in the schematic): a Parts cell that says refresh with nothing waiting is brought up to date (wiring a part in only OFFERS it)."""
+        prj = tab.project
+        if prj.status(node.id, "parts") != wp.REFRESH:
+            return
+        try:
+            if not self.stale_now(tab, node):
+                prj.mark_refreshed(node.id, "parts")
+        except Exception:                                        # noqa: BLE001
+            pass
+
+    def refresh(self, tab, node, key):
+        """The Parts cell: the linked models take the new version of their parts (Refresh Project, or the cell's own refresh).  An open window renews them (one undo step); a closed layout in its data."""
+        if key != "parts":
+            return None
+        w = tab.editor_of(node.id)
+        if w is not None and hasattr(w, "link_rebuild"):
+            w.link_rebuild(ask=False)
+            return None
+        tab.sync_editors(skip={node.id})
+        if not node.data.get(self.slot):
+            return None                                          # never opened: there is nothing linked yet
+        a = self.layout_of(node)
+        out = a.pull_links(wb_parts.link_sources_of(tab, node))
+        if out["refreshed"]:
+            f = os.path.join(nodes.workspace_of(tab, node), "refresh" + self.ext)
+            try:
+                with open(f, "w", encoding="utf-8") as fh:
+                    fh.write(a.to_json())
+                node.data[self.slot] = self.pack(f)
+            finally:
+                self.remove(f)
+            st = tab.node_state.get(node.id)
+            if st and "base" in st and st.get("file"):           # it was opened once: the file it was read at is what the data is now (else the next reading takes the old file)
+                self.write(node, st["file"])
+                st["base"] = self.fingerprint(st["file"])
+            self.take_assembly(tab, node, a)
+            tab.project.touch(node.id, self.first_cell)
+        if out["lost"]:
+            tab.note(f"{node.label} {node.title}: {out['lost']} relation{'s' if out['lost'] != 1 else ''} lost their lines (open it: they are red in its Outline)")
+        if out["failed"]:
+            return "; ".join(f"{n}: {why}" for n, why in out["failed"])
+        return None
+
+    def export(self, tab, node, folder):
+        """The layout as an .op2da of its own: the links point into THIS project, so a file written out has none."""
+        tab.sync_editors()
+        a = self.layout_of(node)
+        if a is None:
+            raise ValueError(f"'{node.title}' has nothing in it yet: open it and make something first.")
+        for m in a.models:
+            m["src"] = None
+        p = wb_parts.unique_path(folder, nodes.safe_stem(node.title), self.ext)
+        os.makedirs(folder, exist_ok=True)
+        wb_parts.write_text(p, a.to_json())
+        return p
 
 
 class PdfEditorAdapter(FileToolAdapter):
@@ -860,6 +1012,6 @@ class AnnotatorAdapter(nodes.Adapter):
 
 for _k, _t, _e, _a, _f in TOOLS:
     nodes.register(SheetsAdapter(_k, _t, _e, _a, _f) if _k == "sheets" else DrawingAdapter(_k, _t, _e, _a, _f) if _k == "drawing" else TrussAdapter(_k, _t, _e, _a, _f) if _k == "truss"
-                   else DocumentAdapter(_k, _t, _e, _a, _f) if _k == "document" else FileToolAdapter(_k, _t, _e, _a, _f))
+                   else Assembly2DAdapter(_k, _t, _e, _a, _f) if _k == "assembly2d" else DocumentAdapter(_k, _t, _e, _a, _f) if _k == "document" else FileToolAdapter(_k, _t, _e, _a, _f))
 nodes.register(PdfEditorAdapter())
 nodes.register(AnnotatorAdapter())

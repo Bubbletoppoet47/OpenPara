@@ -313,7 +313,7 @@ def block_object(tab, n):
     Truss Generator its truss as a sub-assembly (members inside it)."""
     if n.kind == "part":
         return n.data.get("doc"), "part"
-    if n.kind == "assembly":
+    if nodes.is_assembly(n.kind):                            # the 3D Assembly, and the 3D assembly a 2D Assembly stands for
         return n.data.get("asm"), "assembly"
     if n.kind == "truss":
         import wb_tools
@@ -369,7 +369,7 @@ def project_sources(tab, exclude=None):
     wired = set(wired_into(tab, tab.project.nodes[exclude])) if exclude in tab.project.nodes else set()
     out = []
     for n in tab.project.nodes.values():
-        if n.id == exclude or n.kind not in ("part", "assembly", "truss"):
+        if n.id == exclude or (n.kind not in ("part", "truss") and not nodes.is_assembly(n.kind)):
             continue
         if n.kind == "truss" and n.id not in wired:             # a truss is built to be offered: only the ones wired into this assembly
             continue

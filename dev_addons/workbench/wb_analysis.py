@@ -422,7 +422,7 @@ class AnalysisAdapter(nodes.Adapter):
         src = tab.project.node(k.a)
         if src.kind == "part" and src.data.get("doc") is not None:
             return src, json.dumps(src.data["doc"])
-        if src.kind == "assembly" and src.data.get("asm") is not None:
+        if nodes.is_assembly(src.kind) and src.data.get("asm") is not None:
             return src, src.data["asm"]
         return src, None
 
@@ -493,7 +493,7 @@ class AnalysisAdapter(nodes.Adapter):
         w = None
         try:
             name = nodes.safe_stem(src.title)
-            if src.kind == "assembly":
+            if nodes.is_assembly(src.kind):
                 import asm_embed
                 flat = asm_embed.flatten_to_files(payload, tmp, name)
                 orig, text = flat, None

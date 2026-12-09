@@ -63,6 +63,17 @@ def _g_assembly(p):
     _cube(p, 16, 9.5, 5.5, NAVY)
 
 
+def _g_assembly2d(p):
+    p.setPen(_pen(TEAL, 1.5))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRect(QRectF(3.5, 5.5, 10, 7))
+    p.setPen(_pen(NAVY, 1.5))
+    p.drawRect(QRectF(11.5, 11.5, 9, 7))
+    p.setBrush(QBrush(ORANGE))
+    p.setPen(_pen(ORANGE, 1.2))
+    p.drawEllipse(QPointF(11.5, 11.5), 1.7, 1.7)
+
+
 def _g_solid(p):
     _cube(p, 12, 3.5, 7.5, BLUE)
     p.setPen(_pen(ORANGE, 1.6))
@@ -286,7 +297,7 @@ def _g_slicer(p):
     p.drawLine(QPointF(12, 4), QPointF(12, 6.4))
 
 
-KIND_GLYPH = {"coupled": _g_coupled, "part": _g_part, "assembly": _g_assembly, "solid": _g_solid, "thermal3d": _g_thermal3d, "fluid3d": _g_fluid3d, "fea": _g_fea, "thermal": _g_thermal, "cfd": _g_cfd,
+KIND_GLYPH = {"coupled": _g_coupled, "part": _g_part, "assembly": _g_assembly, "assembly2d": _g_assembly2d, "solid": _g_solid, "thermal3d": _g_thermal3d, "fluid3d": _g_fluid3d, "fea": _g_fea, "thermal": _g_thermal, "cfd": _g_cfd,
               "beam": _g_beam, "sheets": _g_sheets, "pdf": _g_pdf, "controls": _g_controls, "circuits": _g_circuits, "visualize": _g_visualize, "motor": _g_motor,
               "trainer": _g_trainer, "trained_models": _g_trained_models, "model_test": _g_model_test, "annotator": _g_annotator, "truss": _g_truss, "study": _g_study, "drawing": _g_drawing, "slicer": _g_slicer, "document": _g_document}
 
