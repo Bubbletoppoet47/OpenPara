@@ -10,6 +10,8 @@
 
 The coordinates are the view's own: x to the right, y up, in the units of the model (mm), the origin of the model at (0, 0).  A hidden line that lies exactly on a visible one is not
 kept (a box seen from the top has its bottom edges behind its top edges: they are not 'hidden lines').  The model's frame is the Part window's: Z up, the Front plane looks along +Y.
+Pieces of line shorter than POINT (1e-7 mm) are dropped: the hidden-line pass leaves them where a circle is seen edge-on (an ellipse a hair thin: a part turned over by a rotation
+that is a few nanoradians off, a STEP file with the same noise) and they have no length to draw.
 """
 import math
 
@@ -24,6 +26,8 @@ _ORTHO = {"Front": ((0, -1, 0), (0, 0, 1)), "Back": ((0, 1, 0), (0, 0, 1)), "Lef
           "Top": ((0, 0, 1), (0, 1, 0)), "Bottom": ((0, 0, -1), (0, -1, 0))}
 SAMPLES = 24                                                     # points on a free-form edge
 ARC_STEP = math.radians(4.0)
+POINT = 1e-7                                                     # mm: OpenCascade's own 'same point' (Precision::Confusion); a piece of line shorter than this has no length: the kernel cannot
+                                                                 # measure it (an arc this short has no midpoint by length), so it is not drawn
 
 
 def view_axes(name):
@@ -90,6 +94,11 @@ def _poly(edge, n):
     return [_xy(p) for p in edge.positions(ts)]
 
 
+def _entities(edges):
+    """The entities of projected build123d edges; the pieces shorter than POINT are not lines (see the top) and are left out."""
+    return [_entity_of(e) for e in edges if e.length > POINT]
+
+
 def _entity_of(edge):
     """One projected build123d edge as an entity (a line, a circle, an arc or a free-form polyline)."""
     g = edge.geom_type.name
@@ -103,7 +112,8 @@ def _entity_of(edge):
         if closed:
             pts = [(c[0] + r * math.cos(t), c[1] + r * math.sin(t)) for t in np.linspace(0.0, 2 * math.pi, max(36, int(2 * math.pi / ARC_STEP)) + 1)]
             return {"t": "circle", "c": c, "r": r, "pts": pts}
-        m = _xy(edge.position_at(0.5))
+        from build123d import PositionMode
+        m = _xy(edge.position_at(0.5, PositionMode.PARAMETER))                     # a circle's parameter is its angle: the same point as by length, and no length is needed
         a0 = math.atan2(a[1] - c[1], a[0] - c[0])
         am = math.atan2(m[1] - c[1], m[0] - c[0])
         a1 = math.atan2(b[1] - c[1], b[0] - c[0])
@@ -177,8 +187,8 @@ def project_axes(shape, eye, up, name="", hidden=True, mesh=False):
     diag = float(np.linalg.norm([bb.size.X, bb.size.Y, bb.size.Z])) or 1.0
     origin = tuple(float(x) for x in eye * (diag * 10.0 + 100.0))
     vis_e, hid_e = shape.project_to_viewport(origin, viewport_up=tuple(float(x) for x in up), look_at=(0, 0, 0))
-    vis = [_entity_of(e) for e in vis_e if e.length > 1e-9]
-    hid = [_entity_of(e) for e in hid_e if e.length > 1e-9] if hidden else []
+    vis = _entities(vis_e)
+    hid = _entities(hid_e) if hidden else []
     segs = segments(vis)
     if len(segs) and hid:
         tol = max(1e-4, diag * 1e-5)

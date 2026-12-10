@@ -126,6 +126,75 @@ q = P.Projection.from_json(json.loads(txt))
 ok(q.name == "Isometric" and len(q.vis) == len(p.vis) and len(q.hid) == len(p.hid), "a projection goes through JSON")
 ok(all(isinstance(pt, tuple) for e in q.vis for pt in e["pts"]) and np.allclose(q.bbox(), p.bbox()), "with its points as they were")
 ok(sorted(e["n"] for e in q.vis + q.hid) == list(range(len(q.vis) + len(q.hid))), "and every line has its number in the view")
+# ----------------------------------------------------------------------------------------------------------------------------------- slivers
+# The hidden-line pass leaves hair-thin pieces where a circle is seen edge-on (a part turned over by a rotation a few nanoradians off).  The kernel cannot measure a curve shorter than
+# its own 'same point' distance, and used to raise Standard_ConstructionError, which killed the whole view ("Insert model view" on a truss with flipped plugs).
+from OCP.Precision import Precision
+ok(P.POINT == Precision.Confusion_s(), f"the shortest line that is drawn is the kernel's own 'same point' distance ({P.POINT} mm)")
+
+
+def arc_of(kind, length, a=20.0, bb=0.0003):
+    """an arc of the given length (mm): of a circle, or of a 20 x 0.0003 mm ellipse at its end (what a circle seen all but edge-on becomes); the angle is searched until the edge measures it"""
+    def make(span):
+        if kind == "circle":
+            return b.Edge.make_circle(5.0, b.Plane.XY, start_angle=0.0, end_angle=math.degrees(span))
+        return b.Edge.make_ellipse(a, bb, b.Plane.XY, start_angle=180.0 - math.degrees(span), end_angle=180.0, angular_direction=b.AngularDirection.COUNTER_CLOCKWISE)
+    lo, hi = 1e-9, 0.5                                                    # radians; the length grows with the angle, so bisect it (in the logarithm)
+    for _ in range(80):
+        mid = math.sqrt(lo * hi)
+        e = make(mid)
+        if abs(e.length - length) <= 0.02 * length:
+            return e
+        if e.length < length:
+            lo = mid
+        else:
+            hi = mid
+    raise AssertionError(f"could not make a {kind} arc {length} mm long")
+
+
+for kind in ("circle", "ellipse"):
+    for length in ((3e-8, 9.9e-8) if kind == "circle" else (1e-9, 3e-8, 9.9e-8)):          # (a circle arc under 1e-8 mm comes out of build123d as a whole circle)
+        e = arc_of(kind, length)
+        try:
+            out = P._entities([e])
+            ok(out == [], f"a {kind} arc {length:.1e} mm long (under the kernel's point distance) is left out, not an error")
+        except Exception as ex:                                           # noqa: BLE001
+            ok(False, f"a {kind} arc {length:.1e} mm long raised {type(ex).__name__}")
+    for length in (1.2e-7, 1e-6, 1e-3):
+        e = arc_of(kind, length)
+        try:
+            out = P._entities([e])
+            ok(len(out) == 1 and len(out[0]["pts"]) >= 2, f"a {kind} arc {length:.1e} mm long (over it) is drawn")
+        except Exception as ex:                                           # noqa: BLE001
+            ok(False, f"a {kind} arc {length:.1e} mm long raised {type(ex).__name__}")
+ok(P._entities([b.Edge.make_line((0, 0, 0), (5e-8, 0, 0)), b.Edge.make_line((0, 0, 0), (1.0, 0, 0))])[0]["b"] == (1.0, 0.0), "a line 5e-8 mm long is not drawn; a line 1 mm long is")
+# the arc's midpoint (which way round it goes) is the same whichever way it is found: an arc of a circle keeps its angles
+arc = b.Edge.make_circle(8.0, b.Plane.XY, start_angle=30.0, end_angle=250.0)
+ent = P._entities([arc])[0]
+ok(ent["t"] == "arc" and near(math.degrees(ent["a0"]), 30.0, 1e-6) and near(math.degrees(ent["a1"]), 250.0, 1e-6) and near(ent["r"], 8.0), "an arc of 30 to 250 degrees is an arc of 30 to 250 degrees")
+
+# the real case: the Square Plug of a truss, turned over at the apex (its circles lie 2e-8 rad off the Top view's line of sight, so the sliver of an ellipse is left); the file is that solid
+plug = b.import_brep(os.path.join(HERE, "test_data", "drawings", "apex_plug_turned.brep"))
+eye_t, up_t, _r = P.view_axes("Top")
+bbp = plug.bounding_box()
+diag = float(np.linalg.norm([bbp.size.X, bbp.size.Y, bbp.size.Z]))
+origin = tuple(float(x) for x in eye_t * (diag * 10.0 + 100.0))
+vis_e, hid_e = plug.project_to_viewport(origin, viewport_up=tuple(float(x) for x in up_t), look_at=(0, 0, 0))
+slivers = [e for e in list(vis_e) + list(hid_e) if 1e-9 < e.length <= P.POINT]
+if slivers:
+    ok(True, f"the hidden-line pass of the turned plug leaves {len(slivers)} piece(s) shorter than {P.POINT} mm (the case this test is for)")
+else:
+    print("note the kernel left no sliver for the turned plug: the plug test below proves less than it did")
+for view in P.ORIENTATIONS:
+    try:
+        pr = P.project(plug, view, hidden=True)
+        ok(len(pr.vis) > 0 and all(np.isfinite(np.array(e["pts"])).all() for e in pr.vis + pr.hid), f"{view}: the turned plug projects ({len(pr.vis)} visible, {len(pr.hid)} hidden lines)")
+    except Exception as ex:                                               # noqa: BLE001
+        ok(False, f"{view}: the turned plug raised {type(ex).__name__}: {ex}")
+pr = P.project(plug, "Top", hidden=True)
+x0, y0, x1, y1 = pr.bbox()
+ok(near(x0, bbp.min.X, 5e-3) and near(x1, bbp.max.X, 5e-3) and near(y0, bbp.min.Y, 5e-3) and near(y1, bbp.max.Y, 5e-3), "its Top view is the footprint of the solid (the kernel's box is a hair loose on curved faces)")
+
 print()
 if FAILS:
     print(f"FAILURES: {len(FAILS)}")

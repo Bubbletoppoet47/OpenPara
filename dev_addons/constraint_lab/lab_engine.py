@@ -61,14 +61,30 @@ def rodrigues(rv):
 
 
 def rotvec(R):
-    c = (np.trace(R) - 1) / 2
-    th = math.acos(max(-1.0, min(1.0, c)))
-    if th < 1e-9:
+    """The rotation vector (axis * angle, 0 to 180 degrees) of a rotation matrix, from its unit quaternion (Shepperd's way: the largest of the trace and the diagonal decides which
+    way round to go).  Accurate at every angle: the angle comes from atan2, never from acos(trace), which loses half its digits next to a half turn (a part turned over would
+    sit about 3e-8 rad off, and a turn within 1e-4 of a half turn up to 1e-3 rad), and the axis never comes from dividing by sin(angle)."""
+    R = np.asarray(R, float)
+    tr = R[0, 0] + R[1, 1] + R[2, 2]
+    i = int(np.argmax([R[0, 0], R[1, 1], R[2, 2]]))
+    if tr > R[i, i]:
+        w = 0.5 * math.sqrt(max(1.0 + tr, 0.0))
+        v = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (4.0 * w)
+    else:
+        j, k = (i + 1) % 3, (i + 2) % 3
+        s = 2.0 * math.sqrt(max(1.0 + R[i, i] - R[j, j] - R[k, k], 0.0))
+        v = np.zeros(3)
+        v[i] = 0.25 * s
+        v[j] = (R[j, i] + R[i, j]) / s
+        v[k] = (R[k, i] + R[i, k]) / s
+        w = (R[k, j] - R[j, k]) / s
+    if w < 0:
+        w, v = -w, -v
+    s = float(np.linalg.norm(v))
+    th = 2.0 * math.atan2(s, w)
+    if th < 1e-9 or s == 0.0:
         return np.zeros(3)
-    if abs(th - math.pi) < 1e-6:
-        w, v = np.linalg.eigh((R + R.T) / 2)
-        k = v[:, -1]
-        return k * th
+    return v / s * th
     k = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (2 * math.sin(th))
     return k * th
 

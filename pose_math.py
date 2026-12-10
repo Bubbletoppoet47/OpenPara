@@ -60,19 +60,27 @@ def rotvec_matrix(w):
 
 
 def matrix_rotvec(R):
-    """Rotation vector (radians) of a rotation matrix."""
-    c = (float(np.trace(R)) - 1.0) / 2.0
-    c = max(-1.0, min(1.0, c))
-    th = math.acos(c)
-    if th < 1e-12:
-        return np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / 2.0
-    if abs(th - math.pi) < 1e-6:                           # half a turn: the axis comes from R + I
-        M = (R + np.eye(3)) / 2.0
-        i = int(np.argmax(np.diag(M)))
-        k = M[:, i] / math.sqrt(max(M[i, i], 1e-30))
-        return k / np.linalg.norm(k) * th
-    k = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (2.0 * math.sin(th))
-    return k * th
+    """Rotation vector (radians, 0 to pi) of a rotation matrix, through its unit quaternion: accurate at every angle (acos of the trace is not, next to half a turn)."""
+    R = np.asarray(R, float)
+    tr = R[0, 0] + R[1, 1] + R[2, 2]
+    i = int(np.argmax([R[0, 0], R[1, 1], R[2, 2]]))
+    if tr > R[i, i]:
+        w = 0.5 * math.sqrt(max(1.0 + tr, 0.0))
+        v = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (4.0 * w)
+    else:
+        j, k = (i + 1) % 3, (i + 2) % 3
+        q = 2.0 * math.sqrt(max(1.0 + R[i, i] - R[j, j] - R[k, k], 0.0))
+        v = np.zeros(3)
+        v[i] = 0.25 * q
+        v[j] = (R[j, i] + R[i, j]) / q
+        v[k] = (R[k, i] + R[i, k]) / q
+        w = (R[k, j] - R[j, k]) / q
+    if w < 0:
+        w, v = -w, -v
+    sn = float(np.linalg.norm(v))
+    if sn == 0.0:
+        return np.zeros(3)
+    return v / sn * (2.0 * math.atan2(sn, w))
 
 
 def _skew(w):
