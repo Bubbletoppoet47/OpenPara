@@ -14,13 +14,16 @@
 
 A panel never changes the document itself: it asks the tab (dr_tab.DrawingTab), which keeps the undo and the dirty mark.
 """
-from PyQt6.QtCore import QRectF, QSize, Qt, pyqtSignal
+import weakref
+
+from PyQt6.QtCore import QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                             QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QStackedWidget, QToolButton, QTreeWidget, QTreeWidgetItem,
+from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel,
+                             QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QSplitter, QStackedWidget, QToolButton, QTreeWidget, QTreeWidgetItem,
                              QVBoxLayout, QWidget)
 
 import dr_annot as A
+import dr_fraction as F
 import dr_icons as I
 import dr_items as IT
 import dr_model as M
@@ -39,6 +42,15 @@ def section(text):
     lb = QLabel(text)
     lb.setStyleSheet("font-weight:600; color:#4a5872; padding:8px 0 2px 0;")
     return lb
+
+
+def program_length_unit():
+    """The length unit of the program (File > Units): mm, in, m, cm or ft; mm when there is no units module."""
+    try:
+        import unitctl
+        return unitctl.length_unit()
+    except Exception:                                              # noqa: BLE001
+        return "mm"
 
 
 def icon_button(icon_key, text, tip, px=32, checkable=True):
@@ -930,6 +942,195 @@ def annot_text(a, say=None):
     return t + ("   (lost)" if a.get("lost") else "")
 
 
+# ---------------------------------------------------------------------------------------------------------------------------- Nearest: the fractions of an inch around a dimension
+INK, BLUE, SEL, LO, GRID, BODY = "#10204d", "#2d60c4", "#2f6fed", "#7a869c", "#cfe3fb", "#cbd3e0"      # the palette of the theme
+
+
+class RulerStrip(QWidget):
+    """One step of the inch ruler: a tick at each end (and at the middle when the length is exactly on a fraction), three small ticks between, a dot where the dimension is with its
+    number above, the fractions under the ticks."""
+
+    def __init__(self):
+        super().__init__()
+        self.res = None
+        self.shown = ""
+        self.setMinimumHeight(66)
+        self.setMaximumHeight(66)
+
+    def set_result(self, res):
+        self.res = res
+        self.shown = res.measured.rsplit(" ", 1)[0] if res else ""
+        self.update()
+
+    def paintEvent(self, _e):
+        res = self.res
+        if res is None:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        left, right, y = 30.0, self.width() - 30.0, 36.0
+        span = max(10.0, right - left)
+        at = lambda pos: left + span * pos
+        p.setPen(QPen(QColor(BODY), 2))
+        p.drawLine(int(left), int(y), int(right), int(y))
+        majors = [0.0, 1.0] + ([0.5] if res.exact else [])
+        for k in range(1, 4):
+            q = QPen(QColor(LO), 1)
+            p.setPen(q)
+            x = at(k / 4.0)
+            if res.exact and k == 2:
+                continue
+            p.drawLine(int(x), int(y), int(x), int(y + 5))
+        for pos in majors:
+            p.setPen(QPen(QColor(INK), 2))
+            p.drawLine(int(at(pos)), int(y - 7), int(at(pos)), int(y + 9))
+        f = QFont(self.font())
+        f.setPixelSize(11)
+        p.setFont(f)
+        fm = p.fontMetrics()
+        for pos, text in res.labels:
+            bold = res.exact and pos == 0.5
+            ff = QFont(f)
+            ff.setBold(bold)
+            p.setFont(ff)
+            w = p.fontMetrics().horizontalAdvance(text)
+            x = min(self.width() - w - 2.0, max(2.0, at(pos) - w / 2.0))
+            p.setPen(QColor(BLUE if bold else LO))
+            p.drawText(int(x), int(y + 24), text)
+        p.setFont(f)
+        mx = at(res.marker)
+        p.setPen(QPen(QColor("#ffffff"), 2))
+        p.setBrush(QColor(SEL))
+        p.drawEllipse(QRectF(mx - 5.0, y - 5.0, 10.0, 10.0))
+        w = fm.horizontalAdvance(self.shown)
+        p.setPen(QColor(INK))
+        p.drawText(int(min(self.width() - w - 2.0, max(2.0, mx - w / 2.0))), int(y - 12), self.shown)
+        p.end()
+
+
+class FractionRow(QFrame):
+    """One answer: Lower / Upper / Exact, the fraction large, its value in the unit of the program (and the unreduced form in brackets), the gap to the dimension, and Copy."""
+
+    def __init__(self):
+        super().__init__()
+        self.plain = ""
+        self.setStyleSheet(f"FractionRow {{ border:1px solid {BODY}; border-radius:5px; }}")
+        g = QGridLayout(self)
+        g.setContentsMargins(8, 4, 8, 5)
+        g.setHorizontalSpacing(8)
+        g.setVerticalSpacing(0)
+        self.kind = QLabel("")
+        self.big = QLabel("")
+        self.sub = QLabel("")
+        self.gap = QLabel("")
+        self.copy = QPushButton("Copy")
+        self.copy.setToolTip("Copy this fraction (for example 3 5/16\") to the clipboard.")
+        self.copy.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.copy.clicked.connect(lambda _c=False: self.do_copy())
+        self.big.setStyleSheet(f"font-size:17px; font-weight:700; color:{INK};")
+        self.sub.setStyleSheet(f"font-size:11px; color:{LO};")
+        self.gap.setStyleSheet(f"font-size:12px; color:{INK};")
+        g.addWidget(self.kind, 0, 0)
+        g.addWidget(self.big, 1, 0)
+        g.addWidget(self.sub, 2, 0)
+        g.addWidget(self.gap, 1, 1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        g.addWidget(self.copy, 1, 2, Qt.AlignmentFlag.AlignVCenter)
+        g.setColumnStretch(0, 1)
+
+    def show_row(self, r):
+        self.plain = r.plain
+        self.kind.setText(r.label)
+        self.kind.setStyleSheet(f"font-size:11px; font-weight:600; color:{BLUE if r.label == 'Exact' else LO};")
+        self.big.setText(r.text)
+        self.sub.setText(r.value + (f"  ({r.raw})" if r.raw else ""))
+        self.gap.setText(r.gap)
+
+    def do_copy(self):
+        QApplication.clipboard().setText(self.plain)
+        self.copy.setText("Copied")
+        QTimer.singleShot(1200, self._copy_again)
+
+    def _copy_again(self):
+        try:
+            self.copy.setText("Copy")
+        except RuntimeError:                                       # (the panel is gone)
+            pass
+
+
+class NearestBox(QWidget):
+    """The Nearest section of the Details of a dimension: the step (1/8, 1/16, 1/32 of an inch), what the dimension measures, the fraction below and above it (one row when it is exactly
+    on one), a ruler, and a note.  The numbers are in the length unit of the program, written once; the fractions are of an inch."""
+    step_chosen = pyqtSignal(int)
+
+    def __init__(self, step):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(5)
+        head = QHBoxLayout()
+        head.setSpacing(0)
+        head.addWidget(section("Nearest"))
+        head.addSpacing(8)
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        self.btn = {}
+        for i, n in enumerate(F.STEPS):
+            b = QPushButton(f"1/{n}")
+            b.setCheckable(True)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setToolTip(f"Round to the nearest {F.STEP_NAME[n]} of an inch.")
+            last = len(F.STEPS) - 1
+            r = "5px" if i == last else "0"
+            l = "5px" if i == 0 else "0"
+            b.setStyleSheet(f"QPushButton {{ border:1px solid {BODY}; padding:2px 9px; background:#ffffff; color:{INK}; border-top-left-radius:{l}; border-bottom-left-radius:{l}; "
+                            f"border-top-right-radius:{r}; border-bottom-right-radius:{r}; {'' if i == 0 else 'margin-left:-1px;'} }}"
+                            f"QPushButton:checked {{ background:{SEL}; border-color:{SEL}; color:#ffffff; font-weight:700; }}")
+            self.group.addButton(b, n)
+            self.btn[n] = b
+            head.addWidget(b)
+            b.clicked.connect(lambda _c=False, n=n: self.step_chosen.emit(n))
+        head.addStretch(1)
+        lay.addLayout(head)
+        cols = QHBoxLayout()
+        self.measures = QLabel("")
+        self.measures.setStyleSheet(f"font-size:11px; color:{INK};")
+        self.gap_head = QLabel("")
+        self.gap_head.setStyleSheet(f"font-size:11px; color:{LO};")
+        cols.addWidget(self.measures, 1)
+        cols.addWidget(self.gap_head)
+        cols.addSpacing(70)
+        lay.addLayout(cols)
+        self.rows = [FractionRow(), FractionRow()]
+        for r in self.rows:
+            lay.addWidget(r)
+        self.near = ui_kit.note("")
+        lay.addWidget(self.near)
+        self.ruler = RulerStrip()
+        lay.addWidget(self.ruler)
+        lay.addWidget(ui_kit.note("Fractions are of an inch.  The numbers follow the Units setting (File > Units).  Copy puts the fraction on the clipboard."))
+        self.set_step(step)
+
+    def set_step(self, n):
+        b = self.btn.get(n)
+        if b is not None:
+            b.setChecked(True)
+
+    def step(self):
+        return self.group.checkedId()
+
+    def show_result(self, res):
+        self.set_step(res.step)
+        self.measures.setText("Measures  " + res.measured)
+        self.gap_head.setText(res.gap_head)
+        for i, row in enumerate(self.rows):
+            row.setVisible(i < len(res.rows))
+            if i < len(res.rows):
+                row.show_row(res.rows[i])
+        self.near.setText(res.neighbours)
+        self.near.setVisible(bool(res.neighbours))
+        self.ruler.set_result(res)
+
+
 # ---------------------------------------------------------------------------------------------------------------------------- Outline and Details
 class OutlinePanel(QWidget):
     """The tree of the drawing and the Details of the selected item (sheet, model, view)."""
@@ -938,6 +1139,7 @@ class OutlinePanel(QWidget):
         super().__init__()
         self.tab = tab
         self.busy = False
+        self.frac_step = F.load_step()                              # the step of the Nearest fractions: kept for the next dimension (and the next run)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Orientation.Vertical)
@@ -964,6 +1166,7 @@ class OutlinePanel(QWidget):
         split.setStretchFactor(1, 2)
         lay.addWidget(split)
         tab.canvas.te.changed.connect(self.table_state_changed)
+        self.watch_units()
         self.rebuild()
 
     # ---- the Details pages
@@ -1130,10 +1333,19 @@ class OutlinePanel(QWidget):
         f.addRow("Decimals", self.a_dec)
         f.addRow("On", self.a_view)
         f.addRow("", self.a_state)
+        self.a_near = NearestBox(self.frac_step)                  # the fractions of an inch just below and above a length (not for an angle)
+        self.a_near.step_chosen.connect(self.fraction_step_chosen)
+        self.a_near.hide()
+        lay.insertWidget(2, self.a_near)
         self.a_del = QPushButton("Delete")
         self.a_del.clicked.connect(lambda _c=False: self.tab.delete_annot(self.cur_id))
-        lay.insertWidget(2, self.a_del)
-        return w
+        lay.insertWidget(3, self.a_del)
+        scroll = QScrollArea()                                     # (a tall page must not make the Details taller than the panel can give)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(w)
+        return scroll
 
     def _page_note(self):
         w, f, lay = self._wrap("Note")
@@ -1495,12 +1707,65 @@ class OutlinePanel(QWidget):
                 self.a_view.setText(d.view(a["view"])["name"])
                 self.a_state.setText("Its geometry is not in the model any more.  Delete it, or change the model back." if a.get("lost") else "")
                 self.a_state.setStyleSheet("color:#c0392b;")
+                self.show_nearest(a)
                 self.details.setCurrentIndex(4)
             else:
                 self.details.setCurrentIndex(0)
         except M.DrawingError:
             self.details.setCurrentIndex(0)
         self.busy = False
+
+    # ---- Nearest: the fractions of an inch around a length
+    def show_nearest(self, a):
+        """Fill the Nearest section of the dimension `a`: linear, diameter and radius have it, an angle has none.  It rounds what the MODEL measures, not what the dimension says
+        (a text typed over the number changes nothing here)."""
+        if a["type"] == "angle" or a["type"] not in A.DIM_KINDS:
+            self.a_near.hide()
+            return
+        try:
+            res = F.nearest(A.value(a), self.frac_step, self.tab.canvas.r.to_disp, program_length_unit())
+        except (KeyError, ValueError, IndexError, ZeroDivisionError, TypeError):
+            self.a_near.hide()
+            return
+        self.a_near.show_result(res)
+        self.a_near.show()
+
+    def fraction_step_chosen(self, step):
+        """1/8, 1/16 or 1/32 was picked: kept for the next dimension, and this one is worked out again."""
+        self.frac_step = int(step)
+        F.save_step(self.frac_step)
+        if self.cur_kind == "annot":
+            try:
+                self.show_nearest(self.tab.d.annot(self.cur_id))
+            except M.DrawingError:
+                pass
+
+    def watch_units(self):
+        """The units of the program changed (File > Units): the numbers of the Nearest section are written again (the fractions stay)."""
+        try:
+            import unitctl
+        except ImportError:
+            return
+        me = weakref.ref(self)
+
+        def changed(*_a):
+            p = me()
+            if p is None:
+                unitctl.off_change(changed)
+                return
+            try:
+                p.units_changed()
+            except RuntimeError:                                   # (the panel is gone)
+                unitctl.off_change(changed)
+        self._unit_fn = changed
+        unitctl.on_change(changed)
+
+    def units_changed(self):
+        if self.cur_kind == "annot":
+            try:
+                self.show_nearest(self.tab.d.annot(self.cur_id))
+            except M.DrawingError:
+                pass
 
     # ---- edits
     def decimals_edited(self):
