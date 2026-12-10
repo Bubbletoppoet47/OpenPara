@@ -397,7 +397,8 @@ class Assembly2DTab(QWidget):
         self.insert_file_dialog()
 
     def insert_file_dialog(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "Insert a part or an assembly", "", "Part or assembly (*.gpd *.gpa);;All files (*)")
+        import exchange_dialog
+        paths, _ = QFileDialog.getOpenFileNames(self, "Insert a part or an assembly", "", exchange_dialog.INSERT_FILTER + ";;All files (*)")
         if paths:
             self.insert_files(paths)
 
@@ -414,7 +415,10 @@ class Assembly2DTab(QWidget):
 
     def insert_files(self, files):
         """The parts and assemblies to put on the workspace: paths of files, or {"name", "kind", "text", "link"} (the Workbench: the JSON of a part or assembly of the project; "link" = the
-        block it follows, or None for a copy).  Each is drawn from the Top (a right click while it follows the pointer chooses another side); then they follow the pointer one after another, a click puts one down.  -> [model ids]."""
+        block it follows, or None for a copy).  A STEP file comes in as copies (its solids as parts, or one sub-assembly: exchange_dialog.step_items).  Each is drawn from the Top (a right click while
+        it follows the pointer chooses another side); then they follow the pointer one after another, a click puts one down.  -> [model ids]."""
+        import exchange_dialog
+        files = exchange_dialog.expand_step_files(self, files)
         self.drop_unused()
         mids = []
         for f in files:

@@ -6,7 +6,7 @@ is edited there is read back into the block (when the project is saved, when the
 An ASSEMBLY block holds one assembly (the JSON of a .gpa file) with its own COPY of every part in it (core/asm_embed.py), so its data is self-contained.  Double-click opens the usual
 assembly window in embed mode.  Its Parts cell takes the Part (and Assembly) blocks that are WIRED into it; the wire only OFFERS them: Insert Component lists them first and inserts
 each as a LINKED component (the copy in the assembly remembers which block it follows, core/asm_links.py).  The other parts of the project, and "Browse for a file...", are inserted as
-plain COPIES that nothing follows.  When a wired part changed, the Parts cell says refresh; coming back to the assembly's tab (or opening it) asks "Rebuild?" (Rebuild / Not now), the
+plain COPIES that nothing follows (Browse... takes our files and STEP files).  When a wired part changed, the Parts cell says refresh; coming back to the assembly's tab (or opening it) asks "Rebuild?" (Rebuild / Not now), the
 Rebuild button renews the copies without asking, and Refresh Project does too; all of it is one undo step in the open assembly.  Edit Component on a linked component opens the Part
 block's own editor.  A link whose block was deleted or unwired is "lost": the component keeps its last copy, and wiring the block in again follows it again.  Both kinds can be saved
 out as a .gpd / .gpa file of their own (self-contained, with no links), and such a file can be imported as a block (wb_import).
@@ -380,50 +380,166 @@ def project_sources(tab, exclude=None):
     return sorted(out, key=lambda it: not it["linked"])
 
 
+ROW_H = 38
+
+
+class InsertDialog:
+    """The Insert Component window.  A drop-down chooses what the list shows: Linked (the parts wired into this assembly: they are inserted linked, they follow their block), Whole Project,
+    Parts, Assemblies, Trusses (the modes that have something).  Rows are ticked; Insert puts the ticked ones in (a tick stays when the drop-down is changed), Browse... opens a file
+    dialog for our files and STEP files, Cancel closes.  The class builds the dialog (.dlg); choose_sources runs it."""
+
+    def __init__(self, tab, items, parent=None):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+        import ui_kit
+        self.items = items
+        self.how = None
+        d = self.dlg = QDialog(parent)
+        d.setWindowTitle("Insert Component")
+        d.setStyleSheet("QDialog { background:#ffffff; } QLabel { background:transparent; }"
+                        f"QComboBox {{ border:none; border-bottom:1px solid {ui_kit.LINE}; padding:6px 2px; background:#ffffff; font-weight:600; color:{ui_kit.INK}; }}"
+                        "QComboBox::drop-down { border:none; width:22px; }"
+                        "QScrollArea { border:none; background:#ffffff; }"
+                        "QScrollBar:vertical { width:8px; background:transparent; }"
+                        "QScrollBar::handle:vertical { background:#cfd6e0; border-radius:4px; min-height:30px; }"
+                        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }")
+        v = QVBoxLayout(d)
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(6)
+        self.modes = [(label, pred) for label, pred in (("Linked", lambda it: it.get("linked", False)), ("Whole Project", lambda it: True),
+                                                        ("Parts", lambda it: it.get("what", it["kind"]) == "part"), ("Assemblies", lambda it: it.get("what", it["kind"]) == "assembly"),
+                                                        ("Trusses", lambda it: it.get("what") == "truss")) if any(pred(it) for it in items)]
+        self.combo = QComboBox()
+        for label, pred in self.modes:
+            self.combo.addItem(f"{label}   ({sum(1 for it in items if pred(it))})", label)
+        v.addWidget(self.combo)
+        self.area = QScrollArea()
+        self.area.setWidgetResizable(True)
+        inner = QWidget()
+        self.col = QVBoxLayout(inner)
+        self.col.setContentsMargins(0, 0, 0, 0)
+        self.col.setSpacing(0)
+        self.rows = []                                       # [(item, row widget, check box, "linked" dot)]
+        for it in items:
+            f = QFrame()
+            f.setObjectName("row")
+            f.setFixedHeight(ROW_H)
+            f.setStyleSheet("QFrame#row { background:#ffffff; }")
+            f.setCursor(Qt.CursorShape.PointingHandCursor)
+            h = QHBoxLayout(f)
+            h.setContentsMargins(4, 0, 6, 0)
+            h.setSpacing(10)
+            cb = QCheckBox()
+            h.addWidget(cb)
+            dot = QLabel("●")
+            dot.setFixedWidth(10)
+            dot.setStyleSheet(f"color:{ui_kit.TEAL if it.get('linked') else 'transparent'}; font-size:9px;")
+            dot.setToolTip("Linked: it follows its block" if it.get("linked") else "")
+            h.addWidget(dot)
+            node = tab.project.nodes.get(it["node"])
+            name = QLabel(it["name"])
+            name.setToolTip(f"{node.label}  {it['name']}" if node is not None else it["name"])
+            h.addWidget(name, 1)
+            kind = QLabel((it.get("what") or ("part" if it["kind"] == "part" else "assembly")) + (f"  ·  ×{it['here']} here" if it.get("here") else ""))
+            kind.setStyleSheet(f"color:{ui_kit.FAINT}; font-size:11px;")
+            h.addWidget(kind)
+            cb.toggled.connect(lambda on, f=f: (f.setStyleSheet(f"QFrame#row {{ background:{'#f1f6ff' if on else '#ffffff'}; }}"), self.sync()))
+            f.mousePressEvent = lambda ev, cb=cb: cb.toggle()          # a click anywhere on the row ticks it
+            self.col.addWidget(f)
+            self.rows.append((it, f, cb, dot))
+        self.col.addStretch(1)
+        self.area.setWidget(inner)
+        v.addWidget(self.area)
+        self.note = QLabel("Linked parts follow their block. The rest are inserted as copies.")
+        self.note.setStyleSheet(f"color:{ui_kit.FAINT}; font-size:11px; padding:4px 2px 0 2px;")
+        v.addWidget(self.note)
+        v.addSpacing(4)
+        h = QHBoxLayout()
+        h.setSpacing(6)
+        flat = f"QPushButton {{ border:none; color:{ui_kit.MUTED}; padding:7px 12px; }} QPushButton:hover {{ color:{ui_kit.INK}; }}"
+        self.b_browse = QPushButton("Browse...")
+        self.b_browse.setToolTip("Pick a part (.gpd), an assembly (.gpa) or a STEP file (.step, .stp) from a folder. It comes in as a copy.")
+        self.b_browse.setStyleSheet(flat)
+        self.b_cancel = QPushButton("Cancel")
+        self.b_cancel.setStyleSheet(flat)
+        self.b_ins = ui_kit.primary(QPushButton("Insert"))
+        h.addWidget(self.b_browse)
+        h.addStretch(1)
+        h.addWidget(self.b_cancel)
+        h.addWidget(self.b_ins)
+        v.addLayout(h)
+        self.b_ins.clicked.connect(lambda: (setattr(self, "how", "project"), d.accept()))
+        self.b_browse.clicked.connect(lambda: (setattr(self, "how", "browse"), d.accept()))
+        self.b_cancel.clicked.connect(d.reject)
+        self.combo.currentIndexChanged.connect(self.show_mode)
+        self.b_ins.setDefault(True)
+        d.setFixedWidth(440)
+        self.show_mode()
+        self.sync()
+
+    def mode(self):
+        return self.combo.currentData()
+
+    def shown(self):
+        """The items the list shows in the chosen mode."""
+        pred = dict(self.modes)[self.mode()]
+        return [it for it in self.items if pred(it)]
+
+    def show_mode(self, *_a):
+        shown = {id(it) for it in self.shown()}
+        for it, f, cb, dot in self.rows:
+            f.setVisible(id(it) in shown)
+            dot.setVisible(self.mode() != "Linked")                  # (in the Linked list every row is linked)
+        n = len(shown)
+        self.area.setFixedHeight(ROW_H * min(6, max(1, n)) + 2)
+        self.note.setVisible(self.mode() != "Linked")
+        self.dlg.adjustSize()
+
+    def chosen(self):
+        """The ticked items, in the order of the list (also the ones the drop-down is not showing now)."""
+        return [it for it, f, cb, dot in self.rows if cb.isChecked()]
+
+    def sync(self):
+        n = len(self.chosen())
+        self.b_ins.setText(f"Insert ({n})" if n else "Insert")
+        self.b_ins.setEnabled(n > 0)
+
+
 def choose_sources(tab, items, parent=None):
-    """Asks which of the project's parts to insert.  -> ("project", [items chosen]) | ("browse", None) | (None, None) for Cancel.  (Replaced in the tests.)"""
-    from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import QAbstractItemView, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout
-    d = QDialog(parent)
-    d.setWindowTitle("Insert Component")
-    v = QVBoxLayout(d)
-    v.addWidget(QLabel("Parts and assemblies of this project.\nThe ones wired into this assembly are inserted LINKED: they follow the part when it changes.\nThe others are COPIED: nothing follows them."))
-    lst = QListWidget()
-    lst.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-    heads = {True: "Wired into this assembly (linked)", False: "Other parts of the project (copies)"}
-    last = None
-    for it in items:
-        if it.get("linked", False) != last:                      # a heading that cannot be picked starts each group
-            last = it.get("linked", False)
-            hd = QListWidgetItem(heads[last])
-            hd.setFlags(Qt.ItemFlag.NoItemFlags)
-            lst.addItem(hd)
-        li = QListWidgetItem(f"{tab.project.nodes[it['node']].label}  {it['name']}   ({it.get('what') or ('part' if it['kind'] == 'part' else 'assembly')})")
-        li.setData(0x100, it)
-        lst.addItem(li)
-    v.addWidget(lst)
-    res = {"how": None}
-    h = QHBoxLayout()
-    b_ins, b_browse, b_cancel = QPushButton("Insert"), QPushButton("Browse for a file..."), QPushButton("Cancel")
-    b_ins.clicked.connect(lambda: (res.update(how="project"), d.accept()))
-    b_browse.clicked.connect(lambda: (res.update(how="browse"), d.accept()))
-    b_cancel.clicked.connect(d.reject)
-    h.addStretch(1)
-    for b in (b_ins, b_browse, b_cancel):
-        h.addWidget(b)
-    v.addLayout(h)
-    d.resize(460, 340)
-    d.exec()
-    if res["how"] == "project":
-        return "project", [lst.item(i).data(0x100) for i in range(lst.count()) if lst.item(i).isSelected() and lst.item(i).data(0x100) is not None]
-    return (res["how"], None)
+    """Asks which of the project's parts to insert (InsertDialog).  -> ("project", [items chosen]) | ("browse", None) | (None, None) for Cancel.  (Replaced in the tests.)"""
+    w = InsertDialog(tab, items, parent)
+    w.dlg.exec()
+    if w.how == "project":
+        return "project", w.chosen()
+    return (w.how, None)
+
+
+def placed_count(win, nid):
+    """How many components (3D assembly) or bodies (2D assembly) of the window follow block nid."""
+    try:
+        a = getattr(win, "asm", None)
+        if a is not None:
+            import asm_model as am
+            keys = {k for k, v in a.parts.items() if v.get("link") == nid}
+            return sum(1 for c in a.components if am.is_embedded(c["path"]) and am.embed_key(c["path"]) in keys)
+        a = getattr(win, "a", None)
+        if a is not None:
+            mids = {m["id"] for m in a.models if m.get("src") == nid}
+            return sum(1 for b in a.bodies if b["model"] in mids)
+    except Exception:                                        # noqa: BLE001 - a count is only a hint
+        pass
+    return 0
 
 
 def choose_and_insert(tab, node, win):
-    """The Insert Component hook of an assembly window in the workbench.  -> True when it did the inserting (or the user cancelled), False to let the file dialog open."""
+    """The Insert Component hook of an assembly window in the workbench.  -> True when it did the inserting (or the user cancelled), False to let the file dialog open (Browse...: our files
+    and STEP files)."""
     items = project_sources(tab, exclude=node.id)
     if not items:
         return False
+    for it in items:
+        if it.get("linked"):
+            it["here"] = placed_count(win, it["node"])
     how, chosen = choose_sources(tab, items, win)
     if how == "browse":
         return False

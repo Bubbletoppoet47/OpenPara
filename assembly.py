@@ -267,7 +267,7 @@ class AssemblyWindow(QMainWindow):
         self.ribbon.setDocumentMode(True)
         self.ribbon.setTabPosition(QTabWidget.TabPosition.South)
         self.ribbon.addTab(self.ribbon_page([
-            ("insert", "▣", "Insert\nComponents", "Add parts (.gpd files) to the assembly", lambda: self.insert_dialog()),
+            ("insert", "▣", "Insert\nComponents", "Add parts, assemblies or STEP files to the assembly", lambda: self.insert_dialog()),
             ("menu_cmd", "✥", "Move\nComponent", "Drag a component (Move) or turn it (Rotate)", [
                 ("Move Component", lambda: self.set_mode("move")), ("Rotate Component", lambda: self.set_mode("rotate"))]),
             "|",
@@ -1436,12 +1436,20 @@ class AssemblyWindow(QMainWindow):
         hook = getattr(self, "insert_hook", None)            # the Workbench offers the parts of its project first (and "Browse for a file...")
         if hook is not None and hook(self):
             return
-        files, _ = QFileDialog.getOpenFileNames(self, "Insert components", os.path.dirname(self.path) if self.path else "", "Parts and assemblies (*.gpd *.gpa);;Part (*.gpd);;Assembly (*.gpa)")
+        import exchange_dialog
+        files, _ = QFileDialog.getOpenFileNames(self, "Insert components", os.path.dirname(self.path) if self.path else "", exchange_dialog.INSERT_FILTER)
         if files:
             self.insert_files(files)
 
     def insert_files(self, files):
+        """files: paths (.gpd, .gpa, or a STEP file: its solids come in as copies inside the assembly) and {"name", "kind", "text", "link"} (a part the Workbench holds; a STEP file's
+        solids).  The solids of one STEP file that came in as separate components ("group") keep their places in relation to each other."""
+        import exchange_dialog
+        files = exchange_dialog.expand_step_files(self, files)
+        if not files:
+            return
         self.snapshot()
+        group_x, group_fixed = {}, set()                      # where the solids of a STEP file went as a group, and whether they are fixed (the assembly was empty)
         for f in files:
             label = f["name"] if isinstance(f, dict) else os.path.basename(f)
             if self.embed or isinstance(f, dict):
@@ -1468,10 +1476,19 @@ class AssemblyWindow(QMainWindow):
             except Exception:
                 pass
             d = self.part_doc(c)
+            grp = f.get("group") if isinstance(f, dict) else None
+            if grp is not None and grp in group_fixed:
+                c["fixed"] = True
             if d is None or d.solid is None:
                 self.say(f"{label} has no solid yet (or could not be opened).")
+            elif grp is not None and grp in group_x:
+                c["pos"] = [group_x[grp], 0.0, 0.0]               # the same shift for every solid of the file, so they stay as they were to each other
             else:
-                if len(self.asm.components) > 1:
+                if grp is not None and len(self.asm.components) == 1:
+                    group_x[grp] = 0.0                            # the assembly was empty: the solids stay where the file has them, fixed
+                    group_fixed.add(grp)
+                    c["fixed"] = True
+                elif len(self.asm.components) > 1:
                     bb = d.solid.bounding_box()
                     right = -1e18
                     for o in self.asm.components[:-1]:
@@ -1480,7 +1497,10 @@ class AssemblyWindow(QMainWindow):
                             ob = od.solid.bounding_box()
                             right = max(right, o["pos"][0] + ob.max.X)
                     if right > -1e17:
-                        c["pos"] = [right + 20 - bb.min.X, 0.0, 0.0]
+                        x = right + 20 - (f["group_min_x"] if grp is not None else bb.min.X)      # beside what is there; a file's solids by the left edge of all of them
+                        c["pos"] = [x, 0.0, 0.0]
+                        if grp is not None:
+                            group_x[grp] = x
             self.sel_comp = c["id"]
         self.solve_all()
         self.update_all(fit=len(self.asm.components) == len(files))
