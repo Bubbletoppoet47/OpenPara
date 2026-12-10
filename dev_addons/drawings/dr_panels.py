@@ -1409,7 +1409,8 @@ class OutlinePanel(QWidget):
     def _page_table(self):
         w, f, lay = self._wrap("Table")
         lay.insertWidget(1, ui_kit.note("Click a cell and type.  Drag across cells, or click the strip beside a row or above a column, to pick more.  The + on a rule adds a row or a column; "
-                                        "right-click for more.  Delete empties the picked cells; the grip at the corner moves the table."))
+                                        "right-click for more.  Delete empties the picked cells; the grip at the corner moves the table.  Merge cells joins the picked cells into one, "
+                                        "for a title row."))
         self.t_pick = QLabel("")
         self.t_pick.setStyleSheet("font-weight:600; color:#2a3447;")
         self.t_font = QComboBox()
@@ -1467,10 +1468,21 @@ class OutlinePanel(QWidget):
         for b_ in self.t_al.values():
             row2.addWidget(b_)
         row2.addStretch(1)
+        self.t_merge, self.t_unmerge = QPushButton("Merge cells"), QPushButton("Unmerge cells")
+        self.t_merge.setToolTip("Join the picked cells into one (a title row, say).  It shows the text and the look of the first cell; the text of the others is dropped (Ctrl+Z brings it back).")
+        self.t_unmerge.setToolTip("Take the merged cells in the pick apart again.")
+        self.t_merge.clicked.connect(lambda _c=False: self.table_merge(True))
+        self.t_unmerge.clicked.connect(lambda _c=False: self.table_merge(False))
+        row3 = QHBoxLayout()
+        row3.setSpacing(4)
+        row3.addWidget(self.t_merge)
+        row3.addWidget(self.t_unmerge)
+        row3.addStretch(1)
         f.addRow("Picked", self.t_pick)
         f.addRow(top)
         f.addRow(row)
         f.addRow(row2)
+        f.addRow(row3)
         self.t_header = QCheckBox("First row is a header (heavier rule under it)")
         self.t_header.toggled.connect(lambda _on: self.table_header_edited())
         self.t_width = QDoubleSpinBox()
@@ -1836,7 +1848,11 @@ class OutlinePanel(QWidget):
         """The buttons show what the picked cells look like (mixed: nothing is shown as set)."""
         te = self.table_editor()
         if te is None:
+            self.t_merge.setEnabled(False)
+            self.t_unmerge.setEnabled(False)
             return
+        self.t_merge.setEnabled(te.can_merge())
+        self.t_unmerge.setEnabled(te.can_unmerge())
         st = te.format_state()
         if st is None:
             return
@@ -1878,6 +1894,14 @@ class OutlinePanel(QWidget):
         if self.busy or te is None:
             return
         te.apply_format(**style)
+        self.table_toolbar_state()
+
+    def table_merge(self, join):
+        """Merge cells / Unmerge cells: the picked cells joined into one, or the merged cells among them taken apart."""
+        te = self.table_editor()
+        if self.busy or te is None:
+            return
+        (te.merge if join else te.unmerge)()
         self.table_toolbar_state()
 
     def table_size_edited(self):

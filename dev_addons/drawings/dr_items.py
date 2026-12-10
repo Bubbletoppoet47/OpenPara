@@ -14,11 +14,15 @@
                typed by hand (no import); the cells are as wide as the text and the rows as tall as the text, so what is typed always fits.
                "fmt": [[None | {...}, ...], ...] the style of every cell (the same shape as "rows"; None = the table's own): "font" (family; none = the sheet font), "size" (points),
                "bold", "italic", "underline" (true), "color" (text, "#rrggbb"), "fill" (the background, "#rrggbb"), "align" (this cell's own, over its column's)
+               "merges": [[r0, c0, r1, c1], ...] (only when there are some; DRW-12) cells a person joined into one: the rectangle from (r0, c0) to (r1, c1), both included, two cells or more, none
+               overlapping another.  The top-left cell of a merge is the merged cell: its text and its style are what is shown, over the whole rectangle (no rule inside it, one fill, the text
+               aligned across it); the other cells of the rectangle stay in "rows" and "fmt" but are empty and not drawn.  Nothing is merged unless a person does it.
     An item:   {"id": "l1", "type": "line" | "rect" | "circle" | "arc", ...} in sheet mm:  line "p": [[x, y], [x, y]];  rect "p": [[xmin, ymin], [xmax, ymax]];  circle "c", "r";
                arc "c", "r", "a0", "a1" (counter-clockwise from a0 to a1, radians, a1 - a0 in (0, 2 pi])
 
     new_table(pos, rows, size, header, align, widths) / clean_table(t) / bom_starter() / parse_paste(text) / table_layout(t, metrics) / table_shape(t, metrics)    tables
     cell_style(t, r, c) / clean_fmt(f) / sync_fmt(t) / cell_at(t, p, metrics) / table_gutters(t, metrics)    the style a cell has, a style mended, "fmt" the shape of "rows", the cell under a point
+    table_merges(t) / merge_map(t) / merge_at(t, r, c) / expand_box(t, box) / visible_cells(t, box)    the merged cells of a table, which one a cell is in, a pick grown to hold whole merges
     note_shape(n, tip, metrics) / balloon_shape(b, tip, metrics) / item_shape(it)     what is painted: "segs" (polylines), "heads" [(tip, direction away from the tip along the line, size)],
         "dots" [(point, radius)], "lines" [(text, (x, baseline y))], "size" (points), "box" (all of it), "boxes" (one for each copy of a note), "circle" (c, r), "arc" (c, r, a0, a1), "kind"
     distance(shape, p)                  how far a point is from it (0 on a note's text, inside a balloon)
@@ -208,7 +212,85 @@ def clean_table(t):
     fm = t.get("fmt")
     fm = fm if isinstance(fm, (list, tuple)) else []
     t["fmt"] = [[clean_fmt(fm[i][j]) if i < len(fm) and isinstance(fm[i], (list, tuple)) and j < len(fm[i]) else None for j in range(n)] for i in range(len(t["rows"]))]
+    clean_merges(t)
     return t
+
+
+def clean_merges(t):
+    """Mends "merges" of a table whose rows are mended: each one a rectangle of two cells or more inside the table, none over another (the later one goes); the cells a merge hides say
+    nothing.  A table with no merge has no "merges" key at all."""
+    nr, nc = len(t["rows"]), len(t["rows"][0])
+    raw = t.get("merges")
+    out, used = [], set()
+    for m in raw if isinstance(raw, (list, tuple)) else []:
+        try:
+            r0, c0, r1, c1 = (int(x) for x in m)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        r0, r1, c0, c1 = max(0, min(r0, r1)), min(nr - 1, max(r0, r1)), max(0, min(c0, c1)), min(nc - 1, max(c0, c1))
+        if r0 > r1 or c0 > c1 or (r0 == r1 and c0 == c1):
+            continue
+        cells = {(r, c) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)}
+        if cells & used:
+            continue
+        used |= cells
+        out.append([r0, c0, r1, c1])
+    out.sort()
+    for r0, c0, r1, c1 in out:
+        for r in range(r0, r1 + 1):
+            for c in range(c0, c1 + 1):
+                if (r, c) != (r0, c0):
+                    t["rows"][r][c] = ""
+    if out:
+        t["merges"] = out
+    else:
+        t.pop("merges", None)
+    return t
+
+
+def table_merges(t):
+    """The merged cells of a table: [(r0, c0, r1, c1)], the corners included; [] when none."""
+    return [tuple(m) for m in (t.get("merges") or [])]
+
+
+def merge_map(t):
+    """{(row, column): (r0, c0, r1, c1)} for every cell that is part of a merge (the merged cell itself too)."""
+    out = {}
+    for mg in table_merges(t):
+        for r in range(mg[0], mg[2] + 1):
+            for c in range(mg[1], mg[3] + 1):
+                out[(r, c)] = mg
+    return out
+
+
+def merge_at(t, r, c):
+    """The merge (r0, c0, r1, c1) that the cell (r, c) is part of; None when it is a cell of its own."""
+    for mg in table_merges(t):
+        if mg[0] <= r <= mg[2] and mg[1] <= c <= mg[3]:
+            return mg
+    return None
+
+
+def expand_box(t, box):
+    """The box (r0, c0, r1, c1) grown until it cuts no merged cell: a pick that touches a merge holds all of it."""
+    r0, c0, r1, c1 = box
+    mgs = table_merges(t)
+    grown = bool(mgs)
+    while grown:
+        grown = False
+        for m in mgs:
+            if m[0] <= r1 and m[2] >= r0 and m[1] <= c1 and m[3] >= c0 and (m[0] < r0 or m[2] > r1 or m[1] < c0 or m[3] > c1):
+                r0, c0, r1, c1 = min(r0, m[0]), min(c0, m[1]), max(r1, m[2]), max(c1, m[3])
+                grown = True
+    return r0, c0, r1, c1
+
+
+def visible_cells(t, box=None):
+    """The cells that are seen in the box (all the table when None): a merged cell is one of them, the cells it hides are not.  -> [(row, column)]."""
+    nr, nc = len(t["rows"]), len(t["rows"][0])
+    r0, c0, r1, c1 = box if box is not None else (0, 0, nr - 1, nc - 1)
+    mm = merge_map(t)
+    return [(r, c) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1) if not (mm.get((r, c)) and mm[(r, c)][:2] != (r, c))]
 
 
 def _hex(x):
@@ -304,22 +386,41 @@ def _cell_metrics(mt, st):
 
 def table_layout(t, mt=default_metrics):
     """Where the rules of a table are: {"m": metrics (of the table's own size), "colw": [mm], "rowh": mm (a row of the table's own size), "rowhs": [mm for every row], "xs": [x of each vertical
-    rule, one more than columns], "ys": [y of each horizontal rule, from the top down, one more than rows], "styles": [[cell style]], "cm": [[metrics of each cell's text]]}.  A column is as wide as its
-    widest text and its two margins (or the width asked for, when that is more), a row as tall as its tallest cell: a capital and its margins."""
+    rule, one more than columns], "ys": [y of each horizontal rule, from the top down, one more than rows], "styles": [[cell style]], "cm": [[metrics of each cell's text]], "owner": {(row, column):
+    the merge (r0, c0, r1, c1) the cell is part of}}.  A column is as wide as its widest text and its two margins (or the width asked for, when that is more), a row as tall as its tallest cell: a
+    capital and its margins.  A merged cell does not make one column wider: only when its text is wider than all the columns it spans, those grow (by the same each); likewise its rows."""
     m = mt(clean_size(t.get("size", TABLE_SIZE)))
     padx, pady = 0.6 * m.em, 0.5 * m.em
     rows = t["rows"]
     ncol = len(rows[0])
+    nrow = len(rows)
+    owner = merge_map(t)
     styles = [[cell_style(t, i, j) for j in range(ncol)] for i in range(len(rows))]
     plain = all(not (st["font"] or st["bold"] or st["italic"]) and abs(st["size"] - m.size) < 1e-9 for r_ in styles for st in r_)
     cm = [[m if plain else _cell_metrics(mt, st) for st in r_] for r_ in styles]
     asked = list(t.get("widths") or [])
     colw = []
     for c in range(ncol):
-        need = max(cm[i][c].width(rows[i][c]) + 1.2 * cm[i][c].em for i in range(len(rows)))
+        need = max((cm[i][c].width(rows[i][c]) + 1.2 * cm[i][c].em for i in range(nrow) if (i, c) not in owner), default=0.0)
         colw.append(max(need, TABLE_MIN_COL, float(asked[c]) if c < len(asked) else 0.0))
     rowh = m.cap + 2.0 * pady
-    rowhs = [max(cm[i][j].cap + 1.0 * cm[i][j].em for j in range(ncol)) for i in range(len(rows))]
+    rowhs = []
+    for i in range(nrow):
+        hs = [cm[i][j].cap + 1.0 * cm[i][j].em for j in range(ncol) if (i, j) not in owner or (owner[(i, j)][0] == owner[(i, j)][2] and owner[(i, j)][:2] == (i, j))]
+        rowhs.append(max(hs, default=rowh))
+    for r0, c0, r1, c1 in sorted(table_merges(t), key=lambda g: g[3] - g[1]):          # a merged cell whose text is wider than its columns widens them
+        txt = rows[r0][c0]
+        if txt != "":
+            more = cm[r0][c0].width(txt) + 1.2 * cm[r0][c0].em - sum(colw[c0:c1 + 1])
+            if more > 1e-9:
+                for c in range(c0, c1 + 1):
+                    colw[c] += more / (c1 - c0 + 1)
+    for r0, c0, r1, c1 in sorted(table_merges(t), key=lambda g: g[2] - g[0]):          # (and one that is taller than its rows makes them taller)
+        if r1 > r0:
+            more = cm[r0][c0].cap + 1.0 * cm[r0][c0].em - sum(rowhs[r0:r1 + 1])
+            if more > 1e-9:
+                for r in range(r0, r1 + 1):
+                    rowhs[r] += more / (r1 - r0 + 1)
     x0, y0 = t["pos"]
     xs = [x0]
     for w in colw:
@@ -327,35 +428,57 @@ def table_layout(t, mt=default_metrics):
     ys = [y0]
     for h in rowhs:
         ys.append(ys[-1] - h)
-    return {"m": m, "colw": colw, "rowh": rowh, "rowhs": rowhs, "xs": xs, "ys": ys, "padx": padx, "pady": pady, "styles": styles, "cm": cm}
+    return {"m": m, "colw": colw, "rowh": rowh, "rowhs": rowhs, "xs": xs, "ys": ys, "padx": padx, "pady": pady, "styles": styles, "cm": cm, "owner": owner}
+
+
+def _runs(flags):
+    """[(first, last)] of the stretches of True in a list."""
+    out, start = [], None
+    for k, f in enumerate(flags):
+        if f and start is None:
+            start = k
+        elif not f and start is not None:
+            out.append((start, k - 1))
+            start = None
+    if start is not None:
+        out.append((start, len(flags) - 1))
+    return out
 
 
 def table_shape(t, mt=default_metrics):
     """A table as lines: "segs" (the rules), "heavy" (the rule under the header), "lines" (the text of every cell, aligned), "box" (all of it), "boxes" (the text of each cell: what a
     click on a table hits besides the rules), "fills" ([(x0, y0, x1, y1, "#rrggbb")]: the backgrounds, painted first) and "cells" (the text of every cell with what it looks like: [{"r", "c", "text",
-    "pos" (the baseline's start), "size", "font", "bold", "italic", "underline", "color"}] - what the renderer paints)."""
+    "pos" (the baseline's start), "size", "font", "bold", "italic", "underline", "color"}] - what the renderer paints).  A merged cell is one cell over its whole rectangle: no rule inside it, one
+    fill, its text aligned and centred across it ("r", "c": its top-left cell); the cells it hides draw nothing."""
     L = table_layout(t, mt)
-    xs, ys, rows = L["xs"], L["ys"], t["rows"]
+    xs, ys, rows, owner = L["xs"], L["ys"], t["rows"], L["owner"]
+    nr, nc = len(rows), len(rows[0])
     left, right, top, bottom = xs[0], xs[-1], ys[0], ys[-1]
     segs = [[(left, top), (right, top), (right, bottom), (left, bottom), (left, top)]]
     heavy = []
-    for i in range(1, len(rows)):
-        sg = [(left, ys[i]), (right, ys[i])]
-        (heavy if (t.get("header") and i == 1) else segs).append(sg)
-    for j in range(1, len(xs) - 1):
-        segs.append([(xs[j], top), (xs[j], bottom)])
+    for i in range(1, nr):                                         # a rule stops where it would run through a merged cell
+        for a, b in _runs([not (owner.get((i - 1, j)) and owner[(i - 1, j)][2] >= i) for j in range(nc)]):
+            sg = [(xs[a], ys[i]), (xs[b + 1], ys[i])]
+            (heavy if (t.get("header") and i == 1) else segs).append(sg)
+    for j in range(1, nc):
+        for a, b in _runs([not (owner.get((i, j - 1)) and owner[(i, j - 1)][3] >= j) for i in range(nr)]):
+            segs.append([(xs[j], ys[a]), (xs[j], ys[b + 1])])
     lines, boxes, cells, fills = [], [], [], []
     for i, r in enumerate(rows):
         for j, txt in enumerate(r):
+            mg = owner.get((i, j))
+            if mg is not None and mg[:2] != (i, j):
+                continue                                           # (a cell a merge hides)
+            r1, c1 = (mg[2], mg[3]) if mg is not None else (i, j)
             st, cm = L["styles"][i][j], L["cm"][i][j]
-            cx0, cx1 = xs[j], xs[j + 1]
+            cx0, cx1 = xs[j], xs[c1 + 1]
             if st["fill"]:
-                fills.append((cx0, ys[i + 1], cx1, ys[i], st["fill"]))
+                fills.append((cx0, ys[r1 + 1], cx1, ys[i], st["fill"]))
             if txt == "":
                 continue
             w = cm.width(txt)
             a = st["align"]
-            base = (ys[i] + ys[i + 1]) / 2.0 - cm.cap / 2.0
+            base = (ys[i] + ys[r1 + 1]) / 2.0 - cm.cap / 2.0
             x = cx0 + 0.6 * cm.em if a == "left" else cx1 - 0.6 * cm.em - w if a == "right" else (cx0 + cx1) / 2.0 - w / 2.0
             lines.append((txt, (x, base)))
             boxes.append((x, base, x + w, base + cm.cap))

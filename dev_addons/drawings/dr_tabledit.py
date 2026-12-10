@@ -10,6 +10,7 @@ hold the looks of the picked cells (family, size, bold, italic, underline, colou
     te.zone(t, x, y)          what is under a sheet point: ("cell", r, c) | ("border",) | ("grip",) | ("row", r) | ("col", c) | ("plus_row", i) | ("plus_col", j) | None
     te.start_edit(r, c, text) a text box over the cell: Enter / Tab / the arrows keep it and move on, Esc drops it, a click elsewhere keeps it
     te.menu_items() / te.do(name)     what the right click offers, and doing one of them
+    te.merge() / te.unmerge()         the picked cells joined into one (a title row), or the merged cells in the pick taken apart; te.can_merge() / te.can_unmerge() (DRW-12)
     te.apply_format(**style) / te.format_state()      the looks of the picked cells (one undo step); what the picked cells look like now (for the buttons of the Details)
 
 Every change goes through the document and ends with canvas.changed("table"): one step to undo, which is how the tab already commits the Details' edits.
@@ -70,17 +71,15 @@ class TableEditor(QObject):
         nr, nc = len(t["rows"]), len(t["rows"][0])
         r0, r1 = sorted((self.a[0], self.b[0]))
         c0, c1 = sorted((self.a[1], self.b[1]))
-        return max(0, r0), max(0, c0), min(nr - 1, r1), min(nc - 1, c1)
+        bx = max(0, r0), max(0, c0), min(nr - 1, r1), min(nc - 1, c1)
+        return IT.expand_box(t, bx) if self.kind == "cells" else bx            # (cells that touch a merged cell pick all of it)
 
     def cells(self):
+        """The cells that are seen in the pick (a merged cell is one; the cells under it are not): all the table's when none is picked."""
         t = self.table()
         if t is None:
             return []
-        bx = self.box()
-        nr, nc = len(t["rows"]), len(t["rows"][0])
-        if bx is None:
-            return [(r, c) for r in range(nr) for c in range(nc)]
-        return [(r, c) for r in range(bx[0], bx[2] + 1) for c in range(bx[1], bx[3] + 1)]
+        return IT.visible_cells(t, self.box())
 
     def reset(self):
         self.close_edit(commit=True)
@@ -342,10 +341,18 @@ class TableEditor(QObject):
         if bx is None:
             return self.b
         if self.kind == "rows":
-            return bx[0], 0
-        if self.kind == "cols":
-            return 0, bx[1]
-        return self.b
+            rc = bx[0], 0
+        elif self.kind == "cols":
+            rc = 0, bx[1]
+        else:
+            rc = self.b
+        return self._top_left(rc)
+
+    def _top_left(self, rc):
+        """The cell that holds the text of the cell rc: its own, or the top-left cell of the merged cell it is part of."""
+        t = self.table()
+        mg = IT.merge_at(t, rc[0], rc[1]) if t is not None else None
+        return (mg[0], mg[1]) if mg else rc
 
     def step(self, dr, dc, extend=False, wrap=False):
         """Moves the picked cell (or the end of the pick when extending) by (dr, dc); with wrap, past the end of a row it goes to the next one, and past the last cell it adds a row."""
@@ -354,6 +361,10 @@ class TableEditor(QObject):
             return
         nr, nc = len(t["rows"]), len(t["rows"][0])
         r, c = self.b
+        mg = IT.merge_at(t, r, c)
+        if mg is not None:                                          # (a merged cell is left by the edge that is on the way)
+            r = mg[2] if dr > 0 else mg[0] if dr < 0 else r
+            c = mg[3] if dc > 0 else mg[1] if dc < 0 else c
         r, c = r + dr, c + dc
         if wrap:
             if c >= nc:
@@ -382,6 +393,7 @@ class TableEditor(QObject):
             return False
         self.close_edit(commit=True)
         t = self.table()
+        r, c = self._top_left((r, c))                              # (a merged cell says what its top-left cell says)
         w = QLineEdit(self.cv)
         w.setFrame(False)
         w.setText(t["rows"][r][c] if text is None else text)
@@ -411,6 +423,8 @@ class TableEditor(QObject):
         r, c = e["r"], e["c"]
         st, cm = lay["styles"][r][c], lay["cm"][r][c]
         k = self.cv.k
+        mg = IT.merge_at(t, r, c)
+        r1, c1 = (mg[2], mg[3]) if mg else (r, c)
         p0 = self.cv.to_screen(lay["xs"][c], lay["ys"][r])
         w = e["w"]
         px = max(7, int(round(cm.em * k)))
@@ -432,7 +446,7 @@ class TableEditor(QObject):
                             % (f.family().replace("'", ""), px, "bold" if st["bold"] else "normal", "italic" if st["italic"] else "normal", "underline" if st["underline"] else "none",
                                st["fill"] or "#ffffff", st["color"] or "#1f2a3c", pad))
         need = QFontMetrics(e["font"]).horizontalAdvance(w.text() + "  ") + 2 * pad + 4
-        geo = (int(round(p0.x())), int(round(p0.y())), int(max(lay["colw"][c] * k, need)), int(max(lay["rowhs"][r] * k, px + 6)))
+        geo = (int(round(p0.x())), int(round(p0.y())), int(max((lay["xs"][c1 + 1] - lay["xs"][c]) * k, need)), int(max((lay["ys"][r] - lay["ys"][r1 + 1]) * k, px + 6)))
         if (w.x(), w.y(), w.width(), w.height()) != geo:
             w.setGeometry(*geo)
 
@@ -568,17 +582,64 @@ class TableEditor(QObject):
         txt = QGuiApplication.clipboard().text()
         if bx is None:
             return False
-        done = []
+        done, rep = [], {}
 
         def go():
-            done.append(self.cv.d.paste_table(self.tid, bx[0], bx[1], txt))
+            done.append(self.cv.d.paste_table(self.tid, bx[0], bx[1], txt, rep))
         ok = self._do(go)
         if ok and done:
             rows, cols, clipped = done[0]
             self.kind, self.a, self.b = "cells", (bx[0], bx[1]), (bx[0] + rows - 1, bx[1] + cols - 1)
             self.sync()
+            n = rep.get("skipped", 0)
             self.cv.hint.emit(f"Pasted {rows} row{'s' if rows != 1 else ''} of {cols} cell{'s' if cols != 1 else ''}." +
-                              (f"  The rest did not fit: a table has at most {IT.TABLE_MAX_ROWS} rows and {IT.TABLE_MAX_COLS} columns." if clipped else ""))
+                              (f"  The rest did not fit: a table has at most {IT.TABLE_MAX_ROWS} rows and {IT.TABLE_MAX_COLS} columns." if clipped else "") +
+                              (f"  {n} more value{'s' if n != 1 else ''} for a merged cell that had one already {'were' if n != 1 else 'was'} left out." if n else ""))
+        return ok
+
+    # ------------------------------------------------------------------------------------------------------------------------ merging cells (DRW-12)
+    def can_merge(self):
+        """True when the pick is two cells or more that are not one merged cell already."""
+        t, bx = self.table(), self.box()
+        if t is None or bx is None:
+            return False
+        full = IT.expand_box(t, bx)
+        return (full[0], full[1]) != (full[2], full[3]) and full not in IT.table_merges(t)
+
+    def can_unmerge(self):
+        """True when the pick touches a merged cell."""
+        t, bx = self.table(), self.box()
+        if t is None or bx is None:
+            return False
+        return any(m[0] <= bx[2] and m[2] >= bx[0] and m[1] <= bx[3] and m[3] >= bx[1] for m in IT.table_merges(t))
+
+    def merge(self):
+        """Joins the picked cells into one: the top-left cell's text and look over all of it (the text of the others is dropped; one step to undo)."""
+        t, bx = self.table(), self.box()
+        if t is None or bx is None:
+            return False
+        done = []
+
+        def go():
+            done.append(self.cv.d.merge_cells(self.tid, *bx))
+        ok = self._do(go)
+        if ok and done:
+            box, dropped = done[0]
+            self.kind, self.a, self.b = "cells", (box[0], box[1]), (box[0], box[1])
+            self.sync()
+            self.cv.hint.emit("Cells merged." + (f"  The text of {dropped} other cell{'s' if dropped != 1 else ''} was dropped (Ctrl+Z brings it back)." if dropped else ""))
+        return ok
+
+    def unmerge(self):
+        """Takes the merged cells in the pick apart (one step to undo): the cells come back empty."""
+        bx = self.box()
+        if self.table() is None or bx is None:
+            return False
+        ok = self._do(lambda: self.cv.d.unmerge_cells(self.tid, *bx))
+        if ok:
+            self.kind, self.a, self.b = "cells", (bx[0], bx[1]), (bx[2], bx[3])
+            self.sync()
+            self.cv.hint.emit("Cells unmerged.")
         return ok
 
     # ------------------------------------------------------------------------------------------------------------------------ how the picked cells look
@@ -692,6 +753,8 @@ class TableEditor(QObject):
             s_r, s_c = ("row" if n_r == 1 else f"{n_r} rows"), ("column" if n_c == 1 else f"{n_c} columns")
             clip = bool(QGuiApplication.clipboard().text())
             items += [("cut", "Cut", True), ("copy", "Copy", True), ("paste", "Paste", clip), ("-", "", True)]
+            if self.can_merge() or self.can_unmerge():
+                items += ([("merge", "Merge cells", True)] if self.can_merge() else []) + ([("unmerge", "Unmerge cells", True)] if self.can_unmerge() else []) + [("-", "", True)]
             items += [("row_above", f"Insert {s_r} above", nr + n_r <= IT.TABLE_MAX_ROWS), ("row_below", f"Insert {s_r} below", nr + n_r <= IT.TABLE_MAX_ROWS),
                       ("col_left", f"Insert {s_c} left", nc + n_c <= IT.TABLE_MAX_COLS), ("col_right", f"Insert {s_c} right", nc + n_c <= IT.TABLE_MAX_COLS), ("-", "", True)]
             items += [("del_row", f"Delete {s_r}", n_r < nr), ("del_col", f"Delete {s_c}", n_c < nc), ("clear", "Clear contents", True), ("-", "", True)]
@@ -707,6 +770,10 @@ class TableEditor(QObject):
             return self.copy()
         if name == "paste":
             return self.paste()
+        if name == "merge":
+            return self.merge()
+        if name == "unmerge":
+            return self.unmerge()
         if name in ("row_above", "row_below") and bx:
             n = bx[2] - bx[0] + 1
             return self.insert("row", bx[0] if name == "row_above" else bx[2] + 1, n)
@@ -808,11 +875,13 @@ class TableEditor(QObject):
                 p.setPen(ap)
                 p.drawRect(QRectF(x0, H - y_top, x1 - x0, y_top - y_bot))
                 rb, cb = min(max(self.b[0], 0), len(ys) - 2), min(max(self.b[1], 0), len(xs) - 2)
+                mg = IT.merge_at(t, rb, cb)
+                rb, cb, rb1, cb1 = mg if mg else (rb, cb, rb, cb)
                 ap2 = QPen(ACCENT)
                 ap2.setWidthF(3.0 / k)
                 p.setPen(ap2)
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawRect(QRectF(xs[cb], H - ys[rb], xs[cb + 1] - xs[cb], ys[rb] - ys[rb + 1]))
+                p.drawRect(QRectF(xs[cb], H - ys[rb], xs[cb1 + 1] - xs[cb], ys[rb] - ys[rb1 + 1]))
             if tid == self.hover_tid and self.hover and self.hover[0] in ("plus_row", "plus_col") and self.hover[1] < len(ys if self.hover[0] == "plus_row" else xs):
                 z = self.hover
                 ap = QPen(ACCENT)

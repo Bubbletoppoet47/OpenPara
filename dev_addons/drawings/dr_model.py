@@ -32,7 +32,7 @@ annotations.  Saved as an .opdraw file (JSON).
                                                 kept); d.set_dim(aid, text=, dec=) overrides the text of one dimension (text: what it says, "" / None: what it measures again) and
                                                 its own decimals (None: the document's); the typed text is shown as typed
     d.add_note / set_note / add_balloon / set_balloon_text / add_item / set_tip / move_item / drag_handle      notes, balloons and the lines, rectangles, circles and arcs of the sheet
-    d.add_table(pos, rows=None, ...) / set_table / set_table_cells / set_table_format / paste_table / table_insert / table_remove / set_table_col      tables typed by hand (a bill of materials to start
+    d.add_table(pos, rows=None, ...) / set_table / set_table_cells / set_table_format / merge_cells / unmerge_cells / paste_table / table_insert / table_remove / set_table_col      tables typed by hand (a bill of materials to start
                                                 from); the cells are as wide and as tall as their text
     d.set_pattern(note, remove=False, a1=, s1=, c1=, a2=, s2=, c2=)     the Linear Note Pattern of a note: c1 notes s1 mm apart along a1 degrees, in c2 rows s2 mm apart along a2
     d.to_json() / Drawing.from_json(text)       the file; the lines of every view are in it (a drawing opens at once and shows without its models)
@@ -912,9 +912,68 @@ class Drawing:
         for (r, c) in cells:
             if not (0 <= r < nr and 0 <= c < nc):
                 raise DrawingError("That cell is not in the table.")
+        mm = IT.merge_map(t)
+        for (r, c), txt in cells.items():                          # (a cell a merge hides is the merged cell: its text goes there, and a cell typed in itself wins over that)
+            mg = mm.get((r, c))
+            if mg is not None and mg[:2] != (r, c):
+                t["rows"][mg[0]][mg[1]] = IT.clean_cell(txt)
         for (r, c), txt in cells.items():
-            t["rows"][r][c] = IT.clean_cell(txt)
+            mg = mm.get((r, c))
+            if mg is None or mg[:2] == (r, c):
+                t["rows"][r][c] = IT.clean_cell(txt)
         return t
+
+    def merge_cells(self, aid, r0, c0, r1, c1):
+        """Joins the cells of the box from (r0, c0) to (r1, c1) into one (DRW-12): it shows the text and the look of the top-left cell over the whole box.  A merged cell the box cuts is taken
+        in whole.  The text of the other cells is dropped.  -> ((r0, c0, r1, c1), dropped): the box that was joined and how many cells with text lost theirs."""
+        t = self.table(aid)
+        nr, nc = len(t["rows"]), len(t["rows"][0])
+        r0, r1, c0, c1 = min(int(r0), int(r1)), max(int(r0), int(r1)), min(int(c0), int(c1)), max(int(c0), int(c1))
+        if not (0 <= r0 and r1 < nr and 0 <= c0 and c1 < nc):
+            raise DrawingError("Those cells are not in the table.")
+        box = IT.expand_box(t, (r0, c0, r1, c1))
+        r0, c0, r1, c1 = box
+        if (r0, c0) == (r1, c1):
+            raise DrawingError("Pick two cells or more to merge.")
+        if box in IT.table_merges(t):
+            raise DrawingError("Those cells are merged already.")
+        dropped = 0
+        for r in range(r0, r1 + 1):
+            for c in range(c0, c1 + 1):
+                if (r, c) != (r0, c0) and t["rows"][r][c] != "":
+                    t["rows"][r][c] = ""
+                    dropped += 1
+        keep = [list(m) for m in IT.table_merges(t) if not (r0 <= m[0] and m[2] <= r1 and c0 <= m[1] and m[3] <= c1)]
+        self._set_merges(t, keep + [[r0, c0, r1, c1]])
+        return box, dropped
+
+    def unmerge_cells(self, aid, r0, c0, r1, c1):
+        """Takes the merged cells that touch the box apart again: the cells come back empty, each with the look of the merged cell.  -> how many merged cells were taken apart."""
+        t = self.table(aid)
+        nr, nc = len(t["rows"]), len(t["rows"][0])
+        r0, r1, c0, c1 = min(int(r0), int(r1)), max(int(r0), int(r1)), min(int(c0), int(c1)), max(int(c0), int(c1))
+        if not (0 <= r0 and r1 < nr and 0 <= c0 and c1 < nc):
+            raise DrawingError("Those cells are not in the table.")
+        hit = [m for m in IT.table_merges(t) if m[0] <= r1 and m[2] >= r0 and m[1] <= c1 and m[3] >= c0]
+        if not hit:
+            raise DrawingError("There is no merged cell there.")
+        IT.sync_fmt(t)
+        for m in hit:
+            f = t["fmt"][m[0]][m[1]]
+            for r in range(m[0], m[2] + 1):
+                for c in range(m[1], m[3] + 1):
+                    if (r, c) != (m[0], m[1]):
+                        t["fmt"][r][c] = dict(f) if f else None
+        self._set_merges(t, [list(m) for m in IT.table_merges(t) if m not in hit])
+        return len(hit)
+
+    @staticmethod
+    def _set_merges(t, merges):
+        """The merges of a table (a table with none has no "merges")."""
+        if merges:
+            t["merges"] = sorted([int(x) for x in m] for m in merges)
+        else:
+            t.pop("merges", None)
 
     def set_table_format(self, aid, cells, reset=False, **style):
         """Sets how cells look: cells = [(row, column), ...]; style any of font (a family), size (points), bold, italic, underline (true / false), color and fill ("#rrggbb"), align ("left" | "center" |
@@ -955,9 +1014,10 @@ class Drawing:
             t["fmt"][r][c] = IT.clean_fmt(cur)
         return t
 
-    def paste_table(self, aid, row, col, text):
+    def paste_table(self, aid, row, col, text, report=None):
         """Puts text copied from a spreadsheet (tabs between cells, a new line between rows) into the table with its first cell at (row, col); the table grows to take it, up to
-        IT.TABLE_MAX_ROWS rows and IT.TABLE_MAX_COLS columns.  -> (rows, columns, clipped): what went in, and whether the rest did not fit."""
+        IT.TABLE_MAX_ROWS rows and IT.TABLE_MAX_COLS columns.  A merged cell is one cell like any other: it takes the first pasted value that lands on it (a block that runs over it has its other
+        values for the merged cell left out: report["skipped"] says how many).  -> (rows, columns, clipped): what went in, and whether the rest did not fit."""
         t = self.table(aid)
         cells = IT.parse_paste(text)
         if not cells:
@@ -973,6 +1033,8 @@ class Drawing:
         t["align"].extend(["left"] * (new_c - nc))
         t["widths"].extend([0.0] * (new_c - nc))
         IT.sync_fmt(t)
+        mm = IT.merge_map(t)
+        taken, skipped = set(), 0
         done_r = done_c = 0
         for i, line in enumerate(cells):
             if row + i >= new_r:
@@ -980,8 +1042,18 @@ class Drawing:
             for j, txt in enumerate(line):
                 if col + j >= new_c:
                     break
-                t["rows"][row + i][col + j] = txt
+                rc = (row + i, col + j)
+                mg = mm.get(rc)
+                if mg is not None:                                  # a merged cell: the first value that lands on it, in its top-left cell
+                    if mg in taken:
+                        skipped += 1
+                        continue
+                    taken.add(mg)
+                    rc = mg[:2]
+                t["rows"][rc[0]][rc[1]] = txt
             done_r, done_c = i + 1, max(done_c, min(len(line), new_c - col))
+        if report is not None:
+            report["skipped"] = skipped
         return done_r, done_c, (want_r > new_r or want_c > new_c)
 
     def table_insert(self, aid, kind, at):
@@ -997,6 +1069,7 @@ class Drawing:
             src = t["fmt"][near] if not (t.get("header") and near == 0 and nr > 1) else [None] * nc
             t["rows"].insert(at, [""] * nc)
             t["fmt"].insert(at, [dict(f) if f else None for f in src])
+            self._set_merges(t, [[m[0] + 1, m[1], m[2] + 1, m[3]] if at <= m[0] else [m[0], m[1], m[2] + 1, m[3]] if at <= m[2] else list(m) for m in IT.table_merges(t)])
         elif kind == "col":
             if nc >= IT.TABLE_MAX_COLS:
                 raise DrawingError(f"A table has at most {IT.TABLE_MAX_COLS} columns.")
@@ -1009,6 +1082,7 @@ class Drawing:
                 t["fmt"][i].insert(at, dict(f) if f else None)
             t["align"].insert(at, "left")
             t["widths"].insert(at, 0.0)
+            self._set_merges(t, [[m[0], m[1] + 1, m[2], m[3] + 1] if at <= m[1] else [m[0], m[1], m[2], m[3] + 1] if at <= m[3] else list(m) for m in IT.table_merges(t)])
         else:
             raise DrawingError("A row or a column.")
         return t
@@ -1025,6 +1099,7 @@ class Drawing:
             IT.sync_fmt(t)
             del t["rows"][at]
             del t["fmt"][at]
+            self._set_merges(t, self._merges_without(t, "row", at))
         elif kind == "col":
             if nc <= 1:
                 raise DrawingError("A table keeps at least one column: delete the table instead.")
@@ -1036,9 +1111,32 @@ class Drawing:
                 del t["fmt"][i][at]
             del t["align"][at]
             del t["widths"][at]
+            self._set_merges(t, self._merges_without(t, "col", at))
         else:
             raise DrawingError("A row or a column.")
         return t
+
+    @staticmethod
+    def _merges_without(t, kind, at):
+        """The merges of a table after its row or column `at` was taken away: the ones below / right of it move up / left, the ones it runs through get one smaller (one that is a single cell
+        then, or was in that row or column only, is gone)."""
+        out = []
+        k = 0 if kind == "row" else 1
+        for m in IT.table_merges(t):
+            lo, hi = m[k], m[k + 2]
+            if hi < at:
+                pass
+            elif lo > at:
+                lo, hi = lo - 1, hi - 1
+            elif lo == hi:
+                continue
+            else:
+                hi -= 1
+            n = list(m)
+            n[k], n[k + 2] = lo, hi
+            if (n[0], n[1]) != (n[2], n[3]):
+                out.append(n)
+        return out
 
     def set_table_col(self, aid, col, align=None, width=None):
         """How a column is set: align ("left", "center", "right"), width (mm: the least it is; 0 = as wide as its text needs)."""
