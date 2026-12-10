@@ -13,7 +13,8 @@ L = [sk.add_line(m, pts[0], pts[1]), sk.add_line(m, pts[1], pts[2]), sk.add_line
 sk.solve_model(m); d.store_sketch(s["id"])
 src = tc.SketchSource(d.to_json(), s["id"]); cfg = src.active()
 p = tc.new_project("Perf")
-for ln in sorted(src.lines(cfg)): tc.add_member(p, ln)
+prof = tc.add_profile(p)
+for ln in sorted(src.lines(cfg)): tc.add_member(p, ln)["profile"] = prof["id"]
 t0 = time.perf_counter(); b1 = tc.Built(p, src, cfg); full = time.perf_counter() - t0
 assert not b1.errors and b1.rebuilt == len(p["members"]) and b1.reused == 0, (b1.errors, b1.rebuilt)
 # nothing changed: everything is reused

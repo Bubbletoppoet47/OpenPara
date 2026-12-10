@@ -1,12 +1,12 @@
-"""truss_tab.py - the Truss Generator window: a Members page (the sketch on one side, the member and its joints on the other) and an Assembly page
-(every member of a sketch configuration placed in the truss plane).  The engine is truss_core.py."""
+"""truss_tab.py - the Truss Generator window: the sketch with its profiles and members on the left, the selected profile / member and its joints in the middle, the 3D view on the right.
+The engine is truss_core.py."""
 import os
 
 import numpy as np
-from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QPainter, QPen
-from PyQt6.QtWidgets import (QCheckBox, QFrame, QScrollArea, QStackedWidget, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QMessageBox, QPushButton, QToolButton, QMenu, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+from PyQt6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QKeySequence, QPainter, QPen, QShortcut
+from PyQt6.QtWidgets import (QCheckBox, QFrame, QScrollArea, QStackedWidget, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit,
+                             QMessageBox, QPushButton, QToolButton, QMenu, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 import truss_core as tc
 import ui_kit
@@ -176,15 +176,76 @@ class View3D(QWidget):
             pass
 
 
+def _dot2(a, b):
+    return a.x() * b.x() + a.y() * b.y()
+
+
+def _seg_dist(q, a, b):
+    """How far the point q is from the segment a-b (screen points)."""
+    ab = b - a
+    L2 = _dot2(ab, ab) or 1.0
+    t = max(0.0, min(1.0, _dot2(q - a, ab) / L2))
+    dd = q - (a + ab * t)
+    return (dd.x() ** 2 + dd.y() ** 2) ** 0.5
+
+
+def arrow_spot(a, b, others):
+    """Where along a-b (0..1) to put the arrow and the label: the middle of the longest stretch that no other member touches, so they are not drawn on a joint.
+    others: [(c, d)] screen segments of the other members."""
+    ab = b - a
+    L2 = _dot2(ab, ab) or 1.0
+    ts = [0.0, 1.0]
+    for c, e in others:
+        for q in (c, e):
+            t = _dot2(q - a, ab) / L2
+            if 0.001 < t < 0.999 and _seg_dist(q, a, b) < 2.0:
+                ts.append(t)
+    ts.sort()
+    best = max(zip(ts, ts[1:]), key=lambda s_: (round(s_[1] - s_[0], 3), -abs((s_[0] + s_[1]) / 2 - 0.5)))
+    return (best[0] + best[1]) / 2
+
+
+PROFILE_COLORS = ["#1d4ed8", "#0e8f7e", "#7c3aed", "#be185d", "#4d7c0f", "#0369a1", "#9d174d", "#6d28d9"]
+NO_PROFILE = "#667085"                                        # a member with no profile yet: grey
+SELECTED_COLOR = "#e8590c"
+
+
+def profile_color(project, pid):
+    """The colour of a profile (kept in the project as its colour number); None for no profile."""
+    pr = tc.profile_by_id(project, pid)
+    return None if pr is None else PROFILE_COLORS[int(pr.get("color", 0)) % len(PROFILE_COLORS)]
+
+
+def swatch(color, w=12):
+    """A small rounded square in a profile's colour; empty (an outline) for no profile."""
+    from PyQt6.QtGui import QIcon, QPixmap
+    pm_ = QPixmap(w, w)
+    pm_.fill(Qt.GlobalColor.transparent)
+    q = QPainter(pm_)
+    q.setRenderHint(QPainter.RenderHint.Antialiasing)
+    if color:
+        q.setBrush(QColor(color))
+        q.setPen(Qt.PenStyle.NoPen)
+    else:
+        q.setBrush(Qt.BrushStyle.NoBrush)
+        q.setPen(QPen(QColor(NO_PROFILE), 1.5))
+    q.drawRoundedRect(1, 1, w - 2, w - 2, 3, 3)
+    q.end()
+    return QIcon(pm_)
+
+
 class SketchCanvas(QWidget):
-    """The lines of the sketch in the active configuration; click a line to select it, double-click to make it a member."""
+    """The lines of the sketch in the active configuration.  A member shows an arrow in the middle (it points from the line's start to its end) and its id, in the colour of its
+    profile (grey: no profile yet).  A click picks a line; the tab decides what else a click does (give it the pressed profile, or, while a joint is being set, pick the member it meets)."""
     picked = pyqtSignal(object)
     toggled = pyqtSignal(object)
+    target = pyqtSignal(object)
 
     def __init__(self):
         super().__init__()
         self.setMinimumSize(320, 260)
-        self.lines, self.members, self.selected = {}, {}, None
+        self.lines, self.members, self.selected, self.colors = {}, {}, None, {}
+        self.armed, self.brush, self.hover = False, False, None
         self.zoom, self.pan = 1.0, QPointF(0.0, 0.0)            # the view: wheel zooms at the cursor, middle-drag pans; the direction never changes
         self._drag = None
         self.setMouseTracking(True)
@@ -199,10 +260,19 @@ class SketchCanvas(QWidget):
         self.zoom, self.pan = 1.0, QPointF(0.0, 0.0)
         self.update()
 
-    def set_data(self, lines, members, selected):
+    def set_data(self, lines, members, selected, colors=None):
+        """colors: {line id: colour of that member's profile}; a member that is not in it has no profile."""
         if set(lines) != set(self.lines):                       # another sketch: show all of it; the same lines keep the zoom and the pan
             self.zoom, self.pan = 1.0, QPointF(0.0, 0.0)
-        self.lines, self.members, self.selected = lines, members, selected
+        self.lines, self.members, self.selected, self.colors = lines, members, selected, dict(colors or {})
+        self.update()
+
+    def set_mode(self, armed=False, brush=False):
+        """armed: the next click picks the member a joint meets; brush: a profile is pressed, so a click gives the line that profile."""
+        self.armed, self.brush = armed, brush
+        if not armed:
+            self.hover = None
+        self.setCursor(Qt.CursorShape.PointingHandCursor if armed else Qt.CursorShape.CrossCursor if brush else Qt.CursorShape.ArrowCursor)
         self.update()
 
     def wheelEvent(self, ev):
@@ -223,6 +293,12 @@ class SketchCanvas(QWidget):
             self._drag = ev.position()
             self.pan = self.pan + d
             self.update()
+        elif self.armed:                                        # the member under the pointer lights up: that is what a click would pick
+            lid = self._hit(ev.position())
+            lid = lid if lid in self.members and lid != self.selected else None
+            if lid != self.hover:
+                self.hover = lid
+                self.update()
 
     def _map(self):
         if not self.lines:
@@ -239,6 +315,7 @@ class SketchCanvas(QWidget):
         return lambda p: QPointF(z * (ox + k * p[0]) + pan.x(), z * (oy - k * p[1]) + pan.y())
 
     def paintEvent(self, ev):
+        from PyQt6.QtGui import QPolygonF
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(), QColor("#ffffff"))
@@ -247,33 +324,45 @@ class SketchCanvas(QWidget):
             p.setPen(QColor("#667085"))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Import a sketch to see its lines here")
             return
-        p.setFont(QFont("Segoe UI", 8))
+        segs = {k: (f(ln["p0"]), f(ln["p1"])) for k, ln in self.lines.items() if k in self.members}
+        bold = QFont("Segoe UI", 9)
+        bold.setBold(True)
         for lid, ln in self.lines.items():
             mem = self.members.get(lid)
             sel = lid == self.selected
-            col = QColor("#e8590c") if sel else QColor("#1d4ed8") if mem else QColor("#98a2b3")
-            p.setPen(QPen(col, 4 if (sel or mem) else 2))
+            col = QColor(SELECTED_COLOR) if sel else QColor(self.colors.get(lid, NO_PROFILE)) if mem else QColor("#98a2b3")
+            pen = QPen(col, 4 if (sel or mem) else 2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
             a, b = f(ln["p0"]), f(ln["p1"])
             p.drawLine(a, b)
-            p.setBrush(col)
-            p.drawEllipse(a, 3, 3)
-            p.drawEllipse(b, 3, 3)
             u = b - a
-            n = (u.x() ** 2 + u.y() ** 2) ** 0.5
-            if n > 1e-6:                                              # the direction: a green dot at the start, an arrowhead at the end
-                from PyQt6.QtGui import QPolygonF
-                ux, uy = u.x() / n, u.y() / n
-                tip = b
-                base = QPointF(b.x() - ux * 14, b.y() - uy * 14)
-                p.setPen(QPen(col, 1))
+            n_ = (u.x() ** 2 + u.y() ** 2) ** 0.5
+            if n_ < 1e-6:
+                continue
+            u = QPointF(u.x() / n_, u.y() / n_)
+            nrm = QPointF(-u.y(), u.x())
+            c0 = (a + b) / 2
+            if mem:                                              # the arrow points from the start to the end of the line
+                c0 = a + (b - a) * arrow_spot(a, b, [sg for k, sg in segs.items() if k != lid])
+                p.setPen(QPen(QColor("#ffffff"), 1.2))
                 p.setBrush(col)
-                p.drawPolygon(QPolygonF([tip, QPointF(base.x() - uy * 6, base.y() + ux * 6), QPointF(base.x() + uy * 6, base.y() - ux * 6)]))
-            p.setPen(QPen(QColor("#ffffff"), 1.5))
-            p.setBrush(QColor("#2f9e44"))
-            p.drawEllipse(a, 5, 5)
+                p.drawPolygon(QPolygonF([c0 + u * 7, c0 - u * 5 + nrm * 6, c0 - u * 5 - nrm * 6]))
             if mem or sel:
+                p.setFont(bold)
                 p.setPen(col)
-                p.drawText((a + b) / 2 + QPointF(6, -6), mem["name"] if mem else "(double-click to add)")
+                txt = mem["id"] if mem else "(not a member)"
+                side = [c0 + nrm * 15, c0 - nrm * 15]
+                far = [min([_seg_dist(q, *sg) for k, sg in segs.items() if k != lid] or [99.0]) for q in side]
+                c = side[0] if far[0] >= far[1] else side[1]
+                p.drawText(QPointF(c.x() - QFontMetricsF(bold).horizontalAdvance(txt) / 2, c.y() + 4), txt)
+        if self.armed and self.hover in self.lines:             # the member a click would pick
+            halo = QColor("#2d60c4")
+            halo.setAlpha(85)
+            pen = QPen(halo, 15)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawLine(f(self.lines[self.hover]["p0"]), f(self.lines[self.hover]["p1"]))
 
     def _hit(self, pos):
         f = self._map()
@@ -296,17 +385,23 @@ class SketchCanvas(QWidget):
             self._drag = ev.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             return
+        if ev.button() != Qt.MouseButton.LeftButton:
+            return
         lid = self._hit(ev.position())
-        if lid is not None:
+        if lid is None:
+            return
+        if self.armed:                                          # setting a joint: the click names the member it meets
+            self.target.emit(lid)
+        else:
             self.picked.emit(lid)
 
     def mouseReleaseEvent(self, ev):
         if ev.button() == Qt.MouseButton.MiddleButton:
             self._drag = None
-            self.unsetCursor()
+            self.set_mode(self.armed, self.brush)
 
     def mouseDoubleClickEvent(self, ev):
-        if ev.button() != Qt.MouseButton.LeftButton:
+        if ev.button() != Qt.MouseButton.LeftButton or self.armed:
             return
         lid = self._hit(ev.position())
         if lid is not None:
@@ -315,12 +410,17 @@ class SketchCanvas(QWidget):
             self.fit()
 
 
-class ProfileEditor(QGroupBox):
+class ProfileEditor(QWidget):
+    """One profile: its name, its shape and the sizes of that shape."""
     changed = pyqtSignal()
 
-    def __init__(self, title="Profile"):
-        super().__init__(title)
+    def __init__(self):
+        super().__init__()
         self.lay = QFormLayout(self)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        self.name = QLineEdit()
+        self.name.editingFinished.connect(self._name)
+        self.lay.addRow("Name", self.name)
         self.kind = QComboBox()
         for k, (label, _d, _e) in tc.PROFILES.items():
             self.kind.addItem(label, k)
@@ -331,7 +431,13 @@ class ProfileEditor(QGroupBox):
         self.form.setContentsMargins(0, 0, 0, 0)
         self.lay.addRow(self.box)
         self.busy = False
+        self._last_name = ""
         self.kind.currentIndexChanged.connect(self._kind)
+
+    def _name(self):
+        if not self.busy and self.name.text().strip() != self._last_name:
+            self._last_name = self.name.text().strip()
+            self.changed.emit()
 
     def _clear(self):
         while self.form.rowCount():
@@ -341,12 +447,14 @@ class ProfileEditor(QGroupBox):
     def _kind(self):
         if self.busy:
             return
-        self.load({"kind": self.kind.currentData(), "params": dict(tc.PROFILES[self.kind.currentData()][1])})
+        self.load({"name": self.name.text(), "kind": self.kind.currentData(), "params": dict(tc.PROFILES[self.kind.currentData()][1])})
         self.changed.emit()
 
     def load(self, prof):
         self.busy = True
         try:
+            self.name.setText(prof.get("name", ""))
+            self._last_name = self.name.text().strip()
             self.kind.setCurrentIndex(self.kind.findData(prof["kind"]))
             self._clear()
             for k, dflt in tc.PROFILES[prof["kind"]][1].items():
@@ -359,93 +467,251 @@ class ProfileEditor(QGroupBox):
             self.busy = False
 
     def value(self):
-        return {"kind": self.kind.currentData(), "params": {k: store(e.text()) for k, e in self.fields.items()}}
+        return {"name": self.name.text().strip(), "kind": self.kind.currentData(), "params": {k: store(e.text()) for k, e in self.fields.items()}}
 
 
-FACES = [("auto", "Nearest long side (automatic)"), ("left", "Left face"), ("right", "Right face"), ("start", "Start end face"), ("end", "End end face")]
+JOINTS = [("auto", "Automatic"), ("free", "No Cut"), ("butt", "Butt Connect"), ("miter", "Miter Connect"), ("conform", "Conform Connect")]
+NEEDS_MEMBER = ("butt", "miter", "conform")
+FACES = [("auto", "Nearest (automatic)"), ("left", "Left face"), ("right", "Right face"), ("start", "Start end face"), ("end", "End end face")]
 
 
-class EndEditor(QGroupBox):
-    """The joint at one end of a member: automatic (from the sketch), a square end, a butt against a face of another member, or a miter with it."""
+class EndEditor(QWidget):
+    """The joint at one end of a member.  Automatic works it out from the sketch; No Cut is a square end; Butt Connect, Miter Connect and Conform Connect name the member the end
+    meets, and that member is picked by clicking it on the sketch (the editor asks for it with pick_requested).  A butt or a conform also has a face (the nearest one unless changed)
+    and a gap."""
     changed = pyqtSignal()
-    pick_requested = pyqtSignal()
+    pick_requested = pyqtSignal(str)                      # the joint kind that needs a member: the sketch should wait for a click on one
+    pick_cancelled = pyqtSignal()
+    LEAD = 44
 
-    def __init__(self, title):
-        super().__init__(title)
-        f = QFormLayout(self)
+    def __init__(self, label):
+        super().__init__()
+        self.label = label
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(5)
         self.kind = QComboBox()
-        self.kind.addItem("Automatic", "auto")
-        self.kind.addItem("No Cut", "free")
-        self.kind.addItem("Butt Connect", "butt")
-        self.kind.addItem("Miter Connect", "miter")
-        self.kind.addItem("Conform Connect", "conform")
+        for k, text in JOINTS:
+            self.kind.addItem(text, k)
+        self.kind.setFixedWidth(150)
         self.kind.setToolTip("Automatic: worked out from the sketch.   No Cut: a plain square end.   Butt Connect: this member sits on a face of another, with a flat cut.\n"
-                             "Miter Connect: both are cut at the bisector.   Conform Connect: this end is shaped to fit the other member's curve.")
-        self.other = QComboBox()
+                             "Miter Connect: both are cut at the bisector.   Conform Connect: this end is shaped to fit the other member's curve.\n"
+                             "For the last three, click the member on the sketch.")
+        self.tag = QLabel("")
+        self.tag.setWordWrap(True)                       # a narrow column wraps the text instead of pushing the column wider
+        self.btn = QPushButton("Change")
+        self.btn.clicked.connect(self._button)
         self.face = QComboBox()
-        for k, label in FACES:
-            self.face.addItem(label, k)
-        self.pick = QPushButton("Pick the face in the 3D view")
-        self.pick.setToolTip("Press, then click the face of a member in the 3D view that this end sits on; the face is highlighted")
-        self.pick.clicked.connect(self.pick_requested.emit)
+        for k, text in FACES:
+            self.face.addItem(text, k)
+        self.face.setToolTip("Which face of the other member this end sits on: the nearest long side unless you choose one")
         self.gap = QLineEdit("0")
+        self.gap.setFixedWidth(60)
         self.gap.setToolTip(f"Root gap left at the joint, {unitctl.length_unit()} (weld clearance)")
+        self.unit = QLabel(unitctl.length_unit())
+        self.unit.setStyleSheet(f"color:{ui_kit.MUTED};")
         self.result = QLabel("")
         self.result.setWordWrap(True)
-        f.addRow("Joint", self.kind)
-        f.addRow("  member", self.other)
-        f.addRow("  face", self.face)
-        f.addRow(self.pick)
-        f.addRow("  gap", self.gap)
-        f.addRow(self.result)
-        self.rows = {w_: f.labelForField(w_) for w_ in (self.other, self.face, self.gap)}
-        self.rows[self.pick] = None
+        self.result.setStyleSheet(f"color:{ui_kit.MUTED};")
+        lead = QLabel(label)
+        lead.setFixedWidth(self.LEAD)
+        r0 = self._row(self.kind, (self.tag, 1), self.btn, lead=lead)
+        fl, gl = QLabel("Face"), QLabel("Gap")
+        fl.setFixedWidth(150)
+        gl.setFixedWidth(150)
+        self.r_face = self._row(fl, (self.face, 1))
+        self.r_gap = self._row(gl, self.gap, (self.unit, 1))
+        self.r_res = self._row((self.result, 1))
+        for w_ in (r0, self.r_face, self.r_gap, self.r_res):
+            v.addWidget(w_)
         self.busy = False
-        self.kind.currentIndexChanged.connect(self._edit)
-        self.other.currentIndexChanged.connect(self._edit)
+        self.armed = False
+        self.target = None
+        self.stored = {"kind": "auto"}
+        self.brief = ""
+        self.kind.currentIndexChanged.connect(self._kind_changed)
         self.face.currentIndexChanged.connect(self._edit)
         self.gap.editingFinished.connect(self._edit)
+        self._show()
+
+    def _row(self, *items, lead=None):
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
+        if lead is None:
+            lead = QLabel("")
+            lead.setFixedWidth(self.LEAD)
+        h.addWidget(lead)
+        for it in items:
+            if isinstance(it, tuple):
+                h.addWidget(it[0], it[1])
+            else:
+                h.addWidget(it)
+        return w
 
     def _show(self):
         k = self.kind.currentData()
-        for w_, v in ((self.other, k in ("butt", "miter", "conform")), (self.face, k in ("butt", "conform")), (self.pick, k in ("butt", "conform")), (self.gap, k in ("butt", "conform"))):
-            w_.setVisible(v)
-            if self.rows[w_] is not None:
-                self.rows[w_].setVisible(v)
+        needs = k in NEEDS_MEMBER
+        placed = needs and self.target is not None and not self.armed
+        if self.armed:
+            self.tag.setText("Click a member on the sketch")
+            self.tag.setStyleSheet("color:#c2410c; font-weight:600;")
+            self.btn.setText("Cancel")
+        elif placed:
+            self.tag.setText(f"<b>{self.target}</b>")
+            self.tag.setStyleSheet("")
+            self.btn.setText("Change")
+        else:
+            self.tag.setText(self.brief if k in ("auto", "free") else "")
+            self.tag.setStyleSheet(f"color:{ui_kit.MUTED};")
+        self.btn.setVisible(self.armed or placed)
+        self.r_face.setVisible(placed and k in ("butt", "conform"))
+        self.r_gap.setVisible(placed and k in ("butt", "conform"))
+        self.r_res.setVisible(bool(self.result.text()) and (placed or (not self.armed and k in ("auto", "free"))))
 
     def _edit(self, *a):
-        self._show()
         if not self.busy:
             self.changed.emit()
 
-    def load(self, joint, others, resolved_text):
-        """joint: the stored joint dict; others: [(member id, name)] the other members; resolved_text: what 'automatic' came to, and the cut."""
+    def _kind_changed(self, *a):
+        if self.busy:
+            return
+        k = self.kind.currentData()
+        if k in NEEDS_MEMBER and self.target is None:             # nothing is stored until a member is chosen on the sketch
+            self.armed = True
+            self._show()
+            self.pick_requested.emit(k)
+            return
+        if k not in NEEDS_MEMBER:
+            was, self.armed = self.armed, False
+            if was:
+                self.pick_cancelled.emit()
+        self._show()
+        self.changed.emit()
+
+    def _button(self):
+        if self.armed:                                             # Cancel: back to the joint that is stored
+            self.cancel_pick()
+            self.pick_cancelled.emit()
+        else:                                                      # Change: pick the member again
+            self.armed = True
+            self._show()
+            self.pick_requested.emit(self.kind.currentData())
+
+    def cancel_pick(self):
+        """Stop waiting for a click: the combo shows the stored joint again."""
+        if not self.armed:
+            return
+        self.armed = False
+        self.load(self.stored, self.brief, self.result.text(), "")
+
+    def set_target(self, mid):
+        """The member was picked on the sketch."""
+        self.target = mid
+        self.armed = False
+        self._show()
+        self.changed.emit()
+
+    def load(self, joint, brief="", result="", warn=""):
+        """joint: the stored joint dict; brief: what Automatic / No Cut came to, in a few words; result: the sentence for the joint; warn: a warning to show."""
         self.busy = True
         try:
             j = joint or {"kind": "auto"}
+            self.stored = dict(j)
+            self.armed = False
+            self.target = j.get("to") or j.get("with")
+            self.brief = brief
             self.kind.setCurrentIndex(max(0, self.kind.findData(j["kind"])))
-            self.other.clear()
-            for mid, name in others:
-                self.other.addItem(name, mid)
-            self.other.setCurrentIndex(max(0, self.other.findData(j.get("to") or j.get("with"))))
             self.gap.setText(disp(j.get("gap", "0")))
+            self.unit.setText(unitctl.length_unit())
             self.face.setCurrentIndex(max(0, self.face.findData(j.get("face") or "auto")))
-            self.result.setText(resolved_text)
+            self.result.setText(result + (("\n" if result else "") + "Warning: " + warn if warn else ""))
             self._show()
         finally:
             self.busy = False
 
     def value(self):
         k = self.kind.currentData()
-        o = self.other.currentData()
-        if k in ("butt", "miter", "conform") and o is None:
+        if k in NEEDS_MEMBER and self.target is None:
             return {"kind": "auto"}
         if k in ("butt", "conform"):
             f_ = self.face.currentData()
-            return {"kind": k, "to": o, "face": None if f_ == "auto" else f_, "gap": store(self.gap.text()) or "0"}
+            return {"kind": k, "to": self.target, "face": None if f_ == "auto" else f_, "gap": store(self.gap.text()) or "0"}
         if k == "miter":
-            return {"kind": "miter", "with": o}
+            return {"kind": "miter", "with": self.target}
         return {"kind": k}
+
+
+class FlowLayout(QLayout):
+    """Widgets side by side that wrap onto the next line when the row is full (the profile buttons)."""
+
+    def __init__(self, parent=None, hspace=6, vspace=6):
+        super().__init__(parent)
+        self._items = []
+        self.hs, self.vs = hspace, vspace
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        return self._items.pop(i) if 0 <= i < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, w):
+        return self._lay(QRect(0, 0, w, 0), True)
+
+    def setGeometry(self, r):
+        super().setGeometry(r)
+        self._lay(r, False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        s = QSize()
+        for it in self._items:
+            s = s.expandedTo(it.minimumSize())
+        m = self.contentsMargins()
+        return s + QSize(m.left() + m.right(), m.top() + m.bottom())
+
+    def _lay(self, rect, test):
+        m = self.contentsMargins()
+        x, y = rect.x() + m.left(), rect.y() + m.top()
+        right = rect.right() - m.right()
+        lh = 0
+        for it in self._items:
+            sz = it.sizeHint()
+            if x + sz.width() > right + 1 and lh > 0:
+                x, y, lh = rect.x() + m.left(), y + lh + self.vs, 0
+            if not test:
+                it.setGeometry(QRect(QPoint(x, y), sz))
+            x += sz.width() + self.hs
+            lh = max(lh, sz.height())
+        return y + lh - rect.y() + m.bottom()
+
+
+class RowCombo(QComboBox):
+    """The profile drop-down of a row of the members list: the wheel does not change it while the list scrolls, and a press says which row it is in."""
+    pressed = pyqtSignal()
+
+    def wheelEvent(self, ev):
+        ev.ignore()
+
+    def mousePressEvent(self, ev):
+        self.pressed.emit()
+        super().mousePressEvent(ev)
 
 
 def pane_head(text):
@@ -468,6 +734,8 @@ class TrussTab(QWidget):
         self.dirty = False
         self.sel_line = None
         self.sel_member = None
+        self.brush = None                                        # the profile that is pressed: a click on a line gives that line this profile
+        self.armed = None                                        # "start" / "end": that joint waits for a click on the member it meets
         self.built = None
         self.busy = False
         self.wb = None                                           # the Workbench block this tab belongs to (attach_workbench), None when the truss is opened on its own
@@ -482,9 +750,12 @@ class TrussTab(QWidget):
         self.btn_refresh = QPushButton("Update from original")
         self.btn_refresh.setToolTip("Read the project's sketch.gpd again after you saved it. Members, joints and profiles stay; new configurations are built.")
         self.btn_refresh.clicked.connect(self.refresh_from_sketch)
+        self.btn_export = QPushButton("Export...")
+        self.btn_export.setToolTip("Write the parts, ONE configurable assembly file (every sketch configuration in it), one cut list, and STEP / STL per configuration into a folder")
+        self.btn_export.clicked.connect(lambda _=False: self.export_dialog())
         self.lbl_sketch = QLabel("No sketch yet")
         self.cfg = QComboBox()
-        self.cfg.setToolTip("The sketch configuration that is built. Members of each configuration have their own names.")
+        self.cfg.setToolTip("The sketch configuration that is built and shown")
         self.cfg.currentIndexChanged.connect(self.config_changed)
         self.name_edit = QLineEdit(self.p["name"])
         self.name_edit.setMaximumWidth(180)
@@ -507,62 +778,105 @@ class TrussTab(QWidget):
         for w_ in (ui_kit.kind_chip("Truss", "#2f6fed"), self.name_edit, self.lbl_sketch, self.lbl_cfg, self.cfg):
             bar.addWidget(w_)
         bar.addStretch(1)
-        for w_ in (self.btn_new, self.btn_import, self.btn_refresh, self.btn_sketch):      # the project commands sit on the right, as in the simulation tabs
+        for w_ in (self.btn_new, self.btn_import, self.btn_refresh, self.btn_export, self.btn_sketch):      # the project commands sit on the right, as in the simulation tabs
             bar.addWidget(w_)
         root.addLayout(bar)
-        self.pages = QTabWidget()
         self.empty = ui_kit.EmptyState(
             "Start with a sketch",
-            "A truss is built from the lines of a sketch: every line can become a member with a profile and its end cuts. "
+            "A truss is built from the lines of a sketch: every line becomes a member, and each member gets a profile and its end cuts. "
             "Make the project folder, then import the sketch from an open part or from a part file.",
             [("New project...", self.new_project), ("Import source...", self.import_menu)])
-        self.stack = QStackedWidget()                        # the guidance while there is no sketch, the Members / Assembly pages once there is one
+        self.stack = QStackedWidget()                        # the guidance while there is no sketch, the working view once there is one
         self.stack.addWidget(self.empty)
-        self.stack.addWidget(self.pages)
         root.addWidget(self.stack, 1)
         self.msg = ui_kit.StatusLine("")
         root.addWidget(self.msg)
 
-        # Members page
-        mp = QSplitter(Qt.Orientation.Horizontal)
+        # the sketch and the members | the profile / member and its joints | the 3D view
+        self.body = QSplitter(Qt.Orientation.Horizontal)
         left = QWidget()
         ll = QVBoxLayout(left)
+        ll.setContentsMargins(4, 6, 4, 4)
+        ll.addWidget(pane_head("Sketch lines"))
+        ll.addWidget(ui_kit.note("Click a line to select its member. Press a profile, then click lines to give them that profile."))
+        self.banner = QLabel("")                             # while a joint waits for the member it meets
+        self.banner.setWordWrap(True)
+        self.banner.setStyleSheet("background:#fff4e6; border:1px solid #ffc078; border-radius:6px; color:#b34700; font-weight:600; padding:5px 8px;")
+        self.banner.hide()
+        ll.addWidget(self.banner)
+        self.strip = QWidget()                               # "Profiles": one button for each; the pressed one is the brush
+        self.strip_lay = FlowLayout(self.strip, 6, 4)
+        self.strip_lay.setContentsMargins(0, 0, 0, 0)
+        self.strip_widgets = []
+        self.strip_buttons = {}
+        self.strip_key = None
+        ll.addWidget(self.strip)
         self.canvas = SketchCanvas()
         self.canvas.picked.connect(self.line_picked)
         self.canvas.toggled.connect(self.line_toggled)
-        ll.setContentsMargins(4, 6, 4, 4)
-        ll.addWidget(pane_head("Sketch lines"))
-        ll.addWidget(ui_kit.note("Click a line to select it; double-click to make it a member. The green dot is the start of a line, the arrow its end."))
+        self.canvas.target.connect(self.line_target)
         ll.addWidget(self.canvas, 1)
         row = QHBoxLayout()
-        b = QPushButton("Add member from line")
-        b.clicked.connect(lambda: self.line_toggled(self.sel_line, add_only=True))
-        row.addWidget(b)
-        b = QPushButton("Remove member")
-        b.clicked.connect(self.remove_member)
-        row.addWidget(b)
+        self.btn_addm = QPushButton("Add member from line")
+        self.btn_addm.clicked.connect(lambda: self.line_toggled(self.sel_line, add_only=True))
+        row.addWidget(self.btn_addm)
+        self.btn_remm = QPushButton("Remove member")
+        self.btn_remm.clicked.connect(self.remove_member)
+        row.addWidget(self.btn_remm)
         ll.addLayout(row)
-        self.lbl_members = pane_head("Members")
-        ll.addWidget(self.lbl_members)
-        self.mlist = QListWidget()
-        self.mlist.setMinimumHeight(80)
-        self.mlist.setMaximumHeight(170)
-        self.mlist.currentRowChanged.connect(self.member_row)
-        ll.addWidget(self.mlist)
-        mp.addWidget(left)
+        hrow = QHBoxLayout()
+        hrow.addWidget(pane_head("Members"))
+        self.lbl_count = QLabel("")
+        self.lbl_count.setStyleSheet(f"color:{ui_kit.MUTED}; font-size:11px;")
+        hrow.addWidget(self.lbl_count)
+        hrow.addStretch(1)
+        ll.addLayout(hrow)
+        self.mtable = QTableWidget(0, 2)                     # a member and its profile, chosen right in the row
+        self.mtable.setHorizontalHeaderLabels(["Member", "Profile"])
+        self.mtable.verticalHeader().setVisible(False)
+        self.mtable.verticalHeader().setDefaultSectionSize(30)
+        self.mtable.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.mtable.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.mtable.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.mtable.horizontalHeader().setStretchLastSection(True)
+        self.mtable.setColumnWidth(0, 96)
+        self.mtable.setMinimumHeight(110)
+        self.mtable.setMaximumHeight(300)
+        self.mtable.currentCellChanged.connect(lambda r, c, pr, pc: self.member_row(r))
+        ll.addWidget(self.mtable)
+        self.body.addWidget(left)
         mid = QWidget()
         ml = QVBoxLayout(mid)
         ml.setContentsMargins(6, 6, 6, 4)
-        ml.addWidget(pane_head("Selected member"))
-        self.no_member = ui_kit.note("No member selected. Double-click a sketch line to make one, or pick a member in the list.")
+        self.prof_box = QWidget()                            # the pressed profile: its name, shape and sizes
+        pl = QVBoxLayout(self.prof_box)
+        pl.setContentsMargins(0, 0, 0, 6)
+        self.prof_head = QLabel("")
+        pl.addWidget(self.prof_head)
+        self.prof = ProfileEditor()
+        self.prof.changed.connect(self.profile_edited)
+        pl.addWidget(self.prof)
+        self.btn_delprof = QPushButton("Delete profile")
+        self.btn_delprof.setToolTip("Remove this profile: the members that have it go back to having no profile")
+        self.btn_delprof.clicked.connect(self.delete_profile)
+        pl.addWidget(self.btn_delprof, 0, Qt.AlignmentFlag.AlignLeft)
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setStyleSheet("color:#dde3ee;")
+        pl.addWidget(sep)
+        self.prof_box.hide()
+        ml.addWidget(self.prof_box)
+        self.mem_head = QLabel("")
+        ml.addWidget(self.mem_head)
+        self.no_member = ui_kit.note("No member selected. Click a line on the sketch or a row in the list.")
         ml.addWidget(self.no_member)
         self.mname = QLineEdit()
         self.mname.editingFinished.connect(self.member_edited)
         self.mref = QComboBox()
-        self.mref.addItem("the centreline of the member", "center")
-        self.mref.addItem("its left face (looking start to end)", "left")
-        self.mref.addItem("its right face (looking start to end)", "right")
-        self.mref.setToolTip("What the sketch line stands for. The member's body is placed from it.")
+        self.mref.addItem("Center", "center")
+        self.mref.addItem("Right", "right")
+        self.mref.addItem("Left", "left")
+        self.mref.setToolTip("What the sketch line stands for, looking from the start of the line to its end: the centre of the member, or its right or left face. The member's body is placed from it.")
         self.mref.currentIndexChanged.connect(self.member_edited)
         self.moff = QLineEdit("0")
         self.moff.setToolTip(f"Move the member across its line, {unitctl.length_unit()} (positive = to the left)")
@@ -573,32 +887,27 @@ class TrussTab(QWidget):
         self.stock = QLabel("")
         self.stock.setWordWrap(True)
         f = QFormLayout()
-        f.addRow("Member", self.mname)
-        f.addRow("The sketch line is", self.mref)
-        f.addRow("  offset", self.moff)
-        f.addRow("Turn profile", self.mroll)
+        f.addRow("Name", self.mname)
+        f.addRow("Line orientation", self.mref)
+        f.addRow("Offset", self.moff)
+        f.addRow("Turn", self.mroll)
         ml.addLayout(f)
         ml.addWidget(self.stock)
-        self.own_prof = QCheckBox("This member has its own profile")
-        self.own_prof.toggled.connect(self.profile_mode)
-        ml.addWidget(self.own_prof)
-        self.prof = ProfileEditor("Profile (the project's default unless this member has its own)")
-        self.prof.changed.connect(self.profile_edited)
-        ml.addWidget(self.prof)
-        self.end_ed = {"start": EndEditor("Start end (where the line starts)"), "end": EndEditor("End (where the line ends)")}
+        self.end_ed = {"start": EndEditor("Start"), "end": EndEditor("End")}
         for e_, w_ in self.end_ed.items():
             w_.changed.connect(lambda e_=e_: self.end_edited(e_))
-            w_.pick_requested.connect(lambda e_=e_: self.start_pick(e_))
+            w_.pick_requested.connect(lambda kind, e_=e_: self.start_arm(e_, kind))
+            w_.pick_cancelled.connect(self.disarm)
             ml.addWidget(w_)
         ml.addStretch(1)
-        mid_scroll = QScrollArea()                           # a short window scrolls the member's settings instead of squeezing them
+        mid_scroll = QScrollArea()                           # a short window scrolls the settings instead of squeezing them
         mid_scroll.setWidgetResizable(True)
         mid_scroll.setFrameShape(QFrame.Shape.NoFrame)
         mid_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         mid_scroll.setWidget(mid)
         mid_scroll.setStyleSheet("QScrollArea { background: transparent; } QScrollArea > QWidget > QWidget { background: transparent; }")
         mid_scroll.setMinimumWidth(330)
-        mp.addWidget(mid_scroll)
+        self.body.addWidget(mid_scroll)
         vbox = QWidget()
         vl = QVBoxLayout(vbox)
         vl.setContentsMargins(4, 6, 4, 4)
@@ -614,40 +923,13 @@ class TrussTab(QWidget):
         vl.addWidget(self.show_lines)
         self.view_m = View3D()
         vl.addWidget(self.view_m, 1)
-        mp.addWidget(vbox)
-        mp.setSizes([360, 380, 420])
-        self.pages.addTab(mp, "Members")
-
-        # Assembly page
-        ap = QSplitter(Qt.Orientation.Horizontal)
-        al = QWidget()
-        av = QVBoxLayout(al)
-        av.setContentsMargins(4, 6, 4, 4)
-        av.addWidget(pane_head("Members of this configuration"))
-        av.addWidget(ui_kit.note("The part name is the file name of an export; the offsets move a member off its sketch position."))
-        self.table = QTableWidget(0, 7)
-        self.set_headers()
-        self.table.itemChanged.connect(self.table_edited)
-        av.addWidget(self.table, 1)
-        self.cutlist = QLabel("")
-        self.cutlist.setWordWrap(True)
-        av.addWidget(self.cutlist)
-        row = QHBoxLayout()
-        b = QPushButton("Rebuild")
-        b.clicked.connect(self.rebuild)
-        row.addWidget(b)
-        row.addStretch(1)
-        b = self.b_export_asm = ui_kit.primary(QPushButton("Export assembly..."))
-        b.setToolTip("Writes ONE configurable assembly file (every sketch configuration in it), the part files, one cut list, and STEP / STL per configuration")
-        b.clicked.connect(lambda _=False: self.export_dialog())
-        row.addWidget(b)
-        av.addLayout(row)
-        ap.addWidget(al)
-        self.view_a = View3D()
-        ap.addWidget(self.view_a)
-        ap.setSizes([520, 560])
-        self.pages.addTab(ap, "Assembly")
-        self.pages.currentChanged.connect(lambda i: self.refresh_assembly() if i == 1 else None)
+        self.body.addWidget(vbox)
+        self.body.setSizes([360, 380, 420])
+        self.stack.addWidget(self.body)
+        self.esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)       # puts the brush down / stops waiting for a click; on only while one of them is up
+        self.esc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.esc.activated.connect(self.escape)
+        self.esc.setEnabled(False)
         unitctl.on_change(self.units_changed)
         self.destroyed.connect(lambda *a: unitctl.off_change(self.units_changed))
         if path:
@@ -701,6 +983,7 @@ class TrussTab(QWidget):
             return
         self.p = tc.new_project(os.path.splitext(os.path.basename(path.rstrip("/\\")))[0] or "Truss")
         self.src, self.config, self.sel_member, self.sel_line, self.built = None, None, None, None, None
+        self.brush = None
         self.name_edit.setText(self.p["name"])
         tc.save(self.p, path)
         self.path = path
@@ -729,7 +1012,9 @@ class TrussTab(QWidget):
         self.path = folder
         self.name_edit.setText(self.p["name"])
         self.src = None
+        self.sel_member = self.sel_line = None
         self.load_source()
+        self.select_first()
         self.dirty = False
 
     # ------------------------------------------------------------------ the sketch
@@ -797,20 +1082,30 @@ class TrussTab(QWidget):
                     return
                 sid = sk[names.index(nm)]["id"]
         if self.p.get("sketch") and QMessageBox.question(
-                self, "Replace the sketch?", "This replaces the truss's sketch, and its members are cleared.\n\nReplace it?",
+                self, "Replace the sketch?", "This replaces the truss's sketch, and its members are cleared (the profiles stay).\n\nReplace it?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
         self.reset_members()
         self.p["sketch"] = {"doc": text, "sid": sid, "name": d.feature(sid)["name"]}
         self.config = None
+        self.load_source()
+        self.take_all_lines()
         if self.path:                                           # the copy in the truss folder is the sketch from now on
             tc.save(self.p, self.path)
             self.dirty = False
         else:
             self.touch()
-        self.load_source()
         self.refresh_all()
-        self.say("Sketch imported into the truss. Double-click a line to make it a member.")
+        self.say("Sketch imported into the truss. Every line is a member: give each a profile and it appears in the 3D view.")
+
+    def take_all_lines(self):
+        """Every line of the sketch is a member (with no profile yet); the first one is selected."""
+        if self.src is not None:
+            tc.sync_members(self.p, self.src)
+        if not self.current_member():
+            self.sel_member = self.sel_line = None
+            self.select_first()
+        self.update_empty()
 
     def reset_members(self):
         self.p["members"] = []
@@ -867,10 +1162,13 @@ class TrussTab(QWidget):
             self.touch()
         self.config = None if rep.get("first") else self.config
         self.load_source()
+        if rep.get("first") or not self.current_member():
+            self.sel_member = self.sel_line = None
+            self.select_first()
         self.refresh_all()
         if rep.get("first"):
             more = f" The part has more sketches ({', '.join(rep['others'])}): Import source... picks another one." if rep["others"] else ""
-            self.say(f"Sketch '{rep['name']}' taken from the wired part. Double-click a line to make it a member." + more)
+            self.say(f"Sketch '{rep['name']}' taken from the wired part. Every line is a member: give each a profile and it appears in the 3D view." + more)
         else:
             self.say(self.refresh_report(rep))
         return rep
@@ -882,6 +1180,8 @@ class TrussTab(QWidget):
             bits.append("new configurations: " + ", ".join(rep["new_configs"]))
         if rep["gone_configs"]:
             bits.append("configurations no longer in the sketch: " + ", ".join(rep["gone_configs"]))
+        if rep.get("new_members"):
+            bits.append(f"{len(rep['new_members'])} new member{'s' if len(rep['new_members']) != 1 else ''} for new lines (no profile yet)")
         if rep["missing_lines"]:
             bits.append("members whose sketch line is gone (they stay in the list and show red): " + ", ".join(rep["missing_lines"]))
         return "Sketch refreshed" + (" — " + "; ".join(bits) if bits else " — nothing changed in its lines or configurations.") + " Export adds them to the parts and the assembly."
@@ -907,6 +1207,8 @@ class TrussTab(QWidget):
             rep = tc.reload_sketch(self.p, self.path)
         except Exception as ex:
             return self.say(f"The sketch could not be read: {ex}")
+        if rep.get("new_members"):
+            self.touch()
         self.load_source()
         self.refresh_all()
         self.say(self.refresh_report(rep))
@@ -932,9 +1234,9 @@ class TrussTab(QWidget):
         self.update_empty()
 
     def update_empty(self):
-        """The guidance page while the truss has no sketch; the Members / Assembly pages once it has one."""
+        """The guidance page while the truss has no sketch; the working view once it has one."""
         have = bool(self.p.get("sketch")) or self.src is not None
-        self.stack.setCurrentWidget(self.pages if have else self.empty)
+        self.stack.setCurrentWidget(self.body if have else self.empty)
         if self.path:                                        # the folder exists: the next step is the sketch
             self.empty.set_text("Import a sketch", "The project folder is made. Import the sketch whose lines become the members: from a part "
                                 "that is open in a tab, or from a part file.")
@@ -947,7 +1249,7 @@ class TrussTab(QWidget):
             w_.setVisible(self.cfg.count() > 1)              # one configuration: nothing to choose, so it is not shown
         self.btn_refresh.setEnabled(have)
         # one place for each command: while the guidance page is up IT has New project / Import source, so the bar does not repeat them
-        for w_ in (self.btn_new, self.btn_import, self.btn_refresh, self.btn_sketch):
+        for w_ in (self.btn_new, self.btn_import, self.btn_refresh, self.btn_export, self.btn_sketch):
             w_.setVisible(have)
 
     def config_changed(self, *a):
@@ -968,8 +1270,11 @@ class TrussTab(QWidget):
         self.built = tc.Built(self.p, self.src, self.config, cache=getattr(self, "_build_cache", None)) if self.src and self.config else None
         self._build_cache = self.built.cache_out if self.built else None
         if self.built and self.built.errors:
-            names = {m["id"]: m["name"] for m in self.p["members"]}
-            self.say("; ".join(f"{names.get(k, k)}: {v}" for k, v in self.built.errors.items()))
+            self.say("; ".join(f"{k}: {v}" for k, v in self.built.errors.items()))
+        elif self.built and self.built.unprofiled:
+            n, tot = len(self.built.unprofiled), len(self.p["members"])
+            self.say(f"{n} of {tot} members have no profile yet; each is drawn in the 3D view when it has one." if n > 1 else
+                     f"1 of {tot} members has no profile yet; it is drawn in the 3D view when it has one.")
         else:
             self.say("")
         m = self.current_member()
@@ -981,29 +1286,84 @@ class TrussTab(QWidget):
                 self.busy = was
         self.mark_errors()
         self.refresh_preview()
-        if self.pages.currentIndex() == 1:
-            self.refresh_assembly()
 
     def refresh_all(self):
-        mem = {m["line"]: m for m in self.p["members"]}
-        L = self.lines()
-        self.canvas.set_data(L, mem, self.sel_line)
-        self.busy = True
-        self.mlist.clear()
-        for m in self.p["members"]:
-            self.mlist.addItem(QListWidgetItem(m["name"]))
-            if m["id"] == self.sel_member:
-                self.mlist.setCurrentRow(self.mlist.count() - 1)
-        self.busy = False
+        self.sync_strip()
+        self.refresh_table()
+        self.refresh_canvas()
         self.load_member()
+        self.load_profile_panel()
         self.rebuild()
 
+    def refresh_canvas(self):
+        mem = {m["line"]: m for m in self.p["members"]}
+        colors = {m["line"]: c for m in self.p["members"] for c in [profile_color(self.p, m.get("profile"))] if c}
+        self.canvas.set_data(self.lines(), mem, self.sel_line, colors)
+        self.btn_addm.setEnabled(self.sel_line is not None and self.sel_line not in mem)
+        self.btn_remm.setEnabled(self.current_member() is not None)
+
+    COMBO_NONE, COMBO_NEW = "Choose profile...", "New profile..."
+
+    def refresh_table(self):
+        """The members list: a member and its profile, the rows updated where they stand (a drop-down is not deleted while it is being used)."""
+        mems = self.p["members"]
+        t = self.mtable
+        self.busy = True
+        try:
+            if t.rowCount() != len(mems) or any(t.item(i, 0) is None or t.item(i, 0).data(Qt.ItemDataRole.UserRole) != m["id"] for i, m in enumerate(mems)):
+                t.setRowCount(0)
+                for m in mems:
+                    r = t.rowCount()
+                    t.insertRow(r)
+                    it = QTableWidgetItem(m["id"])
+                    it.setData(Qt.ItemDataRole.UserRole, m["id"])
+                    t.setItem(r, 0, it)
+                    cb = RowCombo()
+                    cb._key = None
+                    cb.pressed.connect(lambda mid=m["id"]: self.select_member(mid) if self.sel_member != mid else None)
+                    cb.activated.connect(lambda i, mid=m["id"], cb=cb: self.row_profile(mid, cb.itemData(i)))
+                    t.setCellWidget(r, 1, cb)
+            for i, m in enumerate(mems):
+                it = t.item(i, 0)
+                it.setText(m["id"])
+                it.setIcon(swatch(profile_color(self.p, m.get("profile"))))
+                self._fill_combo(t.cellWidget(i, 1), m)
+                if m["id"] == self.sel_member:
+                    t.setCurrentCell(i, 0)
+            if self.sel_member is None:
+                t.clearSelection()
+                t.setCurrentCell(-1, -1)
+        finally:
+            self.busy = False
+        self.update_count()
+
+    def _fill_combo(self, cb, m):
+        profs = self.p["profiles"]
+        key = tuple((pr["id"], pr["name"], pr.get("color", 0)) for pr in profs)
+        if cb._key != key:                                   # the profiles changed: the items are made again (never from inside this drop-down's own signal)
+            cb.blockSignals(True)
+            cb.clear()
+            cb.addItem(self.COMBO_NONE, None)
+            for pr in profs:
+                cb.addItem(swatch(profile_color(self.p, pr["id"])), pr["name"], pr["id"])
+            cb.addItem(self.COMBO_NEW, "__new__")
+            cb.blockSignals(False)
+            cb._key = key
+        cb.blockSignals(True)
+        cb.setCurrentIndex(max(0, cb.findData(m.get("profile"))) if m.get("profile") else 0)
+        cb.blockSignals(False)
+
+    def update_count(self):
+        mems = self.p["members"]
+        k = sum(1 for m in mems if tc.member_profile(self.p, m) is not None)
+        self.lbl_count.setText(f"{k} of {len(mems)} have a profile" if mems and k < len(mems) else "")
+
     def mark_errors(self):
-        """Members that could not be built are red in the list (and left out of the view)."""
+        """Members that could not be built are red in the list (and left out of the view); a warning is orange."""
         from PyQt6.QtGui import QBrush
         bad = self.built.errors if self.built else {}
         for i, m in enumerate(self.p["members"]):
-            it = self.mlist.item(i)
+            it = self.mtable.item(i, 0)
             if it is not None:
                 warn = self.built.warnings.get(m["id"], "") if self.built else ""
                 it.setForeground(QBrush(QColor("#c92a2a")) if m["id"] in bad else QBrush(QColor("#d9480f")) if warn else QBrush())
@@ -1065,135 +1425,66 @@ class TrussTab(QWidget):
             pass
         return out
 
-    def start_pick(self, end):
-        """The next click on a face in the 3D view sets the butt joint at this end of the selected member."""
-        m = self.current_member()
-        if not m:
-            return
-        if self.only_sel.isChecked():
-            self.only_sel.setChecked(False)                      # the face to pick may be on another member
-        self.pick_end = end
-        if self.view_m.enable_pick(self.picked_point):
-            self.say(f"Click the face this {end} end sits on, in the 3D view; it will be highlighted.")
-        else:
-            self.say("The 3D view cannot pick here. Choose the member and the face in the joint box.")
-
-    def picked_point(self, pt):
-        self.view_m.disable_pick()
-        m, end = self.current_member(), getattr(self, "pick_end", None)
-        if not m or end is None or not self.built:
-            return
-        self.pick_end = None
-        hit = self.built.hit_detail(pt)
-        if hit is None:
-            return self.say("No member under that click. Press Pick the face again and click a member.")
-        mid, face = hit["mid"], hit["face"]
-        if mid == m["id"]:
-            return self.say("That is this member itself. Click a face of another member.")
-        target = tc.member(self.p, mid)
-        old = m["ends"].get(end) or {}
-        kind = old.get("kind") if old.get("kind") in ("butt", "conform") else ("conform" if tc.member_curved(target, self.p) else "butt")
-        m["ends"][end] = {"kind": kind, "to": mid, "face": face, "gap": old.get("gap", "0") if old.get("kind") in ("butt", "conform") else "0"}
-        self.touch()
-        self.refresh_all()
-        names = {x["id"]: x["name"] for x in self.p["members"]}
-        label = "Butt Connect" if kind == "butt" else "Conform Connect"
-        msg = f"The {end} end is a {label} to the {face} face of {names.get(mid, mid)} (highlighted)."
-        if hit["curved"] and kind == "butt":
-            msg += " You clicked a rounded part, and a Butt Connect is flat: it uses the flat side. Choose Conform Connect to wrap the curve."
-        err = self.built.errors.get(m["id"]) if self.built else None
-        if err:
-            msg = f"That face does not work: {err} (shown in red)"
-        self.say(msg)
-
-    def refresh_assembly(self):
-        self.busy = True
-        self.table.setRowCount(0)
-        b = self.built
-        place = self.p["place"].get(self.config, {}) if self.config else {}
-        for m in self.p["members"]:
-            r = self.table.rowCount()
-            self.table.insertRow(r)
-            mb = b.members.get(m["id"]) if b else None
-            name = (b.names.get(m["id"]) if b else "") or m["name"]
-            pl = place.get(m["id"], {})
-            vals = [m["name"], name, udisp(mb.length) if mb else "—", udisp(pl.get("dx", 0)), udisp(pl.get("dy", 0)), udisp(pl.get("dz", 0)), pl.get("rot", 0)]
-            for c, v in enumerate(vals):
-                it = QTableWidgetItem(str(v))
-                it.setData(Qt.ItemDataRole.UserRole, m["id"])
-                if c in (0, 2):
-                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                self.table.setItem(r, c, it)
-        self.busy = False
-        if b:
-            rows = b.cut_list()
-            self.cutlist.setText("Cut list: " + "   |   ".join(
-                f"{r['member']}: {unitctl.length_text(r['length'], 6)}, start {r['start_text']}, end {r['end_text']}"
-                for r in rows))
-            items = []
-            palette = [(0.45, 0.55, 0.75), (0.8, 0.5, 0.3), (0.45, 0.7, 0.5), (0.7, 0.45, 0.65), (0.6, 0.6, 0.35)]
-            for i, mid in enumerate(b.members):
-                try:
-                    items.append((b.placed(mid), palette[i % len(palette)], 1.0, b.shape_key(mid)))
-                except Exception:
-                    pass
-            akey = (self.config, tuple(b.members))
-            self.view_a.show_shapes(items, fit=akey != getattr(self, "_afitkey", None))      # the camera stays where you put it while you edit
-            self._afitkey = akey
-        else:
-            self.cutlist.setText("")
-            self.view_a.show_shapes([])
-            self._afitkey = None
-
-    def set_headers(self):
-        u = unitctl.length_unit()
-        self.table.setHorizontalHeaderLabels(["Member", "Part name", f"Length ({u})", f"dx ({u})", f"dy ({u})", f"dz ({u})", "turn (deg)"])
-
     def units_changed(self, *a):
         """File > Units was flipped: what is shown is converted, what is stored (mm) is not."""
         try:
-            self.set_headers()
             self.load_member()
-            self.refresh_assembly()
+            self.load_profile_panel(force=True)
         except RuntimeError:                                  # the window is already gone
             pass
 
-    def table_edited(self, it):
-        if self.busy:
-            return
-        mid, c = it.data(Qt.ItemDataRole.UserRole), it.column()
-        if c == 1:
-            self.p["names"].setdefault(self.config, {})[mid] = it.text().strip() or tc._clean(it.text())
-        elif c >= 3:
-            try:
-                v = float(it.text()) if c == 6 else unitctl.read_length(it.text())
-            except ValueError:
-                v = 0.0
-            self.p["place"].setdefault(self.config, {}).setdefault(mid, {})[("dx", "dy", "dz", "rot")[c - 3]] = v
-        self.touch()
-        if c >= 3:
-            self.rebuild()
-
     # ------------------------------------------------------------------ members
+    def select_first(self):
+        if self.p["members"]:
+            m = self.p["members"][0]
+            self.sel_member, self.sel_line = m["id"], m["line"]
+
+    def select_member(self, mid):
+        m = tc.member(self.p, mid)
+        if m is None:
+            return
+        self.sel_member, self.sel_line = m["id"], m["line"]
+        self.refresh_table()
+        self.refresh_canvas()
+        self.load_member()
+        self.refresh_preview()
+
+    def member_of_line(self, lid):
+        return next((m for m in self.p["members"] if m["line"] == lid), None)
+
     def line_picked(self, lid):
+        mem = self.member_of_line(lid)
+        if self.brush is not None and tc.profile_by_id(self.p, self.brush) is not None:      # a profile is pressed: the line gets it
+            if mem is None:
+                mem = tc.add_member(self.p, lid)
+            if mem.get("profile") != self.brush:
+                mem["profile"] = self.brush
+                self.touch()
         self.sel_line = lid
-        mem = next((m for m in self.p["members"] if m["line"] == lid), None)
-        if mem:
-            self.sel_member = mem["id"]
+        self.sel_member = mem["id"] if mem else None
         self.refresh_all()
 
     def line_toggled(self, lid, add_only=False):
         if lid is None:
             return
-        mem = next((m for m in self.p["members"] if m["line"] == lid), None)
-        if mem and not add_only:
-            self.sel_member = mem["id"]
-        elif not mem:
+        mem = self.member_of_line(lid)
+        if mem is None:
             mem = tc.add_member(self.p, lid)
-            self.sel_member = mem["id"]
             self.touch()
-        self.sel_line = lid
+        self.sel_member, self.sel_line = mem["id"], lid
         self.refresh_all()
+
+    def line_target(self, lid):
+        """While a joint waits for its member: the click on the sketch names it."""
+        end = self.armed
+        if end is None:
+            return
+        m, mem = self.current_member(), self.member_of_line(lid)
+        if mem is None:
+            return self.say("That line is not a member. Click a member.")
+        if m is not None and mem["id"] == m["id"]:
+            return self.say("That is this member itself. Click another member.")
+        self.end_ed[end].set_target(mem["id"])
 
     def remove_member(self):
         m = self.current_member()
@@ -1207,60 +1498,88 @@ class TrussTab(QWidget):
         if self.busy or row < 0 or row >= len(self.p["members"]):
             return
         m = self.p["members"][row]
-        self.sel_member, self.sel_line = m["id"], m["line"]
-        self.canvas.set_data(self.lines(), {x["line"]: x for x in self.p["members"]}, self.sel_line)
-        self.load_member()
-        self.refresh_preview()
+        if m["id"] != self.sel_member:
+            self.select_member(m["id"])
+
+    def row_profile(self, mid, data):
+        """The drop-down of a row: that member's profile (or a new one)."""
+        m = tc.member(self.p, mid)
+        if m is None:
+            return
+        self.sel_member, self.sel_line = mid, m["line"]
+        if data == "__new__":
+            pr = tc.add_profile(self.p)
+            m["profile"] = pr["id"]
+            self.touch()
+            self.set_brush(pr["id"])
+            QTimer.singleShot(0, self.refresh_all)           # the items of the drop-down are made again, after this signal is done
+            return
+        m["profile"] = data if data and tc.profile_by_id(self.p, data) else None
+        self.touch()
+        self.refresh_all()
 
     def load_member(self):
         m = self.current_member()
+        if self.armed is not None:
+            self.disarm()
         self.busy = True
         try:
-            for w_ in (self.mname, self.mref, self.moff, self.mroll, self.own_prof, self.prof, *self.end_ed.values()):
+            for w_ in (self.mname, self.mref, self.moff, self.mroll, *self.end_ed.values()):
                 w_.setEnabled(m is not None)
             self.no_member.setVisible(m is None)
+            self.mem_head.setVisible(m is not None)
             if not m:
                 self.mname.setText("")
                 self.stock.setText("")
                 for w_ in self.end_ed.values():
-                    w_.load(None, [], "")
+                    w_.load(None)
                 return
+            self.mem_head.setText(f"<b style='font-size:14px;'>{m['id']}</b>")
             self.mname.setText(m["name"])
             self.mref.setCurrentIndex(max(0, self.mref.findData(m.get("ref", "center"))))
             self.moff.setText(disp(m.get("offset", "0")))
             self.mroll.setText(str(m.get("roll", 0)))
-            own = m.get("profile") is not None
-            self.own_prof.setChecked(own)
-            self.prof.load(m["profile"] if own else self.p["profile"])
             self.show_joints(m)
         finally:
             self.busy = False
 
-    def joint_text(self, mid, end):
-        """What this end came to in the current configuration: the joint, the angle of the cut."""
+    def joint_texts(self, m, end):
+        """(what Automatic / No Cut came to in a few words, the sentence for a joint that names its member, the warning) for this end of member m in the current configuration."""
         b = self.built
-        r = (b.resolved.get(mid) or {}).get(end) if b else None
+        mid = m["id"]
+        j = m["ends"].get(end) or {"kind": "auto"}
+        simple = j["kind"] in ("auto", "free")
+        if b is None or mid in b.unprofiled:
+            return ("set once this member has a profile" if simple else ""), "", ""
+        r = (b.resolved.get(mid) or {}).get(end)
         if not r:
-            return ""
-        names = {x["id"]: x["name"] for x in self.p["members"]}
+            return "", "", ""
+        wait = (b.waiting.get(mid) or {}).get(end)
         mb = b.members.get(mid)
         info = mb.info[end] if mb else {}
-        tgt = names.get(r.get("to") or r.get("with"), "?")
-        what = {"free": "No Cut (a square end)",
-                "butt": f"Butt Connect to the {info.get('face') or 'nearest'} face of {tgt} (flat cut)",
-                "conform": f"Conform Connect to the {info.get('face') or 'nearest'} face of {tgt} (shaped to fit)",
-                "miter": f"Miter Connect with {tgt}"}[r["kind"]]
-        extra = f", cut at {info['angle']}° from the end face" if info.get("angle") and r["kind"] in ("butt", "miter") else ""
-        warn = b.warnings.get(mid) if b else None
-        return ("Automatic: " if r.get("auto") else "") + what + extra + (f"\nWarning: {warn}" if warn else "")
+        tgt = r.get("to") or r.get("with")
+        warn = b.warnings.get(mid) or ""
+        angle = f", cut at {info['angle']}° from the end face" if info.get("angle") and r["kind"] in ("butt", "miter") else ""
+        face = f"the {info['face']} face" if info.get("face") else "the nearest face"
+        if r["kind"] == "free":
+            brief = f"no cut yet: {wait} has no profile" if wait else "square end"
+            result = f"This end is waiting for {wait} to get a profile; it is square until then." if wait and not simple else ""
+        elif r["kind"] == "butt":
+            brief, result = f"butt on {tgt}", f"This end butts on {face} of {tgt} (flat cut){angle}."
+        elif r["kind"] == "conform":
+            brief, result = f"conform on {tgt}", f"This end is shaped to fit {face} of {tgt}."
+        else:
+            brief, result = f"miter with {tgt}", f"This end and {tgt} are cut at the bisector{angle}."
+        return brief, ("" if simple else result), warn
 
     def show_joints(self, m):
-        others = [(x["id"], x["name"]) for x in self.p["members"] if x["id"] != m["id"]]
         for e_, w_ in self.end_ed.items():
-            w_.load(m["ends"].get(e_), others, self.joint_text(m["id"], e_))
+            brief, result, warn = self.joint_texts(m, e_)
+            w_.load(m["ends"].get(e_), brief, result, warn)
         mb = self.built.members.get(m["id"]) if self.built else None
-        self.stock.setText(f"Stock length (the longest extrusion): {unitctl.length_text(mb.length, 6)}" if mb else
-                           (self.built.errors.get(m["id"], "") if self.built else ""))
+        err = self.built.errors.get(m["id"], "") if self.built else ""
+        self.stock.setStyleSheet(f"color:{'#c92a2a' if err else ui_kit.MUTED};")
+        self.stock.setText(f"Length  {unitctl.length_text(mb.length, 6)}" if mb else err)
 
     def member_edited(self):
         m = self.current_member()
@@ -1293,32 +1612,139 @@ class TrussTab(QWidget):
         self.touch()
         self.refresh_all()
 
-    def profile_mode(self, on):
+    # ------------------------------------------------------------------ the joint waits for a click on the sketch
+    def start_arm(self, end, kind):
+        """A joint that names a member was chosen without one: the sketch waits for a click on it (this overrides a pressed profile until it is done)."""
+        other = "end" if end == "start" else "start"
+        self.end_ed[other].cancel_pick()
+        self.armed = end
+        name = {"butt": "Butt Connect", "miter": "Miter Connect", "conform": "Conform Connect"}.get(kind, "joint")
         m = self.current_member()
-        if not m or self.busy:
-            return
-        m["profile"] = tc.json.loads(tc.json.dumps(self.prof.value())) if on else None
+        self.banner.setText(f"{m['id'] if m else 'This member'}: click the member its {end} end meets ({name}). Esc cancels.")
+        self.banner.show()
+        self.canvas.set_mode(armed=True, brush=self.brush is not None)
+        self.esc.setEnabled(True)
+
+    def disarm(self):
+        self.armed = None
+        self.banner.hide()
+        self.canvas.set_mode(armed=False, brush=self.brush is not None)
+        self.esc.setEnabled(self.brush is not None)
+
+    def escape(self):
+        """Esc: stop waiting for a click on a member, else put the pressed profile down."""
+        if self.armed is not None:
+            self.end_ed[self.armed].cancel_pick()
+            self.disarm()
+        elif self.brush is not None:
+            self.set_brush(None)
+
+    # ------------------------------------------------------------------ profiles
+    def sync_strip(self):
+        """The profile buttons: "Profiles", one button for each profile (the pressed one is the brush), and a button for a new profile."""
+        profs = self.p["profiles"]
+        key = tuple((pr["id"], pr["name"], pr.get("color", 0)) for pr in profs)
+        if key != self.strip_key:
+            lay = self.strip_lay
+            while lay.count():
+                it = lay.takeAt(0)
+                w_ = it.widget()
+                if w_ is not None:
+                    w_.hide()
+                    w_.deleteLater()
+            self.strip_buttons = {}
+            lb = QLabel("Profiles")
+            lb.setStyleSheet(f"color:{ui_kit.MUTED}; font-weight:600;")
+            lay.addWidget(lb)
+            for pr in profs:
+                b = QPushButton(pr["name"])
+                b.setIcon(swatch(profile_color(self.p, pr["id"])))
+                b.setCheckable(True)
+                b.setToolTip("Press it, then click lines on the sketch to give them this profile. Click it again to stop.")
+                b.clicked.connect(lambda _=False, pid=pr["id"]: self.strip_clicked(pid))
+                lay.addWidget(b)
+                self.strip_buttons[pr["id"]] = b
+            nb = QPushButton("+ New profile" if not profs else "+")
+            nb.setToolTip("Make a new profile and press it")
+            nb.clicked.connect(lambda _=False: self.new_profile())
+            lay.addWidget(nb)
+            self.btn_newprof = nb
+            self.strip_key = key
+        for pid, b in self.strip_buttons.items():
+            b.setChecked(pid == self.brush)
+        self.strip.updateGeometry()
+
+    def strip_clicked(self, pid):
+        self.set_brush(None if self.brush == pid else pid)
+
+    def new_profile(self):
+        pr = tc.add_profile(self.p)
         self.touch()
-        self.load_member()
-        self.rebuild()
+        self.set_brush(pr["id"])
+        self.refresh_all()
+        self.prof.name.setFocus()
+        self.prof.name.selectAll()
+
+    def set_brush(self, pid):
+        """Press a profile (the brush) or put it down (None)."""
+        if pid is not None and tc.profile_by_id(self.p, pid) is None:
+            pid = None
+        self.brush = pid
+        self.canvas.set_mode(armed=self.armed is not None, brush=pid is not None)
+        for q, b in self.strip_buttons.items():
+            b.setChecked(q == pid)
+        self.esc.setEnabled(pid is not None or self.armed is not None)
+        self.load_profile_panel()
+
+    def load_profile_panel(self, force=False):
+        """The pressed profile's name, shape and sizes in the middle column (hidden while no profile is pressed)."""
+        pr = tc.profile_by_id(self.p, self.brush) if self.brush is not None else None
+        if pr is None:
+            self.brush = None
+            self.prof_box.hide()
+            self._loaded_prof = None
+            return
+        self.prof_head.setText(f"<b style='font-size:14px;'>{pr['name']}</b>")
+        if force or getattr(self, "_loaded_prof", None) != pr["id"]:
+            self.prof.load(pr)
+            self._loaded_prof = pr["id"]
+        self.prof_box.show()
 
     def profile_edited(self):
-        if self.busy:
+        """A name, shape or size of the pressed profile changed: the members that have it are built again."""
+        if self.busy or self.brush is None:
             return
-        m = self.current_member()
-        if not m:
+        pr = tc.profile_by_id(self.p, self.brush)
+        if pr is None:
             return
-        if m.get("profile") is not None:
-            m["profile"] = self.prof.value()
-        else:
-            self.p["profile"] = self.prof.value()                # editing without "own profile" changes the project's default
+        v = self.prof.value()
+        pr["name"] = v["name"] or pr["name"]
+        pr["kind"], pr["params"] = v["kind"], v["params"]
         self.touch()
+        self.prof_head.setText(f"<b style='font-size:14px;'>{pr['name']}</b>")
+        self.sync_strip()
+        self.refresh_table()
         self.rebuild()
+
+    def delete_profile(self):
+        pr = tc.profile_by_id(self.p, self.brush) if self.brush is not None else None
+        if pr is None:
+            return
+        using = [m["id"] for m in self.p["members"] if m.get("profile") == pr["id"]]
+        if using and QMessageBox.question(self, "Delete profile", f"{pr['name']} is used by {', '.join(using)}. They go back to having no profile.\n\nDelete it?",
+                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        tc.remove_profile(self.p, pr["id"])
+        self.brush = None
+        self.touch()
+        self.canvas.set_mode(armed=self.armed is not None, brush=False)
+        self.esc.setEnabled(self.armed is not None)
+        self.refresh_all()
 
     # ------------------------------------------------------------------ export
     def export_dialog(self):
-        if not self.src or not self.p["members"]:
-            return QMessageBox.information(self, "Export", "Import a sketch and make at least one member first.")
+        if not self.src or not any(tc.member_profile(self.p, m) is not None for m in self.p["members"]):
+            return QMessageBox.information(self, "Export", "Import a sketch and give at least one member a profile first.")
         into = self.path
         if self.wb is not None:                                  # in the Workbench the project's folder is a temporary one: the person says where the files go (nothing is added to the project)
             try:
@@ -1338,7 +1764,7 @@ class TrussTab(QWidget):
         self.say(f"Exported to {out}:  {asm or 'no assembly'} (ONE assembly with the configuration{'s' if len(cfgs) != 1 else ''} {', '.join(cfgs)}; "
                  f"use it as a sub-assembly and choose the configuration in the bigger assembly), {len(parts)} part file{'s' if len(parts) != 1 else ''}, "
                  f"cut_list.csv, and STEP / STL per configuration." + (f"  Problems: {errs}" if errs else ""))
-        if asm and hasattr(self.cutlist, "setText"):
+        if asm:
             self.last_export = os.path.join(out, asm)
 
 

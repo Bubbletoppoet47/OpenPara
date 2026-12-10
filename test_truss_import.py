@@ -1,5 +1,5 @@
-"""Truss: import a sketch from any open part tab; the truss is saved to its .truss folder first; importing again replaces the sketch and
-clears the members; Clear sketch starts over; editing / refreshing needs a saved truss."""
+"""Truss: import a sketch from any open part tab; the truss is saved to its .truss folder first; every line becomes a member; importing again replaces the sketch and
+makes the members again; Clear sketch starts over; editing / refreshing needs a saved truss."""
 import os, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -48,11 +48,11 @@ def inspect(shell, out):
     got = shell.open_sketches()
     assert len(got) == 1 and len(got[0]["sketches"]) == 1 and got[0]["doc"], got
     t = shell.new_addon_tab("truss")
-    # the top bar: New project / Import source / Update from original / Sketch menu, Project and Configuration; no Export here (it is on the Assembly page)
-    bar_texts = [t.btn_new.text(), t.btn_import.text(), t.btn_refresh.text(), t.btn_sketch.text()]
-    assert bar_texts == ["New project...", "Import source...", "Update from original", "Sketch ▾"], bar_texts
+    # the top bar: New project / Import source / Update from original / Export / Sketch menu, Project and Configuration (the Assembly page is gone, so Export lives here)
+    bar_texts = [t.btn_new.text(), t.btn_import.text(), t.btn_refresh.text(), t.btn_export.text(), t.btn_sketch.text()]
+    assert bar_texts == ["New project...", "Import source...", "Update from original", "Export...", "Sketch ▾"], bar_texts
     assert [a.text() for a in t.btn_sketch.menu().actions()] == ["Open sketch for editing", "Clear sketch"]
-    assert not hasattr(t, "btn_export") and not hasattr(t, "btn_open")
+    assert not hasattr(t, "btn_open") and not hasattr(t, "pages") and not hasattr(t, "view_a")
     # New project... makes the folder first (cancel does nothing), an empty truss with no sketch
     SAVE["path"] = ""
     t.new_project(); assert not t.path
@@ -80,32 +80,32 @@ def inspect(shell, out):
     t.refresh_from_sketch()
     assert "Sketch refreshed" in t.msg.text(), t.msg.text()
 
-    # members, then a second import: declined keeps everything, accepted clears the members and replaces the sketch
-    line = sorted(t.lines())[0]
-    tc.add_member(t.p, line); t.refresh_all()
-    assert len(t.p["members"]) == 1
+    # every line became a member on import (none has a profile yet); a second import: declined keeps everything, accepted clears the members and takes the new sketch's lines
+    assert len(t.p["members"]) == 3 and all(m["profile"] is None for m in t.p["members"]) and t.sel_member == t.p["members"][0]["id"]
+    t.p["members"].pop()                                       # a member taken away stays away until the sketch is imported again
+    t.refresh_all()
+    assert len(t.p["members"]) == 2
     ANS["q"] = QMessageBox.StandardButton.No
     t.import_menu()
-    assert len(t.p["members"]) == 1
+    assert len(t.p["members"]) == 2
     ANS["q"] = QMessageBox.StandardButton.Yes
     d2 = build_doc(); d2.cfg_add("Extra")
     shell.tabs.widget(shell.tabs.count() - 2).doc = d2
     t.import_menu()
-    assert t.p["members"] == [] and t.cfg.count() == 3 and "Extra" in [t.cfg.itemText(i) for i in range(t.cfg.count())]
-    assert tc.load(t.path)["members"] == []
+    assert len(t.p["members"]) == 3 and t.cfg.count() == 3 and "Extra" in [t.cfg.itemText(i) for i in range(t.cfg.count())]
+    assert len(tc.load(t.path)["members"]) == 3
     assert "Extra" in tc.SketchSource(tc.load(t.path)["sketch"]["doc"], tc.load(t.path)["sketch"]["sid"]).configs()
 
     # Clear sketch: declined keeps it, accepted removes sketch.gpd and the members
-    tc.add_member(t.p, sorted(t.lines())[0])
     ANS["q"] = QMessageBox.StandardButton.No
-    t.clear_sketch(); assert t.p["sketch"] and len(t.p["members"]) == 1
+    t.clear_sketch(); assert t.p["sketch"] and len(t.p["members"]) == 3
     ANS["q"] = QMessageBox.StandardButton.Yes
     t.clear_sketch()
     assert t.p["sketch"] is None and t.p["members"] == [] and t.lbl_sketch.text() == "No sketch yet"
     assert not os.path.exists(os.path.join(t.path, tc.SKETCH_FILE)) and tc.load(t.path)["sketch"] is None
     # and a fresh start: import again into the same truss folder
     t.import_menu()
-    assert t.p["sketch"] and os.path.isfile(os.path.join(t.path, tc.SKETCH_FILE)) and not t.dirty
+    assert t.p["sketch"] and os.path.isfile(os.path.join(t.path, tc.SKETCH_FILE)) and not t.dirty and len(t.p["members"]) == 3
     out["ok"] = True
 
 

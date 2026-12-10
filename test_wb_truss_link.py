@@ -135,8 +135,9 @@ ok(P.status(nT.id, "document") == wp.OK, "the truss has something in it now")
 tf = os.path.join(T, "peek.truss")
 wp.unpack_folder(files, tf)
 pj = tc.load(tf)
-ok(pj["sketch"]["name"] and not pj["members"] and tc.SketchSource(pj["sketch"]["doc"], pj["sketch"]["sid"]).configs() == ["Default", "Wide"], "its sketch is the part's (both configurations), with no member yet")
-ok(wb_tools.truss_assembly(W, nT) is None, "a truss with no member gives nothing to an assembly")
+ok(pj["sketch"]["name"] and tc.SketchSource(pj["sketch"]["doc"], pj["sketch"]["sid"]).configs() == ["Default", "Wide"], "its sketch is the part's (both configurations)")
+ok(len(pj["members"]) == 3 and all(m["profile"] is None for m in pj["members"]), "every line of it is a member already, none with a profile yet")
+ok(wb_tools.truss_assembly(W, nT) is None, "a truss whose members have no profile gives nothing to an assembly")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the window: the wired part is offered; members are made
 tw = W.open_cell(nT.id, "document")
@@ -144,9 +145,11 @@ ok(tw is not None and tw.wb is not None, "the truss window of the block has the 
 ch = tw.sketch_choices()
 ok(ch and ch[0][0].startswith("Wired Part: Frame sketch"), f"Import source lists the wired part first ({[c[0] for c in ch][:2]})")
 ok(len(tw.lines()) == 3 and tw.p["sketch"]["name"], "the window shows the part's three lines")
+ok(len(tw.p["members"]) == 3 and tw.sel_member == tw.p["members"][0]["id"], "the window has the three members loaded (the first is selected)")
+tw.new_profile()                                          # press a new profile, then click each line: the members get it and are built
 for lid in list(tw.lines()):
-    tw.line_toggled(lid)
-ok(len(tw.p["members"]) == 3, "three members")
+    tw.line_picked(lid)
+ok(all(m["profile"] == tw.brush for m in tw.p["members"]) and len(tw.built.members) == 3, "a profile on each of the three members")
 ch = W.sync_editors()
 ok(ch == [nT.id], f"the project takes the truss ({ch})")
 ok(P.status(nA.id, "parts") == wp.REFRESH or P.status(nA.id, "parts") == wp.OK, "(the assembly's Parts cell is looking at it)")

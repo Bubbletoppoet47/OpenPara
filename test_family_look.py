@@ -104,9 +104,9 @@ assert t.stack.currentWidget() is t.empty and [b.text() for b in t.empty.buttons
 assert t.lbl_cfg.isHidden() and t.cfg.isHidden(), "no configuration box while there is nothing to choose"
 bar = t.layout().itemAt(0).layout()
 order = [bar.itemAt(i).widget() for i in range(bar.count()) if bar.itemAt(i).widget() is not None]
-assert order.index(t.name_edit) < order.index(t.btn_new) < order.index(t.btn_import) < order.index(t.btn_refresh) < order.index(t.btn_sketch), "name left, commands right"
+assert order.index(t.name_edit) < order.index(t.btn_new) < order.index(t.btn_import) < order.index(t.btn_refresh) < order.index(t.btn_export) < order.index(t.btn_sketch), "name left, commands right"
 assert "…" not in "".join(b.text() for b in t.findChildren(QPushButton)), "three dots, as everywhere else"
-assert all(b.isHidden() for b in (t.btn_new, t.btn_import, t.btn_refresh, t.btn_sketch)), "the guidance has the commands: the bar does not repeat them"
+assert all(b.isHidden() for b in (t.btn_new, t.btn_import, t.btn_refresh, t.btn_export, t.btn_sketch)), "the guidance has the commands: the bar does not repeat them"
 sh.close_tab(sh.tabs.indexOf(t))
 # Add > Truss Generator: straight from the part on screen
 acts = [a.text() for a in menu("Add").actions()]
@@ -116,13 +116,11 @@ sh.tabs.setCurrentWidget(ptab)
 next(a for a in menu("Add").actions() if a.text().startswith("Truss Generator")).trigger(); settle()
 t = sh.cur()
 assert isinstance(t, truss_tab.TrussTab) and t.path and len(t.lines()) == 3, "the truss has the part's sketch"
-assert t.stack.currentWidget() is t.pages and t.title() == "Roof" and t.lbl_sketch.text().startswith("Sketch:")
-assert not t.no_member.isHidden(), "no member yet: the editor says so"
-assert not any(b.isHidden() for b in (t.btn_new, t.btn_import, t.btn_refresh, t.btn_sketch)), "with a sketch the bar has the project commands"
-for ln in list(t.lines()):
-    t.line_toggled(ln, add_only=True)
-t.mlist.setCurrentRow(0); settle()
-assert t.no_member.isHidden() and t.mname.isEnabled() and len(t.p["members"]) == 3
+assert t.stack.currentWidget() is t.body and t.title() == "Roof" and t.lbl_sketch.text().startswith("Sketch:")
+assert not any(b.isHidden() for b in (t.btn_new, t.btn_import, t.btn_refresh, t.btn_export, t.btn_sketch)), "with a sketch the bar has the project commands"
+assert len(t.p["members"]) == 3 and t.no_member.isHidden() and t.mname.isEnabled(), "every line is a member already and the first is selected"
+t.mtable.setCurrentCell(1, 0); settle()
+assert t.sel_member == t.p["members"][1]["id"] and t.no_member.isHidden() and t.mname.isEnabled()
 t.say("x" * 400); assert t.msg.text() == "x" * 400 and t.msg.width() < 3000, "a long message never widens the window"
 # with something that is not a part on screen the command says what is needed
 BOX.clear(); n = sh.tabs.count()

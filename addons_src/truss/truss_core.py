@@ -3,11 +3,11 @@ the members meet.
 
 A project is one JSON-able dict (the folder `<name>.truss/` holds it as project.json next to the sketch part it was made from):
 
-    {"format": "openpara-truss", "version": 2, "name": "Roof truss",
+    {"format": "openpara-truss", "version": 4, "name": "Roof truss",
      "sketch": {"doc": <the part document as JSON text>, "sid": <sketch feature id>, "name": "Sketch1"},
-     "profile": {"kind": "rect_tube", "params": {"w": 50.8, "h": 50.8, "t": 3.0}},          # the default for every member
+     "profiles": [{"id": "p1", "name": "Profile 1", "kind": "rect_tube", "params": {"w": 50.8, "h": 50.8, "t": 3.0}, "color": 0}, ...],
      "members": [member, ...],  "names": {config: {member id: part name}},  "place": {config: {member id: {"dx","dy","dz","rot"}}}, "next": 1}
-    member = {"id": "m1", "name": "Top chord", "line": <sketch line id>, "profile": None | {...},
+    member = {"id": "m1", "name": "Top chord", "line": <sketch line id>, "profile": None | a profile id,       # there is no default: a member with no profile is not built
               "ref": "center" | "left" | "right",     # what the sketch line is: the centreline, or the left / right face (looking start -> end)
               "offset": "0",                          # the line is this far from that reference, across the member (mm, + = to the left)
               "roll": 0.0, "ends": {"start": joint, "end": joint}}
@@ -71,6 +71,48 @@ PROFILES = {
 
 def default_profile():
     return {"kind": "rect_tube", "params": dict(PROFILES["rect_tube"][1])}
+
+
+def add_profile(p, kind="rect_tube", params=None, name=None):
+    """A new named profile in the project (a copy of the kind's usual sizes unless params are given)."""
+    if kind not in PROFILES:
+        raise TrussError(f"unknown profile {kind}")
+    used = {x["name"] for x in p["profiles"]}
+    n = 1
+    while f"Profile {n}" in used:
+        n += 1
+    num_id = int(p.get("next_profile") or 1)
+    while any(x["id"] == f"p{num_id}" for x in p["profiles"]):
+        num_id += 1
+    p["next_profile"] = num_id + 1
+    pr = {"id": f"p{num_id}", "name": name or f"Profile {n}", "kind": kind, "params": dict(params if params is not None else PROFILES[kind][1]), "color": num_id - 1}
+    p["profiles"].append(pr)
+    return pr
+
+
+def profile_by_id(p, pid):
+    return next((x for x in p.get("profiles", []) if x["id"] == pid), None) if isinstance(pid, str) else None
+
+
+def remove_profile(p, pid):
+    """Delete a profile: the members that had it have none."""
+    p["profiles"] = [x for x in p["profiles"] if x["id"] != pid]
+    for m in p["members"]:
+        if m.get("profile") == pid:
+            m["profile"] = None
+
+
+def member_profile(project, m):
+    """The member's profile as {"kind", "params"}, or None when it has none (a member with no profile is not built)."""
+    pr = profile_by_id(project, m.get("profile"))
+    return None if pr is None else {"kind": pr["kind"], "params": pr["params"]}
+
+
+def _profile_of(project, m):
+    prof = member_profile(project, m)
+    if prof is None:
+        raise TrussError(f"{m['name']} has no profile yet")
+    return prof
 
 
 def profile_extent(prof, names=None):
@@ -202,8 +244,8 @@ class SketchSource:
 
 # ---------------------------------------------------------------------------------------------------- the project
 def new_project(name="Truss"):
-    return {"format": FORMAT, "version": 2, "name": name, "sketch": None, "profile": default_profile(), "members": [], "names": {}, "place": {},
-            "next": 1}
+    return {"format": FORMAT, "version": 4, "name": name, "sketch": None, "profiles": [], "members": [], "names": {}, "place": {},
+            "next": 1, "next_profile": 1}
 
 
 def to_json(p):
@@ -220,18 +262,43 @@ def from_json(text):
         m.setdefault("ref", "center")
         m.setdefault("offset", "0")
         m.setdefault("ends", {})
+    _migrate_profiles(p)
     for m in p.get("members", []):                         # before Conform Connect existed a butt on a round tube was cut to its curve: it is a conform now
         for e, j in m["ends"].items():
             if j.get("kind") == "butt":
                 o = next((x for x in p["members"] if x["id"] == j.get("to")), None)
-                if o is not None and member_curved(o, p):
+                if o is not None and member_profile(p, o) is not None and member_curved(o, p):
                     j["kind"] = "conform"
     for m in p.get("members", []):                         # a crimped end (an option that was removed) is automatic again
         for e, j in list(m["ends"].items()):
             if j.get("kind") == "crimp":
                 m["ends"][e] = {"kind": "auto"}
-    p["version"] = 3
+    p["version"] = 4
     return p
+
+
+def _migrate_profiles(p):
+    """Before version 4 a truss had one default profile and a member could have a profile of its own.  Now the profiles are named, the project holds them, and every member points at
+    one (or at none).  The old default becomes Profile 1 when a member used it; members with the same own profile share one."""
+    if "profiles" in p:
+        p.pop("profile", None)
+        return
+    p["profiles"] = []
+    p["next_profile"] = 1
+    members = p.get("members", [])
+    default = p.pop("profile", None) or default_profile()
+    found = {}
+
+    def find(prof):
+        full = {"kind": prof["kind"], "params": {**PROFILES.get(prof["kind"], ("", {}, None))[1], **prof.get("params", {})}}
+        key = json.dumps(full, sort_keys=True, default=str)
+        if key not in found:
+            found[key] = add_profile(p, full["kind"], full["params"])["id"]
+        return found[key]
+    if any(not isinstance(m.get("profile"), dict) for m in members):                  # the default is used: it is Profile 1
+        find(default)
+    for m in members:
+        m["profile"] = find(m["profile"] if isinstance(m.get("profile"), dict) else default)
 
 
 def _nid(p, prefix):
@@ -248,6 +315,26 @@ def add_member(p, line, name=None):
          "roll": 0.0, "ends": {"start": {"kind": "auto"}, "end": {"kind": "auto"}}}
     p["members"].append(m)
     return m
+
+
+def sketch_line_ids(source):
+    """The ids of the lines of a sketch in any of its configurations (construction lines left out), in a steady order."""
+    ids = set()
+    for c in source.configs():
+        ids |= set(source.lines(c))
+    return sorted(ids, key=lambda i: (str(type(i)), i))
+
+
+def sync_members(p, source, only=None):
+    """Every line of the sketch is a member: add one for each line that has none (only: just those line ids).  A new member has no profile, so it is not built until it gets one.
+    -> the ids of the members made."""
+    made = []
+    for lid in sketch_line_ids(source):
+        if only is not None and lid not in only:
+            continue
+        if not any(m["line"] == lid for m in p["members"]):
+            made.append(add_member(p, lid)["id"])
+    return made
 
 
 def remove_member(p, mid):
@@ -339,7 +426,7 @@ def _resolve_end(project, lines, m, end, names=None):
     tol = 1e-6 * span + 1e-4
     through, ending = [], []
     for o in project["members"]:
-        if o["id"] == m["id"] or o["line"] not in lines:
+        if o["id"] == m["id"] or o["line"] not in lines or member_profile(project, o) is None:       # a member with no profile is not built, so nothing joins it yet
             continue
         lo = lines[o["line"]]
         hit, at_end = _on_segment(node, lo["p0"], lo["p1"], tol)
@@ -375,6 +462,23 @@ def _resolve_end(project, lines, m, end, names=None):
     return {"kind": "butt", "to": longest["id"], "gap": "0"}
 
 
+def waiting_for(project, lines, m, end):
+    """The id of a member with no profile whose line meets this end of member m (its joint waits for that profile), or None."""
+    ln = lines.get(m["line"])
+    if ln is None:
+        return None
+    node = ln["p0"] if end == "start" else ln["p1"]
+    span = max([v["length"] for v in lines.values()] + [1.0])
+    tol = 1e-6 * span + 1e-4
+    for o in project["members"]:
+        if o["id"] == m["id"] or o["line"] not in lines or member_profile(project, o) is not None:
+            continue
+        lo = lines[o["line"]]
+        if _on_segment(node, lo["p0"], lo["p1"], tol)[0]:
+            return o["id"]
+    return None
+
+
 def resolve_end(project, lines, m, end, names=None):
     """What an 'auto' joint means at this end (see _resolve_end); a butt on a round or turned target is a conform, since a flat cut would only touch along a line."""
     r = _resolve_end(project, lines, m, end, names)
@@ -391,7 +495,7 @@ class Geo:
 
     def __init__(self, project, m, line, names):
         self.m, self.line, self.names = m, line, dict(names)
-        self.prof = m.get("profile") or project["profile"]
+        self.prof = _profile_of(project, m)
         self.hy, self.hz = profile_extent(self.prof, self.names)
         self.roll = float(m.get("roll") or 0.0)
         r = math.radians(self.roll)
@@ -433,7 +537,7 @@ def is_curved(g):
 
 
 def member_curved(m, project):
-    return _curved_kind((m.get("profile") or project["profile"])["kind"], m.get("roll"))
+    return _curved_kind(_profile_of(project, m)["kind"], m.get("roll"))
 
 
 def tc_member(project, mid):
@@ -442,13 +546,13 @@ def tc_member(project, mid):
 
 def section_key(m, project, names=None):
     """What makes two members the same stock: profile kind, its sizes, and the turn."""
-    prof = m.get("profile") or project["profile"]
+    prof = _profile_of(project, m)
     pr = {k: round(num(v, names), 3) for k, v in {**PROFILES[prof["kind"]][1], **prof.get("params", {})}.items()}
     return (prof["kind"], tuple(sorted(pr.items())), round(float(m.get("roll") or 0.0), 3))
 
 
 def section_area(m, project, names=None):
-    hy, hz = profile_extent(m.get("profile") or project["profile"], names)
+    hy, hz = profile_extent(_profile_of(project, m), names)
     return hy * hz
 
 
@@ -633,12 +737,16 @@ class Built:
         instead of being cut again (the booleans are what take the time)."""
         self.project, self.source, self.config = project, source, config
         self.members, self.errors, self.resolved, self.warnings = {}, {}, {}, {}
+        self.unprofiled = [m["id"] for m in project["members"] if member_profile(project, m) is None]       # not built, and not a problem: each is built as soon as it has a profile
+        self.waiting = {}                                    # {member id: {end: id of the member with no profile that this end is waiting for}}
         self.cache_out, self.reused, self.rebuilt = {}, 0, 0
         lines = source.lines(config)
         names = source.names(config)
         self.names = set_config_names(project, config)
         geos = {}
         for m in project["members"]:
+            if m["id"] in self.unprofiled:
+                continue
             ln = lines.get(m["line"])
             if ln is None:
                 self.errors[m["id"]] = "its sketch line is not in this configuration"
@@ -651,10 +759,21 @@ class Built:
             g = geos.get(m["id"])
             if g is None:
                 continue
-            ends = {}
+            ends, pending = {}, {}
             for e in ("start", "end"):
                 j = m["ends"].get(e) or {"kind": "auto"}
-                ends[e] = resolve_end(project, lines, m, e, names) if j["kind"] == "auto" else dict(j)
+                if j["kind"] == "auto":
+                    ends[e] = resolve_end(project, lines, m, e, names)
+                    w = waiting_for(project, lines, m, e)
+                    if w and ends[e]["kind"] == "free":
+                        pending[e] = w
+                elif j["kind"] in ("butt", "conform", "miter") and (j.get("to") or j.get("with")) in self.unprofiled:
+                    ends[e] = {"kind": "free"}                     # the member it names has no profile yet: a square end until it has
+                    pending[e] = j.get("to") or j.get("with")
+                else:
+                    ends[e] = dict(j)
+            if pending:
+                self.waiting[m["id"]] = pending
             self.resolved[m["id"]] = {e: dict(j, auto=(m["ends"].get(e) or {"kind": "auto"})["kind"] == "auto") for e, j in ends.items()}
             try:
                 key = self.member_key(g, self.resolved[m["id"]], geos)
@@ -1022,7 +1141,7 @@ def load(folder):
 
 def reload_sketch(project, folder):
     """Read sketch.gpd again (after it was edited and saved): the members, joints and profiles stay.  Returns what changed:
-    {"new_configs": [...], "gone_configs": [...], "missing_lines": [member names whose sketch line is no longer there]}."""
+    {"new_configs": [...], "gone_configs": [...], "missing_lines": [member names whose sketch line is no longer there], "new_members": [ids of the members made for new lines]}."""
     import os
     sk = project.get("sketch")
     path = os.path.join(folder, (sk or {}).get("file") or SKETCH_FILE)
@@ -1042,8 +1161,10 @@ def reload_sketch_text(project, text):
     for m in project["members"]:
         if not any(m["line"] in new.lines(c) for c in after):
             missing.append(m["name"])
+    old_ids = set(sketch_line_ids(old)) if old else set()
     sk["doc"] = text
-    return {"new_configs": [c for c in after if c not in before], "gone_configs": [c for c in before if c not in after], "missing_lines": missing}
+    made = sync_members(project, new, only=set(sketch_line_ids(new)) - old_ids)          # a line that was added to the sketch is a member too
+    return {"new_configs": [c for c in after if c not in before], "gone_configs": [c for c in before if c not in after], "missing_lines": missing, "new_members": made}
 
 
 def sketch_ids(text):
@@ -1064,6 +1185,7 @@ def take_sketch(project, text):
     if not sk or not sk.get("doc"):
         sid, name = sks[0]
         project["sketch"] = {"doc": text, "sid": sid, "name": name}
+        sync_members(project, SketchSource(text, sid))
         return {"first": True, "name": name, "others": [n for _i, n in sks[1:]]}
     if not any(i == sk["sid"] for i, _n in sks):
         raise TrussError(f"the sketch '{sk.get('name')}' is not in the wired part any more (the truss keeps the copy it has)")
