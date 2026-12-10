@@ -31,6 +31,7 @@ import config_panels
 import mini_tree
 import icons
 import mate_icons
+import mate_slots
 import icon_set
 import pm_model as pm
 import settings
@@ -221,6 +222,7 @@ class AssemblyWindow(QMainWindow):
         self.sel_comp = None
         self.mode = None                  # None | "move" | "rotate" | "mate" | "pattern" | "mirror"
         self.mate_sel, self.mate_type, self.mate_opts, self.mate_pre = [], None, {}, None
+        self.mate_active, self.mate_done, self.mate_error, self.mate_built = None, "", "", None       # the box the next pick goes into (None: the first empty one); the green line after OK
         self.mate_edit = None             # while editing: {'orig': mate, 'idx': position in the list}
         self.pat = None                   # the pattern / mirror being edited
         self.rg = None                    # the reference plane / axis being made
@@ -562,9 +564,16 @@ class AssemblyWindow(QMainWindow):
         self.asm, self.sel_comp = a, sel
         self.mate_edit = None
         self.rg = None
+        was_mate = self.mode == "mate"
+        if was_mate:                                        # Undo while Mate is open: the panel closes (its saved positions belong to the state that is gone)
+            self.mode, self.mate_sel, self.mate_pre, self.mate_type, self.mate_opts = None, [], None, None, {}
+            self.mate_active, self.mate_done, self.mate_error, self.mate_built = None, "", "", None
         self.set_mode(None, quiet=True)
         self.solve_all()
         self.update_all()
+        if was_mate:
+            self.show_comp_props()
+            self.left.setCurrentIndex(0)
 
     def do_undo(self):
         if self.undo:
@@ -2490,11 +2499,12 @@ class AssemblyWindow(QMainWindow):
         self.set_mode(None, quiet=True)
         self.mode = "mate"
         self.mate_sel, self.mate_type, self.mate_opts = [], None, {}
+        self.mate_active, self.mate_done, self.mate_error, self.mate_built = None, "", "", None
         self.mate_pre = {c["id"]: (list(c["pos"]), list(c["rv"])) for c in self.asm.components}
         self.draw_highlights()
         self.show_mate_panel()
         self.left.setCurrentIndex(1)
-        self.say("Mate: click two items (faces, edges, points - or a component's planes, or the assembly's own planes and origin, in the tree)."
+        self.say("Mate: click two items (faces, edges, points - or a component's planes, or the assembly's own planes and origin, in the tree). OK adds the mate and keeps this panel open for the next one; OK with nothing picked closes it."
                  + (" The first component is fixed: unfix it (right-click it) to see it move." if len(self.asm.components) == 1 and self.asm.components[0].get("fixed") else ""))
 
     def sel_item_from_ref(self, ref):
@@ -2556,8 +2566,9 @@ class AssemblyWindow(QMainWindow):
             return
         self.set_mode(None, quiet=True)
         self.mode = "mate"
-        self.mate_sel = [self.sel_item_from_ref(r) for r in m["refs"]]
-        self.mate_sel = [s for s in self.mate_sel if s["idx"] != -1 or s["kind"] in ("plane", "origin")]
+        self.mate_sel = [{**self.sel_item_from_ref(r), "slot": i} for i, r in enumerate(m["refs"])]
+        self.mate_sel = [s for s in self.mate_sel if s["idx"] != -1 or s["kind"] in ("plane", "origin")]      # a pick that can no longer be found leaves its box empty
+        self.mate_active, self.mate_done = None, ""
         self.mate_type = m["type"]
         self.mate_opts = {"value": m["value"]} if m.get("value") is not None else {}
         if self.asm.exprs.get(f"val:{m['id']}"):
@@ -2573,14 +2584,20 @@ class AssemblyWindow(QMainWindow):
         self.say("Edit mate: change the picks, type or value, then press OK. Click a picked item again to drop it.")
 
     def add_mate_ref(self, ref, item):
+        """A click on an item while Mate waits for picks: it goes into the active box (the one you clicked), else the first empty one, else it replaces the last.
+        Clicking an item that is already picked drops it from its box."""
         for i, s in enumerate(self.mate_sel):
             if s["ref"] == ref:
                 del self.mate_sel[i]
+                self.mate_active = None
                 break
         else:
-            self.mate_sel.append({**item, "ref": ref})
-            if len(self.mate_sel) > 3:
-                del self.mate_sel[0]
+            k = self.mate_target_slot()
+            self.mate_sel = [s for s in self.mate_sel if s.get("slot") != k]
+            self.mate_sel.append({**item, "ref": ref, "slot": k})
+            self.mate_sel.sort(key=lambda s: s.get("slot", 99))
+            self.mate_active = None
+        self.mate_done = ""
         if self.mate_edit:
             self.mate_opts = {}
         if len(self.mate_sel) >= 2 and self.mate_type is None:
@@ -2590,15 +2607,60 @@ class AssemblyWindow(QMainWindow):
         self.show_mate_panel()
 
     def mate_needed(self):
-        return 3 if self.mate_type == "symmetric" else 2
+        return len(mate_slots.slots_for(self.mate_type))
+
+    def mate_slot_items(self):
+        """One entry per box of the current mate type: the picked item, or None while the box is empty."""
+        out = [None] * self.mate_needed()
+        for s in self.mate_sel:
+            k = s.get("slot")
+            if isinstance(k, int) and 0 <= k < len(out) and out[k] is None:
+                out[k] = s
+        return out
+
+    def mate_target_slot(self):
+        """The box the next pick goes into."""
+        items = self.mate_slot_items()
+        k = self.mate_active
+        if isinstance(k, int) and 0 <= k < len(items):
+            return k
+        for i, s in enumerate(items):
+            if s is None:
+                return i
+        return len(items) - 1
+
+    def mate_prompt(self):
+        """The one line on top of the Mate panel: what to do next, and where that is in the picks ("3 of 3")."""
+        infos, items = mate_slots.slots_for(self.mate_type), self.mate_slot_items()
+        k = self.mate_active if isinstance(self.mate_active, int) and 0 <= self.mate_active < len(items) else next((i for i, s in enumerate(items) if s is None), None)
+        if k is not None:
+            return f"Pick the {infos[k][0].lower()}", f"{k + 1} of {len(infos)}"
+        if self.mate_type == "distance":
+            return "Set the distance, then press OK", ""
+        if self.mate_type == "angle":
+            return "Set the angle, then press OK", ""
+        return "Press OK to add the mate", ""
+
+    def mate_slot_click(self, k):
+        self.mate_active = k
+        self.show_mate_panel()
+
+    def mate_slot_clear(self, k):
+        self.mate_sel = [s for s in self.mate_sel if s.get("slot") != k]
+        self.mate_active = k                                   # the emptied box waits for its next pick
+        self.mate_done = ""
+        if self.mate_edit:
+            self.mate_opts = {}
+        self.draw_highlights()
+        self.mate_preview()
+        self.show_mate_panel()
 
     def build_mate(self):
         ty = self.mate_type
-        need = self.mate_needed()
-        if ty is None or len(self.mate_sel) < need:
+        items = self.mate_slot_items()
+        if ty is None or any(s is None for s in items):
             return None
-        sel = self.mate_sel[-need:] if need == 3 else self.mate_sel[:2] if len(self.mate_sel) == 2 else self.mate_sel[-2:]
-        m = {"id": "preview", "type": ty, "refs": [s["ref"] for s in sel], "suppressed": False}
+        m = {"id": "preview", "type": ty, "refs": [s["ref"] for s in items], "suppressed": False}
         if ty in ("distance", "angle") and "value" in self.mate_opts:
             m["value"] = self.mate_opts["value"]
         return m
@@ -2676,16 +2738,26 @@ class AssemblyWindow(QMainWindow):
         self.props_lay.setSpacing(4)
         lab = QLabel("<b>Mate</b>")
         self.props_lay.addWidget(lab)
-        lst = QListWidget()
-        lst.setMaximumHeight(72)
-        for s in self.mate_sel:
-            c = self.asm.comp(s["cid"])
-            lst.addItem(f"{s['label']}<{c['name'] if c else ('Assembly' if s['cid'] == '@' else '?')}>")
-        self.props_lay.addWidget(lst)
+        if self.mate_done:
+            self.props_lay.addWidget(mate_slots.PromptBar("✔  " + self.mate_done, tone="done"))
+        text, step = self.mate_prompt()
+        self.props_lay.addWidget(mate_slots.PromptBar(text, step))
+        target = self.mate_target_slot()
+        for k, ((label, hint), it) in enumerate(zip(mate_slots.slots_for(self.mate_type), self.mate_slot_items())):
+            c = self.asm.comp(it["cid"]) if it else None
+            name = f"{it['label']}<{c['name'] if c else ('Assembly' if it['cid'] == '@' else '?')}>" if it else ""
+            box = mate_slots.SlotBox(k, label, name, hint, active=(k == target and (it is None or self.mate_active == k)))
+            box.picked.connect(self.mate_slot_click)
+            box.cleared.connect(self.mate_slot_clear)
+            self.props_lay.addWidget(box)
         row = QHBoxLayout()
         row.setSpacing(4)
+        tips = {"✔  OK": "Add this mate and keep picking. OK with nothing picked closes the panel.",
+                "✖  Cancel": "Drop the mate you are building and close the panel (mates already added stay).",
+                "Clear picks": "Empty all the boxes"}
         for text, fn in (("✔  OK", self.mate_ok), ("✖  Cancel", lambda: self.mate_cancel()), ("Clear picks", self.mate_clear)):
             b = QPushButton(text)
+            b.setToolTip(tips[text])
             b.clicked.connect(fn)
             row.addWidget(b)
         w = QWidget()
@@ -2748,11 +2820,17 @@ class AssemblyWindow(QMainWindow):
             return
         self.mate_type = ty
         self.mate_opts = {}
+        self.mate_active = None
+        need = self.mate_needed()
+        if any(s.get("slot", 0) >= need for s in self.mate_sel):         # a type with fewer boxes: the pick of a box it no longer has (the mirror plane) goes
+            self.mate_sel = [s for s in self.mate_sel if s.get("slot", 0) < need]
+            self.draw_highlights()
         self.mate_preview()
         self.show_mate_panel()
 
     def mate_clear(self):
         self.mate_sel = []
+        self.mate_active, self.mate_done = None, ""
         if self.mate_edit:
             self.mate_opts = {}
         self.draw_highlights()
@@ -2760,9 +2838,14 @@ class AssemblyWindow(QMainWindow):
         self.show_mate_panel()
 
     def mate_ok(self):
+        """OK adds the mate and keeps the panel open for the next one.  With nothing picked it closes the panel.  (Editing a mate: OK saves the change and closes.)"""
         m = getattr(self, "mate_built", None)
+        if not self.mate_sel and not self.mate_edit:
+            self.finish_mate()
+            self.say("Mate closed.")
+            return
         if m is None or self.mate_error:
-            self.say(self.mate_error or "Pick two items and a mate type first.")
+            self.say(self.mate_error or (self.mate_prompt()[0] + ", or press Cancel."))
             return
         for cid, (pos, rv) in self.mate_pre.items():          # undo the preview so the snapshot holds the old positions
             c = self.asm.comp(cid)
@@ -2782,15 +2865,28 @@ class AssemblyWindow(QMainWindow):
         if m["type"] in ("distance", "angle"):
             self.asm.set_expr(f"val:{m['id']}", self.mate_opts.get("expr"))      # a formula / global keeps driving the value
         self.solve_all()
-        self.finish_mate()
         msg = f"{MATE_NAMES[m['type']]} mate {'updated' if ed else 'added'}."
         comps = [self.asm.comp(r["c"]) for r in m["refs"] if r["c"] != "@"]
+        warn = ""
         if comps and all(c and c.get("fixed") for c in comps):
-            msg += " Every component in it is fixed, so nothing moves: un-fix one (right-click it) to let the mate position it."
-        self.say(msg)
+            warn = " Every component in it is fixed, so nothing moves: un-fix one (right-click it) to let the mate position it."
+            msg += warn
+        if ed:
+            self.finish_mate()
+            self.say(msg)
+            return
+        self.mate_sel, self.mate_opts, self.mate_active = [], {}, None          # ready for the next mate: same type, empty boxes, the parts where this mate left them
+        self.mate_error, self.mate_built = "", None
+        self.mate_pre = {c["id"]: (list(c["pos"]), list(c["rv"])) for c in self.asm.components}
+        self.mate_done = msg.rstrip(".") if warn else f"{MATE_NAMES[m['type']]} mate added"
+        self.update_all()
+        self.draw_highlights()
+        self.show_mate_panel()
+        self.say(msg + " Pick items for another mate, or press OK with nothing picked to close.")
 
     def finish_mate(self):
         self.mode, self.mate_sel, self.mate_pre, self.mate_type, self.mate_opts = None, [], None, None, {}
+        self.mate_active, self.mate_done, self.mate_error, self.mate_built = None, "", "", None
         self.update_all()
         self.show_comp_props()
         self.left.setCurrentIndex(0)

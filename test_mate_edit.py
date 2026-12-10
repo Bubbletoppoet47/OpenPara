@@ -26,7 +26,8 @@ def R(c, i):
 w.mate_start()
 w.add_mate_ref(R(c0, faces(c0)["top"]), {"cid": c0["id"], "kind": "face", "idx": faces(c0)["top"], "label": "Face"})
 w.add_mate_ref(R(c1, faces(c1)["bot"]), {"cid": c1["id"], "kind": "face", "idx": faces(c1)["bot"], "label": "Face"})
-w.mate_ok(); A = w.asm; c0, c1 = A.components[:2]
+w.mate_ok(); w.mate_ok()                         # OK adds the mate and keeps Mate open; OK again with nothing picked closes it
+A = w.asm; c0, c1 = A.components[:2]
 z0 = c1["pos"][2]; print("z after mate", z0)
 # tree: checkbox, no tab jump
 mt = [i for i in range(w.tree.topLevelItemCount())]

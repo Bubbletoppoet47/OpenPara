@@ -149,6 +149,8 @@ ASSEMBLIES AND TABS  (start with:  python gpd_app.py   or   python pm_app.py)
   Insert Components: choose .gpd files. The first is fixed (f); the others float (-). Right-click a component: Fix/Float, Edit, Hide, Delete.
   Move / Rotate Component: drag with the left button. A component with mates slides only where the mates allow it.
   Mate: click two items (face, edge, point - or a component's Front/Top/Right plane or Origin in the tree), pick the type, press OK.
+  Each mate type has a labelled box for every item it needs (Symmetric: two items, then the Mirror plane); the line on top says what to pick next, a click on a box
+  picks that one again, and its cross drops it. OK adds the mate and keeps the panel open for the next one; OK with nothing picked closes it.
     Types: Coincident, Parallel, Perpendicular, Tangent (flat face / cylinder / sphere / straight edge against a curved face),
     Concentric, Lock, Distance, Angle, Symmetric (pick two items, then the mirror plane). "Flip" switches aligned / opposite or the side.
     The tree shows (-) for components that can still move, mates in red when they cannot all be satisfied.
