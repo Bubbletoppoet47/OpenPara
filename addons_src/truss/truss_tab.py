@@ -478,7 +478,7 @@ FACES = [("auto", "Nearest (automatic)"), ("left", "Left face"), ("right", "Righ
 class EndEditor(QWidget):
     """The joint at one end of a member.  Automatic works it out from the sketch; No Cut is a square end; Butt Connect, Miter Connect and Conform Connect name the member the end
     meets, and that member is picked by clicking it on the sketch (the editor asks for it with pick_requested).  A butt or a conform also has a face (the nearest one unless changed)
-    and a gap."""
+    and a gap, and can Add member: a second member the same end sits on (a vertical under the peak of two chords), picked the same way, with its own face and gap."""
     changed = pyqtSignal()
     pick_requested = pyqtSignal(str)                      # the joint kind that needs a member: the sketch should wait for a click on one
     pick_cancelled = pyqtSignal()
@@ -521,17 +521,46 @@ class EndEditor(QWidget):
         gl.setFixedWidth(150)
         self.r_face = self._row(fl, (self.face, 1))
         self.r_gap = self._row(gl, self.gap, (self.unit, 1))
+        # Add member: a second member this end sits on (butt and conform only), with its own face and gap
+        self.chk = QCheckBox("Add member")
+        self.chk.setFixedWidth(150)
+        self.chk.setToolTip("Also sit on a second member: for a member that arrives where two members meet (a vertical under the peak of two chords).\n"
+                            "Tick it, then click the second member on the sketch. The end is then cut by both.")
+        self.tag2 = QLabel("")
+        self.tag2.setWordWrap(True)
+        self.btn2 = QPushButton("Change")
+        self.btn2.clicked.connect(self._button2)
+        self.face2 = QComboBox()
+        for k, text in FACES:
+            self.face2.addItem(text, k)
+        self.face2.setToolTip("Which face of the added member this end sits on: the nearest long side unless you choose one")
+        self.gap2 = QLineEdit("0")
+        self.gap2.setFixedWidth(60)
+        self.gap2.setToolTip(f"Root gap left at the added member, {unitctl.length_unit()} (weld clearance)")
+        self.unit2 = QLabel(unitctl.length_unit())
+        self.unit2.setStyleSheet(f"color:{ui_kit.MUTED};")
+        fl2, gl2 = QLabel("Face"), QLabel("Gap")
+        fl2.setFixedWidth(150)
+        gl2.setFixedWidth(150)
+        self.r_add = self._row(self.chk, (self.tag2, 1), self.btn2)
+        self.r_face2 = self._row(fl2, (self.face2, 1))
+        self.r_gap2 = self._row(gl2, self.gap2, (self.unit2, 1))
         self.r_res = self._row((self.result, 1))
-        for w_ in (r0, self.r_face, self.r_gap, self.r_res):
+        for w_ in (r0, self.r_face, self.r_gap, self.r_add, self.r_face2, self.r_gap2, self.r_res):
             v.addWidget(w_)
         self.busy = False
         self.armed = False
+        self.armed2 = False                                # waiting for a click on the second member (Add member)
         self.target = None
+        self.target2 = None
         self.stored = {"kind": "auto"}
         self.brief = ""
         self.kind.currentIndexChanged.connect(self._kind_changed)
         self.face.currentIndexChanged.connect(self._edit)
         self.gap.editingFinished.connect(self._edit)
+        self.chk.toggled.connect(self._add_toggled)
+        self.face2.currentIndexChanged.connect(self._edit)
+        self.gap2.editingFinished.connect(self._edit)
         self._show()
 
     def _row(self, *items, lead=None):
@@ -566,8 +595,24 @@ class EndEditor(QWidget):
             self.tag.setText(self.brief if k in ("auto", "free") else "")
             self.tag.setStyleSheet(f"color:{ui_kit.MUTED};")
         self.btn.setVisible(self.armed or placed)
-        self.r_face.setVisible(placed and k in ("butt", "conform"))
-        self.r_gap.setVisible(placed and k in ("butt", "conform"))
+        both = placed and k in ("butt", "conform")
+        self.r_face.setVisible(both)
+        self.r_gap.setVisible(both)
+        self.r_add.setVisible(both)
+        if self.armed2:
+            self.tag2.setText("Click a member on the sketch")
+            self.tag2.setStyleSheet("color:#c2410c; font-weight:600;")
+            self.btn2.setText("Cancel")
+        elif self.chk.isChecked() and self.target2 is not None:
+            self.tag2.setText(f"<b>{self.target2}</b>")
+            self.tag2.setStyleSheet("")
+            self.btn2.setText("Change")
+        else:
+            self.tag2.setText("")
+        self.btn2.setVisible(self.armed2 or (self.chk.isChecked() and self.target2 is not None))
+        two = both and self.chk.isChecked() and self.target2 is not None and not self.armed2
+        self.r_face2.setVisible(two)
+        self.r_gap2.setVisible(two)
         self.r_res.setVisible(bool(self.result.text()) and (placed or (not self.armed and k in ("auto", "free"))))
 
     def _edit(self, *a):
@@ -578,6 +623,12 @@ class EndEditor(QWidget):
         if self.busy:
             return
         k = self.kind.currentData()
+        if k not in ("butt", "conform"):                              # only these two can sit on a second member
+            was2, self.armed2 = self.armed2, False
+            self.target2 = None
+            self._set_chk(False)
+            if was2:
+                self.pick_cancelled.emit()
         if k in NEEDS_MEMBER and self.target is None:             # nothing is stored until a member is chosen on the sketch
             self.armed = True
             self._show()
@@ -590,17 +641,65 @@ class EndEditor(QWidget):
         self._show()
         self.changed.emit()
 
+    def _set_chk(self, on):
+        """Tick or untick Add member without it counting as an edit."""
+        was = self.chk.blockSignals(True)
+        self.chk.setChecked(on)
+        self.chk.blockSignals(was)
+
     def _button(self):
         if self.armed:                                             # Cancel: back to the joint that is stored
             self.cancel_pick()
             self.pick_cancelled.emit()
         else:                                                      # Change: pick the member again
+            if self.armed2:                                        # one click at a time: the second pick is put down first
+                self.cancel_pick()
             self.armed = True
             self._show()
             self.pick_requested.emit(self.kind.currentData())
 
+    def _add_toggled(self, on):
+        """Add member ticked: the sketch waits for the second member.  Unticked: the second member goes."""
+        if self.busy:
+            return
+        if on:
+            if self.target2 is None:
+                self.armed2 = True
+                self._show()
+                self.pick_requested.emit("also")
+            else:
+                self._show()
+                self.changed.emit()
+            return
+        was, self.armed2 = self.armed2, False
+        had, self.target2 = self.target2 is not None, None
+        self._show()
+        if was:
+            self.pick_cancelled.emit()
+        if had:
+            self.changed.emit()
+
+    def _button2(self):
+        if self.armed2:                                            # Cancel the second pick
+            self.cancel_pick()
+            self.pick_cancelled.emit()
+        else:                                                      # Change: pick the second member again
+            self.armed2 = True
+            self._show()
+            self.pick_requested.emit("also")
+
+    def picking(self):
+        """True while this end waits for a click on a member (the first or the second)."""
+        return self.armed or self.armed2
+
     def cancel_pick(self):
         """Stop waiting for a click: the combo shows the stored joint again."""
+        if self.armed2:
+            self.armed2 = False
+            if self.target2 is None:                               # nothing was chosen: Add member is off again
+                self._set_chk(False)
+            self._show()
+            return
         if not self.armed:
             return
         self.armed = False
@@ -608,6 +707,12 @@ class EndEditor(QWidget):
 
     def set_target(self, mid):
         """The member was picked on the sketch."""
+        if self.armed2:
+            self.target2 = mid
+            self.armed2 = False
+            self._show()
+            self.changed.emit()
+            return
         self.target = mid
         self.armed = False
         self._show()
@@ -626,6 +731,13 @@ class EndEditor(QWidget):
             self.gap.setText(disp(j.get("gap", "0")))
             self.unit.setText(unitctl.length_unit())
             self.face.setCurrentIndex(max(0, self.face.findData(j.get("face") or "auto")))
+            a = j.get("also") if j["kind"] in ("butt", "conform") else None
+            self.armed2 = False
+            self.target2 = a.get("to") if a else None
+            self._set_chk(self.target2 is not None)
+            self.gap2.setText(disp(a.get("gap", "0")) if a else "0")
+            self.unit2.setText(unitctl.length_unit())
+            self.face2.setCurrentIndex(max(0, self.face2.findData((a or {}).get("face") or "auto")))
             self.result.setText(result + (("\n" if result else "") + "Warning: " + warn if warn else ""))
             self._show()
         finally:
@@ -637,7 +749,11 @@ class EndEditor(QWidget):
             return {"kind": "auto"}
         if k in ("butt", "conform"):
             f_ = self.face.currentData()
-            return {"kind": k, "to": self.target, "face": None if f_ == "auto" else f_, "gap": store(self.gap.text()) or "0"}
+            d = {"kind": k, "to": self.target, "face": None if f_ == "auto" else f_, "gap": store(self.gap.text()) or "0"}
+            if self.chk.isChecked() and self.target2 is not None and self.target2 != self.target:         # Add member: the second member of this end
+                f2 = self.face2.currentData()
+                d["also"] = {"to": self.target2, "face": None if f2 == "auto" else f2, "gap": store(self.gap2.text()) or "0"}
+            return d
         if k == "miter":
             return {"kind": "miter", "with": self.target}
         return {"kind": k}
@@ -1484,7 +1600,12 @@ class TrussTab(QWidget):
             return self.say("That line is not a member. Click a member.")
         if m is not None and mem["id"] == m["id"]:
             return self.say("That is this member itself. Click another member.")
-        self.end_ed[end].set_target(mem["id"])
+        ed = self.end_ed[end]
+        if ed.armed2 and mem["id"] == ed.target:                       # the second member has to be another one than the first
+            return self.say(f"{mem['id']} is the member this end already sits on. Click a different one to add.")
+        if ed.armed and not ed.armed2 and ed.chk.isChecked() and mem["id"] == ed.target2:
+            return self.say(f"{mem['id']} is the added member of this end. Click a different one.")
+        ed.set_target(mem["id"])
 
     def remove_member(self):
         m = self.current_member()
@@ -1561,13 +1682,26 @@ class TrussTab(QWidget):
         warn = b.warnings.get(mid) or ""
         angle = f", cut at {info['angle']}° from the end face" if info.get("angle") and r["kind"] in ("butt", "miter") else ""
         face = f"the {info['face']} face" if info.get("face") else "the nearest face"
+        also = info.get("also") or {}
+        a_to = (m["ends"].get(end) or {}).get("also", {}).get("to")             # the second member (Add member), if this end has one
+        if also and r["kind"] in ("butt", "conform"):
+            face2 = f"the {also['face']} face" if also.get("face") else "the nearest face"
+            if r["kind"] == "butt":
+                a1, a2 = info.get("angle"), also.get("angle")
+                cut = f", cut at {a1}° and {a2}° from the end face" if a1 is not None and a2 is not None else ""
+                return f"butt on {tgt} + {also['to']}", f"This end butts on {face} of {tgt} and on {face2} of {also['to']} (flat cuts){cut}.", warn
+            return f"conform on {tgt} + {also['to']}", f"This end is shaped to fit {face} of {tgt} and {face2} of {also['to']}.", warn
         if r["kind"] == "free":
             brief = f"no cut yet: {wait} has no profile" if wait else "square end"
             result = f"This end is waiting for {wait} to get a profile; it is square until then." if wait and not simple else ""
         elif r["kind"] == "butt":
             brief, result = f"butt on {tgt}", f"This end butts on {face} of {tgt} (flat cut){angle}."
+            if wait and a_to:
+                result += f"\nIt will also sit on {a_to} once that has a profile."
         elif r["kind"] == "conform":
             brief, result = f"conform on {tgt}", f"This end is shaped to fit {face} of {tgt}."
+            if wait and a_to:
+                result += f"\nIt will also sit on {a_to} once that has a profile."
         else:
             brief, result = f"miter with {tgt}", f"This end and {tgt} are cut at the bisector{angle}."
         return brief, ("" if simple else result), warn
@@ -1620,7 +1754,11 @@ class TrussTab(QWidget):
         self.armed = end
         name = {"butt": "Butt Connect", "miter": "Miter Connect", "conform": "Conform Connect"}.get(kind, "joint")
         m = self.current_member()
-        self.banner.setText(f"{m['id'] if m else 'This member'}: click the member its {end} end meets ({name}). Esc cancels.")
+        who = m["id"] if m else "This member"
+        if kind == "also":
+            self.banner.setText(f"{who}: click the second member this end also sits on (Add member). Esc cancels.")
+        else:
+            self.banner.setText(f"{who}: click the member its {end} end meets ({name}). Esc cancels.")
         self.banner.show()
         self.canvas.set_mode(armed=True, brush=self.brush is not None)
         self.esc.setEnabled(True)

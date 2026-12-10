@@ -13,8 +13,9 @@ A project is one JSON-able dict (the folder `<name>.truss/` holds it as project.
               "roll": 0.0, "ends": {"start": joint, "end": joint}}
     joint  = {"kind": "auto"}                                          # worked out from the sketch (see resolve_end)
            | {"kind": "free"}                                          # a square end at the joint point
-           | {"kind": "butt" | "conform", "to": member id, "face": None | "left" | "right" | "start" | "end", "gap": "0"}   # Butt Connect (flat) / Conform Connect (fits the curve)
-                                                                       # the end sits on that face of the other member (None: the long side nearest)
+           | {"kind": "butt" | "conform", "to": member id, "face": None | "left" | "right" | "start" | "end", "gap": "0",   # Butt Connect (flat) / Conform Connect (fits the curve)
+              "also": {"to": member id, "face": ..., "gap": "0"}}      # the end sits on that face of the other member (None: the long side nearest); "also" (Add member, optional):
+                                                                       # a second member the same end sits on too, a vertical under the peak of two chords: the end is cut by both
            | {"kind": "miter", "with": member id}                      # a clean corner: both members cut on the bisector
 
 Nothing is cut by hand.  A member is its profile extruded along its line; each end that meets another member is extended and trimmed:
@@ -269,12 +270,29 @@ def from_json(text):
                 o = next((x for x in p["members"] if x["id"] == j.get("to")), None)
                 if o is not None and member_profile(p, o) is not None and member_curved(o, p):
                     j["kind"] = "conform"
+    _mend_also(p)
     for m in p.get("members", []):                         # a crimped end (an option that was removed) is automatic again
         for e, j in list(m["ends"].items()):
             if j.get("kind") == "crimp":
                 m["ends"][e] = {"kind": "auto"}
     p["version"] = 4
     return p
+
+
+def _mend_also(p):
+    """The second member of a butt or conform ("Add member") is kept only where it makes sense: the joint is a butt or a conform, and the member is in the truss, is not the member
+    itself and is not the first one either."""
+    ids = {m["id"] for m in p.get("members", [])}
+    for m in p.get("members", []):
+        for j in m["ends"].values():
+            a = j.get("also")
+            if a is None:
+                continue
+            if j.get("kind") in ("butt", "conform") and isinstance(a, dict) and a.get("to") in ids and a["to"] not in (m["id"], j.get("to")):
+                a.setdefault("face", None)
+                a.setdefault("gap", "0")
+            else:
+                j.pop("also")
 
 
 def _migrate_profiles(p):
@@ -343,6 +361,8 @@ def remove_member(p, mid):
         for e, j in m["ends"].items():
             if j.get("to") == mid or j.get("with") == mid:
                 m["ends"][e] = {"kind": "auto"}
+            elif (j.get("also") or {}).get("to") == mid:        # the second member of a joint goes: the joint keeps its first one
+                j.pop("also")
     for d in (p["names"], p["place"]):
         for c in d.values():
             c.pop(mid, None)
@@ -352,13 +372,17 @@ def member(p, mid):
     return next((m for m in p["members"] if m["id"] == mid), None)
 
 
-def set_end(p, mid, end, kind, other=None, gap="0", face=None):
-    """Set the joint at one end.  A miter is a pair: the other member's matching end becomes a miter with this one."""
+def set_end(p, mid, end, kind, other=None, gap="0", face=None, also=None):
+    """Set the joint at one end.  A miter is a pair: the other member's matching end becomes a miter with this one.
+    also: for a butt or a conform, the second member the end sits on too: {"to": member id, "face": None | ..., "gap": "0"} (Add member)."""
     m = member(p, mid)
     if kind == "auto" or kind == "free":
         m["ends"][end] = {"kind": kind}
     elif kind in ("butt", "conform"):
-        m["ends"][end] = {"kind": kind, "to": other, "face": face, "gap": str(gap)}
+        j = {"kind": kind, "to": other, "face": face, "gap": str(gap)}
+        if also and also.get("to") not in (None, other, mid):
+            j["also"] = {"to": also["to"], "face": also.get("face"), "gap": str(also.get("gap", "0") or "0")}
+        m["ends"][end] = j
     elif kind == "miter":
         m["ends"][end] = {"kind": "miter", "with": other}
     else:
@@ -639,6 +663,49 @@ class Member:
         ang = 90.0 - math.degrees(math.acos(min(1.0, abs(_dot(g.u, D)))))
         return face, t, (P, D, side_remove), ang, None
 
+    def targets(self, j, end):
+        """The members an end sits on, planned: [(joint, geometry of the other member, t along this member's axis, plan)].  A butt or a conform sits on one member, or on two when it
+        has a second (Add member: a vertical under the peak of two chords); a miter is with one."""
+        other = j.get("to") or j.get("with")
+        o = self.geos.get(other)
+        if o is None:
+            raise TrussError(f"the {end} joint refers to a member that is not in this configuration")
+        if j["kind"] == "miter":
+            return [(j, o, _axis_hit(self.g, o), None)]
+        plan = self.butt_plan(o, j, end)
+        out = [(j, o, plan[1], plan)]
+        a = j.get("also")
+        if a:
+            o2 = self.geos.get(a.get("to"))
+            if o2 is None:
+                raise TrussError(f"the {end} joint refers to a member that is not in this configuration")
+            j2 = {"kind": j["kind"], "to": a["to"], "face": a.get("face"), "gap": a.get("gap", "0")}
+            plan2 = self.butt_plan(o2, j2, end)
+            out.append((j2, o2, plan2[1], plan2))
+        return out
+
+    def cut_butt(self, solid, end, j, o, t, plan, S):
+        """The solid with this end cut to one member it sits on (flat on a face, or the saddle of a round pipe), and what the cut list says of it."""
+        g = self.g
+        face, tt, flat, ang, side = plan
+        if flat is not None:                                                 # a flat face: cut on its plane
+            P, D, side_remove = flat
+            solid = solid - _plane_cutter(_foot(P, D, g.point(t)), D, side_remove, S)       # centred where this member's axis meets the face, not at the other member's start
+            saddle = False
+        else:                                                                # round pipe: the curved saddle
+            ext = 4.0 * (g.w + g.hz + o.w) + 100.0              # the target is cut as if it ran on past its ends, like the flat face line does:
+            other = o.raw(-ext, o.L0 + ext, filled=True)         # a member that overhangs the end of the tube is still cut to its face, not left sticking out
+            gap = num(j.get("gap", "0") or "0", g.names)
+            if gap > 0:
+                from build123d import offset
+                try:
+                    other = offset(other, amount=gap)
+                except Exception:
+                    pass
+            solid = solid - other - _plane_cutter(_foot(o.c0, o.u, g.point(t)), o.u, -side, S)
+            saddle = True
+        return solid, {"to": o.m["id"], "face": face, "angle": round(ang, 3), "saddle": saddle, "shape": "cope" if saddle else "flat"}
+
     def build(self):
         g = self.g
         t0, t1 = 0.0, g.L0
@@ -647,58 +714,36 @@ class Member:
         for end in ("start", "end"):
             j = self.ends[end]
             if j["kind"] in ("butt", "conform", "miter"):
-                other = j.get("to") or j.get("with")
-                o = self.geos.get(other)
-                if o is None:
-                    raise TrussError(f"the {end} joint refers to a member that is not in this configuration")
-                plan = None
-                if j["kind"] in ("butt", "conform"):
-                    plan = self.butt_plan(o, j, end)
-                    t = plan[1]
-                else:
-                    t = _axis_hit(g, o)
-                partner[end] = (j, o, t, plan)
+                partner[end] = self.targets(j, end)
+                ts = [x[2] for x in partner[end]]                     # the end runs out to the farthest of the faces it sits on, and each one then cuts it back
                 if end == "start":
-                    t0 = t - margin
+                    t0 = min(ts) - margin
                 else:
-                    t1 = t + margin
+                    t1 = max(ts) + margin
         if t1 - t0 < 1e-6:
             raise TrussError("the member has no length")
         solid = g.raw(t0, t1)
         S = max(g.L0, 1.0) * 4 + 1000.0
-        for end, (j, o, t, plan) in partner.items():
+        for end, parts in partner.items():
             out = g.u if end == "start" else (-g.u[0], -g.u[1])                      # the direction of the body, away from the joint
-            if j["kind"] in ("butt", "conform"):
-                face, tt, flat, ang, side = plan
-                if flat is not None:                                                 # a flat face: cut on its plane
-                    P, D, side_remove = flat
-                    solid = solid - _plane_cutter(_foot(P, D, g.point(t)), D, side_remove, S)       # centred where this member's axis meets the face, not at the other member's start
-                    saddle = False
-                else:                                                                # round pipe: the curved saddle
-                    ext = 4.0 * (g.w + g.hz + o.w) + 100.0              # the target is cut as if it ran on past its ends, like the flat face line does:
-                    other = o.raw(-ext, o.L0 + ext, filled=True)         # a member that overhangs the end of the tube is still cut to its face, not left sticking out
-                    gap = num(j.get("gap", "0") or "0", g.names)
-                    if gap > 0:
-                        from build123d import offset
-                        try:
-                            other = offset(other, amount=gap)
-                        except Exception:
-                            pass
-                    solid = solid - other - _plane_cutter(_foot(o.c0, o.u, g.point(t)), o.u, -side, S)
-                    saddle = True
-                self.info[end] = {"kind": j["kind"], "to": o.m["id"], "face": face, "angle": round(ang, 3), "saddle": saddle,
-                                  "shape": "cope" if saddle else "flat"}
-            else:
-                so = _axis_hit(o, g)                                                      # where the other member meets this one, along its own axis
-                b = o.u if so < o.L0 / 2 else (-o.u[0], -o.u[1])                          # its body, away from the joint
-                w = _unit((out[0] + b[0], out[1] + b[1])) if math.hypot(out[0] + b[0], out[1] + b[1]) > 1e-9 else None
-                if w is None:
-                    raise TrussError("two members in line cannot be mitered")
-                c = g.point(t)
-                keep = 1 if _cross(w, out) > 0 else -1                                # the side of the bisector where this member is
-                solid = solid - _plane_cutter(c, w, -keep, S)
-                phi = math.degrees(math.acos(min(1.0, abs(_dot(g.u, w)))))
-                self.info[end] = {"kind": "miter", "with": o.m["id"], "angle": round(90.0 - phi, 3)}
+            for k, (j, o, t, plan) in enumerate(parts):
+                if j["kind"] in ("butt", "conform"):
+                    solid, what = self.cut_butt(solid, end, j, o, t, plan, S)
+                    if k == 0:
+                        self.info[end] = {"kind": j["kind"], **what}
+                    else:
+                        self.info[end]["also"] = what                                # the second member of the end (Add member)
+                else:
+                    so = _axis_hit(o, g)                                                      # where the other member meets this one, along its own axis
+                    b = o.u if so < o.L0 / 2 else (-o.u[0], -o.u[1])                          # its body, away from the joint
+                    w = _unit((out[0] + b[0], out[1] + b[1])) if math.hypot(out[0] + b[0], out[1] + b[1]) > 1e-9 else None
+                    if w is None:
+                        raise TrussError("two members in line cannot be mitered")
+                    c = g.point(t)
+                    keep = 1 if _cross(w, out) > 0 else -1                                # the side of the bisector where this member is
+                    solid = solid - _plane_cutter(c, w, -keep, S)
+                    phi = math.degrees(math.acos(min(1.0, abs(_dot(g.u, w)))))
+                    self.info[end] = {"kind": "miter", "with": o.m["id"], "angle": round(90.0 - phi, 3)}
         self.solid = solid
         from build123d import Rot
         self.length = float((Rot(Z=-g.angle) * solid).bounding_box().size.X)             # the longest extrusion: the stock length
@@ -718,13 +763,16 @@ class Member:
         return s
 
     def cut_row(self):
+        def angles(e):
+            i = self.info[e]
+            return ([i["angle"]] if "angle" in i else []) + ([i["also"]["angle"]] if i.get("also") else [])
+
         def end_text(e):
             i = self.info[e]
-            return i["kind"] if i["kind"] == "free" else f"{i['kind']} {i['angle']}"
+            return i["kind"] if i["kind"] == "free" else f"{i['kind']} " + "/".join(str(a) for a in angles(e))
         return {"member": self.m["name"], "profile": self.g.prof["kind"], "params": {k: num(v, self.g.names) for k, v in self.g.prof["params"].items()},
                 "length": round(self.length, 3), "start": self.info["start"], "end": self.info["end"],
-                "start_angles": [self.info["start"]["angle"]] if "angle" in self.info["start"] else [],
-                "end_angles": [self.info["end"]["angle"]] if "angle" in self.info["end"] else [],
+                "start_angles": angles("start"), "end_angles": angles("end"),
                 "start_text": end_text("start"), "end_text": end_text("end")}
 
 
@@ -772,6 +820,10 @@ class Built:
                     pending[e] = j.get("to") or j.get("with")
                 else:
                     ends[e] = dict(j)
+                    a = j.get("also")
+                    if a and a.get("to") in self.unprofiled:       # the member added to this end has no profile yet: the end sits on the first one until it has
+                        ends[e].pop("also")
+                        pending[e] = a["to"]
             if pending:
                 self.waiting[m["id"]] = pending
             self.resolved[m["id"]] = {e: dict(j, auto=(m["ends"].get(e) or {"kind": "auto"})["kind"] == "auto") for e, j in ends.items()}
@@ -799,7 +851,7 @@ class Built:
 
     def member_key(self, g, resolved, geos):
         """Everything that decides what this member's solid is: its own geometry, how its two ends were resolved, and the geometry of the members it joins."""
-        partners = sorted({j.get(k) for j in resolved.values() for k in ("to", "with") if j.get(k) is not None})
+        partners = sorted({x for j in resolved.values() for x in (j.get("to"), j.get("with"), (j.get("also") or {}).get("to")) if x is not None})
         return json.dumps([self.geo_key(g), resolved, [self.geo_key(geos[p]) for p in partners if p in geos]], sort_keys=True, default=str)
 
     def shape_key(self, mid):
@@ -822,10 +874,12 @@ class Built:
                             msgs.append(f"A miter of two different sections leaves them not touching ({a['name']} and {o['name']}). Use a Butt Connect: the larger member runs through.")
                     except TrussError:
                         pass
-                elif j["kind"] == "butt" and j.get("face") in (None, "left", "right"):
-                    o = tc_member(self.project, j.get("to"))
-                    if o is not None and member_curved(o, self.project):
-                        msgs.append(f"Butt Connect on {o['name']} touches along a line only, because its side is curved. Use Conform Connect.")
+                elif j["kind"] == "butt":
+                    for jj in (j, j.get("also")):                                  # the member it sits on, and the second one (Add member)
+                        if jj and jj.get("face") in (None, "left", "right"):
+                            o = tc_member(self.project, jj.get("to"))
+                            if o is not None and member_curved(o, self.project):
+                                msgs.append(f"Butt Connect on {o['name']} touches along a line only, because its side is curved. Use Conform Connect.")
             if msgs:
                 self.warnings[mid] = "\n".join(dict.fromkeys(msgs))
 
@@ -920,25 +974,28 @@ class Built:
             return None
 
     def joint_highlights(self, mid):
-        """[(shape, ok)] the faces the joints of member mid sit on, for drawing: ok=False when the joint could not be built (the face is drawn red)."""
+        """[(shape, ok)] the faces the joints of member mid sit on, for drawing: ok=False when the joint could not be built (the face is drawn red).  An end with a second
+        member (Add member) shows the face of each."""
         out = []
         for e in ("start", "end"):
             j = (self.resolved.get(mid) or {}).get(e)
             if not j or j["kind"] not in ("butt", "conform"):
                 continue
-            mb, o = self.members.get(mid), self.members.get(j["to"])
-            if o is None:
-                continue
-            try:
-                g = Geo(self.project, tc_member(self.project, mid), self.source.lines(self.config)[tc_member(self.project, mid)["line"]], self.source.names(self.config))
-                face = j.get("face")
-                if face not in Member.FACES:
-                    face = "left" if _dot(_sub(g.point(0.0 if e == "end" else g.L0), o.g.c0), o.g.nl) > 0 else "right"
-            except Exception:
-                continue
-            sh = self.face_shape(j["to"], face, curved=(j["kind"] == "conform"))
-            if sh is not None:
-                out.append((sh, mb is not None and mid not in self.errors))
+            mb = self.members.get(mid)
+            for jj in (j, j.get("also") and {"kind": j["kind"], **j["also"]}):
+                o = self.members.get(jj["to"]) if jj else None
+                if o is None:
+                    continue
+                try:
+                    g = Geo(self.project, tc_member(self.project, mid), self.source.lines(self.config)[tc_member(self.project, mid)["line"]], self.source.names(self.config))
+                    face = jj.get("face")
+                    if face not in Member.FACES:
+                        face = "left" if _dot(_sub(g.point(0.0 if e == "end" else g.L0), o.g.c0), o.g.nl) > 0 else "right"
+                except Exception:
+                    continue
+                sh = self.face_shape(jj["to"], face, curved=(j["kind"] == "conform"))
+                if sh is not None:
+                    out.append((sh, mb is not None and mid not in self.errors))
         return out
 
     def assembly(self):
