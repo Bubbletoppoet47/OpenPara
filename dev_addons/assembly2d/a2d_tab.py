@@ -2,12 +2,12 @@
 a2d_tab.py - the 2D Assembly tab: a ribbon (Layout, Relations), the Outline + Details column on the left, the workspace in the middle (a2d_canvas) and a status line.  It looks and
 behaves like the Part and Drawing windows.
 
-A 2D assembly puts parts and assemblies on a flat workspace as lines (hidden lines removed, seen from one side: Top, Front, Right, Back, Left or Bottom), where each one is a BODY that can be
+A 2D assembly puts parts and assemblies on a flat workspace as lines (hidden lines removed, each one seen from its own side: Top, Front, Right, Back, Left or Bottom), and is a BODY that can be
 moved, turned, fixed and tied to the others with relations (coincident, concentric, collinear, parallel, perpendicular, horizontal, vertical, tangent, distance, angle, pinned point).  Dragging a
 body snaps it to the points and lines of the others and makes the relation when it is let go.  What it stands for is a real 3D assembly (to_assembly), which a Drawing, an analysis or another
 assembly can take.
 
-Files: .op2da (JSON: the copies of the models, the bodies and their places, the relations; the lines of the view are kept so it opens without the CAD kernel).
+Files: .op2da (JSON: the copies of the models, the bodies and their places, the relations; the lines of every side that is shown are kept so it opens without the CAD kernel).
 In a Workbench block ("2D Assembly") it works like the Assembly block: the Parts cell OFFERS the parts and assemblies wired into it to Insert Component (insert_hook), which inserts them LINKED (they
 follow their block: link_hook, link_rebuild); anything else inserted is a plain copy.
 """
@@ -69,12 +69,9 @@ class Assembly2DTab(QWidget):
         self.ribbon.setFixedHeight(104)
         self.ribbon.setDocumentMode(True)
         self.ribbon.setTabPosition(QTabWidget.TabPosition.South)
-        views = [(v, I.VIEW_ICON[v], v) for v in M.VIEWS]
         self.ribbon.addTab(self.ribbon_page([
             ("insert", "a2_insert", "Insert\nComponent", "Put a part or an assembly on the workspace: the ones wired into the block first (they follow their part), or a file.  The first body is fixed",
              lambda: self.insert_command()),
-            ("view", "a2_top", "Top\nView", "Look at everything from another side (Top, Front, Right, Back, Left, Bottom).  Always hidden lines removed: this is not a drawing.  The bodies keep their places",
-             lambda v: self.set_view(v), views),
             "|",
             ("select", "a2_select", "Select", "Pick and drag bodies (ends the tool that is open)", lambda: self.finish_tool()),
             ("rotate", "a2_rotate", "Rotate\nBody", "Click a point of a body and turn it about that point; it snaps square", lambda: self.start_tool("rotate")),
@@ -232,8 +229,6 @@ class Assembly2DTab(QWidget):
         self.outline.rebuild()
         self.details.show_for(self.pick if self.pick_exists(self.pick) else None)
         self.dof_lbl.setText(self.a.status_text())
-        self.act["view"].setText(f"{self.a.view}\nView")
-        self.act["view"].setIcon(I.icon(I.VIEW_ICON[self.a.view], 36))
         for k, st in (("undo", self.undo_stack), ("redo", self.redo_stack)):
             self.act[k].setEnabled(bool(st))
         self.update_buttons()
@@ -419,7 +414,7 @@ class Assembly2DTab(QWidget):
 
     def insert_files(self, files):
         """The parts and assemblies to put on the workspace: paths of files, or {"name", "kind", "text", "link"} (the Workbench: the JSON of a part or assembly of the project; "link" = the
-        block it follows, or None for a copy).  Each is drawn from the current view; then they follow the pointer one after another, a click puts one down.  -> [model ids]."""
+        block it follows, or None for a copy).  Each is drawn from the Top (a right click while it follows the pointer chooses another side); then they follow the pointer one after another, a click puts one down.  -> [model ids]."""
         self.drop_unused()
         mids = []
         for f in files:
@@ -458,13 +453,15 @@ class Assembly2DTab(QWidget):
             self.a.shapes.pop(m["id"], None)
 
     def on_place(self, mid, x, y):
-        ok, bid = self.guard(self.a.add_body, mid, x, y)
+        view = (self.canvas.ghost or {}).get("view", M.DEFAULT_VIEW)
+        ok, bid = self.guard(self.a.add_body, mid, x, y, view=view)
         if not ok:
             self.canvas.end_place()
             return
         self.queue = self.queue[1:] if self.queue and self.queue[0] == mid else self.queue
         if self.queue:
-            self.canvas.ghost = {"mid": self.queue[0]}
+            same = self.queue[0] == mid
+            self.canvas.ghost = {"mid": self.queue[0], "view": view if same else M.DEFAULT_VIEW}
         fixed = self.a.body(bid)["fixed"]
         self.commit("place")
         self.canvas.set_selected(bid)
@@ -476,10 +473,10 @@ class Assembly2DTab(QWidget):
             self.drop_unused()
             self.after_change()
 
-    def place_another(self, mid):
-        """Another body of a model that is already in the document."""
+    def place_another(self, mid, view=M.DEFAULT_VIEW):
+        """Another body of a model that is already in the document (from the same side as the one it was made from)."""
         self.queue = [mid]
-        self.canvas.begin_place(mid)
+        self.canvas.begin_place(mid, view)
 
     # ------------------------------------------------------------------------------------------------------------------------ the Workbench: linked models
     def link_sources(self, fresh=True):
@@ -566,19 +563,22 @@ class Assembly2DTab(QWidget):
         return w
 
     # ------------------------------------------------------------------------------------------------------------------------ editing
-    def set_view(self, view):
+    def set_body_view(self, bid, view):
+        """Turn ONE body to another side (its right-click menu: Select View; the Side box of its Details).  Nothing else on the workspace changes."""
         self.canvas.tool_end()
         self.canvas.end_place()
-        if view == self.a.view:
+        if not self.a.has_body(bid):
+            return False
+        b = self.a.body(bid)
+        if view == b.get("view", M.DEFAULT_VIEW):
             return True
-        ok, lost = self.guard(self.a.set_view, view)
+        ok, lost = self.guard(self.a.set_body_view, bid, view)
         if not ok:
             self.after_change(reset=True)
             return False
-        self.commit("view", reset=True)
-        self.canvas.fit()
-        self.status.say(f"Seen from the {view.lower()} now: the bodies keep their places." + (f"  {lost} relation{'s' if lost != 1 else ''} lost their lines in this view (red)." if lost else ""),
-                        "warn" if lost else "info")
+        self.commit("side", reset=True)
+        self.status.say(f"{b['name']} is shown from its {view.lower()} now; the other bodies stay as they are." +
+                        (f"  {lost} relation{'s' if lost != 1 else ''} of it lost their lines on this side (red): delete them, or turn it back." if lost else ""), "warn" if lost else "info")
         return True
 
     def set_fixed(self, bid, flag):
@@ -703,7 +703,19 @@ class Assembly2DTab(QWidget):
             return None
         return self.pick_menu(pk, gpos)
 
+    def side_menu(self, menu, current, fn):
+        """"Select View" with the six sides (the current one is ticked); choosing one calls fn(side)."""
+        sub = menu.addMenu(I.icon(I.VIEW_ICON[current], 18), "Select View")
+        for v in M.VIEWS:
+            act = sub.addAction(I.icon(I.VIEW_ICON[v], 20), v)
+            act.setCheckable(True)
+            act.setChecked(v == current)
+            act.triggered.connect(lambda _checked=False, v=v: fn(v))
+        return sub
+
     def canvas_menu(self, bid, gpos):
+        if bid == "ghost":
+            return self.ghost_menu(gpos)
         if bid is not None:
             return self.pick_menu(("body", bid), gpos)
         m = QMenu(self)
@@ -712,13 +724,27 @@ class Assembly2DTab(QWidget):
         m.exec(gpos)
         return m
 
+    def ghost_menu(self, gpos):
+        """The right click while a body follows the pointer: the side it is put down with, or stop."""
+        g = self.canvas.ghost
+        if g is None:
+            return None
+        m = QMenu(self)
+        self.side_menu(m, g["view"], self.canvas.set_ghost_view)
+        m.addSeparator()
+        m.addAction("Stop placing", lambda: self.canvas.end_place())
+        m.exec(gpos)
+        return m
+
     def pick_menu(self, pk, gpos):
         kind, i = pk
         m = QMenu(self)
         if kind == "body" and self.a.has_body(i):
             b = self.a.body(i)
+            self.side_menu(m, b.get("view", M.DEFAULT_VIEW), lambda v: self.set_body_view(i, v))
+            m.addSeparator()
             m.addAction("Float" if b["fixed"] else "Fix", lambda: self.set_fixed(i, not b["fixed"]))
-            m.addAction("Place another copy", lambda: self.place_another(b["model"]))
+            m.addAction("Place another copy", lambda: self.place_another(b["model"], b.get("view", M.DEFAULT_VIEW)))
             if self.link_hook is not None and self.a.model(b["model"]).get("src"):
                 m.addAction("Edit the part", lambda: self.edit_linked(b["model"]))
             m.addSeparator()

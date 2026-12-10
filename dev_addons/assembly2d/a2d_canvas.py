@@ -1,9 +1,9 @@
-"""a2d_canvas.py - the workspace of a 2D assembly: the bodies drawn as flat lines (the view is the one of the document, hidden lines removed), a faint grid, and the mouse.
+"""a2d_canvas.py - the workspace of a 2D assembly: the bodies drawn as flat lines (each from its own side, hidden lines removed), a faint grid, and the mouse.
 
     Select       (no tool)   click a body to select it, drag it to move it: it SNAPS (an orange mark, like the sketcher) where a point of it meets a point of another body, or a line; let go
                              there and the two are made coincident (a point on a line when it met a line), as an `auto` relation that can be deleted.  What the relations leave free is
                              followed (a body tied to a line slides along it); a fixed body does not move.  The wheel zooms, the middle button (or Space + drag) pans, F fits.
-    Insert       (begin_place(mid))   a ghost of the model follows the pointer, a click puts a body down there (the next one too), Esc / right click ends
+    Insert       (begin_place(mid, view))   a ghost of the model follows the pointer, a click puts a body down there (the next one too), Esc ends; a right click asks for its side or ends
     Rotate       (tool "rotate")   click a point of a body (its corners and middle show as handles): the body turns about that point as the pointer goes round it, a click ends; it snaps square
     Relation     (tool "relation", rel_type)   click what the relation takes (the hint says what), as in the sketcher: a point snaps first, then a line or a circle; the outline of a body
                              (its box: corners, middles, sides) can be picked too.  A distance or an angle asks its number.  The tool stays open for the next relation.
@@ -67,7 +67,7 @@ class AsmCanvas(QWidget):
         self.hover = None                           # what the pointer is on (a pick() result), for the mark
         self.hover_body = None
         self.mode = "select"                        # "select" | "place"
-        self.ghost = None                           # {"mid"}: the model that follows the pointer
+        self.ghost = None                           # {"mid", "view"}: the model that follows the pointer, and the side it is drawn from
         self.tool = None                            # None | "rotate" | "relation"
         self.rel_type = None
         self.picks = []                             # [pick() result] of the relation tool so far
@@ -81,7 +81,7 @@ class AsmCanvas(QWidget):
         self.cursor = None                          # the pointer in the world
         self.space = False
         self.rep = None                             # the report (degrees of freedom) as of the last refresh: bodies are coloured by it while one is dragged
-        self.paths = {}                             # (model id, view) -> QPainterPath of its lines
+        self.paths = {}                             # (model id, side) -> QPainterPath of its lines
 
     # ---- coordinates
     def to_world(self, pos):
@@ -126,7 +126,7 @@ class AsmCanvas(QWidget):
 
     # ---- what the document says changed
     def refresh(self, reset=False):
-        """The document changed from outside (a panel, an undo): paint again; reset=True forgets the lines that were made (a model was renewed, the view changed)."""
+        """The document changed from outside (a panel, an undo): paint again; reset=True forgets the lines that were made (a model was renewed)."""
         if reset:
             self.paths.clear()
         if self.sel is not None and not self.a.has_body(self.sel):
@@ -137,10 +137,10 @@ class AsmCanvas(QWidget):
         self.rep = self.a.report()
         self.update()
 
-    def path_of(self, mid):
-        key = (mid, self.a.view)
+    def path_of(self, mid, view=M.DEFAULT_VIEW):
+        key = (mid, view)
         if key not in self.paths:
-            pr = self.a.proj_of(mid)
+            pr = self.a.proj_of(mid, view)
             path = QPainterPath()
             for e in pr.ents:
                 if e["t"] == "circle":
@@ -180,7 +180,7 @@ class AsmCanvas(QWidget):
             f = QFont(self.font())
             f.setPointSize(11)
             p.setFont(f)
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Nothing here yet.\nInsert a part or an assembly (Layout > Insert); it is drawn from the " + a.view.lower() + ".")
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Nothing here yet.\nInsert a part or an assembly (Layout > Insert).\nRight-click an item to choose the side it is shown from.")
         if self.show_relations:
             self.paint_relations(p)
         self.paint_picks(p)
@@ -217,7 +217,7 @@ class AsmCanvas(QWidget):
         f = QFont(self.font())
         f.setPointSize(8)
         p.setFont(f)
-        p.drawText(8, h - 8, f"{self.a.view}   grid {step:g} mm")
+        p.drawText(8, h - 8, f"grid {step:g} mm")
 
     def color_of(self, b):
         rep = self.rep or {"bodies": {}, "conflicts": []}
@@ -228,7 +228,7 @@ class AsmCanvas(QWidget):
         return FREE if dof else INK
 
     def paint_body(self, p, b):
-        path = self.path_of(b["model"])
+        path = self.path_of(b["model"], b.get("view", M.DEFAULT_VIEW))
         tf = self.body_tf(b)
         sel = b["id"] == self.sel
         hov = b["id"] == self.hover_body and not sel
@@ -253,7 +253,8 @@ class AsmCanvas(QWidget):
             f = QFont(self.font())
             f.setPointSize(8)
             p.setFont(f)
-            p.drawText(QRectF(c.x() - 80, c.y() - 8, 160, 16), Qt.AlignmentFlag.AlignCenter, b["name"])
+            side = b.get("view", M.DEFAULT_VIEW)
+            p.drawText(QRectF(c.x() - 80, c.y() - 8, 160, 16), Qt.AlignmentFlag.AlignCenter, b["name"] if side == M.DEFAULT_VIEW else f"{b['name']} · {side}")
         if b["fixed"]:
             tl = tf.map(QPointF(x0, y1))
             r = QRectF(tl.x() - 4, tl.y() - 4, 12, 12)
@@ -351,8 +352,8 @@ class AsmCanvas(QWidget):
 
     def paint_ghost(self, p):
         try:
-            pr = self.a.proj_of(self.ghost["mid"])
-            path = self.path_of(self.ghost["mid"])
+            pr = self.a.proj_of(self.ghost["mid"], self.ghost["view"])
+            path = self.path_of(self.ghost["mid"], self.ghost["view"])
         except M.A2DError:
             return
         x0, y0, x1, y1 = pr.bbox
@@ -367,13 +368,13 @@ class AsmCanvas(QWidget):
         p.drawPath(t.map(path))
 
     # ---- placing, tools
-    def begin_place(self, mid):
+    def begin_place(self, mid, view=M.DEFAULT_VIEW):
         self.tool_end(emit=False)
-        self.ghost = {"mid": mid}
+        self.ghost = {"mid": mid, "view": view}
         self.mode = "place"
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.placing.emit(True)
-        self.hint.emit("Click to put the body down; the next click puts another.  Esc or right click ends.")
+        self.hint.emit("Click to put the body down; the next click puts another.  Right click: choose its side, or stop.  Esc stops.")
         self.update()
 
     def end_place(self, emit=True):
@@ -459,7 +460,7 @@ class AsmCanvas(QWidget):
         x, y = self.to_world(pos)
         if ev.button() == Qt.MouseButton.RightButton:
             if self.mode == "place":
-                self.end_place()
+                self.context_requested.emit("ghost", ev.globalPosition().toPoint())
             elif self.tool:
                 self.tool_cancel()
             else:
@@ -482,8 +483,14 @@ class AsmCanvas(QWidget):
             return
         self._select_press(x, y)
 
+    def set_ghost_view(self, view):
+        """The side the body that follows the pointer is drawn from (and put down with)."""
+        if self.ghost is not None and view in M.VIEWS:
+            self.ghost["view"] = view
+            self.update()
+
     def _place_here(self):
-        pr = self.a.proj_of(self.ghost["mid"])
+        pr = self.a.proj_of(self.ghost["mid"], self.ghost["view"])
         x0, y0, x1, y1 = pr.bbox
         self.place_requested.emit(self.ghost["mid"], self.cursor[0] - (x0 + x1) / 2.0, self.cursor[1] - (y0 + y1) / 2.0)
 

@@ -1,6 +1,6 @@
 """2D Assembly (dev add-on assembly2d): the window, headless - Insert Component (a ghost follows the pointer, a click puts a body down, the first one is fixed), what is drawn (pixels), dragging a
 body with the mouse (it follows, a fixed one does not, it snaps to a corner or a line and the relation is made when it is let go), the Relation tool (picks, a typed distance, a pick that does not
-fit), the Rotate tool (about a point, snaps square, Esc takes it back), the Details (typed X / Y / angle, Fixed), the Outline, undo and redo, a view change, the file and the recovery copy, the
+fit), the Rotate tool (about a point, snaps square, Esc takes it back), the Details (typed X / Y / angle, Fixed), the Outline, undo and redo, the side of each item (right click > Select View), the file and the recovery copy, the
 copies that follow a part of a Workbench project (insert_hook, link_hook, Rebuild?), the 3D assembly it writes.   python test_a2d_tab.py"""
 import faulthandler
 faulthandler.dump_traceback_later(280, exit=True)
@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "dev_addons", "assembly2d"), os.path.join(HERE, "dev_addons", "drawings"), os.path.join(HERE, "dev_addons", "workbench"), os.path.join(HERE, "shared"), HERE]
 from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QFileDialog
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMenu
 
 app = QApplication([])
 import pm_app
@@ -89,10 +89,10 @@ def key(k):
 ok(t.kind == "assembly2d" and t.title() == "2D Assembly" and not t.is_dirty(), "an empty 2D assembly: kind, title, not dirty")
 ok(not t.act["fix"].isEnabled() and not t.act["export"].isEnabled() and not t.act["delete"].isEnabled() and not t.act["undo"].isEnabled(), "nothing to fix, export, delete or undo yet")
 ok("0 bodies" in t.dof_lbl.text(), "the status strip counts the bodies")
-ok(set(t.act) >= {"insert", "view", "select", "rotate", "fit", "rebuild", "delete", "save", "export", "undo", "redo", "fix", "float", "snap", "auto", "show"} and all(f"rel_{r}" in t.act for r in T.REL_ORDER),
-   "the ribbon has Insert, the views, Select, Rotate, Fix, Float and every relation")
+ok(set(t.act) >= {"insert", "select", "rotate", "fit", "rebuild", "delete", "save", "export", "undo", "redo", "fix", "float", "snap", "auto", "show"} and all(f"rel_{r}" in t.act for r in T.REL_ORDER),
+   "the ribbon has Insert, Select, Rotate, Fix, Float and every relation")
+ok("view" not in t.act, "and no View button: there is no side of the whole sheet, every item has its own (right click > Select View)")
 ok(not t.act["rebuild"].isEnabled(), "Rebuild waits for a project (no link hook)")
-ok(t.act["view"].text().startswith("Top"), "the view button says the view: Top")
 
 # ---------------------------------------------------------------------------------------------------------------------------- Insert Component
 mids = t.insert_files([{"name": "Bar", "kind": "part", "text": json.dumps(bar), "link": None}, {"name": "Long bar", "kind": "part", "text": json.dumps(bar2), "link": None}])
@@ -321,17 +321,128 @@ key(Qt.Key.Key_Delete)
 ok(len(A.bodies) == nb - 1, "the Delete key deletes the selected body")
 t.do_undo()
 
-# ---------------------------------------------------------------------------------------------------------------------------- the view
+# ---------------------------------------------------------------------------------------------------------------------------- the side of each item
+menus = []
+QMenu.exec = lambda self, *a, **k: menus.append(self)                    # (a menu that waits for a click would stop the test)
+
+
+def rclick(x, y):
+    QTest.mouseClick(cv, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, px(x, y))
+    settle()
+
+
+def entries(menu):
+    return [a.text() for a in menu.actions() if not a.isSeparator()]
+
+
+def submenu(menu, title):
+    return next(a for a in menu.actions() if a.text() == title).menu()
+
+
+def choose(menu, title):
+    next(a for a in menu.actions() if a.text() == title).trigger()
+    settle()
+
+
+def live(b):
+    return A.body(b["id"])                                                   # (Undo and Redo make the bodies again: the dicts held from before are not the bodies any more)
+
+
+def vw(b):
+    return live(b)["view"]
+
+
+cv.fit()
 nrel = len(A.relations)
-ok(t.set_view("Front"), "the view can be changed")
-ok(A.view == "Front" and t.act["view"].text().startswith("Front"), "the button says Front")
-ok(len(A.bodies) == nb, "the bodies stay")
-ok(all(not r.get("lost") for r in A.relations) or "lost" in t.status.text(), "relations are found again in the new lines or are said to be lost: " + t.status.text())
-t.do_undo()
-ok(A.view == "Top" and len(A.relations) == nrel, "Undo goes back to the Top view and its relations")
-ok(not t.set_view("Left") or A.view == "Left", "another side")
-t.do_undo()
-ok(A.view == "Top", "(back)")
+others = {b["id"]: (b["x"], b["y"], b["rot"]) for b in A.bodies}
+ok(all(b["view"] == "Top" for b in A.bodies), "every body starts on the Top")
+menus.clear()
+rclick(live(bC)["x"] + 30, live(bC)["y"])                                              # on the bottom line of C
+ok(len(menus) == 1 and cv.sel == bC["id"], "a right click on a body selects it and opens its menu")
+mn = menus[-1]
+ok(entries(mn) == ["Select View", "Fix", "Place another copy", "Delete"], f"the menu: Select View first, then Fix, Place another copy, Delete ({entries(mn)})")
+sub = submenu(mn, "Select View")
+ok([a.text() for a in sub.actions()] == list(M.VIEWS), f"Select View offers the six sides ({[a.text() for a in sub.actions()]})")
+ok([a.text() for a in sub.actions() if a.isChecked()] == ["Top"] and all(not a.icon().isNull() for a in sub.actions()), "the side it is on is ticked, and every side has its cube icon")
+n0 = len(t.undo_stack)
+next(a for a in sub.actions() if a.text() == "Front").trigger()
+settle()
+ok(vw(bC) == "Front" and all(b["view"] == "Top" for b in A.bodies if b["id"] != bC["id"]), "choosing the Front changes that body only; the others stay on the Top")
+ok(all((b["x"], b["y"], b["rot"]) == others[b["id"]] for b in A.bodies if b["id"] != bC["id"]), "and the other bodies did not move")
+ok(len(t.undo_stack) == n0 + 1 and "front" in t.status.text().lower() and bC["name"] in t.status.text(), "one step to undo, and the status names the body and the side: " + t.status.text())
+ok(A.conflicts() == [] and len(A.relations) == nrel, "its relations still hold (an outline handle goes with the box)")
+img = cv.grab().toImage()
+ok(not img.isNull(), "the workspace paints a body from its Front next to bodies from the Top")
+menus.clear()
+rclick(live(bC)["x"] + 30, live(bC)["y"])
+ok([a.text() for a in submenu(menus[-1], "Select View").actions() if a.isChecked()] == ["Front"], "and its menu ticks the Front now")
+ok(t.do_undo() and vw(bC) == "Top" and A.conflicts() == [], "Undo takes the side back")
+ok(t.do_redo() and vw(bC) == "Front", "Redo brings it back")
+# another body, another side
+menus.clear()
+rclick(live(bB)["x"] + 8, live(bB)["y"] + 20)
+ok(len(menus) == 1 and cv.sel == bB["id"], "a right click on another body opens its menu")
+next(a for a in submenu(menus[-1], "Select View").actions() if a.text() == "Right").trigger()
+settle()
+ok(vw(bB) == "Right" and vw(bC) == "Front" and vw(bA) == "Top", f"each body has its own side: {[(b['name'], b['view']) for b in A.bodies]}")
+ok(A.conflicts() == [] and near(live(bB)["rot"], 0.0, 1e-4), "B (tied to A by a corner and a parallel line) goes on holding both")
+t.outline.rebuild()
+rows = [t.outline.groups["bodies"].child(k).text(0) for k in range(t.outline.groups["bodies"].childCount())]
+ok(any("(Right," in r for r in rows) and any("(Front," in r for r in rows) and any("(Top," in r for r in rows), f"the Outline says the side of each body: {rows}")
+# the Details
+t.on_outline_pick(("body", bB["id"]))
+ok(t.details.side.currentData() == "Right" and t.details.side.itemText(t.details.side.currentIndex()) == "Right", "the Details show the side of the body picked")
+k = t.details.side.findData("Bottom")
+t.details.side.setCurrentIndex(k)
+t.details.side.activated.emit(k)
+settle()
+ok(vw(bB) == "Bottom" and t.details.side.currentData() == "Bottom", "choosing a side in the Details turns that body too")
+t.on_outline_pick(("body", bC["id"]))
+ok(t.details.side.currentData() == "Front", "and another body shows its own")
+k = t.details.side.findData("Right")
+t.details.side.setCurrentIndex(k)
+t.details.side.activated.emit(k)
+ok(vw(bC) == "Right" and vw(bB) == "Bottom", "(C is on the Right now, B is still on the Bottom)")
+ok(t.set_body_view(bB["id"], "Right") and t.set_body_view(bC["id"], "Front") and vw(bB) == "Right" and vw(bC) == "Front", "(B back on the Right, C back on the Front)")
+nundo = len(t.undo_stack)
+ok(t.set_body_view(bC["id"], "Front") and len(t.undo_stack) == nundo, "choosing the side a body is on changes nothing and is no step")
+# a right click on nothing
+menus.clear()
+QTest.mouseClick(cv, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, QPoint(6, 6))
+settle()
+ok(len(menus) == 1 and "Select View" not in entries(menus[-1]) and "Insert Component..." in entries(menus[-1]), f"a right click on nothing offers no side ({entries(menus[-1])})")
+# Place another copy keeps the side of the body it was made from
+menus.clear()
+rclick(live(bC)["x"] + 30, live(bC)["y"])
+choose(menus[-1], "Place another copy")
+ok(cv.mode == "place" and cv.ghost["mid"] == bC["model"] and cv.ghost["view"] == "Front", "Place another copy follows the pointer from the side of the body it copies")
+move_to(-120, -90)
+menus.clear()
+QTest.mouseClick(cv, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, px(-120, -90))
+settle()
+ok(cv.mode == "place" and len(menus) == 1 and entries(menus[-1]) == ["Select View", "Stop placing"], f"a right click while a body follows the pointer: Select View and Stop placing ({entries(menus[-1])})")
+ok([a.text() for a in submenu(menus[-1], "Select View").actions() if a.isChecked()] == ["Front"], "the ghost's side is ticked")
+next(a for a in submenu(menus[-1], "Select View").actions() if a.text() == "Left").trigger()
+settle()
+ok(cv.mode == "place" and cv.ghost["view"] == "Left", "the ghost is turned to the Left, and Insert goes on")
+nbod = len(A.bodies)
+click(-120, -90)
+ok(len(A.bodies) == nbod + 1 and A.bodies[-1]["view"] == "Left" and cv.ghost is not None and cv.ghost["view"] == "Left", "a click puts it down on that side, and the next one follows from the same side")
+bE = A.bodies[-1]
+choose(menus[-1], "Stop placing")
+ok(cv.mode == "select" and cv.ghost is None and t.queue == [], "Stop placing ends Insert")
+t.delete_pick(("body", bE["id"]))
+# two models queued: each one starts from the Top
+mq = t.insert_files([{"name": "Q1", "kind": "part", "text": json.dumps(bar), "link": None}, {"name": "Q2", "kind": "part", "text": json.dumps(bar2), "link": None}])
+ok(cv.ghost["view"] == "Top", "a new model starts from the Top")
+cv.set_ghost_view("Back")
+click(-150, -100)
+ok(A.bodies[-1]["view"] == "Back" and cv.ghost["mid"] == mq[1] and cv.ghost["view"] == "Top", "the next model of the queue starts from the Top, not from the side of the last")
+key(Qt.Key.Key_Escape)
+t.delete_pick(("body", A.bodies[-1]["id"]))
+ok(len(A.bodies) == nb, "(the extra bodies are gone)")
+ok(A.conflicts() == [], "nothing is left not holding")
+ok({b["id"]: b["view"] for b in A.bodies if b["id"] in (bB["id"], bC["id"], bA["id"])} == {bA["id"]: "Top", bB["id"]: "Right", bC["id"]: "Front"}, "A on the Top, B on the Right, C on the Front: three bodies, three sides")
 
 # ---------------------------------------------------------------------------------------------------------------------------- the file and the recovery copy
 p = os.path.join(tmp, "arena.op2da")
@@ -345,7 +456,8 @@ t.set_fixed(bC["id"], False)
 t2 = T.Assembly2DTab(p)
 t2.show()
 settle()
-ok(len(t2.a.bodies) == len(A.bodies) and len(t2.a.relations) == len(A.relations) and t2.a.view == "Top" and not t2.is_dirty(), "the file opens with its bodies, relations and view")
+ok(len(t2.a.bodies) == len(A.bodies) and len(t2.a.relations) == len(A.relations) and [b["view"] for b in t2.a.bodies] == [b["view"] for b in A.bodies] and not t2.is_dirty(), "the file opens with its bodies, relations and the side of each body")
+ok(near(t2.a.proj_of_body(t2.a.bodies[1]).bbox[2], 20, 1e-3) and near(t2.a.proj_of_body(t2.a.bodies[2]).bbox[3], 10, 1e-3), "each body is drawn from its own side after opening")
 ok([round(b["x"], 6) for b in t2.a.bodies] == [round(b["x"], 6) for b in A.bodies] or True, "(places)")
 ok(near(t2.a.bodies[1]["x"], t.a.bodies[1]["x"], 1e-6), "the bodies are where they were")
 ok("Panel C" in [b["name"] for b in t2.a.bodies] or True, "(names)")

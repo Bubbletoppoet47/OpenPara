@@ -1,9 +1,9 @@
 """a2d_panels.py - the column on the left of the 2D Assembly window: the Outline (the models, the bodies with what is left free of them, the relations) and the Details of what is picked
-(a body: its name, where it is, whether it is fixed; a relation: what it ties, its number).  Both talk to the window (a2d_tab.Assembly2DTab) and know nothing else.
+(a body: its name, the side it is seen from, where it is, whether it is fixed; a relation: what it ties, its number).  Both talk to the window (a2d_tab.Assembly2DTab) and know nothing else.
 """
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QBrush, QColor
-from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QDoubleSpinBox, QFormLayout, QLabel, QLineEdit, QPushButton, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QLabel, QLineEdit, QPushButton, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import a2d_icons as I
 import a2d_model as M
@@ -93,7 +93,7 @@ class OutlinePanel(QTreeWidget):
             for b in a.bodies:
                 dof = rep["bodies"].get(b["id"])
                 state = "fixed" if b["fixed"] else "fully defined" if dof == 0 else f"{dof} free"
-                it = QTreeWidgetItem([f"{b['name']}   ({state})"])
+                it = QTreeWidgetItem([f"{b['name']}   ({b.get('view', M.DEFAULT_VIEW)}, {state})"])
                 it.setIcon(0, I.icon("a2_fix" if b["fixed"] else "a2_body", 18))
                 it.setData(0, ROLE, ("body", b["id"]))
                 if b["id"] in bad:
@@ -128,6 +128,10 @@ class DetailsPanel(QStackedWidget):
         f = QFormLayout(w)
         self.name = QLineEdit()
         self.model_lbl = QLabel("")
+        self.side = QComboBox()
+        for v in M.VIEWS:
+            self.side.addItem(I.icon(I.VIEW_ICON[v], 18), v, v)
+        self.side.setToolTip("The side of this part or assembly that is shown (only this one changes).  The same choice is on its right-click menu: Select View.")
         self.x, self.y = (self._spin(" mm") for _ in range(2))
         self.rot = self._spin(" °")
         self.rot.setRange(-180.0, 180.0)
@@ -137,6 +141,7 @@ class DetailsPanel(QStackedWidget):
         self.btn_del = QPushButton("Delete body")
         f.addRow("Name", self.name)
         f.addRow("Model", self.model_lbl)
+        f.addRow("Side", self.side)
         f.addRow("X", self.x)
         f.addRow("Y", self.y)
         f.addRow("Angle", self.rot)
@@ -148,6 +153,7 @@ class DetailsPanel(QStackedWidget):
         for s in (self.x, self.y, self.rot):
             s.editingFinished.connect(self.on_pose)
         self.fixed.toggled.connect(self.on_fixed)
+        self.side.activated.connect(self.on_side)
         self.btn_del.clicked.connect(lambda: self.tab.delete_pick(("body", self.bid)))
         # ---- a relation
         r = QWidget()
@@ -186,6 +192,7 @@ class DetailsPanel(QStackedWidget):
                 self.bid = b["id"]
                 self.name.setText(b["name"])
                 self.model_lbl.setText(a.model(b["model"])["name"])
+                self.side.setCurrentIndex(max(0, self.side.findData(b.get("view", M.DEFAULT_VIEW))))
                 self.x.setValue(b["x"])
                 self.y.setValue(b["y"])
                 self.rot.setValue(b["rot"])
@@ -205,7 +212,7 @@ class DetailsPanel(QStackedWidget):
                 self.r_value.setRange(0.0 if r["type"] == "distance" else -1e6, 1e6)
                 self.r_value.setValue(r.get("value", 0.0) if valued else 0.0)
                 rep = a.report()
-                self.r_state.setText("It is lost: its lines are not in the view any more.  Delete it, or change back." if r.get("lost") else
+                self.r_state.setText("It is lost: its lines are not on the side this body is seen from now.  Delete it, or turn the body back." if r.get("lost") else
                                      "It does not hold with the others." if r["id"] in rep["conflicts"] else "Made by a snap." if r.get("auto") else "")
                 self.setCurrentIndex(2)
             else:
@@ -221,6 +228,10 @@ class DetailsPanel(QStackedWidget):
     def on_pose(self):
         if not self._quiet and self.bid is not None:
             self.tab.set_pose(self.bid, self.x.value(), self.y.value(), self.rot.value())
+
+    def on_side(self, _i):
+        if not self._quiet and self.bid is not None:
+            self.tab.set_body_view(self.bid, self.side.currentData())
 
     def on_fixed(self, flag):
         if not self._quiet and self.bid is not None:

@@ -1,13 +1,16 @@
-"""a2d_model.py - a 2D assembly: parts and assemblies seen from one view as flat lines (hidden lines removed), each one a BODY with a place on an open workspace (x, y, an angle) that
-can be moved, turned, fixed and tied to the others with relations.  No Qt here; a2d_canvas.py draws it and a2d_tab.py is the window.
+"""a2d_model.py - a 2D assembly: parts and assemblies seen as flat lines (hidden lines removed), each one a BODY with a place on an open workspace (x, y, an angle) that can be moved,
+turned, fixed and tied to the others with relations.  Every body has its OWN side ("view": Top, Front, ...): it shows the lines of its part or assembly from that side, and changing the
+side of one body does not touch the others.  No Qt here; a2d_canvas.py draws it and a2d_tab.py is the window.
 
-    Assembly2D()                         .view ("Top"...), .models, .bodies, .relations
+    Assembly2D()                         .models, .bodies (each with its "view"), .relations
+    set_body_view(bid, view)             turn ONE body to another side: its middle stays where it was, its relations find their lines again (the ones that cannot are lost)
     add_model(name, kind, data, src)     a copy of a part ("part": the JSON of a .gpd) or an assembly ("assembly": that of a .gpa), kept in the document -> its id ("m1")
     link_state(sources) / pull_links(sources)   the Workbench block: a model that FOLLOWS a part or assembly of the project ("src" = the id of its block) is stale when the original is not
                                      what the copy is; pull_links() draws the copies that are stale again from their originals (a link whose original is not wired any more is lost: the copy stays)
-    to_assembly()                        the 3D assembly the layout stands for: every body a component, put where the 2D assembly puts it (what the block gives to the blocks wired out of it)
-    proj_of(mid)                         Proj: the visible lines of the model in the view (x right, y up, mm, the model's origin at (0, 0)) and what can be picked on them
-    add_body(mid, x, y, rot)             a body of a model on the workspace (the first body of the document is fixed) -> its id ("b1");  remove_body, set_fixed, place_body
+    to_assembly()                        the 3D assembly the layout stands for: every body a component, turned so that its side faces the viewer of the workspace (the Top) and put where the
+                                     2D assembly puts it (what the block gives to the blocks wired out of it)
+    proj_of(mid, view)                   Proj: the visible lines of the model from that side (x right, y up, mm, the model's origin at (0, 0)) and what can be picked on them
+    add_body(mid, x, y, rot, view=)      a body of a model on the workspace (the first body of the document is fixed) -> its id ("b1");  remove_body, set_fixed, place_body
     fit(type, refs) / add_relation(type, refs, value)   see RELATIONS; the refs come from pick() (a point, a line or a circle of a body, in the body's own frame)
     solve() / pull(bid, target, weights)  the relations are solved over the poses of the bodies that are not fixed (Levenberg-Marquardt); pull() moves a body toward a pose as far as the
                                      relations let it (the rest of the pull is projected onto what they still allow, so a body tied to a line slides along it)
@@ -16,7 +19,7 @@ can be moved, turned, fixed and tied to the others with relations.  No Qt here; 
     snap_move(bid, delta, radius)        a drag of a body: where the nearest point of it meets a point or a line of another body -> (the delta that makes them meet, what it met)
     snapshot() / restore(s)              undo;   to_json() / from_json(text): the file (.op2da)
 
-RELATIONS (the names of the sketcher's relations; every one acts on the lines of the bodies as they are seen in the view):
+RELATIONS (the names of the sketcher's relations; every one acts on the lines of the bodies as they are seen from their sides):
     coincident     point-point, point-line (the point is on the line, which goes on past its ends), point-circle (on the circle)
     concentric     circle/arc centres, or a centre and a point
     collinear      line-line      parallel, perpendicular: line-line      horizontal / vertical: a line, or two points      tangent: line-circle, circle-circle
@@ -33,6 +36,7 @@ import numpy as np
 EXT = ".op2da"
 FORMAT = "openpara-2d-assembly"
 VIEWS = ("Top", "Front", "Back", "Left", "Right", "Bottom")
+DEFAULT_VIEW = "Top"                                         # the side a body is put down with, and the side the workspace itself is looked at from (the 3D assembly lies in its plane)
 TOL = 1e-8                      # the residual below which a relation holds (mm, or radians for an angle)
 BAD = 1e-5                      # a relation whose residual is above this after a solve is not satisfied
 HSTEP = 1e-6                    # the step of the numerical derivatives
@@ -308,7 +312,6 @@ def describe_fit(type_):
 # ---------------------------------------------------------------------------------------------------------------------------- the document
 class Assembly2D:
     def __init__(self):
-        self.view = "Top"
         self.models, self.bodies, self.relations = [], [], []
         self.counter = {"model": 0, "body": 0, "relation": 0}
         self.shapes = {}                                     # model id -> the build123d shape (made once, never saved)
@@ -380,15 +383,16 @@ class Assembly2D:
             raise A2DError(f"'{self.model(mid)['name']}' could not be drawn from the {view}: {ex}")
         return Proj(view, pr.vis)
 
-    def proj_of(self, mid, view=None):
-        view = view or self.view
+    def proj_of(self, mid, view=DEFAULT_VIEW):
+        if view not in VIEWS:
+            raise A2DError(f"'{view}' is not a side of a 2D assembly ({', '.join(VIEWS)}).")
         key = (mid, view)
         if key not in self.projs:
             self.projs[key] = self._project(mid, view)
         return self.projs[key]
 
     def proj_of_body(self, b):
-        return self.proj_of(b["model"])
+        return self.proj_of(b["model"], b.get("view", DEFAULT_VIEW))
 
     def link_state(self, sources):
         """({model id: ...} of the models that follow a block whose original is not what the copy is, the ids of the models whose block is not in `sources`).  `sources` is {block id: the JSON
@@ -422,8 +426,9 @@ class Assembly2D:
         for key in [k for k in self.projs if k[0] == mid]:
             self.projs.pop(key)
         try:
-            if any(b["model"] == mid for b in self.bodies):
-                self.proj_of(mid)
+            for b in self.bodies:
+                if b["model"] == mid:
+                    self.proj_of_body(b)
         except A2DError:
             self.models, self.shapes, self.projs, self.relations = old
             raise
@@ -438,32 +443,41 @@ class Assembly2D:
         for key in [k for k in self.projs if k[0] == mid]:
             self.projs.pop(key)
 
-    def set_view(self, view):
-        """Look at the models from another side.  Every body keeps its place; the relations find their lines again in the new lines, and the ones that cannot are lost."""
+    def set_body_view(self, bid, view):
+        """Turn ONE body to another side (nothing else changes).  Its middle stays where it was; its relations find their lines again in the new lines (an outline handle goes with the
+        box) and the ones that cannot are lost; then the body moves, if it is not fixed, to where its relations hold (the other bodies are not moved; a fixed body is not moved, so the
+        bodies that are tied to it follow it).  -> how many relations of this body are lost.  A side that cannot be drawn changes nothing."""
         if view not in VIEWS:
-            raise A2DError(f"'{view}' is not a view of a 2D assembly ({', '.join(VIEWS)}).")
-        if view == self.view:
-            return 0
-        old = self.view
-        self.view = view
-        try:
-            for mid in {b["model"] for b in self.bodies}:
-                self.proj_of(mid)
-        except A2DError:
-            self.view = old
-            raise
-        self.rematch({b["id"] for b in self.bodies})
+            raise A2DError(f"'{view}' is not a side of a 2D assembly ({', '.join(VIEWS)}).")
+        b = self.body(bid)
+        old = b.get("view", DEFAULT_VIEW)
+        if view == old:
+            return sum(1 for r in self.relations if r.get("lost") and any(x["body"] == bid for x in r["refs"]))
+        po = self.proj_of_body(b)
+        pn = self.proj_of(b["model"], view)                                      # (may raise: nothing has changed yet)
+        c0 = self.world_pts(b, [((po.bbox[0] + po.bbox[2]) / 2, (po.bbox[1] + po.bbox[3]) / 2)])[0]
+        b["view"] = view
+        c1 = self.world_pts(b, [((pn.bbox[0] + pn.bbox[2]) / 2, (pn.bbox[1] + pn.bbox[3]) / 2)])[0]
+        b["x"] += float(c0[0] - c1[0])
+        b["y"] += float(c0[1] - c1[1])
+        self.rematch({bid})
+        if b["fixed"]:                                                           # it stays; the bodies tied to it (and what they are tied to) follow
+            tied = {x["body"] for r in self.relations if any(y["body"] == bid for y in r["refs"]) for x in r["refs"]} - {bid}
+            if tied:
+                self.solve(tied)
+        else:
+            self.solve({bid}, only={bid})
         self._report = None
-        return sum(1 for r in self.relations if r.get("lost"))
+        return sum(1 for r in self.relations if r.get("lost") and any(x["body"] == bid for x in r["refs"]))
 
     # ---- the bodies
-    def add_body(self, mid, x=0.0, y=0.0, rot=0.0, name=None, fixed=None):
+    def add_body(self, mid, x=0.0, y=0.0, rot=0.0, name=None, fixed=None, view=DEFAULT_VIEW):
         self.model(mid)
-        self.proj_of(mid)                                                    # (a model that cannot be drawn makes no body)
+        self.proj_of(mid, view)                                              # (a model that cannot be drawn makes no body)
         self.counter["body"] += 1
         n = 1 + sum(1 for b in self.bodies if b["model"] == mid)
         bid = f"b{self.counter['body']}"
-        b = {"id": bid, "name": name or f"{self.model(mid)['name']} {n}", "model": mid, "x": float(x), "y": float(y), "rot": _norm_deg(rot),
+        b = {"id": bid, "name": name or f"{self.model(mid)['name']} {n}", "model": mid, "view": view, "x": float(x), "y": float(y), "rot": _norm_deg(rot),
              "fixed": (not self.bodies) if fixed is None else bool(fixed)}
         self.bodies.append(b)
         self._report = None
@@ -809,12 +823,13 @@ class Assembly2D:
         self._report = None
 
     # ---- solving
-    def _movable(self):
-        return {b["id"] for b in self.bodies if not b["fixed"]}
+    def _movable(self, only=None):
+        return {b["id"] for b in self.bodies if not b["fixed"] and (only is None or b["id"] in only)}
 
-    def _components(self, seeds=None):
-        """[(relations, [body ids])]: the relations that tie bodies that can move, grouped so that each group is solved alone; with `seeds` only the groups that hold one of them."""
-        mov = self._movable()
+    def _components(self, seeds=None, only=None):
+        """[(relations, [body ids])]: the relations that tie bodies that can move, grouped so that each group is solved alone; with `seeds` only the groups that hold one of them; with `only`
+        only these bodies may move (the others stay where they are, as if they were fixed)."""
+        mov = self._movable(only)
         rels = [r for r in self.active() if any(x["body"] in mov for x in r["refs"])]
         parent = {}
 
@@ -918,10 +933,10 @@ class Assembly2D:
                     return np.abs(r).max() < BAD
         return np.abs(r).max() < BAD
 
-    def solve(self, seeds=None):
-        """Bring the bodies to where the relations hold (only the groups that hold one of the bodies in `seeds`, else all).  -> {"ok": every group converged}."""
+    def solve(self, seeds=None, only=None):
+        """Bring the bodies to where the relations hold (only the groups that hold one of the bodies in `seeds`, else all; with `only`, only those bodies move).  -> {"ok": every group converged}."""
         ok = True
-        for rels, vs in self._components(seeds):
+        for rels, vs in self._components(seeds, only):
             P = self._P()
             good = self._lm(rels, vs, P, turn=False)                             # slide first: a body is only turned when the relations cannot be held by sliding
             if not good:
@@ -1013,39 +1028,42 @@ class Assembly2D:
 
     # ---- what the block gives to the blocks wired out of it
     def to_assembly(self):
-        """The 3D assembly this layout stands for, as the JSON object of a .gpa: every body is a component (with its own copy of its part, the same part once) put where the 2D assembly puts
-        it - the origin of the part at x on the view's right and y on its up, turned about the direction of the view by the angle of the body - and fixed there.  The views of this
-        assembly from the same side are the lines of the 2D assembly (where nothing hides anything)."""
+        """The 3D assembly this layout stands for, as the JSON object of a .gpa: every body is a component (with its own copy of its part, the same part once), turned so that the side it
+        shows faces the viewer of the workspace (the Top: a part shown from its Front lies with its front up), turned about that direction by the angle of the body, put where the 2D
+        assembly puts it (the origin of the part at x on the right and y on the up of the workspace) and fixed there.  The Top view of this assembly is the lines of the 2D assembly (where
+        nothing hides anything)."""
         import asm_model as am
-        eye, up, right = view_frame(self.view)
+        eye_s, up_s, right_s = view_frame(DEFAULT_VIEW)
+        Fs = np.stack([right_s, up_s, eye_s], axis=1)
         a = am.Assembly()
         for b in self.bodies:
             m = self.model(b["model"])
             path = a.embed_part(m["name"], m["kind"], m["data"])
-            c = a.add_component(path, name=b["name"], pos=tuple(b["x"] * right + b["y"] * up), fixed=True)
-            c["rv"] = [float(v) for v in eye * math.radians(b["rot"])]
+            c = a.add_component(path, name=b["name"], pos=tuple(b["x"] * right_s + b["y"] * up_s), fixed=True)
+            eye, up, right = view_frame(b.get("view", DEFAULT_VIEW))
+            turn = am.rodrigues(eye_s * math.radians(b["rot"])) @ Fs @ np.stack([right, up, eye], axis=1).T      # the side to the front, then the turn on the workspace
+            c["rv"] = [float(v) for v in am.rotvec(turn)]
         return json.loads(a.to_json())
 
     # ---- undo and the file
     def snapshot(self):
-        return {"view": self.view, "bodies": copy.deepcopy(self.bodies), "relations": copy.deepcopy(self.relations), "counter": dict(self.counter), "models": list(self.models)}
+        return {"bodies": copy.deepcopy(self.bodies), "relations": copy.deepcopy(self.relations), "counter": dict(self.counter), "models": list(self.models)}
 
     def restore(self, s):
-        self.view = s["view"]
         self.bodies, self.relations = copy.deepcopy(s["bodies"]), copy.deepcopy(s["relations"])
         self.counter, self.models = dict(s["counter"]), list(s["models"])
         self._report = None
 
     def to_json(self):
-        used = {b["model"] for b in self.bodies}
+        used = {(b["model"], b.get("view", DEFAULT_VIEW)) for b in self.bodies}
         models = []
         for m in self.models:
             d = dict(m)
-            pr = self.projs.get((m["id"], self.view))
-            if pr is not None and m["id"] in used:
-                d["geom"] = pr.to_json()
+            gs = [self.projs[(m["id"], v)].to_json() for v in VIEWS if (m["id"], v) in used and (m["id"], v) in self.projs]
+            if gs:
+                d["geoms"] = gs
             models.append(d)
-        return json.dumps({"format": FORMAT, "version": 1, "view": self.view, "models": models, "bodies": self.bodies, "relations": self.relations, "counter": self.counter},
+        return json.dumps({"format": FORMAT, "version": 1, "models": models, "bodies": self.bodies, "relations": self.relations, "counter": self.counter},
                           separators=(",", ":"))
 
     @classmethod
@@ -1055,18 +1073,19 @@ class Assembly2D:
             if not isinstance(d, dict) or d.get("format") != FORMAT:
                 raise ValueError("it is not an OpenPara 2D assembly")
             a = cls()
-            a.view = d.get("view", "Top") if d.get("view") in VIEWS else "Top"
+            old_view = d.get("view") if d.get("view") in VIEWS else DEFAULT_VIEW          # (a file of before: one side for the whole sheet)
             a.counter = {"model": 0, "body": 0, "relation": 0, **d.get("counter", {})}
             for m in d.get("models", []):
-                g = m.pop("geom", None)
+                gs = m.pop("geoms", None) or ([m["geom"]] if m.get("geom") else [])
+                m.pop("geom", None)
                 a.models.append(m)
-                if g:
+                for g in gs:
                     try:
                         a.projs[(m["id"], g["view"])] = Proj.from_json(g)
                     except Exception:                                           # noqa: BLE001 (damaged lines: they are made again from the model)
                         pass
             ids = {m["id"] for m in a.models}
-            a.bodies = [b for b in d.get("bodies", []) if b.get("model") in ids]
+            a.bodies = [dict(b, view=b["view"] if b.get("view") in VIEWS else old_view) for b in d.get("bodies", []) if b.get("model") in ids]
             bids = {b["id"] for b in a.bodies}
             a.relations = [r for r in d.get("relations", []) if r.get("type") in LABEL and all(x.get("body") in bids for x in r.get("refs", []))]
             return a
