@@ -7,6 +7,7 @@ Left: the tools.  Right: the 3D view (tab "3D") and the sketch made from a slice
 3D view: left drag turns, right drag / wheel zooms, middle drag pans.  In select mode (button or key S): left click selects a facet, left drag
 draws a box, Shift adds, Ctrl removes; right drag turns the view.
 Long jobs run in a background thread: the bar at the bottom shows what is happening and the time, Cancel stops it.
+Scan to surface: Open scan... (a point cloud from the Scan map, with its path file next to it) shows the points; Build surface makes the mesh (surface.py), in millimetres.
 """
 import os
 import sys
@@ -33,6 +34,7 @@ import remesh as RM
 import repair as R
 import section as S
 import shapes
+import surface as SF
 from jobs import JobMixin, ProgressWindow, Worker
 from tasks import Cancelled, sub, tick
 
@@ -78,6 +80,9 @@ class Viewer(QMainWindow, JobMixin):
         self.thread = None
         self.worker = None
         self.job_cancelled = False
+        self.scan = None                    # a scan opened for "Scan to surface": dict(points (m), time, path_t, path_p, name, ...), see open_scan
+        self.scan_view = False              # the 3D view shows the scan's points instead of the mesh
+        self.scan_result = None             # the last SurfaceResult (surface.py)
         self._drag = None
 
         self.tabs = QTabWidget()
@@ -140,6 +145,27 @@ class Viewer(QMainWindow, JobMixin):
         g.addWidget(row(button("Open STL...", self.open_dialog), button("Save STL...", self.save_dialog)))
         g.addWidget(row(button("Send to Voxel FEA tab", lambda: self.send_to("voxel")), button("Send to Mesh FEA tab", lambda: self.send_to("tet"))))
         g.addWidget(row(button("Undo", self.do_undo), button("Redo", self.do_redo)))
+
+        g = group("Scan to surface")
+        self.scan_lbl = QLabel("Open a scan: the point cloud the Scan map saved (.ply) and the path of the rig (.csv). The surface is where the LiDAR's beams stopped, "
+                               "with the empty space they went through in front of it.")
+        self.scan_lbl.setWordWrap(True)
+        g.addWidget(self.scan_lbl)
+        g.addWidget(row(button("Open scan...", self.open_scan_dialog), button("Rig path...", self.path_dialog)))
+        self.vox = look.UnitSpin("L", 2.0, 2000.0, 50.0, 1, 5)
+        self.vox.setToolTip("The size of a cube of the grid the surface is found in. The surface is finer than this (it lies between the cubes), but a thing smaller than a few cubes is lost.")
+        g.addWidget(row("Cube size", self.vox))
+        self.cb_keep = QCheckBox("Leave out the edge of what was seen (where nothing was measured)")
+        self.cb_keep.setChecked(True)
+        g.addWidget(self.cb_keep)
+        self.build_btn = button("Build surface", self.do_build_surface)
+        g.addWidget(self.build_btn)
+        self.cb_points = QCheckBox("Show the scan's points")
+        self.cb_points.toggled.connect(lambda _=False: self.show_scan_points())
+        g.addWidget(self.cb_points)
+        self.scan_note = QLabel("")
+        self.scan_note.setWordWrap(True)
+        g.addWidget(self.scan_note)
 
         g = group("Select / delete facets")
         self.sel_btn = QPushButton("Select facets  (key S)")
@@ -259,7 +285,7 @@ class Viewer(QMainWindow, JobMixin):
         lay.addStretch(1)
 
         for b in w.findChildren(QPushButton):               # the action that moves the work on stands out, like Solve in the FEA tabs
-            if b.text() == "Repair":
+            if b.text() in ("Repair", "Build surface"):
                 ui_kit.primary(b)
                 b.setMinimumHeight(34)
         sc = QScrollArea()
@@ -357,6 +383,7 @@ class Viewer(QMainWindow, JobMixin):
             self.statusBar().showMessage(note)
 
     def install(self, m, analysis, reset=False):
+        self.scan_view = False
         self.mesh = m
         if getattr(self, "bar_lbl", None) is not None:
             self.bar_lbl.setText(f"<b>{m.n_cells:,}</b> triangles")
@@ -394,6 +421,9 @@ class Viewer(QMainWindow, JobMixin):
         self.mesh_job("Load", make, keep_undo=False, reset=True, clear_history=True, note=lambda m: f"Test shape '{name}' ({m.n_cells:,} triangles)")
 
     def open_file(self, path):
+        if SF.is_cloud(path):                                       # points without triangles (what the Scan map saves): a scan, not a mesh
+            return self.open_scan(path)
+
         def make():
             def f(cb):
                 cb("Reading file", None)
@@ -404,8 +434,114 @@ class Viewer(QMainWindow, JobMixin):
         self.mesh_job("Open", make, keep_undo=False, reset=True, clear_history=True,
                       note=lambda m: f"Opened {os.path.basename(path)} ({m.n_cells:,} triangles)")
 
+    # ------------------------------------------------------------------------------------------------------ scan to surface
+    def open_scan_dialog(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Open scan", "", "Point clouds (*.ply *.xyz);;All files (*)")
+        if p:
+            self.open_scan(p)
+
+    def path_dialog(self):
+        if self.scan is None:
+            return self.fail("Rig path", "Open a scan first.")
+        p, _ = QFileDialog.getOpenFileName(self, "Open the path of the rig", os.path.dirname(self.scan["file"]), "Path (*.csv *.txt);;All files (*)")
+        if p:
+            self.set_scan_path(p)
+
+    def open_scan(self, path, path_file=None):
+        """Reads a point cloud (and the path of the rig, found next to it unless `path_file` says) and shows its points.  The surface is made with Build surface."""
+        def work(cb):
+            cb("Reading the points", None)
+            cloud = SF.read_cloud(path)
+            pf = path_file or SF.find_path_file(path)
+            pt = pp = None
+            if pf:
+                cb("Reading the path", None)
+                pt, pp = SF.read_path(pf)
+            return cloud, pf, pt, pp
+
+        def done(res):
+            cloud, pf, pt, pp = res
+            self.scan = {"file": path, "name": os.path.basename(path), "points": cloud.points, "time": cloud.time, "path_file": pf, "path_t": pt, "path_p": pp,
+                         "voxel": SF.suggest_voxel(cloud.points)}
+            self.vox.set_internal(self.scan["voxel"] * 1000.0)
+            self.scan_view = True
+            self.clear_group(self.p3, ["mesh", "open", "fin", "flip"])
+            self.cb_points.blockSignals(True)
+            self.cb_points.setChecked(True)
+            self.cb_points.blockSignals(False)
+            self.show_scan_points(reset=True)
+            self.describe_scan()
+            self.statusBar().showMessage(f"Opened the scan {self.scan['name']}: {len(cloud.points):,} points.")
+        return self.run_task("Open scan", work, done)
+
+    def set_scan_path(self, path_file):
+        try:
+            pt, pp = SF.read_path(path_file)
+        except (SF.SurfaceError, OSError) as ex:
+            return self.fail("Rig path", ex)
+        self.scan.update(path_file=path_file, path_t=pt, path_p=pp)
+        self.describe_scan()
+
+    def describe_scan(self):
+        sc = self.scan
+        P = sc["points"]
+        lo, hi = P.min(0), P.max(0)
+        bits = [f"<b>{sc['name']}</b>: {len(P):,} points, {hi[0] - lo[0]:.1f} x {hi[1] - lo[1]:.1f} x {hi[2] - lo[2]:.1f} m."]
+        if sc["path_t"] is None:
+            bits.append(f"<span style='color:{ui_kit.BAD}'>No path of the rig was found next to it: choose it with Rig path... (the .csv saved with Path of the rig).</span>")
+        else:
+            bits.append(f"Path: {os.path.basename(sc['path_file'])}, {len(sc['path_t']):,} places.")
+            if sc["time"] is None or not np.isfinite(sc["time"]).any():
+                bits.append("The points do not say when they were seen, so each is taken to be seen from the nearest place of the path (a scan saved by the Scan map does say).")
+            else:
+                t = sc["time"][np.isfinite(sc["time"])]
+                inside = float(np.mean((t >= sc["path_t"].min() - 1.0) & (t <= sc["path_t"].max() + 1.0)))
+                if inside < 0.9:
+                    bits.append(f"<span style='color:{ui_kit.BAD}'>The times of the points are mostly outside the path's: this path file may not belong to this scan.</span>")
+        self.scan_note.setText(" ".join(bits))
+
+    def show_scan_points(self, reset=False):
+        self.clear_group(self.p3, ["scan"])
+        sc = self.scan
+        if sc is None or not self.cb_points.isChecked():
+            self.p3.render()
+            return
+        pts = sc["points"] * 1000.0                                  # the program works in millimetres
+        cloud = pv.PolyData(pts)
+        cloud["height"] = pts[:, 2]
+        self.actors["scan"] = self.p3.add_mesh(cloud, scalars="height", cmap="viridis", style="points", point_size=3, show_scalar_bar=False, name="scan", pickable=False)
+        if reset:
+            self.p3.reset_camera()
+        self.p3.render()
+
+    def do_build_surface(self):
+        sc = self.scan
+        if sc is None:
+            return self.fail("Build surface", "Open a scan first (Open scan...).")
+        if sc["path_t"] is None:
+            return self.fail("Build surface", "The surface needs the path of the rig: choose it with Rig path... (the .csv the Scan map saved with the points).")
+        voxel = self.vox.internal() / 1000.0
+        keep = SF.KEEP_NEAR if self.cb_keep.isChecked() else None
+
+        def make():
+            def f(cb):
+                O, _n = SF.origins_for(sc["points"], sc["time"], sc["path_t"], sc["path_p"])
+                res = SF.build_surface(sc["points"], O, voxel, keep_near=keep, progress=sub(cb, 0.0, 0.97))
+                self.scan_result = res
+                m = res.mesh.copy()
+                m.points = np.asarray(m.points) * 1000.0
+                return m
+            return f
+
+        def note(m):
+            self.scan_note.setText(self.scan_result.summary())
+            self.cb_points.setChecked(False)                         # the surface is seen without the points on it
+            return f"Surface from the scan: {m.n_cells:,} triangles"
+        self.scan_view = False
+        return self.mesh_job("Build surface", make, keep_undo=True, reset=True, note=note)
+
     def open_dialog(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Open mesh", "", "Meshes (*.stl *.obj *.ply *.vtk *.vtp);;All files (*)")
+        p, _ = QFileDialog.getOpenFileName(self, "Open mesh", "", "Meshes and scans (*.stl *.obj *.ply *.vtk *.vtp *.xyz);;All files (*)")
         if p:
             self.open_file(p)
 
@@ -451,6 +587,8 @@ class Viewer(QMainWindow, JobMixin):
                 fl = pv.PolyData(pr["P"], np.hstack([np.full((len(pr["flipped"]), 1), 3), pr["T"][pr["flipped"]]]).ravel())
                 self.actors["flip"] = p.add_mesh(fl, color="orange", name="flip", pickable=False)
         self.draw_zone()
+        if self.scan is not None and "scan" in self.actors:          # the scan's points stay drawn (they are in the same place as the surface made from them)
+            self.show_scan_points()
         if reset:
             p.reset_camera()
         p.render()

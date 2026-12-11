@@ -347,7 +347,7 @@ class SlamTab(QWidget):
         Rm = self.view.up_matrix()
         res = self.result
         try:
-            n = sl_export.write_xyz(path, res.points, res.intensity, Rm) if path.lower().endswith(".xyz") else sl_export.write_ply(path, res.points, res.intensity, Rm)
+            n = sl_export.write_xyz(path, res.points, res.intensity, Rm) if path.lower().endswith(".xyz") else sl_export.write_ply(path, res.points, res.intensity, Rm, getattr(res, "seen", None))
         except OSError as e:
             self._say(f"The point cloud could not be saved: {e}", bad=True)
             return None

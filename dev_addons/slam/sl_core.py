@@ -104,6 +104,7 @@ class MapResult:
     loops: list = field(default_factory=list)       # the loop closures that were found (sl_graph.Loop), each with the gap it showed
     notes: list = field(default_factory=list)       # what the IMU and the loops did, in words
     poses_before: object = None     # the poses as placed one after the other, before the path was adjusted (None when it was not)
+    seen: object = None             # (M,) the time of the scan that last saw each map point (where the rig was is in `poses` at the nearest `times`); None when not kept
 
     def path_length(self):
         """How far the rig went (m), along the path of the placed scans."""
@@ -249,20 +250,21 @@ class VoxelMap:
         self.pos = np.zeros((MAP_CHUNK, 3), np.float64)
         self.inten = np.zeros(MAP_CHUNK, np.float32)
         self.weight = np.zeros(MAP_CHUNK, np.float32)
+        self.when = np.full(MAP_CHUNK, np.nan, np.float64)             # the time of the last scan that saw the cube (where the rig was when it did)
 
     def _room(self, extra):
         need = self.n + extra
         if need <= len(self.pos):
             return
         cap = max(need, len(self.pos) * 2)
-        for name in ("pos", "inten", "weight"):
+        for name in ("pos", "inten", "weight", "when"):
             old = getattr(self, name)
-            new = np.zeros((cap,) + old.shape[1:], old.dtype)
+            new = np.full((cap,) + old.shape[1:], np.nan if name == "when" else 0, old.dtype)
             new[:len(old)] = old
             setattr(self, name, new)
 
-    def add(self, pts, inten):
-        """Puts points (in map axes) into the map."""
+    def add(self, pts, inten, when=None):
+        """Puts points (in map axes) into the map.  `when` is the time of the scan they come from (kept for each cube, so the surface builder knows where the rig saw it from)."""
         p = np.asarray(pts, np.float64).reshape(-1, 3)
         if not len(p):
             return
@@ -285,6 +287,12 @@ class VoxelMap:
         self.pos[rows] = (self.pos[rows] * w0[:, None] + mean * cnt[:, None]) / w1[:, None]
         self.inten[rows] = ((self.inten[rows] * w0 + mi * cnt) / w1).astype(np.float32)
         self.weight[rows] = np.minimum(w1, MAX_WEIGHT)
+        if when is not None:
+            self.when[rows] = float(when)
+
+    def seen(self):
+        """(M,) the time (s) of the last scan that saw each map point; NaN where it is not known."""
+        return self.when[:self.n].copy()
 
     def points(self):
         return self.pos[:self.n].astype(np.float32)
@@ -468,14 +476,14 @@ def build_map(scans, params=None, progress=None, cancel=None, total=None, rescan
         upw.append(scan.up_w)
         dRs.append(scan.dR)
         if ok:
-            vmap.add(transform(T, flat), inten)
+            vmap.add(transform(T, flat), inten, scan.t)
             used += 1
         T_prev = T
         if progress is not None and (k % 5 == 0):
             progress(k + 1, total or 0, f"Scan {k + 1}" + (f" of {total}" if total else ""))
     if progress is not None:
         progress(len(poses), total or len(poses), "Done" if not cancelled else "Stopped")
-    res = MapResult(times=np.array(times, float), poses=np.array(poses, float).reshape(-1, 4, 4), lost=np.array(lost, bool), points=vmap.points(), intensity=vmap.intensity(),
+    res = MapResult(times=np.array(times, float), poses=np.array(poses, float).reshape(-1, 4, 4), lost=np.array(lost, bool), points=vmap.points(), intensity=vmap.intensity(), seen=vmap.seen(),
                     seconds=time.perf_counter() - t_start, params=p, scans_used=used, cancelled=cancelled)
     if again and not cancelled and len(poses) >= 20:
         _second_look(res, rescans, which, thins, deltas, ups, upw, dRs, p, progress, cancel)
@@ -517,12 +525,13 @@ def _second_look(res, rescans, which, thins, deltas, ups, upw, dRs, p, progress,
             pts, inten, s = scan.pts[keep], scan.inten[keep], scan.s[keep]
             if len(pts) >= MIN_PAIRS:
                 flat = deskew(pts, s, deltas[i]) if (p.deskew and i > 0) else pts
-                vmap.add(transform(res.poses[i], flat), inten)
+                vmap.add(transform(res.poses[i], flat), inten, res.times[i])
                 n += 1
         if progress is not None and i % 10 == 0:
             progress(i + 1, total, f"Building the map again ({i + 1} of {total})")
     res.points = vmap.points()
     res.intensity = vmap.intensity()
+    res.seen = vmap.seen()
     res.scans_used = n
 
 

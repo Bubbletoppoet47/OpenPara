@@ -13,7 +13,7 @@ It is its own add-on and has no inputs or outputs in the Workbench.
    (seconds of the recording), and whether each scan is straightened for the motion during it.
 3. Look: **3D** (drag to turn, right-drag to slide, wheel to come closer, double-click to see all) or **Top**; colour by height, by how bright the LiDAR saw a point, or one
    colour; **Up is** says which way is up (the first guess is from the shape of the map).
-4. **Save**: the point cloud as `.ply` (binary, with intensity) or `.xyz` (text), the path of the rig as `.csv` (time, position, turn: the TUM trajectory form), and the top
+4. **Save**: the point cloud as `.ply` (binary, with intensity and the time each point was last seen, which the Mesh viewer's Scan to surface uses to know where the rig was) or `.xyz` (text), the path of the rig as `.csv` (time, position, turn: the TUM trajectory form), and the top
    view as `.png`. Everything is saved stood the right way up (the "Up is" choice).
 
 ## How it places a scan

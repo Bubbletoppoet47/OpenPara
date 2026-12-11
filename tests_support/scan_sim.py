@@ -132,3 +132,51 @@ def box_room(size=(6.0, 4.0, 2.5), n=120000, rng=None, pillar=None):
         x, y, s = pillar
         parts.append(box_faces((x - s / 2, y - s / 2, 0.0), (x + s / 2, y + s / 2, size[2]), n // 20, rng))
     return np.concatenate(parts)
+
+
+# ------------------------------------------------------------------------------------------------------------------------------ rays through a room (for the surface builder)
+def _slab(o, d, lo, hi):
+    """Distances along rays o + t d (d unit) where they enter and leave the box lo..hi (arrays (n,)); entry > exit where a ray misses."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        inv = 1.0 / d
+        t1 = (np.asarray(lo) - o) * inv
+        t2 = (np.asarray(hi) - o) * inv
+    tmin = np.where(np.isnan(t1), -np.inf, np.minimum(t1, t2)).max(axis=1)
+    tmax = np.where(np.isnan(t1), np.inf, np.maximum(t1, t2)).min(axis=1)
+    return tmin, tmax
+
+
+def cast_room(origins, dirs, room, boxes=(), walls=(), max_range=60.0):
+    """First hit of rays (origins inside the box `room`=(lo,hi)) with the inside of the room, or with a solid box of `boxes` ((lo,hi) each; seen from outside), or with a thin `walls`
+    ((lo,hi) each too: a slab that blocks the ray on whichever side it comes from) -> distance (n,).  Rays that start inside a box of `boxes` are not asked."""
+    o = np.asarray(origins, float)
+    d = np.asarray(dirs, float)
+    d = d / np.linalg.norm(d, axis=1, keepdims=True)
+    _t0, t_room = _slab(o, d, *room)
+    best = np.minimum(t_room, max_range)
+    for lo, hi in tuple(boxes) + tuple(walls):
+        tn, tx = _slab(o, d, lo, hi)
+        hit = (tn <= tx) & (tn > 0)
+        best = np.where(hit & (tn < best), tn, best)
+    return best
+
+
+def lidar_cloud(room, boxes, path, seconds, per_second=60000, noise=0.004, rng=None, walls=(), voxel=0.05, max_range=30.0):
+    """A walk (`path(t)` -> R, p; the rig must be inside the room and outside the boxes) with a LiDAR that looks every way: random directions, each ray ends at the first surface.
+    The hits are put into the Scan map's voxel map (one point per `voxel` cube, with the time it was last seen) -> (points (M,3), time (M,), path times (K,), path positions (K,3))."""
+    rng = rng or np.random.default_rng(11)
+    n = int(seconds * per_second)
+    t = np.sort(rng.random(n) * seconds)
+    R, p = path(t)
+    d = rng.normal(size=(n, 3))
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    dist = cast_room(p, d, room, boxes, walls, max_range)
+    ok = dist < max_range - 1e-6
+    hits = p[ok] + d[ok] * (dist[ok] + rng.normal(0, noise, ok.sum()))[:, None]
+    vm = sc.VoxelMap(voxel)
+    tt = t[ok]
+    for a in range(0, len(hits), 50000):                    # in blocks of time, as the scans of the map are
+        blk = slice(a, a + 50000)
+        vm.add(hits[blk], np.full(len(hits[blk]), 100), float(tt[blk].mean()))
+    pt = np.linspace(0, seconds, int(seconds * 4) + 1)
+    return vm.points().astype(np.float64), vm.seen(), pt, path(pt)[1]

@@ -167,6 +167,8 @@ assert abs(res.path_length() - sum(np.linalg.norm(np.diff(np.array([t[:3, 3] for
 ex_lo, ex_hi = res.extent()
 assert 10 < (ex_hi - ex_lo)[0] < 20, "the map is the size of the room (14 m)"
 assert "map points" in res.summary() and "could not be placed" not in res.summary()
+assert res.seen is not None and res.seen.shape == (len(res.points),) and not np.isnan(res.seen).any(), "every map point says which scan saw it last"
+assert res.seen.min() >= res.times.min() - 1e-9 and res.seen.max() <= res.times.max() + 1e-9 and len(np.unique(res.seen)) > 10
 
 # a scan that is not of this place at all: it is marked, its points stay out of the map, and the next scan is placed again
 bad = list(scans)
@@ -257,6 +259,19 @@ assert np.allclose(back, pts @ Rm.T, atol=1e-5), "points are written turned the 
 try:
     ex.write_ply(f_ply, pts, it[:10])
     raise AssertionError("one intensity per point is needed")
+except ValueError:
+    pass
+tt = rng.random(5000) * 100
+ex.write_ply(f_ply, pts, it, None, tt)                                      # with the time of each point
+assert b"property double time" in open(f_ply, "rb").read(300)
+back, bi = ex.read_ply(f_ply)
+assert np.array_equal(back, pts) and np.array_equal(bi, it), "the time property does not disturb the points"
+assert np.array_equal(ex.read_ply_times(f_ply), tt)
+ex.write_ply(f_ply, pts, it)
+assert ex.read_ply_times(f_ply) is None, "a file without times says so"
+try:
+    ex.write_ply(f_ply, pts, it, None, tt[:7])
+    raise AssertionError("one time per point is needed")
 except ValueError:
     pass
 open(os.path.join(tmp, "x.ply"), "wb").write(b"not a ply")
