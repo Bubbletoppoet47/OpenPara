@@ -49,6 +49,7 @@ SPEC = {
     "hover": (True, False, True, "Highlight what is under the cursor"),
     "hover_general": (True, False, True, "Highlight with the General selector"),           # off: General does not outline anything; turning about a feature still works
     "shadow": (True, False, True, "Shadow under the part"),                                  # view3d.py: the soft floor shadow
+    "shading": (False, False, True, "Shading and lighting"),                                 # view3d.py: smooth surfaces, three lights, soft contact shading (off: the flat look)
     "part_color": ("#999999", None, "color", "Part colour"),                                # 60 % grey; a colour set on a part or component wins
     "hover_color": ("#ff7300", None, "color", "Hover outline colour"),
     "select_color": ("#00b4ff", None, "color", "Selected face colour"),

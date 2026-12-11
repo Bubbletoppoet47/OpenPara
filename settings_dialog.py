@@ -461,9 +461,14 @@ class SettingsDialog(QDialog):
         self.shadow = QCheckBox("Soft shadow on the floor under the part")
         self.shadow.setChecked(bool(settings.get("shadow")))
         self.shadow.setToolTip("A picture drawn when the model changes; it costs almost nothing while you turn the view. Off for a bare view.")
+        self.shading = QCheckBox("Shading and lighting")
+        self.shading.setChecked(bool(settings.get("shading")))
+        self.shading.setToolTip("Off: the flat, light look. On: smooth curved surfaces, three lights that follow the view, a little shine and soft darkening where parts "
+                                "come close together. It needs a little more from the graphics card.")
         look_extra = QWidget()
         lv = QVBoxLayout(look_extra)
         lv.setContentsMargins(0, 0, 0, 0)
+        lv.addWidget(self.shading)
         lv.addWidget(self.hover)
         lv.addWidget(self.hover_general)
         lv.addWidget(self.shadow)
@@ -526,7 +531,7 @@ class SettingsDialog(QDialog):
     def update_previews(self):
         v = self.values()
         self.curve.gap, self.surf.gap, self.line.px, self.pull.pull = v["edge_gap"], v["surf_gap"], v["line_px"], v["pull_px"]
-        self.dimprev.values = {k: x for k, x in v.items() if k not in ("hover", "hover_general", "shadow")}
+        self.dimprev.values = {k: x for k, x in v.items() if k not in ("hover", "hover_general", "shadow", "shading")}
         for w in (self.curve, self.surf, self.line, self.pull, self.dimprev):
             w.update()
         try:
@@ -547,6 +552,7 @@ class SettingsDialog(QDialog):
         out["hover"] = self.hover.isChecked()
         out["hover_general"] = self.hover_general.isChecked()
         out["shadow"] = self.shadow.isChecked()
+        out["shading"] = self.shading.isChecked()
         out["slow_log"] = self.slow.isChecked()
         out["reopen_tabs"] = self.reopen.isChecked()
         return out
@@ -559,6 +565,7 @@ class SettingsDialog(QDialog):
         self.hover.setChecked(bool(d["hover"]))
         self.hover_general.setChecked(bool(d["hover_general"]))
         self.shadow.setChecked(bool(d["shadow"]))
+        self.shading.setChecked(bool(d["shading"]))
         self.slow.setChecked(bool(d["slow_log"]))
         self.reopen.setChecked(bool(d["reopen_tabs"]))
 

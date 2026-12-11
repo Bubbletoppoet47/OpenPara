@@ -38,6 +38,7 @@ import part_preview
 import part_repeat
 import part_section
 import planetag
+import outlines
 import view3d
 import viewpick
 
@@ -322,6 +323,8 @@ class MainWindow(QMainWindow):
         self.plotter = None
         self.ed = None
         self.hover_layer, self.pivot_layer, self.shadow = None, None, None
+        self.lighting = None
+        self.outlines, self._pair_cache = None, None             # outlines.py: the outlines found in a picture of the model (VW-10)
         self.sel_points, self.sel_body, self.sel_sig = [], False, None
         if pv is None:
             body.addWidget(QLabel("The 3D view needs:  pip install pyvista pyvistaqt\n\n" + (VIEW_ERROR or "")), 1)
@@ -358,6 +361,9 @@ class MainWindow(QMainWindow):
             self.hover_layer = view3d.HoverLayer(self.plotter)
             self.pivot_layer = view3d.HoverLayer(self.plotter, view3d.pivot_rgb)      # the feature the view turns about (green), while the middle button is down
             self.shadow = view3d.Shadow(self.plotter)
+            self.outlines = outlines.OutlineLayer(self.plotter)
+            outlines.attach_readout(self.outlines, self.plotter, "part")
+            self.lighting = view3d.Lighting(self.plotter)
             self.hook = viewpick.ClickHook(self.plotter, self.on_click, on_move=self.on_hover)
             self.ed = sketch_edit.SketchEditor(self)
             self.sk_hook = sketch_edit.SketchHook(self.plotter, self.ed)
@@ -1745,7 +1751,7 @@ class MainWindow(QMainWindow):
                 vtk.vtkMapper.SetResolveCoincidentTopologyLineOffsetParameters(-settings.get("pull_px"), -settings.get("pull_px"))
             except Exception:
                 pass
-        if keys & {"edge_gap", "surf_gap", "line_px", "pull_px", "part_color", "hover_color", "select_color", "shadow"} and self.plotter is not None:
+        if keys & {"edge_gap", "surf_gap", "line_px", "pull_px", "part_color", "hover_color", "select_color", "shadow", "shading"} and self.plotter is not None:
             try:
                 self.draw()
             except Exception:
@@ -2082,6 +2088,22 @@ class MainWindow(QMainWindow):
     def zoom_fit(self):
         self.fit_view()
 
+    def set_outlines(self, solid, line_actor):
+        """Give the part that was just drawn to the outline layer: while the view stands still it shows outlines found in a picture of the part (outlines.py,
+        VW-10), while the view moves it shows `line_actor`, the lines in space."""
+        ol = self.outlines
+        if ol is None or self.view_cells is None:
+            return
+        try:
+            c = self._pair_cache
+            if c is None or c[0] is not solid:
+                c = (solid, outlines.face_pairs(list(solid.faces())))
+                self._pair_cache = c
+            m = self.view_cells
+            ol.set_scene([(m, np.asarray(m.cell_data["face"], dtype=np.int64), None)], c[1], [line_actor])
+        except Exception:
+            ol.clear()
+
     def draw(self, fit=False):
         pl = self.plotter
         if pl is None:
@@ -2104,6 +2126,8 @@ class MainWindow(QMainWindow):
             self.sel_points, self.sel_body, self.sel_sig = [], False, None
         pick = self.pick_solid()
         self.actor_part, self.view_cells, self.edge_polys = None, None, []
+        if self.outlines is not None:
+            self.outlines.clear()
         if solid is not None:
             verts, cells, face_id, off = [], [], [], 0
             for i, v, t in d.mesh(solid):
@@ -2115,9 +2139,19 @@ class MainWindow(QMainWindow):
                 m = pv.PolyData(np.vstack(verts), np.concatenate(cells))
                 m.cell_data["face"] = np.array(face_id)
                 self.view_cells = m
+                shaded = view3d.shading_on()
+                if shaded:                                                  # File > Settings > Shading and lighting
+                    view3d.smooth_normals(m, face_id)
                 self.actor_part = pl.add_mesh(m, color=d.display.get("color") or view3d.part_rgb(), opacity=self.part_opacity(),
                                               smooth_shading=False, pickable=True, show_edges=False, reset_camera=False,
-                                              **view3d.SHADING)
+                                              **view3d.surface_style())
+                if shaded:
+                    try:
+                        self.actor_part.prop.SetInterpolationToPhong()
+                    except Exception:
+                        pass
+                if self.lighting is not None:
+                    self.lighting.apply(float(np.linalg.norm(np.array(m.bounds[1::2]) - np.array(m.bounds[0::2]))))
                 if self.measuring:
                     for it in self.meas_items:
                         if it["kind"] == "face":
@@ -2142,8 +2176,10 @@ class MainWindow(QMainWindow):
             if self.vis["edges"]:
                 ml = self.merged_lines(self.edge_polys)
                 if ml is not None:
-                    pl.add_mesh(ml, color=(0.13, 0.15, 0.20) if pick is solid else (0.45, 0.50, 0.60), line_width=settings.get("line_px") if pick is solid else 0.7 * settings.get("line_px"),
-                                pickable=False, reset_camera=False)
+                    line_actor = pl.add_mesh(ml, color=(0.13, 0.15, 0.20) if pick is solid else (0.45, 0.50, 0.60), line_width=settings.get("line_px") if pick is solid else 0.7 * settings.get("line_px"),
+                                             pickable=False, reset_camera=False)
+                    if pick is solid and self.view_cells is not None:      # a view that stands still gets the outlines of a picture of the part instead (outlines.py)
+                        self.set_outlines(solid, line_actor)
             f = d.feature(self.sel) if self.sel else None
             hot = list(self.sel_edges) + (list(f["edges"]) if f is not None and f["kind"] in ("fillet", "chamfer") else [])
             polys = []

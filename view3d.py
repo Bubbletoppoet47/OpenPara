@@ -21,6 +21,8 @@ except Exception:                                    # pragma: no cover - only w
 
 # how a part's surface is lit: brighter shadows than before, so a neutral grey reads as grey (a mid-grey face, a lighter side) and not as dark
 SHADING = dict(ambient=0.50, diffuse=0.65, specular=0.22, specular_power=22)
+# File > Settings > 3D View > "Shading and lighting": smooth surfaces, three lights that follow the camera, a little shine, soft contact shading (Lighting below)
+SHADING_ON = dict(ambient=0.48, diffuse=0.58, specular=0.30, specular_power=44)
 
 KINDS = ("general", "point", "edge", "face", "body")
 KIND_NAMES = {"general": "General", "point": "Point", "edge": "Edge", "face": "Face", "body": "Body"}
@@ -49,6 +51,97 @@ def select_rgb():
 def pivot_rgb():
     """The colour of the feature the view turns about while the middle button is down (green: orange is the hover, blue the selection)."""
     return settings.rgb("pivot_color")
+
+
+def shading_on():
+    """File > Settings > 3D View > Shading and lighting."""
+    return bool(settings.get("shading"))
+
+
+def surface_style():
+    """The material parameters for add_mesh of a part's surface: the flat look (SHADING) or the shaded one (SHADING_ON)."""
+    return SHADING_ON if shading_on() else SHADING
+
+
+def smooth_normals(mesh, face_of_cell):
+    """`mesh` (triangles, vertices not shared between faces) with a smooth normal at every vertex: the area-weighted mean of the triangles around it WITHIN
+    its face, so a curved face shades smoothly (a seam where a round face is cut open is welded first) and the edge between two faces stays sharp.
+    Returns the same mesh with point_data["Normals"] set (and made the active normals)."""
+    pts = np.asarray(mesh.points, float)
+    tri = np.asarray(mesh.faces).reshape(-1, 4)[:, 1:]
+    face_of_cell = np.asarray(face_of_cell, np.int64)
+    if len(pts) == 0 or len(tri) == 0:
+        return mesh
+    a, b, c = pts[tri[:, 0]], pts[tri[:, 1]], pts[tri[:, 2]]
+    n = np.cross(b - a, c - a)                                  # its length is twice the area: the weight
+    fv = np.empty(len(pts), np.int64)
+    for k in range(3):
+        fv[tri[:, k]] = face_of_cell
+    diag = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0))) or 1.0
+    q = np.round((pts - pts.min(axis=0)) / (diag * 1e-6)).astype(np.int64)
+    key = fv * 1000003 + q[:, 0] * 998244353 + q[:, 1] * 1000000007 + q[:, 2] * 19260817        # one number per (face, position): collisions are astronomically rare
+    _u, inv = np.unique(key, return_inverse=True)
+    acc = np.zeros((len(_u), 3))
+    for k in range(3):
+        for i in range(3):
+            acc[:, i] += np.bincount(inv[tri[:, k]], weights=n[:, i], minlength=len(_u))
+    vn = acc[inv]
+    ln = np.linalg.norm(vn, axis=1, keepdims=True)
+    bad = ln[:, 0] < 1e-18
+    if bad.any():                                               # a vertex with no area around it (cannot happen on a real face): any direction
+        vn[bad] = (0.0, 0.0, 1.0)
+        ln[bad] = 1.0
+    vn = vn / ln
+    mesh.point_data["Normals"] = vn.astype(np.float32)
+    try:
+        mesh.GetPointData().SetNormals(mesh.point_data.GetArray("Normals"))
+    except Exception:
+        pass
+    return mesh
+
+
+class Lighting:
+    """The light of one 3D view.  apply(diag) puts it as File > Settings > Shading and lighting says: off = the light kit the view always had; on = three
+    lights fixed to the camera (key from the upper left, a cool fill from the right, a rim from behind) and soft darkening where surfaces come close
+    (SSAO, radius a small part of `diag`, the size of the model).  Cheap to call: it changes what changed."""
+
+    def __init__(self, plotter):
+        self.pl = plotter
+        self.mode = None
+        self.ssao_radius = None
+        self.failed = False
+
+    def apply(self, diag=None):
+        if self.pl is None:
+            return
+        on = shading_on()
+        ren = self.pl.renderer
+        if on != self.mode:
+            self.mode = on
+            try:
+                self.pl.remove_all_lights()
+                if on:
+                    for pos, inten, col in (((-0.75, 0.95, 1.0), 0.90, (1.0, 0.98, 0.94)), ((0.95, -0.15, 1.0), 0.38, (0.88, 0.92, 1.0)), ((0.25, 1.10, -1.0), 0.38, (1, 1, 1))):
+                        self.pl.add_light(pv.Light(position=pos, focal_point=(0, 0, 0), color=col, intensity=inten, light_type="camera light"))
+                else:
+                    import vtk
+                    vtk.vtkLightKit().AddLightsToRenderer(ren)
+            except Exception:
+                pass
+        if on and diag and not self.failed:
+            r = round(0.025 * float(diag), 6)
+            if r != self.ssao_radius:
+                try:
+                    self.pl.enable_ssao(radius=r, bias=0.1 * r, kernel_size=128, blur=True)
+                    self.ssao_radius = r
+                except Exception:
+                    self.failed = True
+        elif not on and self.ssao_radius is not None:
+            try:
+                self.pl.disable_ssao()
+            except Exception:
+                pass
+            self.ssao_radius = None
 
 
 def pick_px(kind):
