@@ -531,8 +531,19 @@ class Assembly:
             cids.add(iid)
         elif kind == "aref":
             rids.add(iid)
+        elif kind == "pattern":
+            cids |= {c["id"] for c in self.components if (c.get("derived") or {}).get("pat") == iid}       # its copies
+            if not cids:
+                return []
         else:
             return []
+        grew = True
+        while grew:                                           # the copies of a suppressed component (and copies of those) go with it
+            grew = False
+            for c in self.components:
+                if c.get("derived") and c["id"] not in cids and c["derived"].get("src") in cids:
+                    cids.add(c["id"])
+                    grew = True
         out = []
         grew = True
         while grew:
@@ -600,8 +611,16 @@ class Assembly:
         return m
 
     def remove_component(self, cid):
-        self.components = [c for c in self.components if c["id"] != cid and (c.get("derived") or {}).get("src") != cid]
-        gone = {r["id"] for r in self.refs if any(x["c"] == cid for x in r["refs"])}
+        gone_c = {cid}                                        # the component and every copy (and copy of a copy) that came from it
+        grew = True
+        while grew:
+            grew = False
+            for c in self.components:
+                if c.get("derived") and c["id"] not in gone_c and c["derived"].get("src") in gone_c:
+                    gone_c.add(c["id"])
+                    grew = True
+        self.components = [c for c in self.components if c["id"] not in gone_c]
+        gone = {r["id"] for r in self.refs if any(x["c"] in gone_c for x in r["refs"])}
         grew = True
         while grew:                                           # a plane built on a deleted component goes too, and what is built on it
             grew = False
@@ -610,14 +629,55 @@ class Assembly:
                     gone.add(r["id"])
                     grew = True
         self.refs = [r for r in self.refs if r["id"] not in gone]
-        self.mates = [m for m in self.mates if all(r["c"] != cid and not (r["c"] == "@" and (r.get("r") or {}).get("id") in gone) for r in m["refs"])]
+        self.mates = [m for m in self.mates if all(r["c"] not in gone_c and not (r["c"] == "@" and (r.get("r") or {}).get("id") in gone) for r in m["refs"])]
         for p in self.patterns:
-            p["seeds"] = [x for x in p.get("seeds", []) if x != cid]
+            p["seeds"] = [x for x in p.get("seeds", []) if x not in gone_c]
         self.patterns = [p for p in self.patterns if p.get("seeds")]
 
     @staticmethod
     def pose(c):
+        """(R, t) of a component as it is now.  A pattern / mirror copy has no pose of its own: it sits where its pattern put it (its matrix M; a mirrored
+        copy's R is a reflection)."""
+        if c.get("derived") and c.get("M") is not None:
+            M = np.array(c["M"], float)
+            return M[:3, :3], M[:3, 3]
         return rodrigues(c["rv"]), np.array(c["pos"], float)
+
+    def root(self, c):
+        """The ordinary component a pattern / mirror copy comes from (a copy of a copy leads back to the one at the start); any other component is its own root.
+        None when the chain is broken (the source is gone)."""
+        n = 0
+        while c is not None and c.get("derived") and n < 64:
+            c = self.comp(c["derived"].get("src"))
+            n += 1
+        return c if c is not None and not c.get("derived") else None
+
+    def driver(self, cid):
+        """The id of the component whose pose moves component `cid`: a copy follows its root, everything else follows itself."""
+        c = self.comp(cid)
+        if c is None or not c.get("derived"):
+            return cid
+        r = self.root(c)
+        return r["id"] if r is not None else cid
+
+    def drv_ids(self, mate):
+        """The components that a mate's picks move: each pick's driver (a pick on a copy moves the component the copy was made from)."""
+        return {self.driver(r["c"]) for r in mate["refs"]}
+
+    def pose_in(self, c, poses=None):
+        """(R, t) of component c with the trial poses `poses` ({id: (R, t)} of the components being solved).  A copy follows its source through the fixed
+        transform X the pattern gave it (M = X @ the source's matrix), so a mate that picks a copy places - and is placed by - the whole pattern."""
+        P = (poses or {}).get(c["id"])
+        if P is not None:
+            return P
+        d = c.get("derived")
+        if d and poses and d.get("X") is not None:
+            src = self.comp(d.get("src"))
+            if src is not None:
+                Rs, ts = self.pose_in(src, poses)
+                X = np.asarray(d["X"], float)
+                return X[:3, :3] @ Rs, X[:3, :3] @ ts + X[:3, 3]
+        return self.pose(c)
 
     def T4(self, c):
         if c.get("derived"):
@@ -707,7 +767,7 @@ class Assembly:
             loc = (self.refgeo_fn(c) if self.refgeo_fn else {}).get(ref["r"]["id"])
             if loc is None:
                 raise MateError("the plane / axis it refers to no longer exists in the part")
-            T = (poses or {}).get(c["id"]) or self.pose(c)
+            T = self.pose_in(c, poses)
             return to_world(loc if loc["t"] != "plane" else loc, T)
         key = (c["id"], json.dumps(ref, sort_keys=True, default=float))
         solid = self.solid_fn(c) if self.solid_fn else None
@@ -715,7 +775,7 @@ class Assembly:
         if hit is None or hit[0] is not solid:
             hit = (solid, local_entity(ref, solid))
             self._cache[key] = hit
-        T = (poses or {}).get(c["id"]) or self.pose(c)
+        T = self.pose_in(c, poses)
         return to_world(hit[1], T)
 
     def world_entities(self, mate, poses=None):
@@ -728,8 +788,10 @@ class Assembly:
             ca, cb = self.comp(mate["refs"][0]["c"]), self.comp(mate["refs"][1]["c"])
             if ca is None or cb is None:
                 raise MateError("a component it refers to was deleted")
-            Ra, ta = (poses or {}).get(ca["id"]) or self.pose(ca)
-            Rb, tb = (poses or {}).get(cb["id"]) or self.pose(cb)
+            Ra, ta = self.pose_in(ca, poses)
+            Rb, tb = self.pose_in(cb, poses)
+            if np.linalg.det(Ra) < 0 or np.linalg.det(Rb) < 0:
+                raise MateError("Lock cannot use a mirrored copy (its shape is the opposite hand)")
             rel = mate["rel"]
             Rr = Ra.T @ Rb
             return list(Ra.T @ (tb - ta) - np.array(rel["t"])) + list(rotvec(np.array(rel["R"]).T @ Rr))
@@ -745,6 +807,8 @@ class Assembly:
             ca, cb = self.comp(mate["refs"][0]["c"]), self.comp(mate["refs"][1]["c"])
             Ra, ta = self.pose(ca)
             Rb, tb = self.pose(cb)
+            if np.linalg.det(Ra) < 0 or np.linalg.det(Rb) < 0:
+                raise MateError("Lock cannot use a mirrored copy (its shape is the opposite hand)")
             mate["rel"] = {"R": (Ra.T @ Rb).tolist(), "t": list(Ra.T @ (tb - ta))}
             return mate
         E = self.world_entities(mate)
@@ -796,7 +860,7 @@ class Assembly:
         while todo:
             cur = todo.pop()
             for m in self.active_mates():
-                ids = {r["c"] for r in m["refs"]}
+                ids = self.drv_ids(m)
                 if cur in ids:
                     for o in ids & fl:
                         if o not in seen:
@@ -813,7 +877,7 @@ class Assembly:
         idx = {c["id"]: i for i, c in enumerate(fl)}
         mates = self.active_mates() + list(extra or [])
         if limit is not None:
-            mates = [m for m in mates if any(r["c"] in limit for r in m["refs"])]
+            mates = [m for m in mates if self.drv_ids(m) & set(limit)]
         x = np.concatenate([np.concatenate([c["pos"], c["rv"]]) for c in fl]) if fl else np.zeros(0)
         targets = {}
         for cid, (R, t) in (drag or {}).items():
@@ -897,8 +961,8 @@ class Assembly:
                 uses[cid] = uses.get(cid, 0) + 1
         for m in mates:
             fn = SNAPS.get(m["type"])
-            if fn is None or len(m["refs"]) < 2 or m["refs"][0]["c"] == m["refs"][1]["c"]:
-                continue
+            if fn is None or len(m["refs"]) < 2 or self.driver(m["refs"][0]["c"]) == self.driver(m["refs"][1]["c"]):
+                continue                                       # (two picks on one body, or on a body and its own copy: nothing to snap)
             mover = next((i for i in (0, 1) if m["refs"][i]["c"] in ids and uses.get(m["refs"][i]["c"]) == 1), None)
             if mover is None:
                 continue
@@ -970,12 +1034,12 @@ class Assembly:
         floating = {c["id"]: c for c in fl}
         held, failed = [], {}
         for m in mates:
-            ids = {r["c"] for r in m["refs"]} & set(floating)
+            ids = self.drv_ids(m) & set(floating)
             grew = True
             while grew:                                        # everything tied to those components through the mates that already hold
                 grew = False
                 for h in held:
-                    hid = {r["c"] for r in h["refs"]} & set(floating)
+                    hid = self.drv_ids(h) & set(floating)
                     if hid & ids and not hid <= ids:
                         ids |= hid
                         grew = True
@@ -983,7 +1047,7 @@ class Assembly:
             sub = [floating[i] for i in floating if i in ids]
             before = {c["id"]: (list(c["pos"]), list(c["rv"])) for c in sub}
             try:
-                met = self._fit(sub, [t for t in trial if {r["c"] for r in t["refs"]} & ids], iters) if sub else self._met(trial)
+                met = self._fit(sub, [t for t in trial if self.drv_ids(t) & ids], iters) if sub else self._met(trial)
             except MateError as ex:
                 met = False
                 failed[m["id"]] = f"error: {ex}"
@@ -992,7 +1056,7 @@ class Assembly:
                 continue
             for c in sub:                                      # roll back: this mate does not fit with the earlier ones
                 c["pos"], c["rv"] = before[c["id"]]
-            tied = any({r["c"] for r in h["refs"]} & ids for h in held)         # earlier mates act on these components: a real conflict
+            tied = any(self.drv_ids(h) & ids for h in held)         # earlier mates act on these components: a real conflict
             failed.setdefault(m["id"], self.CONFLICT if tied else self.NO_FIT)
         return held, failed
 

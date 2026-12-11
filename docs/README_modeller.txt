@@ -161,8 +161,13 @@ ASSEMBLIES AND TABS  (start with:  python gpd_app.py   or   python pm_app.py)
     Types: Coincident, Parallel, Perpendicular, Tangent (flat face / cylinder / sphere / straight edge against a curved face),
     Concentric, Lock, Distance, Angle, Symmetric (pick two items, then the mirror plane). "Flip" switches aligned / opposite or the side.
     The tree shows (-) for components that can still move, mates in red when they cannot all be satisfied.
-  Linear / Circular Component Pattern and Mirror Components: click the components to repeat, set the options, press OK. Copies are
-  derived (shown "(pattern)" / "(mirror)", not mated). Mirror makes a flipped copy of the same part (exact for symmetric parts).
+  Linear / Circular Component Pattern and Mirror Components: click the components to repeat (in the view or the tree; a second click takes one
+  out again; the chosen ones are drawn in the selection colour), set the options, press OK. Copies are derived (shown "(pattern)" / "(mirror)",
+  not mated themselves). Mirror makes a flipped copy of the same part (exact for symmetric parts).
+  A copy can be used in a mate like any component: the mate sees the copy where the pattern put it, and since a copy follows its original, a mate
+  between a copy and a fixed part moves the original (and with it the whole pattern); a floating part mated to a copy follows it. The copies
+  can also be chosen for another pattern or mirror (a mirror of a row; not for a pattern built on them).  A Lock cannot use a mirrored copy
+  (its shape is the opposite hand).  Suppress or Delete on the original takes its copies, their mates and the patterns built on them along.
   In the tree a pattern row is selected by a click like a mate; double-click or right-click > Edit opens it, right-click > Suppress / Delete
   and the Delete key (tree in focus) act on the whole pattern.  A single copy cannot be deleted; delete or suppress its pattern.
   Assembly Mass Properties: uses each part's own density.

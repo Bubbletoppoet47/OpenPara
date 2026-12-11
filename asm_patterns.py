@@ -85,27 +85,66 @@ def transforms(win, p):
     return out
 
 
+def copy_pattern(cid):
+    """The id of the pattern a copy came from, read from the copy's id ("P1.C2.0" -> "P1"); None for an ordinary component."""
+    return cid.split(".", 1)[0] if isinstance(cid, str) and "." in cid else None
+
+
+def pattern_sources(a, pid, seen=None):
+    """The ids of the patterns whose copies the pattern `pid` repeats, and theirs in turn (what it is built on)."""
+    seen = set() if seen is None else seen
+    p = next((x for x in a.patterns if x["id"] == pid), None)
+    for s in (p or {}).get("seeds", []):
+        q = copy_pattern(s)
+        if q is not None and q not in seen:
+            seen.add(q)
+            pattern_sources(a, q, seen)
+    return seen
+
+
 def rebuild_derived(win):
-    """Make / update the derived components of all patterns (stable ids, so dragging only changes their matrices)."""
+    """Make / update the derived components of all patterns (stable ids, so dragging only changes their matrices).  A pattern may repeat the copies of
+    another pattern (a mirror of a row), so the patterns are built in the order their sources are: copies of copies get their matrix from the copies
+    made just before.  A pattern that is suppressed, or whose sources are (or form a loop), makes no copies."""
     a = win.asm
     wanted = {}
-    for p in a.patterns:
-        if p.get("suppressed"):
-            continue                                    # a suppressed pattern makes no copies
-        seeds = [a.comp(s) for s in p.get("seeds", [])]
-        seeds = [s for s in seeds if s is not None and not s.get("derived") and not s.get("suppressed")]       # nor does a suppressed seed
-        try:
-            Xs = transforms(win, p)
-        except am.MateError:
-            Xs = []
-        for s in seeds:
-            T = a.T4(s)
-            for k, X in enumerate(Xs):
-                cid = f"{p['id']}.{s['id']}.{k}"
-                wanted[cid] = {"id": cid, "name": f"{s['name']}[{p['name']}{k + 1}]", "path": s["path"], "base": s.get("base"),
-                               "pos": [0, 0, 0], "rv": [0, 0, 0], "fixed": True, "hidden": s.get("hidden", False) or bool(s.get("suppressed")),
-                               "color": s.get("color"), "opacity": s.get("opacity", 1.0),
-                               "derived": {"pat": p["id"], "src": s["id"], "kind": p["type"], "i": k}, "M": (X @ T).tolist()}
+    remaining = [p for p in a.patterns if not p.get("suppressed")]
+    left = {p["id"] for p in remaining}
+    progress = True
+    while remaining and progress:
+        progress = False
+        for p in list(remaining):
+            need = {copy_pattern(s) for s in p.get("seeds", []) if copy_pattern(s) is not None}
+            if need & left:                                 # a pattern it repeats the copies of has not been built yet (or it repeats its own copies: a loop)
+                continue
+            remaining.remove(p)
+            left.discard(p["id"])
+            progress = True
+            seeds = []
+            for sid in p.get("seeds", []):
+                if copy_pattern(sid) is not None:
+                    s = wanted.get(sid)                     # a copy made earlier in this build (None: its pattern or source is gone or suppressed)
+                else:
+                    s = a.comp(sid)
+                    if s is not None and (s.get("derived") or s.get("suppressed")):
+                        s = None                            # an ordinary component that is suppressed makes no copies
+                if s is not None and not s.get("suppressed"):
+                    seeds.append(s)
+            try:
+                Xs = transforms(win, p)
+            except am.MateError:
+                Xs = []
+            for s in seeds:
+                T = np.array(s["M"], float) if s.get("derived") else a.T4(s)
+                for k, X in enumerate(Xs):
+                    cid = f"{p['id']}.{s['id']}.{k}"
+                    wanted[cid] = {"id": cid, "name": f"{s['name']}[{p['name']}{k + 1}]", "path": s["path"], "base": s.get("base"),
+                                   "pos": [0, 0, 0], "rv": [0, 0, 0], "fixed": True, "hidden": s.get("hidden", False) or bool(s.get("suppressed")),
+                                   "color": s.get("color"), "opacity": s.get("opacity", 1.0),
+                                   "derived": {"pat": p["id"], "src": s["id"], "kind": p["type"], "i": k, "X": np.asarray(X, float).tolist()},
+                                   "M": (X @ T).tolist()}
+                    if s.get("config") is not None:
+                        wanted[cid]["config"] = s["config"]
     have = {c["id"]: c for c in a.components if c.get("derived")}
     changed = set(have) != set(wanted)
     if changed:
@@ -113,6 +152,7 @@ def rebuild_derived(win):
     else:
         for cid, c in have.items():
             c["M"] = wanted[cid]["M"]
+            c["derived"] = wanted[cid]["derived"]
             c["hidden"] = wanted[cid]["hidden"]
             c["color"], c["opacity"] = wanted[cid]["color"], wanted[cid]["opacity"]
     win.derived_changed = changed
@@ -130,7 +170,7 @@ def start(win, kind):
     win.snapshot()
     pid = a.next_id("P")
     name = {"linear": "LocalLPattern", "circular": "LocalCirPattern", "mirror": "MirrorComponents"}[kind] + pid[1:]
-    p = {"id": pid, "name": name, "type": kind, "seeds": [win.sel_comp] if win.sel_comp and not a.comp(win.sel_comp).get("derived") else []}
+    p = {"id": pid, "name": name, "type": kind, "seeds": [win.sel_comp] if win.sel_comp and a.comp(win.sel_comp) is not None else []}
     if kind == "linear":
         p.update(dir1="X", n1=3, s1=50.0, two=False, dir2="Y", n2=2, s2=50.0)
     elif kind == "circular":
@@ -210,12 +250,16 @@ def ok(win):
 def toggle_comp(win, cid):
     st = win.pat
     c = win.asm.comp(cid)
-    if st is None or c is None or c.get("derived"):
+    if st is None or c is None:
         return
     s = st["data"]["seeds"]
     if cid in s:
         s.remove(cid)
     else:
+        q = copy_pattern(cid) if c.get("derived") else None
+        if q is not None and (q == st["data"]["id"] or st["data"]["id"] in pattern_sources(win.asm, q)):
+            win.say(f"{c['name']} comes from this pattern (or is built on it), so it cannot be repeated by it.")
+            return
         s.append(cid)
     refresh(win)
 
@@ -286,7 +330,7 @@ def panel(win):
     w = QWidget()
     w.setLayout(row)
     lay.addWidget(w)
-    lay.addWidget(QLabel("Components to " + ("Mirror:" if p["type"] == "mirror" else "Pattern:") + "   (click them in the view or tree)"))
+    lay.addWidget(QLabel("Components to " + ("Mirror:" if p["type"] == "mirror" else "Pattern:") + "   (click them in the view or tree; click again to remove)"))
     lst = QListWidget()
     lst.setMaximumHeight(80)
     for s in p["seeds"]:
@@ -296,7 +340,8 @@ def panel(win):
     armed_c = win.mode == "pattern" and not p["seeds"]
     n = len(p["seeds"])
     sel = QLabel(f"<b>Components</b>: " + (f"{n} chosen" if n else "none yet - click one in the view or the tree")
-                 + ("" if n else "") + "<br><span style='color:#1f4fb4'>The faded blue copies in the view show the result; press OK to keep them.</span>")
+                 + "<br><span style='color:#1f4fb4'>The faded blue copies in the view show the result; press OK to keep them. "
+                 "The copies of another pattern can be chosen too (a mirror of a row).</span>")
     sel.setTextFormat(Qt.TextFormat.RichText)
     sel.setWordWrap(True)
     sel.setStyleSheet("color:#b4561f;" if armed_c else "color:#14602a;" if n else "color:#8a1f1f;")
@@ -408,7 +453,7 @@ def assembly_props(win):
     for c in a.components:
         if c.get("hidden") or c.get("suppressed"):
             continue
-        d = win.part_doc(c if not c.get("derived") else a.comp(c["derived"]["src"]))
+        d = win.part_doc(c if not c.get("derived") else (a.root(c) or c))
         if d is None or d.solid is None:
             continue
         pr = d.mass_pr() if getattr(d, "is_sub", False) else evaluate.mass_properties(d.solid, d.material["density"])

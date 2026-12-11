@@ -633,6 +633,21 @@ class Assembly:
     def pose(c):
         return rodrigues(c["rv"]), np.array(c["pos"], float)
 
+    def root(self, c):
+        """The ordinary component a pattern / mirror copy comes from (the window asks every engine; the real engine's mates also move it, this one's do not yet)."""
+        n = 0
+        while c is not None and c.get("derived") and n < 64:
+            c = self.comp(c["derived"].get("src"))
+            n += 1
+        return c if c is not None and not c.get("derived") else None
+
+    def driver(self, cid):
+        c = self.comp(cid)
+        if c is None or not c.get("derived"):
+            return cid
+        r = self.root(c)
+        return r["id"] if r is not None else cid
+
     def T4(self, c):
         if c.get("derived"):
             return np.array(c["M"], float)

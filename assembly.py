@@ -476,7 +476,7 @@ class AssemblyWindow(QMainWindow):
     def part_base(self, c):
         """The part's Document as it is in its own tab / file (whatever configuration is active there)."""
         if c.get("derived"):
-            c = self.asm.comp(c["derived"]["src"]) or c
+            c = self.asm.root(c) or c
         if am.is_embedded(c["path"]):
             return self.embedded_base(c)
         p = self.abs(c["path"])
@@ -509,7 +509,7 @@ class AssemblyWindow(QMainWindow):
     def part_doc(self, c):
         """The Document of a component in the configuration the component asks for."""
         if c.get("derived"):
-            c = self.asm.comp(c["derived"]["src"]) or c
+            c = self.asm.root(c) or c
         key = (c["path"], c.get("config"))
         if key in self.doc_memo:
             return self.doc_memo[key]
@@ -545,7 +545,7 @@ class AssemblyWindow(QMainWindow):
 
     def solid_of(self, c):
         if c.get("derived"):
-            src = self.asm.comp(c["derived"].get("src"))
+            src = self.asm.root(c)
             c = src or c
         d = self.part_doc(c)
         return d.solid if d is not None else None
@@ -710,6 +710,7 @@ class AssemblyWindow(QMainWindow):
     # ------------------------------------------------------------------ the scene
     def solve_all(self):
         self.asm._cache.clear()
+        self.refresh_derived()                  # the copies first: a mate may pick one (they are not in the file, they are made from the patterns)
         try:
             self.asm.solve()
         except am.MateError as ex:
@@ -725,11 +726,11 @@ class AssemblyWindow(QMainWindow):
         self.refresh_globals()
 
     def entry_mesh(self, c):
-        d = self.part_doc(c if not c.get("derived") else (self.asm.comp(c["derived"]["src"]) or c))
+        d = self.part_doc(c if not c.get("derived") else (self.asm.root(c) or c))
         solid = d.solid if d is not None else None
         if solid is None:
             return None
-        src = c if not c.get("derived") else self.asm.comp(c["derived"]["src"])
+        src = c if not c.get("derived") else (self.asm.root(c) or c)
         key = (src["path"], id(solid))
         hit = self.mesh_cache.get(key)
         if hit is None:
@@ -837,7 +838,7 @@ class AssemblyWindow(QMainWindow):
             if hit is None:
                 continue
             m, polys, lc = hit
-            col = view3d.select_rgb() if c["id"] == self.sel_comp else self.base_color(c, k)
+            col = view3d.select_rgb() if c["id"] == self.sel_comp or self.pat_marked(c["id"]) else self.base_color(c, k)
             opa = self.opacity_of(c)
             if self.pat is not None and (c.get("derived") or {}).get("pat") == self.pat["data"]["id"]:
                 col, opa = PREVIEW_COL, PREVIEW_FADE                # the copies the pattern / mirror being made will add: faded blue until OK
@@ -1044,7 +1045,7 @@ class AssemblyWindow(QMainWindow):
             c = self.asm.comp(cid)
             if self.pat is not None and (c.get("derived") or {}).get("pat") == self.pat["data"]["id"]:
                 continue                                              # the faded blue preview copies keep their colour
-            col = view3d.select_rgb() if cid == self.sel_comp else self.base_color(c, e["k"])
+            col = view3d.select_rgb() if cid == self.sel_comp or self.pat_marked(cid) else self.base_color(c, e["k"])
             self.paint(e, col)
         if self.plotter is not None:
             self.plotter.render()
@@ -1736,7 +1737,7 @@ class AssemblyWindow(QMainWindow):
             self.say("Select a component first.")
             return
         if c.get("derived"):
-            c = self.asm.comp(c["derived"]["src"])
+            c = self.asm.root(c) or c
         if self.shell is None:
             self.say("Edit Component works inside the full program window.")
             return
@@ -3091,7 +3092,7 @@ class AssemblyWindow(QMainWindow):
             self.asm.set_expr(f"val:{m['id']}", self.mate_opts.get("expr"))      # a formula / global keeps driving the value
         self.solve_all()
         msg = f"{MATE_NAMES[m['type']]} mate {'updated' if ed else 'added'}."
-        comps = [self.asm.comp(r["c"]) for r in m["refs"] if r["c"] != "@"]
+        comps = [self.asm.comp(self.asm.driver(r["c"])) for r in m["refs"] if r["c"] != "@"]        # a pick on a pattern copy is placed by the component it was made from
         warn = ""
         if comps and all(c and c.get("fixed") for c in comps):
             warn = " Every component in it is fixed, so nothing moves: un-fix one (right-click it) to let the mate position it."
@@ -3192,6 +3193,10 @@ class AssemblyWindow(QMainWindow):
     def pattern_cancel(self, quiet=False):
         from asm_patterns import cancel
         cancel(self, quiet)
+
+    def pat_marked(self, cid):
+        """True while a pattern / mirror is being made and this component is one of the ones it repeats: it is drawn in the selection colour."""
+        return self.pat is not None and cid in (self.pat["data"].get("seeds") or [])
 
     def pat_toggle_comp(self, cid):
         from asm_patterns import toggle_comp

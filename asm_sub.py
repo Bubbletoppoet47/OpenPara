@@ -126,7 +126,7 @@ def bodies_of(ctx, a):
     for c in a.components:
         if c.get("hidden") or c.get("suppressed"):
             continue
-        src = a.comp(c["derived"]["src"]) if c.get("derived") else c
+        src = (a.root(c) or c) if c.get("derived") else c
         d = ctx.part_doc(src) if src is not None else None
         if d is None or d.solid is None:
             continue
@@ -202,7 +202,7 @@ def sub_doc(ctx, p, cfg=None, text=None):
     for c in a.components:
         if c.get("hidden") or c.get("suppressed"):
             continue
-        src = a.comp(c["derived"]["src"]) if c.get("derived") else c
+        src = (a.root(c) or c) if c.get("derived") else c
         d = L.part_doc(src) if src is not None else None
         if d is None or d.solid is None:
             continue
