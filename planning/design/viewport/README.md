@@ -15,10 +15,12 @@
 | Setting | Key | Default |
 |---|---|---|
 | Highlight what is under the cursor | `hover` | on |
+| Also with the General selector | `hover_general` | on |
 | Shadow under the part | `shadow` | on |
 | Part colour | `part_color` | `#999999` (60 % grey) |
 | Hover outline colour | `hover_color` | `#ff7300` (the selected-dimension orange) |
 | Selected face colour | `select_color` | `#00b4ff` |
+| Rotation point colour (middle button down) | `pivot_color` | `#1fb85a` |
 | Point pick distance (Point selected) | `pick_point_px` | 14 px |
 | Edge pick distance (Edge selected) | `pick_edge_px` | 10 px |
 | 3D pick distance (General) | `pick3d_px` | 4 px (as before) |
@@ -31,7 +33,7 @@ A colour set on one part (Display tab) or on one component of an assembly still 
 - **Point, Edge, Face** pick only that kind, with the wider distance for points and edges. A click that is not on that kind picks nothing.
 - **Body** picks the whole part (or component). Hover outlines the whole body; a click selects it.
 - **Tools** that pick geometry of more than one kind. In the part window Measure starts with the bar on General (and Fillet and Chamfer always pick by General, whatever the bar says). In the assembly the tools (Mate, Reference geometry, Pattern, Mirror plane, Axis pick, Measure) take the bar back from Body to General, because a whole body means nothing to them; Point, Edge and Face stay as chosen. In a sketch the sketch editor does its own picking and the bar is greyed.
-- In the assembly's normal mode a click still selects a component. The hover outline is drawn there only for Body, Face, Edge or Point; with General nothing is outlined, because a click would not pick a face.
+- In the assembly's normal mode a click still selects a component, whatever the bar says. The hover outline follows the bar (Body, Face, Edge, Point) and, with General, outlines the point, edge or face under the cursor as the part window does (VW-6); the setting `hover_general` leaves the General outline out. A General click on a component still selects the whole component.
 - The old Faces / Edges / Points toggles in the Mate panel are replaced by this bar, so there is one place. (The assembly already had a Show button; the bar sits beside it, as in the part window.)
 
 ## The shadow
@@ -67,7 +69,30 @@ The render studio's materials, the drawings, the Workbench canvas and the simula
 - The lighting is a little brighter than before so that the grey reads as grey.
 - CFD 3D keeps Face and Body: an inlet, an outlet and a wall are faces.
 - A condition on an edge or a point needs mesh nodes there (above). Point and edge conditions for CFD are not part of this.
-- The new colours are registered in `planning/design/theme/palette.json` (tier "viewport"): #999999, #ff7300, #00b4ff.
+- The new colours are registered in `planning/design/theme/palette.json` (tier "viewport"): #999999, #ff7300, #00b4ff, and (VW-6) the rotation green #1fb85a.
+
+## Turning, panning and zooming (VW-6)
+
+Asked for by Ian on 2026-12-10 ("rotate like SolidWorks, not like Blender") and confirmed by him over three rounds the same evening; built the same night. The mouse keeps its old mapping (middle drag turns, Ctrl + middle drag pans, Shift + middle drag zooms, the wheel zooms, a left drag never moves the view); what changed is **what the view turns about** and **how the wheel zooms**.
+
+### Rotate about a feature
+
+- When the middle button goes down, the program picks a **rotation feature** and the view turns about its centre. The feature stays where it is on the screen while the model turns (it does not jump to the middle of the window).
+- **General** selector: the nearest **point, edge or face**. **Point, Edge, Face**: only that kind. **Body**: the body (its box centre). Centres: a point is the point; an edge is the middle of its bounding box (the middle of a line, the centre of a circle); a face is its area centroid.
+- **Nothing is needed near the cursor.** The nearest feature is measured in **screen pixels**, with no depth ranking and no distance limit, so the cursor can be over empty space. Only features that are **visible** count (a corner behind a surface does not). A tie within 2 px goes point, then edge, then face, then body.
+- If **nothing at all** is visible (the model is out of view) the view turns about its focal point as before. In an **active sketch** it also behaves as before. Reference planes, axes and the origin are not features.
+- The pick does not depend on the hover settings: with `hover_general` off the General outline is gone but the rotation feature is chosen the same way.
+- **Colour.** While the middle button is down the feature is drawn in the rotation green (`pivot_color`, default `#1fb85a`), from the press (before any movement). It replaces the orange hover outline, and goes when the button is let go. Orange is the hover, blue the selection, green the rotation.
+
+### Zoom
+
+The wheel zooms toward the **surface point under the cursor**. Each notch moves the camera a fixed share of the distance to that point, with a floor (5 % of the model size), so the steps stay steady as you go in instead of shrinking towards nothing (the old crawl, where each notch was a share of a distance that kept getting smaller). The camera stops a little before the surface (0.3 % of the model size) and the near clipping tolerance is lowered, so the surface is not cut away at that distance. With nothing under the cursor the camera moves along the cursor's ray and does not stop.
+
+### Where
+
+`navpivot.py` (the maths and the choosing, no Qt: turning about a point, the zoom step, the nearest-in-pixels rule, the hidden test, a ring search around the cursor), `nav.py` (the mouse hook: press, move, release), and the feature providers `nav_feature`, `nav_show`, `nav_hide` in `pm_app.py` and `assembly.py`. Tests: `test_nav_pivot.py` (the maths against VTK, the pivot fixed on the screen, 150 and 120 notches of zoom, nearest feature against a separate calculation, hidden corners, each selector, the colours, sketch and nothing-in-view, in the part window and the assembly); `test_nav.py`, `test_nav_left_drag.py`, `test_zoom_setting.py` still pass.
+
+Other 3D windows (Mesh viewer, FEA 3D, Solid FEA, Render Studio, Truss, Part generator, Simulation slice, Constraint lab probe) follow with the same mapping, one commit each.
 
 ## Where the build is
 

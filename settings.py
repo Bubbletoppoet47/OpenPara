@@ -47,10 +47,12 @@ SPEC = {
     "pick_px": (9.0, 3.0, 30.0, "Sketch pick distance"),
     "label_px": (16.0, 6.0, 40.0, "Dimension label click area"),
     "hover": (True, False, True, "Highlight what is under the cursor"),
+    "hover_general": (True, False, True, "Highlight with the General selector"),           # off: General does not outline anything; turning about a feature still works
     "shadow": (True, False, True, "Shadow under the part"),                                  # view3d.py: the soft floor shadow
     "part_color": ("#999999", None, "color", "Part colour"),                                # 60 % grey; a colour set on a part or component wins
     "hover_color": ("#ff7300", None, "color", "Hover outline colour"),
     "select_color": ("#00b4ff", None, "color", "Selected face colour"),
+    "pivot_color": ("#1fb85a", None, "color", "Rotation point colour"),                    # the feature the view turns about, while the middle button is down
     "zoom_pct": (8.0, 1.0, 30.0, "Zoom per wheel notch (%)"),
     "dim_line_px": (1.1, 0.5, 4.0, "Dimension line thickness"),
     "dim_line_style": ("solid", None, LINE_STYLES, "Dimension line style"),

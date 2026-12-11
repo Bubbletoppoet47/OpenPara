@@ -24,11 +24,12 @@
     },
     "viewport": {
       "title": "The 3D view",
-      "role": "How a part looks in the part, assembly and 3D simulation windows (planning/design/viewport): a neutral grey body, an orange outline under the cursor, a blue fill on what is selected. All three are settings in File > Settings > 3D View; these are their defaults.",
+      "role": "How a part looks in the part, assembly and 3D simulation windows (planning/design/viewport): a neutral grey body, an orange outline under the cursor, a blue fill on what is selected, a green mark on the point the view turns about. All four are settings in File > Settings > 3D View; these are their defaults.",
       "colours": [
         {"name": "part grey", "hex": "#999999", "use": "The colour of a part or component that has no colour of its own (60 % grey)", "source": "settings.py, part_color"},
         {"name": "hover orange", "hex": "#ff7300", "use": "The outline of the face, edge or point under the cursor, and of a selected edge or point", "source": "settings.py, hover_color"},
-        {"name": "select blue", "hex": "#00b4ff", "use": "The fill of a selected face or body", "source": "settings.py, select_color"}
+        {"name": "select blue", "hex": "#00b4ff", "use": "The fill of a selected face or body", "source": "settings.py, select_color"},
+        {"name": "pivot green", "hex": "#1fb85a", "use": "The feature the view turns about while the middle button is down (a corner, an edge, a face or a body); orange is the hover and blue the selection, so this is the third colour that can sit on a grey part", "source": "settings.py, pivot_color"}
       ]
     }
   }

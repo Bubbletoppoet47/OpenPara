@@ -40,6 +40,7 @@ import unitctl
 import pm_app
 import part_refgeo
 import nav
+import navpivot
 import view3d
 import viewpick
 
@@ -240,6 +241,7 @@ class AssemblyWindow(QMainWindow):
         self.pick_sel = []                # the point / edge / face picked with the selector in the normal mode (drawn like a tool's picks)
         self.hover_layer, self.shadow = None, None
         self.hover_key, self.hover_actor = None, None
+        self.pivot_actor, self.pivot_pull = None, None     # the feature the view turns about (nav_show), drawn in the pivot colour
         self.mesh_cache = {}              # (part path, id(solid)) -> (mesh, edge polylines, local bbox centre)
         self.embed_edit = {}              # embedded part key -> the temporary file it is being edited in (Edit Component), see sync_embedded
         self._link_declined = None        # what the originals were when the person answered "Not now" to the rebuild question: the same changes are not asked again
@@ -792,6 +794,9 @@ class AssemblyWindow(QMainWindow):
             ha = getattr(self, "hover_pull", None)
             if ha is not None and self.hover_actor is ha[0]:
                 ha[0].user_matrix = S @ np.array(ha[1])
+            pp = getattr(self, "pivot_pull", None)
+            if pp is not None and self.pivot_actor is pp[0]:
+                pp[0].user_matrix = S @ np.array(pp[1])
         except Exception:
             pass
 
@@ -818,6 +823,7 @@ class AssemblyWindow(QMainWindow):
         pl.clear()
         pl.add_axes()
         self.hover_key, self.hover_actor = None, None
+        self.pivot_actor, self.pivot_pull = None, None
         if self.shadow is not None:
             self.shadow.actor = None
         self.entries, self.hi_actors, self.pull_actors, self.hover_pull = {}, [], [], None
@@ -2081,13 +2087,13 @@ class AssemblyWindow(QMainWindow):
                 return cid
         return None
 
-    def surface_hit(self, x, y):
+    def surface_hit(self, x, y, wide=True):
         pr = getattr(self, "pick_ren", None)
         if pr is not None and any(e.get("pick") is not None for e in self.entries.values()):
             pr.SetActiveCamera(self.plotter.renderer.GetActiveCamera())          # the hidden renderer looks through the same camera
-            r = viewpick.pick_surface(self.plotter, x, y, renderer=pr)
+            r = viewpick.pick_surface(self.plotter, x, y, renderer=pr, wide=wide)
         else:
-            r = viewpick.pick_surface(self.plotter, x, y)
+            r = viewpick.pick_surface(self.plotter, x, y, wide=wide)
         if r is None:
             return None
         pos, actor, cid_cell = r
@@ -2195,17 +2201,52 @@ class AssemblyWindow(QMainWindow):
                 pass
 
     def hover_item(self, x, y):
-        """What the cursor is over, for the outline: in a tool what a click would pick; in the normal mode only with Body, Face, Edge or Point chosen
-        (with General a click picks a whole component and nothing is outlined)."""
+        """What the cursor is over, for the outline: in a tool what a click would pick; in the normal mode what the selector asks for (General: the corner,
+        edge or face under the cursor, though a click takes the whole component; File > Settings can switch that one off)."""
         kind = self.selector.kind if self.selector is not None else "general"
         if self.mode in self.TOOL_MODES:
             return self.pick_item(x, y)
-        if self.mode is not None or kind == "general":
+        if self.mode is not None:
             return None
+        if kind == "general":                                     # a click still takes the whole component; the outline shows the corner, edge or face under the cursor
+            return self.pick_item(x, y) if settings.get("hover_general") else None
         if kind == "body":
             h = self.surface_hit(x, y)
             return None if h is None else {"cid": h[1], "kind": "body", "idx": 0}
         return self.pick_item(x, y)
+
+    def item_actor(self, it, colour):
+        """The actor that outlines a picked item ({"cid", "kind", "idx", "pt"}: a face by its edges, an edge, a corner, a body tinted) in `colour`, sitting where
+        its component sits, and the (actor, matrix) pair that keeps lines and points pulled toward the viewer (None for the others).  (None, None) when there
+        is nothing to draw."""
+        pl, e = self.plotter, self.entries.get(it["cid"])
+        a, pull = None, None
+        if e is None:
+            return None, None
+        if it["kind"] == "face":
+            cs = np.where(np.array(e["mesh"].cell_data["face"]) == it["idx"])[0]
+            if len(cs):
+                lines = view3d.face_outline(view3d._lift(e["mesh"].extract_cells(cs), 4e-4))
+                if lines is not None:
+                    a = pl.add_mesh(lines, color=colour, line_width=view3d.HoverLayer.LINE_PX, lighting=False, pickable=False, reset_camera=False)
+                    view3d.HoverLayer._bias(a)
+        elif it["kind"] == "body":
+            a = pl.add_mesh(e["mesh"], color=colour, opacity=0.35, lighting=False, pickable=False, reset_camera=False)
+            view3d.HoverLayer._bias(a)
+        elif it["kind"] == "edge" and it["idx"] < len(e["polys"]):
+            a = pl.add_mesh(pm_app.MainWindow.merged_lines([e["polys"][it["idx"]]]), color=colour, line_width=4, pickable=False, reset_camera=False)
+        elif it["kind"] == "vertex":
+            a = pl.add_mesh(pv.PolyData(np.array([it["pt"]])), color=colour, point_size=10, render_points_as_spheres=True,
+                            pickable=False, reset_camera=False)
+        if a is not None:
+            try:
+                a.user_matrix = e["actor"].user_matrix           # it sits where its component sits
+                if it["kind"] in ("edge", "vertex"):             # lines and points get the same depth bias as the outlines
+                    pull = (a, np.array(e["actor"].user_matrix))
+                    a.user_matrix = getattr(self, "_pull_S", np.eye(4)) @ pull[1]
+            except Exception:
+                pass
+        return a, pull
 
     def on_hover(self, x, y):
         """The cursor moved over the view while picking: outline the face / edge / point (or tint the body) a click would take."""
@@ -2222,34 +2263,212 @@ class AssemblyWindow(QMainWindow):
         if it is None:
             self.plotter.render()
             return
-        pl, e = self.plotter, self.entries.get(it["cid"])
-        a = None
-        if e is not None:
-            if it["kind"] == "face":
-                cs = np.where(np.array(e["mesh"].cell_data["face"]) == it["idx"])[0]
-                if len(cs):
-                    lines = view3d.face_outline(view3d._lift(e["mesh"].extract_cells(cs), 4e-4))
-                    if lines is not None:
-                        a = pl.add_mesh(lines, color=self.HOVER_COL, line_width=view3d.HoverLayer.LINE_PX, lighting=False, pickable=False, reset_camera=False)
-                        view3d.HoverLayer._bias(a)
-            elif it["kind"] == "body":
-                a = pl.add_mesh(e["mesh"], color=self.HOVER_COL, opacity=0.35, lighting=False, pickable=False, reset_camera=False)
-                view3d.HoverLayer._bias(a)
-            elif it["kind"] == "edge" and it["idx"] < len(e["polys"]):
-                a = pl.add_mesh(pm_app.MainWindow.merged_lines([e["polys"][it["idx"]]]), color=self.HOVER_COL, line_width=4, pickable=False, reset_camera=False)
-            elif it["kind"] == "vertex":
-                a = pl.add_mesh(pv.PolyData(np.array([it["pt"]])), color=self.HOVER_COL, point_size=10, render_points_as_spheres=True,
-                                pickable=False, reset_camera=False)
-            if a is not None:
-                try:
-                    a.user_matrix = e["actor"].user_matrix       # it sits where its component sits
-                    if it["kind"] in ("edge", "vertex"):         # lines and points get the same depth bias as the outlines
-                        self.hover_pull = (a, np.array(e["actor"].user_matrix))
-                        a.user_matrix = getattr(self, "_pull_S", np.eye(4)) @ self.hover_pull[1]
-                except Exception:
-                    pass
-                self.hover_actor = a
+        pl = self.plotter
+        a, pull = self.item_actor(it, self.HOVER_COL)
+        if a is not None:
+            self.hover_pull = pull
+            self.hover_actor = a
         pl.render()
+
+    # ------------------------------------------------------------------ the point the view turns about (nav.py asks for it when the middle button goes down)
+    def nav_surface(self, x, y):
+        """The world point of the surface under the pixel (the zoom goes toward it), or None."""
+        h = self.surface_hit(x, y, wide=False)
+        return None if h is None else tuple(h[0])
+
+    def nav_data(self, cid):
+        """What the nearest-feature search needs of a component, made once per drawing of the scene: its corners and its edge segments (local coordinates)."""
+        e = self.entries.get(cid)
+        if e is None:
+            return None
+        d = e.get("nav")
+        if d is None:
+            c = self.asm.comp(cid)
+            solid = self.solid_of(c) if c is not None else None
+            verts = np.array([[v.center().X, v.center().Y, v.center().Z] for v in solid.vertices()], float) if solid is not None else np.zeros((0, 3))
+            pts, i0, i1, pid, n = [], [], [], [], 0
+            for k, p in enumerate(e["polys"]):
+                p = np.asarray(p, float).reshape(-1, 3)
+                if len(p) >= 2:
+                    ix = np.arange(n, n + len(p) - 1)
+                    i0.append(ix)
+                    i1.append(ix + 1)
+                    pid.append(np.full(len(ix), k))
+                pts.append(p)
+                n += len(p)
+            d = {"verts": verts.reshape(-1, 3), "pts": np.vstack(pts) if pts else np.zeros((0, 3)),
+                 "i0": np.concatenate(i0) if i0 else np.zeros(0, int), "i1": np.concatenate(i1) if i1 else np.zeros(0, int),
+                 "pid": np.concatenate(pid) if pid else np.zeros(0, int)}
+            e["nav"] = d
+        return d
+
+    def nav_world(self, cid, P):
+        M = self.asm.T4(self.asm.comp(cid))
+        return (np.asarray(P, float).reshape(-1, 3) @ M[:3, :3].T) + M[:3, 3]
+
+    def nav_vertex(self, x, y, tries=40):
+        """(distance in pixels, component, index of the corner) of the corner nearest the pixel on the screen (depth does not count) that is not hidden."""
+        cur = np.array([float(x), float(y)])
+        cand = []
+        for cid in self.entries:
+            d = self.nav_data(cid)
+            if d is None or not len(d["verts"]):
+                continue
+            W = self.nav_world(cid, d["verts"])
+            S = viewpick.project_display(self.plotter, W)
+            dd = np.linalg.norm(S - cur, axis=1)
+            dd[np.isnan(dd)] = 1e18
+            for i in np.argsort(dd)[:tries]:
+                if dd[i] < 1e17:
+                    cand.append((float(dd[i]), cid, int(i), W[i], S[i]))
+        cand.sort(key=lambda c: c[0])
+        cam, hpx = self.plotter.camera, self.plotter.renderer.GetSize()[1]
+        for dist, cid, i, w3, s in cand[:tries]:
+            h = self.surface_hit(s[0], s[1], wide=False)
+            if not navpivot.hidden_behind(cam, None if h is None else h[0], w3, hpx):
+                return dist, cid, i
+        return None
+
+    def nav_edge(self, x, y, tries=40):
+        """(distance in pixels, component, edge number, nearest point of it in the world) of the edge nearest the pixel on the screen that is not hidden."""
+        cur = np.array([float(x), float(y)])
+        cand = []
+        for cid in self.entries:
+            d = self.nav_data(cid)
+            if d is None or not len(d["i0"]):
+                continue
+            W = self.nav_world(cid, d["pts"])
+            S = viewpick.project_display(self.plotter, W)
+            dist, t = navpivot.seg_nearest_px(cur, S[d["i0"]], S[d["i1"]])
+            dist[np.isnan(dist)] = 1e18
+            seen = set()
+            for j in np.argsort(dist):
+                if dist[j] >= 1e17 or len(seen) >= tries:
+                    break
+                k = int(d["pid"][j])
+                if k in seen:
+                    continue
+                seen.add(k)
+                q = W[d["i0"][j]] + (W[d["i1"][j]] - W[d["i0"][j]]) * float(t[j])
+                cand.append((float(dist[j]), cid, k, q))
+        cand.sort(key=lambda c: c[0])
+        cam, hpx = self.plotter.camera, self.plotter.renderer.GetSize()[1]
+        for dist, cid, k, q in cand[:tries]:
+            s = viewpick.project_display(self.plotter, q)[0]
+            h = self.surface_hit(s[0], s[1], wide=False)
+            if not navpivot.hidden_behind(cam, None if h is None else h[0], q, hpx):
+                return dist, cid, k, q
+        return None
+
+    def nav_face_at(self, x, y):
+        """(component, face number) of the face drawn at the pixel, or None."""
+        h = self.surface_hit(x, y, wide=False)
+        if h is None:
+            return None
+        _, cid, cell = h
+        return cid, int(self.entries[cid]["mesh"].cell_data["face"][cell])
+
+    def nav_face(self, x, y, rmax, near_edge=None):
+        """(distance in pixels, component, face number) of the face drawn nearest the pixel: rings of picks around the cursor out to rmax; failing that the
+        face beside the nearest edge."""
+        size = tuple(self.ed.size_fn())
+        found = navpivot.ring_probe(x, y, rmax, self.nav_face_at, size=size)
+        if found is not None:
+            return found[0], found[1][0], found[1][1]
+        if near_edge is not None:
+            d, _, _, q = near_edge
+            s = viewpick.project_display(self.plotter, q)[0]
+            for ox, oy in ((0, 0), (3, 0), (-3, 0), (0, 3), (0, -3)):
+                r = self.nav_face_at(s[0] + ox, s[1] + oy)
+                if r is not None:
+                    return d, r[0], r[1]
+        return None
+
+    def nav_in_view(self):
+        """Is any part of the model inside the view (the boxes of the components, projected)?"""
+        size = tuple(self.ed.size_fn())
+        pts = []
+        for cid, e in self.entries.items():
+            try:
+                pts.append(self.nav_world(cid, navpivot.box_corners(e["mesh"].bounds)))
+            except Exception:
+                continue
+        if not pts:
+            return False
+        return navpivot.screen_box_overlaps(viewpick.project_display(self.plotter, np.vstack(pts)), size)
+
+    def nav_item(self, x, y, kind):
+        """Nothing is within reach of the cursor: the feature of this kind (General: any kind) nearest on the screen, as pick_item gives it, or None when
+        nothing of that kind can be seen."""
+        if not self.nav_in_view():
+            return None
+        size = tuple(self.ed.size_fn())
+        diag = math.hypot(size[0], size[1])
+        cands = []
+        ne = None
+        if kind in ("general", "point"):
+            v = self.nav_vertex(x, y)
+            if v is not None:
+                cands.append((v[0], "point", {"cid": v[1], "kind": "vertex", "idx": v[2], "pt": list(self.nav_data(v[1])["verts"][v[2]])}))
+        if kind in ("general", "edge", "face", "body"):
+            ne = self.nav_edge(x, y)
+            if ne is not None and kind in ("general", "edge"):
+                cands.append((ne[0], "edge", {"cid": ne[1], "kind": "edge", "idx": ne[2]}))
+        if kind in ("general", "face", "body"):
+            rmax = diag if not cands else min(diag, min(c[0] for c in cands) + navpivot.TIE_PX)
+            f = self.nav_face(x, y, rmax, ne)
+            if f is not None:
+                cands.append((f[0], "body" if kind == "body" else "face",
+                              {"cid": f[1], "kind": "body", "idx": 0} if kind == "body" else {"cid": f[1], "kind": "face", "idx": f[2]}))
+        c = navpivot.choose(cands)
+        return None if c is None else c[2]
+
+    def nav_centre(self, it):
+        """The middle of a picked item, in the world: a corner itself, the middle of the box around an edge, the centroid of a face, the middle of a body."""
+        cid, e, k = it["cid"], self.entries[it["cid"]], it["kind"]
+        if k == "vertex":
+            loc = np.asarray(it["pt"], float)
+        elif k == "edge":
+            loc = navpivot.bbox_centre(e["polys"][it["idx"]])
+        elif k == "face":
+            loc = navpivot.mesh_cells_centroid(e["mesh"], np.where(np.array(e["mesh"].cell_data["face"]) == it["idx"])[0])
+        else:
+            loc = navpivot.bbox_centre(navpivot.box_corners(e["mesh"].bounds))
+        return self.nav_world(cid, loc)[0]
+
+    def nav_feature(self, x, y):
+        """The feature the view turns about when the middle button goes down at (x, y): what the selector would take under the cursor, else the one nearest
+        on the screen (depth does not count).  None (the view turns about its own centre) when nothing is in view."""
+        if self.plotter is None or not self.entries or self.ed is None:
+            return None
+        kind = self.selector.kind if self.selector is not None else "general"
+        if kind == "body" and self.mode not in self.TOOL_MODES:
+            h = self.surface_hit(x, y)
+            it = None if h is None else {"cid": h[1], "kind": "body", "idx": 0}
+        else:
+            it = self.pick_item(x, y)
+            if kind == "body":
+                kind = "general"                               # a tool cannot use Body: it takes whatever is nearest
+        it = it or self.nav_item(x, y, kind)
+        if it is None or it["cid"] not in self.entries:
+            return None
+        return navpivot.Feature(it["kind"], self.nav_centre(it), tag=it)
+
+    def nav_show(self, feat):
+        """Draw the feature the view is turning about in the pivot colour (the hover outline gives way to it)."""
+        self.clear_hover(render=False)
+        self.nav_hide(render=False)
+        a, pull = self.item_actor(feat.tag, view3d.pivot_rgb())
+        self.pivot_actor, self.pivot_pull = a, pull
+
+    def nav_hide(self, render=False):
+        a, self.pivot_actor, self.pivot_pull = self.pivot_actor, None, None
+        if a is not None and self.plotter is not None:
+            try:
+                self.plotter.remove_actor(a)
+            except Exception:
+                pass
+        self.clear_hover(render=False)
 
     def on_click(self, x, y):
         if self.mode in ("move", "rotate"):

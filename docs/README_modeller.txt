@@ -18,6 +18,7 @@ Files
   pm_model.py   the document: feature tree, rebuild, expressions, stable face/edge references (no UI)
   pm_app.py     the window
   viewpick.py   picking helper copied from the sketcher project
+  navpivot.py   the maths of turning about a feature and of zooming to the cursor (no UI); nav.py is the mouse hook that uses it
   sketch_edit.py   sketching in the 3D view: plane maths, tools, snapping, the drawing layer
   test_model.py, test_app.py, test_sketch.py   self-checks (python test_model.py)
 

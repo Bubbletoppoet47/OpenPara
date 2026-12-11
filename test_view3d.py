@@ -285,9 +285,15 @@ M0 = aw.asm.T4(c0)
 cc = np.array(e0["mesh"].center)
 centre = (M0[:3, :3] @ cc) + M0[:3, 3]
 sx, sy = aw.ed.to_screen(np.array([centre]))[0]
-# the cursor on a component: with General nothing is outlined
+# the cursor on a component: General outlines the corner, edge or face under it (a click still takes the whole component), unless Settings says not to
 aw.on_hover(int(sx), int(sy))
-ok(aw.hover_actor is None, "normal mode, General: nothing is outlined (a click would pick a component)")
+ok(aw.hover_actor is not None, "normal mode, General: the face / edge / corner under the cursor is outlined")
+settings.set_many({"hover_general": False})
+aw.clear_hover()
+aw.on_hover(int(sx), int(sy))
+ok(aw.hover_actor is None, "File > Settings: with the General outline switched off nothing is outlined")
+settings.set_many({"hover_general": True})
+aw.clear_hover()
 aw.selector.set_kind("body", quiet=True)
 hit = aw.hover_item(int(sx), int(sy))
 ok(hit is not None and hit["kind"] == "body", "Body: the component under the cursor is what would be picked")

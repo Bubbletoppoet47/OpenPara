@@ -4,6 +4,9 @@ nav.py - mouse navigation like SolidWorks and a view cube like Blender / Dune3D.
   Middle button drag   rotate          Ctrl + middle drag   pan          Shift + middle drag   zoom
   Mouse wheel          zoom toward the cursor (direction can be flipped)
   Left button          never moves the view (it selects / sketches)
+  Turning              about the feature the cursor is on (a corner, an edge, a face, a body: the nearest one on the screen when the cursor is not on
+                       one), drawn in the pivot colour while the button is down; about the point the view is centred on when nothing is in view
+  Zooming              toward the surface under the cursor, in steps that do not shrink to nothing (navpivot.py)
   Right click          a context menu (the app supplies it)
   View cube (top right of the view)  click a face / edge / corner to snap to that view; the arrows turn the view by 90 degrees;
                        the small house button goes to the isometric view.
@@ -12,9 +15,12 @@ The cube is drawn by VTK on its own layer in the same window (so it always shows
 here from the Qt mouse events, with the same projection maths as the drawing.
 """
 import math
+import time
 
 import numpy as np
 from PyQt6.QtCore import QEvent, QObject, QSettings, Qt
+
+import navpivot
 
 try:
     import pyvista as pv
@@ -365,6 +371,12 @@ class NavHook(QObject):
         # the wheel as asked: rolling toward you zooms in  ->  sign for angleDelta().y() < 0 is zoom in
         self.lock = QSettings("GenParametricDesigner", "Modeller").value("lock_view", "0") in ("1", 1, True, "true")   # Show > Lock view
         self.cube = None
+        self.pivot = None                    # the navpivot.Feature the view is turning about while the middle button is down (None: the view's centre)
+        self._hit = None                     # (x, y, time, point): the surface point of the last zoom, reused while the cursor stays put
+        try:
+            plotter.renderer.SetNearClippingPlaneTolerance(navpivot.NEAR_TOL)    # so geometry close to the camera is not cut off (VTK: 0.01)
+        except Exception:
+            pass
         try:
             from PyQt6.QtWidgets import QWidget as _W
             iren = getattr(plotter, "iren", None)
@@ -420,10 +432,74 @@ class NavHook(QObject):
 
     def rotate(self, dx, dy):
         cam = self.pl.camera
-        cam.Azimuth(-dx * 0.35)
-        cam.Elevation(-dy * 0.35)
-        cam.OrthogonalizeViewUp()
+        if self.pivot is not None:
+            navpivot.rotate_about(cam, self.pivot.centre, dx, dy)
+        else:                                                # nothing to turn about: the point the view is centred on, as before
+            cam.Azimuth(-dx * navpivot.ORBIT_DEG_PER_PX)
+            cam.Elevation(-dy * navpivot.ORBIT_DEG_PER_PX)
+            cam.OrthogonalizeViewUp()
         self.refresh()
+
+    def begin_pivot(self, px, py):
+        """The middle button went down to turn the view: find the feature to turn about (the window's nav_feature) and draw it in the pivot colour."""
+        self.pivot = None
+        fn = getattr(self.app, "nav_feature", None)
+        if fn is None:
+            return
+        try:
+            f = fn(px, py)
+        except Exception:
+            f = None
+        self.pivot = f
+        if f is not None:
+            try:
+                self.app.nav_show(f)
+                self.pl.render()
+            except Exception:
+                pass
+
+    def end_pivot(self):
+        had, self.pivot = self.pivot, None
+        if had is not None:
+            try:
+                self.app.nav_hide()
+                self.pl.render()
+            except Exception:
+                pass
+
+    def model_size(self):
+        """The diagonal of everything drawn (the size the zoom limits are measured against)."""
+        try:
+            b = self.pl.renderer.ComputeVisiblePropBounds()
+            if b[0] <= b[1] and b[2] <= b[3] and b[4] <= b[5]:
+                d = math.sqrt((b[1] - b[0]) ** 2 + (b[3] - b[2]) ** 2 + (b[5] - b[4]) ** 2)
+                if d > 1e-9:
+                    return d
+        except Exception:
+            pass
+        return max(1e-3, 2.0 * self.pl.camera.GetDistance())
+
+    def surface_point(self, px, py):
+        """The world point of the surface under the pixel, or None (empty space).  The window's nav_surface when it has one; the last answer is kept for
+        a moment while the cursor stays where it is (the camera moves along the same ray, so the answer does not change)."""
+        now = time.monotonic()
+        h = self._hit
+        if h is not None and abs(h[0] - px) < 1.5 and abs(h[1] - py) < 1.5 and now - h[2] < 0.35:
+            return h[3]
+        fn = getattr(self.app, "nav_surface", None)
+        pt = None
+        try:
+            if fn is not None:
+                pt = fn(px, py)
+            else:
+                import viewpick
+                r = viewpick.pick_surface(self.pl, px, py)
+                pt = None if r is None else r[0]
+        except Exception:
+            pt = None
+        pt = None if pt is None else np.asarray(pt, float)
+        self._hit = (px, py, now, pt)
+        return pt
 
     def pan(self, dx, dy):
         cam = self.pl.camera
@@ -446,17 +522,26 @@ class NavHook(QObject):
         return p0 + d * (float((f - p0) @ toward) / den)
 
     def zoom(self, factor, px=None, py=None):
+        """factor > 1 zooms in.  Perspective: the camera moves along the ray through the cursor, toward the surface under it (navpivot.zoom_plan), so the
+        point under the cursor stays under the cursor and a step never shrinks to nothing.  A parallel view changes its scale instead."""
         cam = self.pl.camera
         factor = min(max(factor, 0.2), 5.0)
-        before = self.point_under(px, py) if px is not None else None
         if cam.GetParallelProjection():
+            before = self.point_under(px, py) if px is not None else None
             cam.SetParallelScale(max(1e-4, cam.GetParallelScale() / factor))
-        else:
-            cam.Dolly(factor)
-        if before is not None:
-            shift = before - self.point_under(px, py)
-            cam.SetPosition(*(np.array(cam.GetPosition()) + shift))
-            cam.SetFocalPoint(*(np.array(cam.GetFocalPoint()) + shift))
+            if before is not None:
+                shift = before - self.point_under(px, py)
+                cam.SetPosition(*(np.array(cam.GetPosition()) + shift))
+                cam.SetFocalPoint(*(np.array(cam.GetFocalPoint()) + shift))
+            self.refresh()
+            return
+        W, H = self.app.ed.size_fn()
+        cx, cy = (px, py) if px is not None else (W / 2.0, H / 2.0)
+        _, d = self.app.ed.ray(cx, cy)
+        hit = self.surface_point(cx, cy)
+        pos, fp = navpivot.zoom_plan(cam.GetPosition(), cam.GetFocalPoint(), factor, d, hit, self.model_size())
+        cam.SetPosition(*pos)
+        cam.SetFocalPoint(*fp)
         self.refresh()
 
     def refresh(self):
@@ -489,6 +574,8 @@ class NavHook(QObject):
                     self.mode = ("zoom" if mods & Qt.KeyboardModifier.ShiftModifier else
                                  "pan" if (mods & Qt.KeyboardModifier.ControlModifier) or self.lock else "rotate")
                     self.last = (px, py)
+                    if self.mode == "rotate":
+                        self.begin_pivot(px, py)
                     return True
                 if ev.button() == Qt.MouseButton.RightButton:
                     self.press_pos, self.moved = (px, py), False
@@ -496,6 +583,9 @@ class NavHook(QObject):
                 return False
             if t == QEvent.Type.MouseMove:
                 px, py = self.xy(obj, ev)
+                if self.mode and not (ev.buttons() & Qt.MouseButton.MiddleButton):       # the release was missed (focus left the window, say)
+                    self.mode = None
+                    self.end_pivot()
                 if self.mode:
                     dx, dy = px - self.last[0], py - self.last[1]
                     self.last = (px, py)
@@ -514,6 +604,7 @@ class NavHook(QObject):
             if t == QEvent.Type.MouseButtonRelease:
                 if ev.button() == Qt.MouseButton.MiddleButton and self.mode:
                     self.mode = None
+                    self.end_pivot()
                     return True
                 if ev.button() == Qt.MouseButton.RightButton and self.press_pos is not None:
                     px, py = self.xy(obj, ev)
@@ -524,6 +615,7 @@ class NavHook(QObject):
         except Exception:
             import traceback
             self.mode = None
+            self.end_pivot()
             try:
                 self.app.say("Navigation failed: " + traceback.format_exc(limit=2))
             except Exception:

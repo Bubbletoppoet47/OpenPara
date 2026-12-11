@@ -63,8 +63,10 @@ class ClickHook(QObject):
         return False
 
 
-def pick_surface(plotter, x, y, tolerance=0.0005, renderer=None):
-    """renderer: pick in this renderer instead of the plotter's (the assembly view picks in a hidden one that holds surface-only copies)."""
+def pick_surface(plotter, x, y, tolerance=0.0005, renderer=None, wide=True):
+    """renderer: pick in this renderer instead of the plotter's (the assembly view picks in a hidden one that holds surface-only copies).
+    wide: when the narrow pick misses, try again with a wider reach (a few pixels), as a click wants; the search for the nearest thing on the screen asks for
+    the narrow pick only, so that a hit is a surface that really is at that pixel."""
     if vtkCellPicker is None:
         return None
     ren = renderer or plotter.renderer
@@ -72,7 +74,7 @@ def pick_surface(plotter, x, y, tolerance=0.0005, renderer=None):
     picker.SetTolerance(tolerance)
     picker.PickFromListOff()
     ok = picker.Pick(x, y, 0, ren)
-    if not ok or picker.GetCellId() < 0:
+    if wide and (not ok or picker.GetCellId() < 0):
         picker.SetTolerance(0.004)                           # a second try with a wider reach
         ok = picker.Pick(x, y, 0, ren)
     cid = picker.GetCellId()

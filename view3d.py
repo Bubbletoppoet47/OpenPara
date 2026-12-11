@@ -1,7 +1,7 @@
 """
 view3d.py - the look and the selection of the 3D views: the part window, the assembly window and the 3D simulation windows (planning/design/viewport).
 
-    part_rgb() hover_rgb() select_rgb()      the three colours of File > Settings > 3D View, as (r, g, b) floats
+    part_rgb() hover_rgb() select_rgb() pivot_rgb()   the colours of File > Settings > 3D View, as (r, g, b) floats
     KINDS, pick_px(kind), filter_of(kind)    the geometry selector: General, Point, Edge, Face, Body; the reach of each; what a tool may pick
     SelectorBar                              the five buttons that sit beside "Show"; .kind, .set_kind(), signal changed(kind)
     face_outline(mesh)                       the lines along the edge of a face (holes too), for the hover outline
@@ -44,6 +44,11 @@ def hover_rgb():
 
 def select_rgb():
     return settings.rgb("select_color")
+
+
+def pivot_rgb():
+    """The colour of the feature the view turns about while the middle button is down (green: orange is the hover, blue the selection)."""
+    return settings.rgb("pivot_color")
 
 
 def pick_px(kind):
@@ -100,10 +105,11 @@ class HoverLayer:
 
     LINE_PX = 3.0
 
-    def __init__(self, plotter):
+    def __init__(self, plotter, colour=None):
         self.pl = plotter
         self.actor = None
         self.key = None
+        self.colour = colour or hover_rgb            # a function giving (r, g, b): the hover colour, or the pivot colour for the layer of the rotation point
 
     def clear(self, render=False):
         a, self.actor, self.key = self.actor, None, None
@@ -119,7 +125,7 @@ class HoverLayer:
                     pass
 
     def _lines(self, lines, matrix):
-        a = self.pl.add_mesh(lines, color=hover_rgb(), line_width=self.LINE_PX, lighting=False, pickable=False, reset_camera=False)
+        a = self.pl.add_mesh(lines, color=self.colour(), line_width=self.LINE_PX, lighting=False, pickable=False, reset_camera=False)
         self._bias(a)
         return self._place(a, matrix)
 
@@ -160,7 +166,7 @@ class HoverLayer:
 
     def show_point(self, xyz, matrix=None, key=None):
         self.clear()
-        a = self.pl.add_mesh(pv.PolyData(np.array([xyz], float)), color=hover_rgb(), point_size=11, render_points_as_spheres=True, lighting=False,
+        a = self.pl.add_mesh(pv.PolyData(np.array([xyz], float)), color=self.colour(), point_size=11, render_points_as_spheres=True, lighting=False,
                              pickable=False, reset_camera=False)
         self._bias(a)
         self.actor, self.key = self._place(a, matrix), key
@@ -169,7 +175,7 @@ class HoverLayer:
     def show_fill(self, mesh, matrix=None, key=None):
         """A filled (translucent) mesh, for a hovered body."""
         self.clear()
-        a = self.pl.add_mesh(_lift(mesh, 2e-4) if hasattr(mesh, "compute_normals") else mesh, color=hover_rgb(), opacity=0.35, lighting=False, pickable=False,
+        a = self.pl.add_mesh(_lift(mesh, 2e-4) if hasattr(mesh, "compute_normals") else mesh, color=self.colour(), opacity=0.35, lighting=False, pickable=False,
                              reset_camera=False)
         self._bias(a)
         self.actor, self.key = self._place(a, matrix), key

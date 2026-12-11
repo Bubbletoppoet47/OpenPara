@@ -249,6 +249,7 @@ HINTS = {
     "part_color": "The colour parts are drawn in. A colour set on a part or component wins.",
     "hover_color": "Outline of what is under the cursor, and the mark of selected edges and points.",
     "select_color": "The fill of a selected face, or of every face of a selected body.",
+    "pivot_color": "The corner, edge, face or body the view turns about, drawn while the middle button is down.",
     "snap_px": "Distance at which a new sketch point snaps.",
     "pick_px": "Distance at which a click selects a sketch item.",
     "zoom_pct": "How much one notch of the mouse wheel zooms, in every view. Lower is gentler.",
@@ -452,7 +453,11 @@ class SettingsDialog(QDialog):
                                     ("text_pt", None), ("dim_color", None), ("dim_sel_color", None), ("dim_driven_color", None)], top=self.dimprev)
         self.hover = QCheckBox("Outline the face, edge or point under the cursor")
         self.hover.setChecked(bool(settings.get("hover")))
-        self.hover.setToolTip("In the part window whenever a click would pick something; in the assembly while a tool is picking, or with Body, Face, Edge or Point chosen.")
+        self.hover.setToolTip("Whenever a click would pick something, in the part window and in the assembly. The General selector can be left out with the next box.")
+        self.hover_general = QCheckBox("Also with the General selector")
+        self.hover_general.setChecked(bool(settings.get("hover_general")))
+        self.hover_general.setToolTip("Off: General outlines nothing. The view still turns about the nearest corner, edge or face, and the other selectors "
+                                      "still outline what they pick.")
         self.shadow = QCheckBox("Soft shadow on the floor under the part")
         self.shadow.setChecked(bool(settings.get("shadow")))
         self.shadow.setToolTip("A picture drawn when the model changes; it costs almost nothing while you turn the view. Off for a bare view.")
@@ -460,8 +465,9 @@ class SettingsDialog(QDialog):
         lv = QVBoxLayout(look_extra)
         lv.setContentsMargins(0, 0, 0, 0)
         lv.addWidget(self.hover)
+        lv.addWidget(self.hover_general)
         lv.addWidget(self.shadow)
-        self.section("3D View", [("part_color", None), ("hover_color", None), ("select_color", None)], extra=look_extra)
+        self.section("3D View", [("part_color", None), ("hover_color", None), ("select_color", None), ("pivot_color", None)], extra=look_extra)
         self.section("Picking && Snapping", [("pick3d_px", None), ("pick_point_px", None), ("pick_edge_px", None), ("snap_px", None), ("pick_px", None), ("label_px", None)])
         self.section("Navigation", [("zoom_pct", None)])
         self.slow = QCheckBox("Record the moments when the window stops answering (slow.log in OpenPara's data folder)")
@@ -520,7 +526,7 @@ class SettingsDialog(QDialog):
     def update_previews(self):
         v = self.values()
         self.curve.gap, self.surf.gap, self.line.px, self.pull.pull = v["edge_gap"], v["surf_gap"], v["line_px"], v["pull_px"]
-        self.dimprev.values = {k: x for k, x in v.items() if k not in ("hover", "shadow")}
+        self.dimprev.values = {k: x for k, x in v.items() if k not in ("hover", "hover_general", "shadow")}
         for w in (self.curve, self.surf, self.line, self.pull, self.dimprev):
             w.update()
         try:
@@ -539,6 +545,7 @@ class SettingsDialog(QDialog):
     def values(self):
         out = {k: f.value for k, f in self.fields.items()}
         out["hover"] = self.hover.isChecked()
+        out["hover_general"] = self.hover_general.isChecked()
         out["shadow"] = self.shadow.isChecked()
         out["slow_log"] = self.slow.isChecked()
         out["reopen_tabs"] = self.reopen.isChecked()
@@ -550,6 +557,7 @@ class SettingsDialog(QDialog):
             f.note.setText("")
             f.set_value(d[k])
         self.hover.setChecked(bool(d["hover"]))
+        self.hover_general.setChecked(bool(d["hover_general"]))
         self.shadow.setChecked(bool(d["shadow"]))
         self.slow.setChecked(bool(d["slow_log"]))
         self.reopen.setChecked(bool(d["reopen_tabs"]))

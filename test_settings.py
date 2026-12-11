@@ -173,7 +173,10 @@ w.on_hover(cx, cy); print("hover", w.hover_key, w.hover_actor is not None); asse
 k0 = w.hover_key; w.on_hover(cx, cy); assert w.hover_key == k0
 settings.set_many({"hover": False}); w.on_hover(cx, cy); assert w.hover_actor is None and w.hover_key is None
 settings.set_many({"hover": True}); w.mate_cancel()
-w.on_hover(cx, cy); assert w.hover_actor is None, "no hover outside the picking tools"
+w.clear_hover(); w.on_hover(cx, cy); assert w.hover_actor is not None, "General outlines the corner, edge or face under the cursor too (a click still takes the component)"
+settings.set_many({"hover_general": False}); w.clear_hover(); w.on_hover(cx, cy); assert w.hover_actor is None, "File > Settings can leave General without an outline"
+w.selector.set_kind("face"); w.on_hover(cx, cy); assert w.hover_actor is not None, "the other selectors still outline with that off"
+w.selector.set_kind("general"); w.clear_hover(); settings.set_many({"hover_general": True})
 
 # ---- lines and the pull follow the settings
 w.mate_cancel() if w.mode == "mate" else None
