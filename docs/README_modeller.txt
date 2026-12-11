@@ -83,6 +83,8 @@ part and the sketches (the origin always inside them), also while a sketch is be
 Each of the three planes is a translucent square with a thin outline in its own colour and carries a letter cut out of its top right corner, with the
 letter's edge outlined too: F for Front, T for Top, R for Right (planetag.py).  The letter lies in the plane, so it turns and scales with it (it reads
 correctly from the side the plane faces and mirrored from behind), it is always on while the planes are shown, and the reference planes have none.
+A plane is drawn a hair nearer to you than a face that lies on it (a sketch on Front, extruded), so it does not flicker into stripes when you zoom in;
+the price is that such a face always carries the plane's faint tint.
 The outlines of a part (and of every part in an assembly) are not lines in space: while the view is still, the model is drawn once more into a hidden
 picture in which each pixel holds the number of the face it shows, and an outline is where two neighbouring pixels belong to different faces or the
 depth jumps (outlines.py).  Only what is visible has a pixel, so a line of the far side never shows through a wall, however far you zoom out; a smooth

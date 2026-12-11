@@ -17,7 +17,13 @@ import numpy as np
 
 import planetag_glyphs
 
-LETTER = {"Front": "F", "Top": "T", "Right": "R"}
+# The plane (fill and outline) is drawn a few depth steps nearer to the viewer than the surface it lies in.  A part's face that lies exactly on the plane
+# (a sketch on Front extruded, say) is at the very same depth as the fill, and the graphics card then picks one or the other pixel by pixel: the fill
+# showed as stripes, worse the closer you zoomed.  The same amount as the reference geometry uses (part_refgeo.py).  It is in depth-buffer steps, not
+# millimetres, so it holds at every zoom and moves the plane by nothing you can see.  A face on a plane therefore always carries the plane's faint tint.
+DEPTH_PULL = -2.0
+
+LETTER ={"Front": "F", "Top": "T", "Right": "R"}
 
 # In-plane frame of each origin plane: (right, up, normal).  Right-handed (right x up = normal), the way the standard view that looks at the plane sees it:
 # Front looks along +Y (normal -Y), Top looks down (normal +Z), Right looks along -X (normal +X).
@@ -82,4 +88,9 @@ def draw_plane(pl, pv, name, half, rgb, opacity, line_width=1.25, pickable=False
     edge.points = epts
     edge.lines = lines
     e = pl.add_mesh(edge, color=tuple(rgb), line_width=float(line_width), pickable=False, lighting=False, reset_camera=False)
+    for act in (a, e):
+        mp = act.GetMapper()
+        mp.SetResolveCoincidentTopologyToPolygonOffset()
+        mp.SetRelativeCoincidentTopologyPolygonOffsetParameters(DEPTH_PULL, DEPTH_PULL)
+        mp.SetRelativeCoincidentTopologyLineOffsetParameters(DEPTH_PULL, DEPTH_PULL)
     return a, e

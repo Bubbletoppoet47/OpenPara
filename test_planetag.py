@@ -123,6 +123,40 @@ ok(fill.GetPickable() and not edge.GetPickable(), "draw_plane: only the fill can
 ok(abs(fill.GetProperty().GetOpacity() - 0.12) < 1e-9 and abs(edge.GetProperty().GetLineWidth() - 1.25) < 1e-9, "draw_plane: opacity and outline width as asked")
 ok(np.allclose(fill.GetProperty().GetColor(), asm_refs.PLANE_COL["Right"], atol=0.005) and np.allclose(edge.GetProperty().GetColor(), asm_refs.PLANE_COL["Right"], atol=0.005), "draw_plane: fill and outline in the plane's colour")
 ok(not any(str(k).startswith("planetag_") for k in pl.renderer.actors), "no text actors: the letter is geometry")
+import vtk
+for what, act in (("fill", fill), ("outline", edge)):
+    mp = act.GetMapper()
+    pf, pu, lf, lu = vtk.mutable(0.0), vtk.mutable(0.0), vtk.mutable(0.0), vtk.mutable(0.0)
+    mp.GetRelativeCoincidentTopologyPolygonOffsetParameters(pf, pu)
+    mp.GetRelativeCoincidentTopologyLineOffsetParameters(lf, lu)
+    ok(mp.GetResolveCoincidentTopology() != 0 and pf < 0 and pu < 0 and lf < 0 and lu < 0 and pf == planetag.DEPTH_PULL,
+       f"draw_plane: the {what} is drawn nearer than a face on the plane (depth offset {float(pf):g} / {float(pu):g}), so it does not stripe")
+
+
+def stripes(offset):
+    """Fraction of pixels in the middle of a Front plane that lies on a box's face (very coarse depth: near 0.01, far 1e6) that differ from their neighbours."""
+    pw = pv.Plotter(off_screen=True, window_size=(500, 400))
+    pw.set_background("white")
+    pw.add_mesh(pv.Box(bounds=(-60, 60, 0, 40, -60, 60)), color=(0.7, 0.7, 0.7), lighting=False)
+    f_, e_ = planetag.draw_plane(pw, pv, "Front", 100.0, asm_refs.PLANE_COL["Front"], 0.12, 1.25)
+    if not offset:
+        for a_ in (f_, e_):
+            a_.GetMapper().SetRelativeCoincidentTopologyPolygonOffsetParameters(0, 0)
+            a_.GetMapper().SetRelativeCoincidentTopologyLineOffsetParameters(0, 0)
+    pw.camera_position = [(60, -150, 80), (0, 0, 0), (0, 0, 1)]
+    pw.camera.clipping_range = (0.01, 1e6)
+    pw.render()
+    g = pw.screenshot(return_img=True).astype(float).mean(axis=2)
+    pw.close()
+    h_, w_ = g.shape
+    c = g[int(h_ * .35):int(h_ * .65), int(w_ * .35):int(w_ * .65)]
+    lap = np.abs(c[1:-1, 1:-1] * 4 - c[:-2, 1:-1] - c[2:, 1:-1] - c[1:-1, :-2] - c[1:-1, 2:])
+    return float((lap > 2).mean())
+
+
+s_fixed, s_plain = stripes(True), stripes(False)
+print(f"  (stripes: with the offset {s_fixed:.4f}, without {s_plain:.4f} of the pixels)")
+ok(s_fixed < 0.01, f"a plane on a box's face does not stripe, even with a very coarse depth buffer ({s_fixed:.4f} of the pixels differ from their neighbours)")
 
 
 def plane_actors(plotter, nm):
