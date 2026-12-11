@@ -3,6 +3,8 @@ render_studio.py - Visualize: Previs, Preview and Render of a part or an assembl
 
   Previs   the simple fast view: parts, cameras, the sun and spot light.  Cameras, appearances and lights are set up here.
   Preview  a live lit view of the same scene (sky light, sun, soft shadows, ambient occlusion, PBR looks) - orbit and look through the cameras.
+  The mouse is the part window's (navview.py): middle drag turns about the point, edge or face of the model nearest the cursor, Ctrl + middle drag pans, Shift + middle drag
+  zooms, the wheel zooms to the cursor; a left drag moves nothing.
   Render   the Mitsuba 3 path tracer: pictures and videos.
 Both Previs and Preview can look through a camera and scrub the video track.
 
@@ -45,6 +47,11 @@ try:
     from pyvistaqt import QtInteractor
 except Exception:
     pv, QtInteractor = None, None
+
+try:
+    import navview                                         # the part window's mouse in a plain pyvista view (it is in the program folder, next to ui_kit)
+except Exception:                                          # noqa: BLE001 - without it the view keeps pyvista's own mouse
+    navview = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_EXT = (".gpd", ".gpa")
@@ -528,6 +535,7 @@ class RenderStudio(QMainWindow):
         lay.addWidget(top)
         self.pl = None
         self.overlay = None
+        self.nav = self.navview = None                           # nav: the mouse hook (the tabbed window's Flip zoom talks to it), navview: what it turns about
         if QtInteractor is None:
             lay.addWidget(QLabel("The 3D view needs the pyvista and pyvistaqt packages, which were not found."))
         else:
@@ -536,6 +544,12 @@ class RenderStudio(QMainWindow):
                 w = self.pl.interactor if hasattr(self.pl, "interactor") else self.pl
                 lay.addWidget(w, 1)
                 self.pl.set_background("#f7f9fc", top="#cfd9ea")       # the soft gradient of the Part and Assembly views
+                if navview is not None:
+                    try:                                               # the part window's mouse: middle drag turns about a feature of the model, the wheel zooms to the cursor
+                        self.navview = navview.attach(self.pl, say=lambda m: self.statusBar().showMessage(str(m)[:300]))
+                        self.nav = self.navview.hook
+                    except Exception:                                  # noqa: BLE001
+                        self.nav = self.navview = None
                 self.overlay = FrameOverlay(w, lambda: self.proj["render"]["width"] / max(1, self.proj["render"]["height"]) if self.proj else 1.5)
             except Exception as ex:
                 self.pl = None
@@ -2107,10 +2121,10 @@ class RenderStudio(QMainWindow):
                 if prev:
                     pl.add_mesh(poly, color=ap["color"], smooth_shading=True, specular=0.15 + 0.7 * ap["metallic"],
                                 specular_power=8 + 80 * (1 - ap["roughness"]), diffuse=0.85 - 0.45 * ap["metallic"], ambient=0.12,
-                                reset_camera=False, pickable=False)
+                                reset_camera=False, pickable=True)      # the view turns about the model (navview): the bodies are what a pick can take
                     continue
                 pl.add_mesh(poly, color=ap["color"], smooth_shading=False, pbr=False, specular=0.2 + 0.6 * ap["metallic"], specular_power=10 + 40 * (1 - ap["roughness"]),
-                            reset_camera=False, pickable=False)
+                            reset_camera=False, pickable=True)
             R = rs.rotation_to_z(p.get("up", "+Z"))
             up = rs.up_vector(p.get("up", "+Z"))
             if p["floor"]["on"]:

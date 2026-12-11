@@ -7,9 +7,10 @@
      member (enable_pick) still works with the empty style, the tabbed window's Flip zoom reaches the view through the tab
   4. the 3D FEA window (dev_addons/solid_fea/solid_view.py), and the 3D Thermal and 3D Fluid windows that use the same view: the same on the part (and the slice of a flow), a flow line does
      not count, a left click (no drag) still picks a face with the geometry selector, Flip zoom reaches the view through the window
+  5. Render Studio (addons_src/render/render_studio.py): the same on the bodies of the model, in Previs and in Preview (the floor, the lights and the camera marks do not count)
 Real Qt events are sent to the widgets, the same way the mouse reaches them."""
 import faulthandler
-faulthandler.dump_traceback_later(280, exit=True)
+faulthandler.dump_traceback_later(600, exit=True)
 import math
 import os
 import sys
@@ -20,7 +21,7 @@ UD = tempfile.mkdtemp(prefix="opara_ud_")
 os.environ["OPARA_USER_DIR"] = UD
 os.environ["OPARA_NO_UPDATE"] = "1"
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [HERE, os.path.join(HERE, "tests_support"), os.path.join(HERE, "dev_addons", "mesh"), os.path.join(HERE, "dev_addons", "fea3d"), os.path.join(HERE, "addons_src", "truss"), os.path.join(HERE, "dev_addons", "thermal2d"), os.path.join(HERE, "dev_addons", "thermal3d"),
+sys.path[:0] = [HERE, os.path.join(HERE, "tests_support"), os.path.join(HERE, "dev_addons", "mesh"), os.path.join(HERE, "dev_addons", "fea3d"), os.path.join(HERE, "addons_src", "truss"), os.path.join(HERE, "addons_src", "render"), os.path.join(HERE, "dev_addons", "thermal2d"), os.path.join(HERE, "dev_addons", "thermal3d"),
                 os.path.join(HERE, "dev_addons", "cfd3d"), os.path.join(HERE, "addons_src", "parametric"), next(p_ for p_ in (os.path.join(HERE, "addons_src", "simulation"), os.path.join(HERE, "dev_addons", "simulation")) if os.path.isdir(p_)),
                 os.path.join(HERE, "dev_addons", "solid_fea"), os.path.join(HERE, "shared")]
 import numpy as np
@@ -492,6 +493,67 @@ w6.view.scene["lines"] = ln
 ok(w6.view.nav_ignore(ln) and not w6.view.nav_ignore(pl6.add_mesh(pv.Cube(), pickable=True)), "a flow line does not count, a surface does")
 w6.close()
 shutil.rmtree(T4, ignore_errors=True)
+
+# ------------------------------------------------------------------------------------------------------------ 5. Render Studio
+import render_studio as rst
+
+part5 = os.path.join(UD, "plate5.gpd")
+doc5 = pm.Document()
+sid5 = doc5.add(pm.new_feature("sketch", plane={"base": "Top"}))["id"]
+doc5.rebuild()
+m5 = doc5.models[sid5]
+sk.add_rect_corner(m5, (0, 0), (60, 20))
+sk.solve_model(m5)
+doc5.store_sketch(sid5)
+doc5.add(pm.new_feature("extrude", sketch=sid5, depth="40"))
+doc5.rebuild()
+open(part5, "w").write(doc5.to_json())
+
+w7 = rst.RenderStudio()
+w7.resize(1300, 800)
+w7.show()
+w7.open_any(part5)
+for _ in range(3):
+    app.processEvents()
+pl7 = w7.pl
+ok(pl7 is not None and w7.nav is not None and w7.nav is w7.navview.hook and style_name(pl7) == "vtkInteractorStyleUser", "Render Studio has the navigation and the empty mouse style")
+d7 = Drive(pl7, w7.nav)
+for mode in ("previs", "preview"):
+    w7.set_mode(mode)
+    for _ in range(3):
+        app.processEvents()
+    pl7.render_window.SetSize(pl7.width(), pl7.height())
+    pl7.reset_camera()
+    pl7.renderer.ResetCameraClippingRange()
+    ms7 = w7.navview.models()
+    ok(len(ms7) == 1 and len(ms7[0][1].corners) == 8, f"{mode}: the plate is what the view turns about ({len(ms7)} model, {len(ms7[0][1].corners) if ms7 else 0} corners); the floor, the lights and the cameras are not")
+    h7 = first_hit(pl7)
+    ok(h7 is not None, f"{mode}: the plate is on the screen")
+    gx7, gy7, hp7 = h7
+    cam0 = np.array(pl7.camera.GetPosition())
+    d7.press(gx7, gy7)
+    f7 = w7.nav.pivot
+    ok(f7 is not None, f"{mode}: middle press: it turns about {f7}")
+    piv7 = np.array(f7.centre)
+    s0 = screen(pl7, piv7)[0]
+    for i in range(6):
+        d7.move(gx7 + 8 * (i + 1), gy7 - 3 * (i + 1))
+    s1 = screen(pl7, piv7)[0]
+    ok(float(np.abs(s1 - s0).max()) < 1e-6 and not np.allclose(pl7.camera.GetPosition(), cam0), f"{mode}: it stays put on the screen while the view turns ({float(np.abs(s1 - s0).max()):.1e} px)")
+    d7.release(gx7 + 48, gy7 - 18)
+    cam0 = np.array(pl7.camera.GetPosition())
+    d7.drag(gx7, gy7, 60, 25, btn=L_)
+    ok(np.allclose(pl7.camera.GetPosition(), cam0), f"{mode}: a left drag moves nothing")
+    h7 = first_hit(pl7)
+    gx7, gy7, hp7 = h7
+    before = screen(pl7, hp7)[0]
+    dist0 = float(np.linalg.norm(np.array(pl7.camera.GetPosition()) - hp7))
+    d7.wheel(-120, gx7, gy7)
+    d7.wheel(-120, gx7, gy7)
+    after = screen(pl7, hp7)[0]
+    dist1 = float(np.linalg.norm(np.array(pl7.camera.GetPosition()) - hp7))
+    ok(dist1 < dist0 * 0.97 and float(np.abs(after - before).max()) < 1.5, f"{mode}: the wheel zooms in on the point under the cursor ({dist0:.0f} -> {dist1:.0f}, it moved {float(np.abs(after - before).max()):.2f} px)")
+w7.close()
 
 print()
 print("FAILED: " + "; ".join(FAILS) if FAILS else "PASS")
