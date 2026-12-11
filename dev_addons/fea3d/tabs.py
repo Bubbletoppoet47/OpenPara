@@ -9,13 +9,19 @@ The shape comes from a Mesh tab ("Import from tab"), a mesh file, a voxel array,
     5. Solve          solver, run, and refinement (shrink the voxel until the result settles)
     6. Results        summary, field to colour, deformed shape, cut-open view, how the apparent modulus is measured
 Every solid voxel (or brick) is one element, its corners are the nodes: the voxel grid is the mesh, there is no separate meshing step.
-Look and units follow OpenPara (theme, File > Units, result colours, material library)."""
+Look and units follow OpenPara (theme, File > Units, result colours, material library).
+3D view: as in the part window (navview.py) - middle drag turns about the point, edge or face of the shape nearest the cursor, Ctrl + middle drag pans, Shift + middle
+drag zooms, the wheel zooms toward the cursor; a left drag moves nothing.  With Select on, a left drag draws the box."""
 import os
 import time
 
 import numpy as np
 import pyvista as pv
 from pyvistaqt import QtInteractor
+try:
+    import navview                           # the part window's mouse in a plain pyvista view (it is in the program folder, next to ui_kit)
+except Exception:                            # run on its own without the program folder: pyvista's own mouse
+    navview = None
 from PyQt6.QtCore import QEvent, QRect, QTimer, Qt
 from PyQt6.QtWidgets import (QCheckBox, QHBoxLayout, QFrame, QComboBox, QDockWidget, QFileDialog, QGroupBox, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
                              QPlainTextEdit, QPushButton, QRubberBand, QScrollArea, QSlider, QVBoxLayout, QWidget)
@@ -103,6 +109,13 @@ class VoxelTab(QMainWindow, JobMixin):
         self.setCentralWidget(self.plotter.interactor)
         self.band = QRubberBand(QRubberBand.Shape.Rectangle, self.plotter.interactor)
         self.plotter.interactor.installEventFilter(self)
+        self.nav = self.navview = None            # nav: the mouse hook (the tabbed window's Flip zoom talks to it), navview: what it turns about
+        if navview is not None:
+            try:
+                self.navview = navview.attach(self.plotter, say=lambda m: self.statusBar().showMessage(str(m)[:300]), ignore=self.nav_ignore)
+                self.nav = self.navview.hook
+            except Exception:
+                self.nav = self.navview = None
         self.panel = QWidget()
         self.lay = QVBoxLayout(self.panel)
         self.lay.setContentsMargins(6, 2, 6, 6)
@@ -606,13 +619,20 @@ class VoxelTab(QMainWindow, JobMixin):
         w = self.plotter.interactor
         try:
             if on:
-                self.plotter.enable_custom_trackball_style(left=None, shift_left=None, control_left=None, right="rotate", control_right="rotate", shift_right="pan")
+                if self.navview is None:                 # without navview the view turns with pyvista's own mouse: the right button, so the left stays free for the box
+                    self.plotter.enable_custom_trackball_style(left=None, shift_left=None, control_left=None, right="rotate", control_right="rotate", shift_right="pan")
                 w.setCursor(Qt.CursorShape.CrossCursor)
             else:
-                self.plotter.enable_trackball_style()
+                if self.navview is None:
+                    self.plotter.enable_trackball_style()
                 w.unsetCursor()
         except Exception:
             pass
+
+    def nav_ignore(self, actor):
+        """The view turns about the shape (the source, the voxels, the result), not about the nodes drawn over it."""
+        keep = [self.actors.get(n) for n in ("source", "voxels", "result")]
+        return not any(a is not None and a.GetAddressAsString("") == actor.GetAddressAsString("") for a in keep)
 
     def eventFilter(self, obj, ev):
         if obj is self.plotter.interactor and self.select_mode and not self.busy and self.nodes is not None:

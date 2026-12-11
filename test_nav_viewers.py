@@ -2,6 +2,7 @@
 
   1. the Mesh viewer (dev_addons/mesh/viewer.py): middle drag turns about a feature of the mesh, only the mesh counts (not the zone sphere), the zone pick
      and the facet selection (click and box) still work with a plain left click / drag, a left drag moves nothing
+  2. the Voxel FEA tab (dev_addons/fea3d/tabs.py): the same on the voxel surface, the nodes drawn over it do not count, the box that selects nodes works
 Real Qt events are sent to the widgets, the same way the mouse reaches them."""
 import faulthandler
 faulthandler.dump_traceback_later(280, exit=True)
@@ -207,6 +208,69 @@ ok(not np.allclose(pl.camera.GetPosition(), cam0), "the middle button still turn
 w.sel_btn.setChecked(False)
 ok(style_name(pl) == "vtkInteractorStyleUser", "leaving select mode leaves the empty style")
 
+
+# ------------------------------------------------------------------------------------------------------------ 2. the Voxel FEA tab
+def first_hit(pl, lo=0.3, hi=0.7, n=9):
+    for gx_ in np.linspace(pl.width() * lo, pl.width() * hi, n):
+        for gy_ in np.linspace(pl.height() * lo, pl.height() * hi, n):
+            r_ = viewpick.pick_surface(pl, gx_, gy_, wide=False)
+            if r_ is not None:
+                return gx_, gy_, np.array(r_[0])
+    return None
+
+
+import tabs as FT
+
+w2 = FT.VoxelTab(quiet=True, threaded=False)
+w2.resize(1200, 780)
+w2.show()
+app.processEvents()
+pl2 = w2.plotter
+pl2.render_window.SetSize(pl2.width(), pl2.height())
+w2.model_combo.setCurrentText("Cubic frame of bars")
+w2.load_test_model()
+pl2.renderer.ResetCameraClippingRange()
+app.processEvents()
+ok(w2.nav is not None and style_name(pl2) == "vtkInteractorStyleUser", "the Voxel FEA tab has the navigation and the empty mouse style")
+d2 = Drive(pl2, w2.nav)
+w2.show_all.setChecked(True)
+w2.refresh_overlays()
+names = sorted(w2.actors)
+ms2 = w2.navview.models()
+ok(len(ms2) == 1 and any(n.startswith("ov_") for n in names), f"the nodes are drawn over the shape ({names}) but only the shape counts ({len(ms2)} model)")
+ok(all(len(m.tris) > 0 for a, m in ms2), f"read through its surface: {len(ms2[0][1].tris):,} triangles, {len(ms2[0][1].chains):,} sharp edges, {len(ms2[0][1].corners):,} corners")
+h2 = first_hit(pl2)
+ok(h2 is not None, "the shape is on the screen")
+gx2, gy2, hp2 = h2
+cam0 = np.array(pl2.camera.GetPosition())
+d2.press(gx2, gy2)
+f2 = w2.nav.pivot
+ok(f2 is not None, f"middle press: it turns about {f2}")
+piv2 = np.array(f2.centre)
+s0 = screen(pl2, piv2)[0]
+for i in range(6):
+    d2.move(gx2 + 8 * (i + 1), gy2 - 3 * (i + 1))
+s1 = screen(pl2, piv2)[0]
+ok(float(np.abs(s1 - s0).max()) < 1e-6 and not np.allclose(pl2.camera.GetPosition(), cam0), f"it stays put on the screen while the view turns ({float(np.abs(s1 - s0).max()):.1e} px)")
+d2.release(gx2 + 48, gy2 - 18)
+ok(w2.navview.layer.actor is None, "letting go takes the drawing away")
+cam0 = np.array(pl2.camera.GetPosition())
+d2.drag(gx2, gy2, 60, 25, btn=L_)
+ok(np.allclose(pl2.camera.GetPosition(), cam0), "a left drag moves nothing")
+w2.sel_btn.setChecked(True)
+ok(w2.select_mode, "Select is on")
+w2.set_view(2)
+pl2.renderer.ResetCameraClippingRange()
+n_sel0 = int(w2.selection_mask().sum()) if w2.nodes is not None else 0
+d2.drag(pl2.width() * 0.2, pl2.height() * 0.2, pl2.width() * 0.6, pl2.height() * 0.6, btn=L_, n=4)
+app.processEvents()
+n_sel = int(w2.selection_mask().sum()) if w2.nodes is not None else 0
+ok(n_sel > n_sel0, f"a left drag draws the box and selects nodes ({n_sel0} -> {n_sel})")
+cam0 = np.array(pl2.camera.GetPosition())
+d2.drag(pl2.width() * 0.5, pl2.height() * 0.5, 30, 10, btn=M_)
+ok(not np.allclose(pl2.camera.GetPosition(), cam0), "the middle button still turns the view while Select is on")
+w2.sel_btn.setChecked(False)
+ok(style_name(pl2) == "vtkInteractorStyleUser", "leaving Select leaves the empty style")
 
 print()
 print("FAILED: " + "; ".join(FAILS) if FAILS else "PASS")
