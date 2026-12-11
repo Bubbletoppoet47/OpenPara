@@ -15,7 +15,9 @@ the new lines (rematch).  Where it is drawn is kept in paper millimetres (how fa
     value(dim)                       the measured number, in the model's units (mm) or degrees
     text(dim, fmt, dec, to_disp)     what the dimension says: "100", "⌀12", "R6", "45°"  (fmt shows a length in the units of the program).  The person can override it: dim["text"] is
                                      shown exactly as typed; without it the measured text is made with dim["dec"] decimals, else the document's `dec`, else (Auto) 4 significant digits
-    measured_text(...)               the same, ignoring dim["text"] (what "Reset to measured" brings back)
+    measured_text(...)               the same, ignoring dim["text"] and dim["est"] (what "Reset to measured" / Restore brings back)
+    est_text(dim)                    a length that is REPLACED by an estimate (dim["est"] = {"step", "side"}, dr_fraction) says "~3 5/16″" (diameter "~⌀1 3/16″", radius "~R5/8″") instead of its
+                                     number; worked out from the model every time, so it cannot go stale; None when it is not replaced or the length is exactly on a step
     shape(dim, s, o, width, clip)    {"segs": [(N, 2) arrays], "kinds", "heads": [(tip, inward, size)], "at", "dir", "anchor"} on the sheet for a view of scale s with its origin at o; `width` is how wide
                                      the number is (sheet mm: the renderer measures it with the font; without it, TEXT_W a character).  `clip` = the circle of a DETAIL view (a line that runs
                                      out of it is shown only as far as the circle: its extension line starts there).  The dimension line of a linear dimension goes where the person put it:
@@ -33,6 +35,8 @@ the new lines (rematch).  Where it is drawn is kept in paper millimetres (how fa
 import math
 
 import numpy as np
+
+import dr_fraction as F
 
 DIM_KINDS = ("linear", "diameter", "radius", "angle")
 ARROW = 3.0                  # mm on paper
@@ -406,11 +410,25 @@ def measured_text(dim, fmt=None, dec=None, to_disp=None):
 
 
 def text(dim, fmt=None, dec=None, to_disp=None):
-    """What the dimension says: the text the person typed over it when there is one (as typed), else what it measures (measured_text)."""
+    """What the dimension says: the text the person typed over it when there is one (as typed), else the estimate that replaces its value (est_text), else what it measures (measured_text)."""
     over = dim.get("text")
     if over is not None and str(over).strip():
         return str(over)
+    est = est_text(dim)
+    if est is not None:
+        return est
     return measured_text(dim, fmt, dec, to_disp)
+
+
+def est_text(dim):
+    """The text of a dimension that is replaced by an estimate (see F.estimate_text), or None."""
+    t = dim.get("type")
+    if t not in ("linear", "diameter", "radius") or not dim.get("est"):
+        return None
+    try:
+        return F.estimate_text(value(dim), dim["est"], "\u2300" if t == "diameter" else ("R" if t == "radius" else ""))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the lines of a dimension

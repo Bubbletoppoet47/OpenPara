@@ -13,6 +13,7 @@ from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QFileDialog, QFrame, QInputDialog, QHBoxLayout, QLabel, QMenu, QScrollArea, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 import dr_annot as A
+import dr_fraction as F
 import dr_canvas as C
 import dr_geom as G
 import dr_icons as I
@@ -672,7 +673,10 @@ class DrawingTab(QWidget):
         elif a.get("type") in A.DIM_KINDS:
             got = self.ask_dim(a)
             if got is not None:
-                self.set_dim(aid, text=got[0], dec=got[1])
+                text = got[0]
+                if a.get("est") and text == self.canvas.r.text_of(a):      # (OK on a replaced dimension that was not typed over: the estimate stays, it is not frozen as typed text)
+                    text = False
+                self.set_dim(aid, text=text, dec=got[1])
 
     # ------------------------------------------------------------------------------------------------------------------------ what a dimension says
     def dim_measure(self, a, dec):
@@ -685,9 +689,10 @@ class DrawingTab(QWidget):
         dlg = PN.DimTextDialog(a, lambda dec: self.dim_measure(a, dec), self.d.decimals, self.canvas.r.text_of(a), self)
         return dlg.result_values() if dlg.exec() else None
 
-    def set_dim(self, aid, text=False, dec=False):
+    def set_dim(self, aid, text=False, dec=False, est=False):
         """What a dimension says changed (the Details, the dialog): `text` is what was typed over the measurement (None or blank: it measures again), `dec` its own decimals (None: the
-        document's); what is left False stays.  One step to undo; nothing happens when it already is so."""
+        document's), `est` an estimate that replaces its value ({"step", "side"}: it says "~3 5/16″"; None: it measures again); what is left False stays.  One step to undo; nothing
+        happens when it already is so."""
         try:
             a = self.d.annot(aid)
         except M.DrawingError:
@@ -703,9 +708,16 @@ class DrawingTab(QWidget):
                 self.after_change()
                 return
             dec = False if k == a.get("dec") else k
-        if text is False and dec is False:
+        if est is not False:
+            e = None if est is None else F.clean_est(est)
+            if est is not None and e is None:
+                self.status.say("An estimate is 1/8, 1/16 or 1/32 of an inch, the fraction below or above.", "bad")
+                self.after_change()
+                return
+            est = False if e == F.clean_est(a.get("est")) else e
+        if text is False and dec is False and est is False:
             return
-        ok, _ = self.guard(self.d.set_dim, aid, text, dec)
+        ok, _ = self.guard(self.d.set_dim, aid, text, dec, est)
         if ok:
             self.commit("dimension")
         else:

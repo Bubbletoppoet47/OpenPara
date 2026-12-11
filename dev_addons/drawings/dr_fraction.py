@@ -2,6 +2,8 @@
 
     nearest(mm, step, to_disp, unit)   a length of the model (mm) and the step (8, 16 or 32: eighths, sixteenths, thirty-seconds of an inch) -> Nearest
     load_step() / save_step(step)      the step the person chose last, kept between dimensions (and runs)
+    clean_est(est) / estimate_text(mm, est, prefix)    a dimension whose value is REPLACED by an estimate keeps {"step": 8|16|32, "side": "lower"|"upper"}; the sheet then says
+                                       "~" + the fraction of an inch on that side of the length ("~3 5/16″"), worked out again from the model whenever it is drawn
 
 No Qt in here.  Fractions are always fractions of an inch.  The numbers next to them (the value, the gap, the measured length) are written in ONE unit only: the length unit of the program
 (File > Units), turned into a number by `to_disp(mm)`; the unit is named once, in the heading of the gap column and next to the measured length.  An exact fraction is one row ("Exact"),
@@ -23,6 +25,8 @@ INCH_PLAIN = '"'                                                     # copied: 3
 MINUS = "−"
 DECIMALS = {"in": 4, "mm": 2, "cm": 3, "m": 5, "ft": 5}             # decimals of the value and of the gap, by the unit of the program
 PREF = "drawings_prefs.json"
+SIDES = ("lower", "upper")                                          # which of the two fractions around a length a replaced dimension says
+TILDE = "~"                                                         # what marks an estimate on the sheet
 
 
 def decimals_of(unit):
@@ -137,6 +141,33 @@ def nearest(mm, step=DEFAULT_STEP, to_disp=None, unit="mm"):
     res.marker = min(1.0, max(0.0, k - lo))
     res.labels = [(0.0, frac_text(lo, step)), (1.0, frac_text(lo + 1, step))]
     return res
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- a replaced dimension
+def clean_est(est):
+    """The estimate a dimension keeps as it should be: {"step": 8 | 16 | 32, "side": "lower" | "upper"}; None when `est` is not one (damaged, or nothing)."""
+    if not isinstance(est, dict):
+        return None
+    try:
+        step = int(est.get("step"))
+    except (TypeError, ValueError):
+        return None
+    side = est.get("side")
+    if step not in STEPS or side not in SIDES:
+        return None
+    return {"step": step, "side": side}
+
+
+def estimate_text(mm, est, prefix=""):
+    """What a dimension of the length `mm` (model mm) says when it is replaced by the estimate `est`: '~' + `prefix` (the diameter or radius sign) + the fraction of an inch on that
+    side of it, e.g. '~3 5/16″'.  None when `est` is not an estimate, or when the length is exactly on a step (then it is true as measured and nothing is replaced)."""
+    e = clean_est(est)
+    if e is None:
+        return None
+    res = nearest(mm, e["step"])
+    if res.exact:
+        return None
+    return TILDE + prefix + res.rows[0 if e["side"] == "lower" else 1].text
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the step, kept

@@ -29,8 +29,9 @@ annotations.  Saved as an .opdraw file (JSON).
     d.add_dim / add_mark / remove_annot         a dimension may be taken off a centerline (its refs carry "mark": the id of the centerline, dr_annot.mark_ref); removing the
                                                 centerline removes those dimensions too (-> their ids)
     d.set_decimals(n) / d.decimals              how many decimals the dimensions of the document show (None: Auto, 4 significant digits and 2 decimals for an angle; else 0..5, the zeros
-                                                kept); d.set_dim(aid, text=, dec=) overrides the text of one dimension (text: what it says, "" / None: what it measures again) and
-                                                its own decimals (None: the document's); the typed text is shown as typed
+                                                kept); d.set_dim(aid, text=, dec=, est=) overrides the text of one dimension (text: what it says, "" / None: what it measures again),
+                                                its own decimals (None: the document's) and replaces its value by an estimate (est = {"step": 8 | 16 | 32, "side": "lower" |
+                                                "upper"}: it says "~3 5/16″"; None: it measures again; typed text takes it off); the typed text is shown as typed
     d.add_note / set_note / add_balloon / set_balloon_text / add_item / set_tip / move_item / drag_handle      notes, balloons and the lines, rectangles, circles and arcs of the sheet
     d.add_table(pos, rows=None, ...) / set_table / set_table_cells / set_table_format / merge_cells / unmerge_cells / paste_table / table_insert / table_remove / set_table_col      tables typed by hand (a bill of materials to start
                                                 from); the cells are as wide and as tall as their text
@@ -53,6 +54,7 @@ import math
 import re
 
 import dr_annot as A
+import dr_fraction as F
 import dr_geom as G
 import dr_items as IT
 import dr_proj as P
@@ -758,12 +760,23 @@ class Drawing:
             A.place(a, v["scale"], v["origin"], pointer, number)
         return a
 
-    def set_dim(self, aid, text=False, dec=False):
+    def set_dim(self, aid, text=False, dec=False, est=False):
         """Changes what a dimension says: `text` is what the person typed over the measurement (None or blank: it says what it measures again), `dec` is its own number of decimals
-        (None: the document's).  Whatever is left False stays.  -> the dimension."""
+        (None: the document's), `est` replaces its value by an estimate, {"step": 8 | 16 | 32, "side": "lower" | "upper"}: it then says "~3 5/16″" (None: it says what it measures again;
+        an angle has none).  Text typed over a dimension takes the estimate off it.  Whatever is left False stays.  -> the dimension."""
         a = self.annot(aid)
         if a.get("type") not in ("linear", "diameter", "radius", "angle"):
             raise DrawingError("That is not a dimension.")
+        if est is not False and est is not None:
+            if a["type"] == "angle":
+                raise DrawingError("An angle has no nearest fraction of an inch.")
+            e = F.clean_est(est)
+            if e is None:
+                raise DrawingError("An estimate is 1/8, 1/16 or 1/32 of an inch, the fraction below or above.")
+            est = e
+            typed = (str(a.get("text") or "").strip() if text is False else str(text or "").strip())
+            if typed:
+                raise DrawingError("This dimension has text typed over it.  Reset it to measured first.")
         if dec is not False:
             try:
                 k = A.clean_dec(dec)
@@ -773,8 +786,14 @@ class Drawing:
             t = None if text is None else str(text).strip()
             if t:
                 a["text"] = t
+                a.pop("est", None)                                 # (typed text is what it says now)
             else:
                 a.pop("text", None)
+        if est is not False:
+            if est is None:
+                a.pop("est", None)
+            else:
+                a["est"] = est
         if dec is not False:
             if k is None:
                 a.pop("dec", None)
@@ -1303,6 +1322,10 @@ class Drawing:
         for a in o.dims:                                           # what a person typed over a dimension, and its own decimals: whatever is damaged goes, the dimension stays
             if "text" in a and not (isinstance(a["text"], str) and a["text"].strip()):
                 a.pop("text")
+            if "est" in a and (a.get("type") == "angle" or F.clean_est(a["est"]) is None):      # (an estimate that is damaged, or on an angle, goes)
+                a.pop("est")
+            elif "est" in a:
+                a["est"] = F.clean_est(a["est"])
             if "dec" in a:
                 try:
                     k = A.clean_dec(a["dec"])
