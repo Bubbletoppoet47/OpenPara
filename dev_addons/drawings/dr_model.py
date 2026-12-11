@@ -29,9 +29,13 @@ annotations.  Saved as an .opdraw file (JSON).
     d.add_dim / add_mark / remove_annot         a dimension may be taken off a centerline (its refs carry "mark": the id of the centerline, dr_annot.mark_ref); removing the
                                                 centerline removes those dimensions too (-> their ids)
     d.set_decimals(n) / d.decimals              how many decimals the dimensions of the document show (None: Auto, 4 significant digits and 2 decimals for an angle; else 0..5, the zeros
-                                                kept); d.set_dim(aid, text=, dec=, est=) overrides the text of one dimension (text: what it says, "" / None: what it measures again),
-                                                its own decimals (None: the document's) and replaces its value by an estimate (est = {"step": 8 | 16 | 32, "side": "lower" |
-                                                "upper"}: it says "~3 5/16″"; None: it measures again; typed text takes it off); the typed text is shown as typed
+                                                kept); d.set_dim(aid, text=, dec=, est=, frac=) overrides the text of one dimension (text: what it says, "" / None: what it measures again),
+                                                its own decimals (None: the document's), replaces its value by an estimate (est = {"step": 8 | 16 | 32, "side": "lower" |
+                                                "upper"}: it says "~3 5/16″"; None: it measures again; typed text takes it off) or converts it to the fraction it is exactly on
+                                                (frac = {"step": 8 | 16 | 32}: it says "9/16″", no ~; None: it measures again); the typed text is shown as typed
+    d.convert_fractions(step=16)                every length dimension that is exactly on a step of an inch says that fraction (no ~); -> {"converted", "inexact", "typed", "angles"...}
+                                                (the Convert button of the Annotation ribbon, DRW-15).  d.show_units: a length says its unit ("100 mm", 1.5″), on unless turned off
+                                                (d.set_show_units(on)); typed text is never given one
     d.add_note / set_note / add_balloon / set_balloon_text / add_item / set_tip / move_item / drag_handle      notes, balloons and the lines, rectangles, circles and arcs of the sheet
     d.add_table(pos, rows=None, ...) / set_table / set_table_cells / set_table_format / merge_cells / unmerge_cells / paste_table / table_insert / table_remove / set_table_col      tables typed by hand (a bill of materials to start
                                                 from); the cells are as wide and as tall as their text
@@ -143,6 +147,7 @@ class Drawing:
         self.counter = {"view": 0, "model": 0, "dim": 0, "mark": 0, "note": 0, "balloon": 0, "draw": 0, "table": 0}
         self.scale = 1.0                                          # what a new model view starts at (set by the first view); every view then has its own scale
         self.decimals = None                                      # decimals of the dimensions: None = Auto, or 0..A.DEC_MAX (a dimension may have its own: dim["dec"])
+        self.show_units = True                                    # a length says its unit: "100 mm", 1.5″ (a drawing file without the key says it too)
         self.cache = {}                                           # model id -> its build123d shape (not saved)
         self._pcache = {}                                         # view id -> (its geom, the Projection made of it) (not saved)
 
@@ -170,6 +175,11 @@ class Drawing:
         except ValueError as ex:
             raise DrawingError(str(ex))
         return self.decimals
+
+    def set_show_units(self, on):
+        """Whether a measured length says its unit ("100 mm", 1.5″).  Text that was typed over a dimension, fractions and angles are not changed."""
+        self.show_units = bool(on)
+        return self.show_units
 
     # ---- the models
     def model(self, mid):
@@ -760,13 +770,16 @@ class Drawing:
             A.place(a, v["scale"], v["origin"], pointer, number)
         return a
 
-    def set_dim(self, aid, text=False, dec=False, est=False):
+    def set_dim(self, aid, text=False, dec=False, est=False, frac=False):
         """Changes what a dimension says: `text` is what the person typed over the measurement (None or blank: it says what it measures again), `dec` is its own number of decimals
         (None: the document's), `est` replaces its value by an estimate, {"step": 8 | 16 | 32, "side": "lower" | "upper"}: it then says "~3 5/16″" (None: it says what it measures again;
-        an angle has none).  Text typed over a dimension takes the estimate off it.  Whatever is left False stays.  -> the dimension."""
+        an angle has none), `frac` converts it to the fraction it is exactly on, {"step": 8 | 16 | 32}: it then says "9/16″", with no ~, because nothing is estimated (None: it says what
+        it measures again; an angle has none).  Text typed over a dimension takes the estimate and the conversion off it, and one of them takes the other off.  Whatever is left False
+        stays.  -> the dimension."""
         a = self.annot(aid)
         if a.get("type") not in ("linear", "diameter", "radius", "angle"):
             raise DrawingError("That is not a dimension.")
+        typed_now = (str(a.get("text") or "").strip() if text is False else str(text or "").strip())
         if est is not False and est is not None:
             if a["type"] == "angle":
                 raise DrawingError("An angle has no nearest fraction of an inch.")
@@ -774,8 +787,16 @@ class Drawing:
             if e is None:
                 raise DrawingError("An estimate is 1/8, 1/16 or 1/32 of an inch, the fraction below or above.")
             est = e
-            typed = (str(a.get("text") or "").strip() if text is False else str(text or "").strip())
-            if typed:
+            if typed_now:
+                raise DrawingError("This dimension has text typed over it.  Reset it to measured first.")
+        if frac is not False and frac is not None:
+            if a["type"] == "angle":
+                raise DrawingError("An angle has no fraction of an inch.")
+            fr = F.clean_frac(frac)
+            if fr is None:
+                raise DrawingError("A fraction is in eighths, sixteenths or thirty-seconds of an inch.")
+            frac = fr
+            if typed_now:
                 raise DrawingError("This dimension has text typed over it.  Reset it to measured first.")
         if dec is not False:
             try:
@@ -787,6 +808,7 @@ class Drawing:
             if t:
                 a["text"] = t
                 a.pop("est", None)                                 # (typed text is what it says now)
+                a.pop("frac", None)
             else:
                 a.pop("text", None)
         if est is not False:
@@ -794,12 +816,50 @@ class Drawing:
                 a.pop("est", None)
             else:
                 a["est"] = est
+                a.pop("frac", None)                                # (an estimate and a conversion are two ways of saying it: the last one wins)
+        if frac is not False:
+            if frac is None:
+                a.pop("frac", None)
+            else:
+                a["frac"] = frac
+                a.pop("est", None)
         if dec is not False:
             if k is None:
                 a.pop("dec", None)
             else:
                 a["dec"] = k
         return a
+
+    def convert_fractions(self, step=None):
+        """Every length dimension (linear, diameter, radius) that is exactly on a step of an inch (`step`: 8, 16 or 32; 16 when not given: eighths and quarters are on it too) now says
+        that fraction, with no ~.  Left as they are: angles, dimensions with text typed over them, lost ones, and the ones that are not on the step (an estimate is for those).
+        -> {"converted": how many were changed, "already": how many were converted before and still are, "inexact": not on the step, "typed": text typed over them, "total": length dimensions}."""
+        st = F.CONVERT_STEP if step is None else int(step)
+        if st not in F.STEPS:
+            raise DrawingError("A fraction is in eighths, sixteenths or thirty-seconds of an inch.")
+        out = {"converted": 0, "already": 0, "inexact": 0, "typed": 0, "total": 0}
+        for a in self.dims:
+            if a.get("type") not in ("linear", "diameter", "radius") or a.get("lost"):
+                continue
+            out["total"] += 1
+            if str(a.get("text") or "").strip():
+                out["typed"] += 1
+                continue
+            try:
+                exact = F.is_exact(A.value(a), st)
+            except (KeyError, IndexError, TypeError, ValueError, ZeroDivisionError):
+                out["inexact"] += 1
+                continue
+            if not exact:
+                out["inexact"] += 1
+                continue
+            if F.clean_frac(a.get("frac")) == {"step": st} and not a.get("est"):
+                out["already"] += 1
+                continue
+            a["frac"] = {"step": st}
+            a.pop("est", None)
+            out["converted"] += 1
+        return out
 
     def remove_annot(self, aid):
         """Takes an item off the drawing.  A centerline that goes takes the dimensions that were taken off it (they measure from nothing now); -> the ids of those dimensions."""
@@ -1288,7 +1348,7 @@ class Drawing:
 
     # ---- the file
     def to_json(self):
-        d = {"format": FORMAT, "version": VERSION, "sheet": dict(self.sheet), "scale": self.scale, "decimals": self.decimals, "counter": dict(self.counter), "models": self.models, "views": self.views,
+        d = {"format": FORMAT, "version": VERSION, "sheet": dict(self.sheet), "scale": self.scale, "decimals": self.decimals, "units": bool(self.show_units), "counter": dict(self.counter), "models": self.models, "views": self.views,
              "notes": self.notes, "dims": self.dims, "balloons": self.balloons, "marks": self.marks, "lines": self.lines, "tables": self.tables}
         return json.dumps(d, separators=(",", ":"), default=_plain)
 
@@ -1311,6 +1371,7 @@ class Drawing:
             o.decimals = A.clean_dec(d.get("decimals"))
         except ValueError:                                         # (a damaged file: Auto)
             o.decimals = None
+        o.show_units = bool(d.get("units", True))                  # (a file from before: its lengths say their unit now)
         o.counter.update({k: int(v) for k, v in (d.get("counter") or {}).items() if k in o.counter})
         o.models = [dict(m) for m in d.get("models", []) if isinstance(m, dict) and "id" in m]
         ids = {m["id"] for m in o.models}
@@ -1326,6 +1387,12 @@ class Drawing:
                 a.pop("est")
             elif "est" in a:
                 a["est"] = F.clean_est(a["est"])
+            if "frac" in a and (a.get("type") == "angle" or F.clean_frac(a["frac"]) is None):   # (a conversion that is damaged, or on an angle, goes)
+                a.pop("frac")
+            elif "frac" in a:
+                a["frac"] = F.clean_frac(a["frac"])
+            if "text" in a and "frac" in a:                        # (typed text is what it says: it takes the conversion off, like the estimate)
+                a.pop("frac")
             if "dec" in a:
                 try:
                     k = A.clean_dec(a["dec"])
@@ -1388,12 +1455,13 @@ class Drawing:
 
     def snapshot(self):
         """Everything that can change, as a value to come back to (undo): the models are shared, not copied (their data never changes in place)."""
-        return {"sheet": dict(self.sheet), "scale": self.scale, "decimals": self.decimals, "counter": dict(self.counter), "models": [dict(m) for m in self.models], "views": copy.deepcopy(self.views),
+        return {"sheet": dict(self.sheet), "scale": self.scale, "decimals": self.decimals, "units": self.show_units, "counter": dict(self.counter), "models": [dict(m) for m in self.models], "views": copy.deepcopy(self.views),
                 "annot": {k: copy.deepcopy(getattr(self, k)) for k in ANNOT}}
 
     def restore(self, snap):
         self.sheet, self.scale, self.counter = dict(snap["sheet"]), snap["scale"], dict(snap["counter"])
         self.decimals = snap.get("decimals")
+        self.show_units = bool(snap.get("units", True))
         self.models = [dict(m) for m in snap["models"]]
         self.views = copy.deepcopy(snap["views"])
         for k in ANNOT:

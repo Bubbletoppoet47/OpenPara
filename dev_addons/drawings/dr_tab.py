@@ -4,6 +4,9 @@ sheet in the middle (a white sheet on a grey canvas) and a status line.  It look
 
 Files: .opdraw (JSON: the sheet, the copies of the models, the views, and what is drawn on them: dimensions, marks, balloons; and on the sheet: notes and lines).  Export > PDF writes the sheet at its true paper size.
 In a Workbench block ("Drawing") the models are not added by hand: the parts and assemblies wired into the block are the models (sync_models).
+
+The Annotation page has Convert to Fractions (convert_fractions: every length that is exactly on a sixteenth of an inch says its fraction, no ~; DRW-15).  A measured length says its unit
+("88.9 mm", 3.5″) unless the Sheet details turn it off (set_show_units).
 """
 import json
 import os
@@ -95,6 +98,9 @@ class DrawingTab(QWidget):
             ("note", "dr_note", "Note", "Text on the sheet, with or without a leader (straight or bent, with an arrow)", lambda: self.start_tool("note")),
             ("balloon", "dr_balloon", "Balloon", "A circle with a number and a leader to an edge or a face of a view", lambda: self.start_tool("balloon")),
             ("table", "dr_table", "Table", "A table typed by hand, such as a bill of materials: click where it goes, then type its cells", lambda: self.start_tool("table")),
+            "|",
+            ("fractions", "dr_fraction", "Convert to\nFractions", "Every dimension that is exactly on a sixteenth of an inch (0.5625 = 9/16\u2033) says the fraction instead of the decimal, with no ~: "
+             "nothing is estimated.  The others stay as they are (select one and use Replace in the Details to estimate it)", lambda: self.convert_fractions()),
             "|",
             ("center_mark", "dr_center_mark", "Center\nMark", "A cross at the middle of a circle or an arc", lambda: self.start_tool("center_mark")),
             ("centerline", "dr_centerline", "Centerline", "A dash-dot line along the axis between two lines", lambda: self.start_tool("centerline")),
@@ -674,7 +680,7 @@ class DrawingTab(QWidget):
             got = self.ask_dim(a)
             if got is not None:
                 text = got[0]
-                if a.get("est") and text == self.canvas.r.text_of(a):      # (OK on a replaced dimension that was not typed over: the estimate stays, it is not frozen as typed text)
+                if (a.get("est") or a.get("frac")) and text == self.canvas.r.text_of(a):      # (OK on a replaced or converted dimension that was not typed over: it stays, it is not frozen as typed text)
                     text = False
                 self.set_dim(aid, text=text, dec=got[1])
 
@@ -682,17 +688,17 @@ class DrawingTab(QWidget):
     def dim_measure(self, a, dec):
         """What the dimension `a` measures, written with `dec` decimals (None: the document's); the text that comes back when it is reset."""
         r = self.canvas.r
-        return A.measured_text(dict(a, dec=dec), r.fmt, self.d.decimals, r.to_disp)
+        return A.measured_text(dict(a, dec=dec), r.fmt, self.d.decimals, r.to_disp, r.unit_text())
 
     def ask_dim(self, a):
         """The text and the decimals of a dimension in a small dialog -> (text or None, decimals or None); None when it was cancelled (a test replaces this)."""
         dlg = PN.DimTextDialog(a, lambda dec: self.dim_measure(a, dec), self.d.decimals, self.canvas.r.text_of(a), self)
         return dlg.result_values() if dlg.exec() else None
 
-    def set_dim(self, aid, text=False, dec=False, est=False):
+    def set_dim(self, aid, text=False, dec=False, est=False, frac=False):
         """What a dimension says changed (the Details, the dialog): `text` is what was typed over the measurement (None or blank: it measures again), `dec` its own decimals (None: the
-        document's), `est` an estimate that replaces its value ({"step", "side"}: it says "~3 5/16″"; None: it measures again); what is left False stays.  One step to undo; nothing
-        happens when it already is so."""
+        document's), `est` an estimate that replaces its value ({"step", "side"}: it says "~3 5/16″"; None: it measures again), `frac` the fraction it is exactly on ({"step"}: it says
+        "9/16″", no ~; None: it measures again); what is left False stays.  One step to undo; nothing happens when it already is so."""
         try:
             a = self.d.annot(aid)
         except M.DrawingError:
@@ -715,9 +721,16 @@ class DrawingTab(QWidget):
                 self.after_change()
                 return
             est = False if e == F.clean_est(a.get("est")) else e
-        if text is False and dec is False and est is False:
+        if frac is not False:
+            fr = None if frac is None else F.clean_frac(frac)
+            if frac is not None and fr is None:
+                self.status.say("A fraction is in eighths, sixteenths or thirty-seconds of an inch.", "bad")
+                self.after_change()
+                return
+            frac = False if fr == F.clean_frac(a.get("frac")) else fr
+        if text is False and dec is False and est is False and frac is False:
             return
-        ok, _ = self.guard(self.d.set_dim, aid, text, dec, est)
+        ok, _ = self.guard(self.d.set_dim, aid, text, dec, est, frac)
         if ok:
             self.commit("dimension")
         else:
@@ -736,6 +749,42 @@ class DrawingTab(QWidget):
         ok, _ = self.guard(self.d.set_decimals, k)
         if ok:
             self.commit("decimals")
+        else:
+            self.after_change()
+
+    def convert_fractions(self):
+        """The Convert to Fractions button: every length dimension that is exactly on a sixteenth of an inch says that fraction (no ~).  One step to undo; the status line says what was
+        done and what was left."""
+        ok, res = self.guard(self.d.convert_fractions)
+        if not ok:
+            return
+        if res["total"] == 0:
+            self.status.say("There are no dimensions to convert.")
+            return
+        n, left = res["converted"], res["inexact"]
+        said = []
+        if n:
+            said.append(f"Converted {n} dimension{'s' if n != 1 else ''} to fractions")
+        elif res["already"]:
+            said.append("Every dimension that is on a sixteenth of an inch already says its fraction")
+        else:
+            said.append("No dimension is exactly on a sixteenth of an inch")
+        if left:
+            said.append(f"{left} {'is' if left == 1 else 'are'} not on a sixteenth (select one and use Replace to estimate it)")
+        if res["typed"]:
+            said.append(f"{res['typed']} {'has' if res['typed'] == 1 else 'have'} text typed over {'it' if res['typed'] == 1 else 'them'}")
+        if n:
+            self.commit("fractions")
+        self.status.say(".  ".join(said) + ".", "good" if n else "warn")
+
+    def set_show_units(self, on):
+        """Whether measured lengths say their unit (Sheet details): one step to undo."""
+        on = bool(on)
+        if on == bool(self.d.show_units):
+            return
+        ok, _ = self.guard(self.d.set_show_units, on)
+        if ok:
+            self.commit("units")
         else:
             self.after_change()
 

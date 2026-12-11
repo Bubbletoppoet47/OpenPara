@@ -148,6 +148,7 @@ t.resize(1250, 800)
 t.show()
 settle()
 cv, out = t.canvas, t.outline
+t.d.set_show_units(False)                 # (this test is about decimals; the unit after a length is in test_dr_convert.py)
 mid = t.d.add_model("Plate", "part", plate(250.04, 60), src="n1")
 v = t.d.add_view(mid, "Top", (150, 110), scale=0.5)
 t.commit("view")

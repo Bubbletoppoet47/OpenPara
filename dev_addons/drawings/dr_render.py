@@ -20,7 +20,7 @@ are text in the PDF (the same text as on the screen), at ISO 3.5 mm.
     r.hit_annot(x, y, tol)                                the id of the dimension / mark the point is on (its lines or its number within tol mm), None when there is none
     r.paint_ref(p, vid, ref, col, ...)                    a picked point / line / circle / arc of a view, highlighted
     r.fmt(mm)                                             how a length reads in a dimension (the units of the program); settable
-    r.text_of(dim)                                        what a dimension says (its typed text, else its measurement with the decimals of it or of the document)
+    r.text_of(dim)                                        what a dimension says (its typed text, else its estimate or fraction, else its measurement with the decimals of it or of the document and its unit)
     r.shape(a) / r.metrics(size)                          the shape of any item drawn over the views (notes, balloons, drawing items too), text measured with the real font
     r.paint_shape(p, shp, col, floor)                     one shape (a draft that is not in the document yet)
     r.handles_of(a)                                       the points of an item a person can drag: [(name, (x, y))] - the tip of a leader, the ends of a line ...
@@ -96,6 +96,15 @@ def default_to_disp(mm):
         return mm
 
 
+def default_unit():
+    """The length unit of the program (File > Units): mm, in, ft, m or cm; mm when there is no units module."""
+    try:
+        import unitctl
+        return unitctl.length_unit()
+    except Exception:                                              # noqa: BLE001 (no units module: millimetres)
+        return "mm"
+
+
 class Renderer:
     def __init__(self, drawing, fmt=None):
         self.d = drawing
@@ -104,6 +113,7 @@ class Renderer:
         self.shade_cap = SHADE_SCREEN_PX                          # the most pixels to the sheet mm of a picture (a PDF sets it to 200 dpi)
         self.fmt = fmt or default_fmt
         self.to_disp = default_to_disp                             # (with a fixed number of decimals, a length is turned into the units of the program here, then written)
+        self.unit = default_unit                                   # the length unit of the program (settable); written after a measured length unless the drawing turned that off
         self._metrics = {}
 
     # ---- the lines of a view on the sheet
@@ -366,9 +376,13 @@ class Renderer:
             half = size / 6.0
             p.drawPolygon(QPolygonF([QPointF(tip[0], H - tip[1]), QPointF(bx + nx * half, H - (by + ny * half)), QPointF(bx - nx * half, H - (by - ny * half))]))
 
+    def unit_text(self):
+        """What is written after a measured length: " mm", 1.5″ ... (nothing when the drawing's Show units is off)."""
+        return A.unit_mark(self.unit()) if getattr(self.d, "show_units", True) else ""
+
     def text_of(self, a):
-        """What a dimension says: the text typed over it, else what it measures with its decimals (its own, else the document's)."""
-        return A.text(a, self.fmt, self.d.decimals, self.to_disp)
+        """What a dimension says: the text typed over it, else its estimate, else its fraction, else what it measures with its decimals (its own, else the document's) and its unit."""
+        return A.text(a, self.fmt, self.d.decimals, self.to_disp, self.unit_text())
 
     def number_width(self, text):
         """How wide the number of a dimension is on the sheet (mm): the width of the text in the sheet font, scaled the way _text scales it to TEXT_H."""

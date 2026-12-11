@@ -13,9 +13,12 @@ the new lines (rematch).  Where it is drawn is kept in paper millimetres (how fa
     new_dim(refs, bbox, kind, mode)  a dimension record from what was picked; None when the picks do not make a dimension.  A linear dimension measures horizontally ("h"), vertically
                                      ("v") or along the two points ("a") as the person chose: nothing guesses it from where the pointer is
     value(dim)                       the measured number, in the model's units (mm) or degrees
-    text(dim, fmt, dec, to_disp)     what the dimension says: "100", "⌀12", "R6", "45°"  (fmt shows a length in the units of the program).  The person can override it: dim["text"] is
-                                     shown exactly as typed; without it the measured text is made with dim["dec"] decimals, else the document's `dec`, else (Auto) 4 significant digits
-    measured_text(...)               the same, ignoring dim["text"] and dim["est"] (what "Reset to measured" / Restore brings back)
+    text(dim, fmt, dec, to_disp, unit)   what the dimension says: "100 mm", "⌀12 mm", "R6 mm", "45°"  (fmt shows a length in the units of the program; `unit` is written after a length:
+                                     unit_mark("mm") = " mm", unit_mark("in") = "″", "" for none).  The person can override it: dim["text"] is shown exactly as typed (no unit added);
+                                     without it the measured text is made with dim["dec"] decimals, else the document's `dec`, else (Auto) 4 significant digits
+    measured_text(...)               the same, ignoring dim["text"], dim["est"] and dim["frac"] (what "Reset to measured" / Restore brings back)
+    fraction_text(dim)               a length that is CONVERTED to a fraction (dim["frac"] = {"step"}, dr_fraction; the Convert button, DRW-15) says "9/16″" (diameter "⌀9/16″", radius "R9/16″")
+                                     with no "~", because nothing is estimated; None when it is not converted or the length is no longer exactly on the step
     est_text(dim)                    a length that is REPLACED by an estimate (dim["est"] = {"step", "side"}, dr_fraction) says "~3 5/16″" (diameter "~⌀1 3/16″", radius "~R5/8″") instead of its
                                      number; worked out from the model every time, so it cannot go stale; None when it is not replaced or the length is exactly on a step
     shape(dim, s, o, width, clip)    {"segs": [(N, 2) arrays], "kinds", "heads": [(tip, inward, size)], "at", "dir", "anchor"} on the sheet for a view of scale s with its origin at o; `width` is how wide
@@ -387,9 +390,17 @@ def fixed(x, dec):
     return s[1:] if s.startswith("-") and float(s) == 0 else s
 
 
-def measured_text(dim, fmt=None, dec=None, to_disp=None):
+def unit_mark(unit):
+    """What is written after a length in the unit `unit` ("mm", "cm", "m", "in", "ft"): " mm" (a space, then the unit), but the inch and foot marks close up: 1.5″, 2′."""
+    u = str(unit or "").strip()
+    if not u:
+        return ""
+    return {"in": F.INCH, "ft": "\u2032"}.get(u, " " + u)
+
+
+def measured_text(dim, fmt=None, dec=None, to_disp=None, unit=""):
     """What the dimension measures, as text.  `dec` is the document's decimals (None: Auto); the dimension's own "dec" wins over it.  `to_disp(mm)` turns a length into the units of the
-    program (without it, millimetres); `fmt(mm)` is the Auto way of writing a length."""
+    program (without it, millimetres); `fmt(mm)` is the Auto way of writing a length; `unit` is written after a length ("" none; an angle has its degree sign)."""
     own = dim.get("dec")
     if own is not None:
         dec = own
@@ -403,21 +414,25 @@ def measured_text(dim, fmt=None, dec=None, to_disp=None):
         conv = to_disp or (lambda mm: mm)
         show = lambda mm: fixed(conv(mm), dec)
     if t == "diameter":
-        return "\u2300" + show(v)
+        return "\u2300" + show(v) + unit
     if t == "radius":
-        return "R" + show(v)
-    return show(v)
+        return "R" + show(v) + unit
+    return show(v) + unit
 
 
-def text(dim, fmt=None, dec=None, to_disp=None):
-    """What the dimension says: the text the person typed over it when there is one (as typed), else the estimate that replaces its value (est_text), else what it measures (measured_text)."""
+def text(dim, fmt=None, dec=None, to_disp=None, unit=""):
+    """What the dimension says: the text the person typed over it when there is one (as typed), else the estimate that replaces its value (est_text), else the fraction it was converted
+    to (fraction_text), else what it measures (measured_text)."""
     over = dim.get("text")
     if over is not None and str(over).strip():
         return str(over)
     est = est_text(dim)
     if est is not None:
         return est
-    return measured_text(dim, fmt, dec, to_disp)
+    conv = fraction_text(dim)
+    if conv is not None:
+        return conv
+    return measured_text(dim, fmt, dec, to_disp, unit)
 
 
 def est_text(dim):
@@ -427,6 +442,17 @@ def est_text(dim):
         return None
     try:
         return F.estimate_text(value(dim), dim["est"], "\u2300" if t == "diameter" else ("R" if t == "radius" else ""))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+def fraction_text(dim):
+    """The text of a dimension that was converted to a fraction (see F.fraction_text), or None."""
+    t = dim.get("type")
+    if t not in ("linear", "diameter", "radius") or not dim.get("frac"):
+        return None
+    try:
+        return F.fraction_text(value(dim), dim["frac"], "\u2300" if t == "diameter" else ("R" if t == "radius" else ""))
     except (KeyError, IndexError, TypeError, ValueError):
         return None
 

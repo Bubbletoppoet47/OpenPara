@@ -4,6 +4,8 @@
     load_step() / save_step(step)      the step the person chose last, kept between dimensions (and runs)
     clean_est(est) / estimate_text(mm, est, prefix)    a dimension whose value is REPLACED by an estimate keeps {"step": 8|16|32, "side": "lower"|"upper"}; the sheet then says
                                        "~" + the fraction of an inch on that side of the length ("~3 5/16″"), worked out again from the model whenever it is drawn
+    clean_frac(frac) / fraction_text(mm, frac, prefix)   a dimension that is CONVERTED (DRW-15) keeps {"step": 8|16|32}; when its length is exactly on a step the sheet says that fraction
+                                       with no "~" ("9/16″": nothing is estimated); when it is not (the model changed) the dimension says what it measures
 
 No Qt in here.  Fractions are always fractions of an inch.  The numbers next to them (the value, the gap, the measured length) are written in ONE unit only: the length unit of the program
 (File > Units), turned into a number by `to_disp(mm)`; the unit is named once, in the heading of the gap column and next to the measured length.  An exact fraction is one row ("Exact"),
@@ -168,6 +170,38 @@ def estimate_text(mm, est, prefix=""):
     if res.exact:
         return None
     return TILDE + prefix + res.rows[0 if e["side"] == "lower" else 1].text
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- a converted dimension
+CONVERT_STEP = 16                                                   # the Convert button of the Annotation ribbon: lengths that are exactly on a sixteenth of an inch (eighths, quarters ... too)
+
+
+def clean_frac(frac):
+    """The conversion a dimension keeps as it should be: {"step": 8 | 16 | 32}; None when `frac` is not one (damaged, or nothing)."""
+    if not isinstance(frac, dict):
+        return None
+    try:
+        step = int(frac.get("step"))
+    except (TypeError, ValueError):
+        return None
+    return {"step": step} if step in STEPS else None
+
+
+def fraction_text(mm, frac, prefix=""):
+    """What a dimension of the length `mm` (model mm) says when it is converted to a fraction: `prefix` (the diameter or radius sign) + the fraction of an inch, with no "~" in front, e.g.
+    '9/16″'.  None when `frac` is not a conversion, or when the length is NOT exactly on that step (it is not converted then: it says what it measures)."""
+    f = clean_frac(frac)
+    if f is None:
+        return None
+    res = nearest(mm, f["step"])
+    if not res.exact:
+        return None
+    return prefix + res.rows[0].text
+
+
+def is_exact(mm, step=CONVERT_STEP):
+    """True when the length `mm` (model mm) is exactly on a step of an inch: the same test as the "Exact" row of Nearest."""
+    return nearest(mm, step).exact
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the step, kept

@@ -84,6 +84,7 @@ t.resize(1250, 800)
 t.show()
 settle()
 cv, out = t.canvas, t.outline
+t.d.set_show_units(False)                 # (this test is about estimates; the unit after a length is in test_dr_convert.py)
 box = out.a_near
 ok(out.frac_step == 16 and box.step() == 16, "the panel starts on 1/16")
 
@@ -196,7 +197,7 @@ box.rows[0].replace.click()
 settle()
 ok(says(bt_r) == "~R5/16″", "a radius of 8 mm, Lower at 1/16: ~R5/16″ (" + says(bt_r) + ")")
 pick(ex_h)
-ok(len([r for r in box.rows if r.isVisibleTo(box)]) == 1 and not box.rows[0].replace.isVisibleTo(box), "a length exactly on a fraction has one row (Exact) and no Replace")
+ok(len([r for r in box.rows if r.isVisibleTo(box)]) == 1 and box.rows[0].replace.isVisibleTo(box) and box.rows[0].replace.isEnabled(), "a length exactly on a fraction has one row (Exact); its Replace says the fraction with no ~ (DRW-15, test_dr_convert.py)")
 ok(not box.restore.isEnabled(), "and nothing to restore")
 ok(says(ex_h) == "88.9", "it says what it measures")
 t.set_dim(ex_h, est={"step": 16, "side": "lower"})

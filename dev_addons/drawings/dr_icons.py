@@ -75,6 +75,7 @@ DRAWINGS = {
     "dr_note": ('<path class="p" d="M3 4h14v11H3z"/><path class="l" d="M6 8h8M6 11.500h5"/><path class="n" stroke-width="1.800" d="M17 15l4 5M21 20l-3.200-.4M21 20l-.4-3.200"/>', "ref"),
     "dr_balloon": ('<circle class="p" cx="15" cy="9" r="6"/><path class="k" d="M13 8h1.600v-1.400l1.600 0v4.800h-1.600V9.400H13z"/><path class="n" stroke-width="1.800" d="M10.500 13.500L4 21M4 21l3.200-.8M4 21l.8-3.200"/>', "ref"),
     "dr_table": ('<path class="p" d="M3 5h18v14H3z"/><path class="a" d="M3 5h18v4H3z"/><path class="l" d="M3 14h18M9 5v14M15 5v14"/>', "ref"),
+    "dr_fraction": ('<path class="a" d="M9 3.500h6v6H9z"/><path class="n" stroke-width="2.200" d="M5 12h14"/><path class="p" d="M9 14.500h6v6H9z"/>', "ref"),
     "dr_center_mark": ('<circle class="p" cx="12" cy="12" r="7"/><path class="n" stroke-width="1.800" d="M12 3v18M3 12h18"/>', "ref"),
     "dr_centerline": ('<path class="l" d="M4 4h5v16H4zM15 4h5v16h-5z"/><path class="n" stroke-width="1.800" stroke-dasharray="4 1.500 1 1.500" d="M12 2v20"/>', "ref"),
     "dr_note_pattern": ('<path class="p" d="M3 3h8v4H3z"/><path class="p" d="M3 10h8v4H3z"/><path class="p" d="M3 17h8v4H3z"/><path class="n" stroke-width="1.800" d="M14 5h7M14 12h7M14 19h7"/>', "ref"),

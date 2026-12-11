@@ -12,7 +12,8 @@
     ColorButton                   a colour for the text or the background of table cells: a small palette, none, and More colours...
     OutlinePanel(tab)             the tree of the drawing (sheet, models, views and what is drawn on each, the notes, what is drawn on the sheet) with the Details of the selected item below it
                                   The Details of a length, diameter or radius have the Nearest section (NearestBox, FractionRow): the fraction of an inch below and above it, Copy, and
-                                  Replace (the dimension then says the fraction with a ~ in front: an estimate) / Restore (it says what it measures again)
+                                  Replace (the dimension then says the fraction with a ~ in front: an estimate; on the Exact row the fraction it is on, with no ~) / Restore (it says what it
+                                  measures again).  The Sheet details have Decimals and "Show units on dimensions"
 
 A panel never changes the document itself: it asks the tab (dr_tab.DrawingTab), which keeps the undo and the dirty mark.
 """
@@ -1010,10 +1011,15 @@ class RulerStrip(QWidget):
         p.end()
 
 
+# A button that cannot be pressed looks grey: the program's theme gives every widget the same text colour (QWidget { color: ... }), disabled ones too, so without this a greyed out Replace
+# or Restore looks like any other button.
+GREY_OUT_QSS = "QPushButton:disabled { color:#9aa3b2; background:#eef1f6; border:1px solid #dde2ea; }"
+
+
 class FractionRow(QFrame):
     """One answer: Lower / Upper / Exact, the fraction large, its value in the unit of the program (and the unreduced form in brackets), the gap to the dimension, Replace (the dimension
-    on the sheet says this fraction, with a ~ in front: an estimate) and Copy."""
-    replace_clicked = pyqtSignal(str)                              # "lower" / "upper"
+    on the sheet says this fraction: with a ~ in front on the Lower / Upper rows, an estimate; with none on the Exact row, because nothing is estimated) and Copy."""
+    replace_clicked = pyqtSignal(str)                              # "lower" / "upper" / "exact"
 
     def __init__(self):
         super().__init__()
@@ -1033,6 +1039,7 @@ class FractionRow(QFrame):
         self.copy.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.copy.clicked.connect(lambda _c=False: self.do_copy())
         self.replace = QPushButton("Replace")
+        self.replace.setStyleSheet(GREY_OUT_QSS)
         self.replace.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.replace.clicked.connect(lambda _c=False: self.replace_clicked.emit(self.side))
         self.big.setStyleSheet(f"font-size:17px; font-weight:700; color:{INK};")
@@ -1047,14 +1054,19 @@ class FractionRow(QFrame):
         g.setColumnStretch(0, 1)
 
     def show_row(self, r, used=False, can=True, why=""):
-        """`used`: the sheet says this row now (Replace is greyed out); `can`: Replace may be pressed (not on an exact fraction, and not over text that was typed); `why`: what to say when it may not."""
+        """`used`: the sheet says this row now (Replace is greyed out); `can`: Replace may be pressed (not over text that was typed); `why`: what to say when it may not."""
         self.plain = r.plain
-        self.side = r.label.lower() if r.label in ("Lower", "Upper") else ""
-        exact = self.side == ""
-        self.replace.setVisible(not exact)
-        self.replace.setEnabled(can and not used and not exact)                 # (greyed out on the row the sheet says now: Restore, or the other row, changes it)
-        self.replace.setToolTip(("The sheet says this fraction now (with a ~ in front).  Restore brings the measured value back." if used else
-                                 "The sheet says this fraction, with a ~ in front: it is an estimate, not the measured value.  Restore brings the measured value back.") if can else why)
+        self.side = r.label.lower()                                # "lower" / "upper" / "exact"
+        exact = self.side == "exact"
+        self.replace.setVisible(True)
+        self.replace.setEnabled(can and not used)                  # (greyed out on the row the sheet says now: Restore, or the other row, changes it)
+        if exact:
+            tip = ("The sheet says this fraction now (no ~: the length is exactly on it).  Restore brings the decimal back." if used else
+                   "The sheet says this fraction instead of the decimal.  There is no ~ in front: the length is exactly on it, nothing is estimated.  Restore brings the decimal back.")
+        else:
+            tip = ("The sheet says this fraction now (with a ~ in front).  Restore brings the measured value back." if used else
+                   "The sheet says this fraction, with a ~ in front: it is an estimate, not the measured value.  Restore brings the measured value back.")
+        self.replace.setToolTip(tip if can else why)
         self.kind.setText(r.label)
         self.kind.setStyleSheet(f"font-size:11px; font-weight:600; color:{BLUE if r.label == 'Exact' else LO};")
         self.big.setText(r.text)
@@ -1077,7 +1089,7 @@ class NearestBox(QWidget):
     """The Nearest section of the Details of a dimension: the step (1/8, 1/16, 1/32 of an inch), what the dimension measures, the fraction below and above it (one row when it is exactly
     on one), a ruler, and a note.  The numbers are in the length unit of the program, written once; the fractions are of an inch."""
     step_chosen = pyqtSignal(int)
-    replace_chosen = pyqtSignal(str)                               # "lower" / "upper": the dimension says that fraction, as an estimate (~)
+    replace_chosen = pyqtSignal(str)                               # "lower" / "upper": the dimension says that fraction, as an estimate (~); "exact": it says the fraction it is on (no ~)
     restore_clicked = pyqtSignal()                                 # the dimension says what it measures again
 
     def __init__(self, step):
@@ -1110,8 +1122,9 @@ class NearestBox(QWidget):
         head.addStretch(1)
         lay.addLayout(head)
         self.restore = QPushButton("Restore")
+        self.restore.setStyleSheet(GREY_OUT_QSS)
         self.restore.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.restore.setToolTip("Say the measured value again, without the ~.")
+        self.restore.setToolTip("Say the measured value again: the decimal, without the ~.")
         self.restore.clicked.connect(lambda _c=False: self.restore_clicked.emit())
         self.says = ui_kit.note("")                                # what the sheet says while the value is replaced
         rest = QHBoxLayout()                                       # (a line of its own: in the heading the section would not fit a narrow panel)
@@ -1146,20 +1159,32 @@ class NearestBox(QWidget):
     def step(self):
         return self.group.checkedId()
 
-    def show_result(self, res, est=None, says="", can=True, why=""):
-        """`est`: the estimate the dimension is replaced by ({"step", "side"}) or None; `says`: what the sheet says then; `can`: Replace may be pressed; `why`: what to say when it may not."""
+    def show_result(self, res, est=None, says="", can=True, why="", frac=None, fsays=""):
+        """`est`: the estimate the dimension is replaced by ({"step", "side"}) or None; `says`: what the sheet says then; `frac`: the conversion it has ({"step"}) or None, `fsays` what the
+        sheet says then (the fraction, no ~; empty when the length is not on it any more); `can`: Replace may be pressed; `why`: what to say when it may not."""
         self.set_step(res.step)
         self.measures.setText("Measures  " + res.measured)
         self.gap_head.setText(res.gap_head)
         shown = est is not None and bool(says)                       # (an estimate on a length that is exactly on a step says nothing: it is true as measured)
-        self.restore.setEnabled(est is not None)
-        self.says.setText((f"The sheet says  {says}  (the {est['side']} 1/{est['step']}).  Restore brings the measured value back." if shown
-                           else ("" if not (est is not None) else "The sheet says what it measures: that length is exactly on a fraction, so nothing is replaced.")))
-        self.says.setVisible(bool(self.says.text()))
+        converted = frac is not None and bool(fsays)
+        self.restore.setEnabled(est is not None or frac is not None)
+        if converted:
+            note = f"The sheet says  {fsays}  (a fraction, no ~: the length is exactly on it).  Restore brings the decimal back."
+        elif frac is not None:
+            note = "The sheet says what it measures: that length is no longer exactly on the fraction it was converted to."
+        elif shown:
+            note = f"The sheet says  {says}  (the {est['side']} 1/{est['step']}).  Restore brings the measured value back."
+        elif est is not None:
+            note = "The sheet says what it measures: that length is exactly on a fraction, so nothing is replaced."
+        else:
+            note = ""
+        self.says.setText(note)
+        self.says.setVisible(bool(note))
         for i, row in enumerate(self.rows):
             row.setVisible(i < len(res.rows))
             if i < len(res.rows):
-                used = shown and est["step"] == res.step and i < len(res.rows) and res.rows[i].label.lower() == est["side"]
+                lab = res.rows[i].label.lower()
+                used = (converted and lab == "exact") or (shown and est["step"] == res.step and lab == est["side"])
                 row.show_row(res.rows[i], used, can, why)
         self.near.setText(res.neighbours)
         self.near.setVisible(bool(res.neighbours))
@@ -1244,6 +1269,10 @@ class OutlinePanel(QWidget):
         self.sh_dec.setToolTip("How many decimals the dimensions show.  Auto: four significant digits (an angle two decimals).  A number keeps the zeros: 12.30.  A dimension can have its own.")
         self.sh_dec.activated.connect(lambda _i: self.decimals_edited())
         f.addRow("Decimals", self.sh_dec)
+        self.sh_units = QCheckBox("Show units on dimensions")
+        self.sh_units.setToolTip("A measured length says its unit: 100 mm, 1.5\u2033.  Text typed over a dimension, fractions and angles are not changed.")
+        self.sh_units.clicked.connect(lambda _c=False: self.units_shown_edited())
+        f.addRow("", self.sh_units)
         return w
 
     def _page_model(self):
@@ -1679,6 +1708,7 @@ class OutlinePanel(QWidget):
                 self.sh_land.setCurrentIndex(0 if d.sheet["landscape"] else 1)
                 self.sh_proj.setCurrentIndex(1 if d.sheet["first_angle"] else 0)
                 self.sh_dec.setCurrentIndex(max(0, self.sh_dec.findData(d.decimals)))
+                self.sh_units.setChecked(bool(d.show_units))
                 self.details.setCurrentIndex(1)
             elif k == "model":
                 m = d.model(self.cur_id)
@@ -1778,21 +1808,26 @@ class OutlinePanel(QWidget):
             return
         typed = bool(str(a.get("text") or "").strip())
         est = F.clean_est(a.get("est"))
-        self.a_near.show_result(res, est, A.est_text(a) or "", not typed, "This dimension has text typed over it.  Press Reset to measured first." if typed else "")
+        self.a_near.show_result(res, est, A.est_text(a) or "", not typed, "This dimension has text typed over it.  Press Reset to measured first." if typed else "",
+                                F.clean_frac(a.get("frac")), A.fraction_text(a) or "")
         self.a_near.show()
 
     def fraction_replace(self, side):
-        """Replace was pressed on the Lower or the Upper fraction: the dimension says it, with a ~ in front, in the step that is picked now (kept with the dimension)."""
+        """Replace was pressed on the Lower or the Upper fraction: the dimension says it, with a ~ in front, in the step that is picked now (kept with the dimension).  On the Exact row
+        it says the fraction it is on, with no ~ (it is not an estimate)."""
         if self.busy or self.cur_kind != "annot":
             return
-        self.tab.set_dim(self.cur_id, est={"step": self.frac_step, "side": side})
+        if side == "exact":
+            self.tab.set_dim(self.cur_id, frac={"step": self.frac_step})
+        else:
+            self.tab.set_dim(self.cur_id, est={"step": self.frac_step, "side": side})
         self.show_details()
 
     def fraction_restore(self):
-        """Restore: the dimension says what it measures again."""
+        """Restore: the dimension says what it measures again (the estimate or the fraction goes)."""
         if self.busy or self.cur_kind != "annot":
             return
-        self.tab.set_dim(self.cur_id, est=None)
+        self.tab.set_dim(self.cur_id, est=None, frac=None)
         self.show_details()
 
     def fraction_step_chosen(self, step):
@@ -1838,6 +1873,11 @@ class OutlinePanel(QWidget):
             return
         self.tab.set_decimals(self.sh_dec.currentData())
 
+    def units_shown_edited(self):
+        if self.busy:
+            return
+        self.tab.set_show_units(self.sh_units.isChecked())
+
     def dim_text_edited(self):
         """The text of the dimension was typed over (or made the measurement again by typing it): the box says what it says."""
         if self.busy or self.cur_kind != "annot":
@@ -1848,7 +1888,7 @@ class OutlinePanel(QWidget):
             return
         t = self.a_value.text().strip()
         meas = self.tab.dim_measure(a, a.get("dec"))
-        if a.get("est") and t == self.tab.canvas.r.text_of(a):      # (the box was left as it was: the estimate stays, it is not frozen as typed text)
+        if (a.get("est") or a.get("frac")) and t == self.tab.canvas.r.text_of(a):      # (the box was left as it was: the estimate or fraction stays, it is not frozen as typed text)
             return
         self.tab.set_dim(self.cur_id, text=None if t in ("", meas) else t)
         self.show_details()                                        # (an empty box, or what it measures, is nothing to change: the box says what the dimension says again)

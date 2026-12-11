@@ -338,7 +338,7 @@ d1 = t.d.dims[0]
 click(*S((20, 75)))
 ok(cv.sel_annot == d1["id"] and cv.sel is None and t.outline.cur_kind == "annot" and t.outline.cur_id == d1["id"] and t.outline.details.currentIndex() == 4,
    "a click on a dimension selects it: in the Outline and in the Details")
-ok(t.outline.a_value.text() == "100" and t.outline.a_type.text() == "Length / distance" and t.outline.a_view.text() == v["name"] and t.act["delete"].isEnabled(), "the Details say what it is and what it says")
+ok(t.outline.a_value.text() == "100 mm" and t.outline.a_type.text() == "Length / distance" and t.outline.a_view.text() == v["name"] and t.act["delete"].isEnabled(), "the Details say what it is and what it says")
 img = cv.grab().toImage()
 ok(tinted(20, 75, lambda q: q.blue() - q.red() > 60, img), "it is drawn in the selection colour")
 n7 = len(t.undo_stack)
