@@ -187,6 +187,7 @@ class SliceDialog(QDialog):
         self.pick = ScenePicker(bodies, self.planes)
         self.pl = None
         self.hook = None
+        self.nav = self.navview = None          # the small view's mouse hook and what it turns about (navview.py)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(200)
@@ -198,7 +199,7 @@ class SliceDialog(QDialog):
         self.view_holder = QWidget()
         vl = QVBoxLayout(self.view_holder)
         vl.setContentsMargins(0, 0, 0, 0)
-        self.view_hint = QLabel("Click a plane or a flat face of the model to choose it.  Drag to rotate, wheel to zoom.")
+        self.view_hint = QLabel("Click a plane or a flat face of the model to choose it.  Middle drag turns, Ctrl + middle drag pans, wheel zooms.")
         self.view_hint.setWordWrap(True)
         vl.addWidget(self.view_hint)
         self.make_view(vl)
@@ -305,6 +306,12 @@ class SliceDialog(QDialog):
             layout.addWidget(self.pl.interactor if hasattr(self.pl, "interactor") else self.pl, 1)
             import viewpick
             self.hook = viewpick.ClickHook(self.pl, self.on_click)
+            try:                                                           # the part window's mouse (navview.py): middle drag turns about a feature of the model, the wheel zooms to the cursor
+                import navview
+                self.navview = navview.attach(self.pl)                     # the model is the pickable actor; the planes, the cutting plane and the cut lines are not
+                self.nav = self.navview.hook
+            except Exception:                                              # noqa: BLE001 - the small view then keeps pyvista's own mouse
+                self.nav = self.navview = None
         except Exception:
             self.pl = None
             layout.addWidget(QLabel("(3D view could not start - choose the plane from the list)"))
@@ -366,7 +373,7 @@ class SliceDialog(QDialog):
             for v, t in self.pick.meshes:
                 if len(t):
                     faces = np.hstack([np.full((len(t), 1), 3), t]).ravel()
-                    pl.add_mesh(pv.PolyData(v, faces), color=(0.72, 0.74, 0.78), smooth_shading=False, pickable=False, reset_camera=False)
+                    pl.add_mesh(pv.PolyData(v, faces), color=(0.72, 0.74, 0.78), smooth_shading=False, pickable=True, reset_camera=False)    # pickable: the view turns about it (navview)
             for nm, sp in self.planes:
                 q = self.pick.plane_quad(sp)
                 col = PLANE_COL.get(nm, REF_COL)

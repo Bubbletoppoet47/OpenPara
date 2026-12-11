@@ -9,6 +9,7 @@
      not count, a left click (no drag) still picks a face with the geometry selector, Flip zoom reaches the view through the window
   5. Render Studio (addons_src/render/render_studio.py): the same on the bodies of the model, in Previs and in Preview (the floor, the lights and the camera marks do not count)
   6. the Part Generator's preview and its Gear systems preview (addons_src/partgen): the same on the generated gear, the edge lines do not count
+  7. the Simulation add-on's slice dialog (addons_src/simulation/sim_slice.py): the same on the model in its small view (the planes and the cut do not count), a left click still picks
 Real Qt events are sent to the widgets, the same way the mouse reaches them."""
 import faulthandler
 faulthandler.dump_traceback_later(600, exit=True)
@@ -22,7 +23,7 @@ UD = tempfile.mkdtemp(prefix="opara_ud_")
 os.environ["OPARA_USER_DIR"] = UD
 os.environ["OPARA_NO_UPDATE"] = "1"
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [HERE, os.path.join(HERE, "tests_support"), os.path.join(HERE, "dev_addons", "mesh"), os.path.join(HERE, "dev_addons", "fea3d"), os.path.join(HERE, "addons_src", "truss"), os.path.join(HERE, "addons_src", "render"), os.path.join(HERE, "addons_src", "partgen"), os.path.join(HERE, "dev_addons", "thermal2d"), os.path.join(HERE, "dev_addons", "thermal3d"),
+sys.path[:0] = [HERE, os.path.join(HERE, "tests_support"), os.path.join(HERE, "dev_addons", "mesh"), os.path.join(HERE, "dev_addons", "fea3d"), os.path.join(HERE, "addons_src", "truss"), os.path.join(HERE, "addons_src", "render"), os.path.join(HERE, "addons_src", "partgen"), os.path.join(HERE, "addons_src", "simulation"), os.path.join(HERE, "dev_addons", "thermal2d"), os.path.join(HERE, "dev_addons", "thermal3d"),
                 os.path.join(HERE, "dev_addons", "cfd3d"), os.path.join(HERE, "addons_src", "parametric"), next(p_ for p_ in (os.path.join(HERE, "addons_src", "simulation"), os.path.join(HERE, "dev_addons", "simulation")) if os.path.isdir(p_)),
                 os.path.join(HERE, "dev_addons", "solid_fea"), os.path.join(HERE, "shared")]
 import numpy as np
@@ -634,6 +635,73 @@ if h9 is not None:
     d9.release(gx9 + 32, gy9 - 12)
     ok(not np.allclose(pl9.camera.GetPosition(), cam0), "the view turned")
 dlg.close()
+
+# ------------------------------------------------------------------------------------------------------------ 7. the Simulation slice dialog
+import sim_slice as ss
+
+doc10 = pm.Document()
+sid10 = doc10.add(pm.new_feature("sketch", plane={"base": "Top"}))["id"]
+doc10.rebuild()
+m10 = doc10.models[sid10]
+sk.add_rect_corner(m10, (0, 0), (60, 20))
+sk.solve_model(m10)
+doc10.store_sketch(sid10)
+doc10.add(pm.new_feature("extrude", sketch=sid10, depth="40"))
+doc10.rebuild()
+import slice3d
+planes10 = [(nm_, slice3d.base_spec(nm_)) for nm_ in ("Front", "Top", "Right")]
+bodies10 = [("plate", doc10.solid, doc10.material)]
+dlg10 = ss.SliceDialog(None, planes10, bodies10, None)
+dlg10.resize(1000, 640)
+dlg10.show()
+for _ in range(3):
+    app.processEvents()
+pl10 = dlg10.pl
+ok(pl10 is not None and dlg10.nav is not None and dlg10.nav is dlg10.navview.hook and style_name(pl10) == "vtkInteractorStyleUser", "the slice dialog's small view has the navigation and the empty mouse style")
+d10 = Drive(pl10, dlg10.nav)
+pl10.render_window.SetSize(pl10.width(), pl10.height())
+pl10.reset_camera()
+pl10.renderer.ResetCameraClippingRange()
+dlg10.update_preview()
+ms10 = dlg10.navview.models()
+ok(len(ms10) == 1 and len(ms10[0][1].corners) == 8, f"the plate is what the view turns about ({len(ms10)} model, {len(ms10[0][1].corners) if ms10 else 0} corners); the planes and the cut are not")
+h10 = first_hit(pl10)
+ok(h10 is not None, "the plate is on the screen")
+gx10, gy10, hp10 = h10
+cam0 = np.array(pl10.camera.GetPosition())
+d10.press(gx10, gy10)
+f10 = dlg10.nav.pivot
+ok(f10 is not None, f"middle press: it turns about {f10}")
+piv10 = np.array(f10.centre)
+s0 = screen(pl10, piv10)[0]
+for i in range(6):
+    d10.move(gx10 + 8 * (i + 1), gy10 - 3 * (i + 1))
+s1 = screen(pl10, piv10)[0]
+ok(float(np.abs(s1 - s0).max()) < 1e-6 and not np.allclose(pl10.camera.GetPosition(), cam0), f"it stays put on the screen while the view turns ({float(np.abs(s1 - s0).max()):.1e} px)")
+d10.release(gx10 + 48, gy10 - 18)
+cam0 = np.array(pl10.camera.GetPosition())
+d10.drag(gx10, gy10, 60, 25, btn=L_)
+ok(np.allclose(pl10.camera.GetPosition(), cam0), "a left drag moves nothing")
+# a left click on a flat face of the model still chooses it
+pl10.view_isometric()
+pl10.reset_camera()
+pl10.renderer.ResetCameraClippingRange()
+app.processEvents()
+h10 = first_hit(pl10)
+gx10, gy10, hp10 = h10
+CHOSEN = []
+dlg10.choose = lambda hit: CHOSEN.append(hit)
+d10.press(gx10, gy10, L_)
+d10.release(gx10, gy10, L_)
+ok(len(CHOSEN) == 1, f"a left click still chooses what is under it ({CHOSEN[:1] and CHOSEN[0][0]})")
+before = screen(pl10, hp10)[0]
+dist0 = float(np.linalg.norm(np.array(pl10.camera.GetPosition()) - hp10))
+d10.wheel(-120, gx10, gy10)
+d10.wheel(-120, gx10, gy10)
+after = screen(pl10, hp10)[0]
+dist1 = float(np.linalg.norm(np.array(pl10.camera.GetPosition()) - hp10))
+ok(dist1 < dist0 * 0.97 and float(np.abs(after - before).max()) < 1.5, f"the wheel zooms in on the point under the cursor ({dist0:.0f} -> {dist1:.0f}, it moved {float(np.abs(after - before).max()):.2f} px)")
+dlg10.close()
 
 print()
 print("FAILED: " + "; ".join(FAILS) if FAILS else "PASS")
