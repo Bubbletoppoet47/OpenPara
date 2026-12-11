@@ -23,7 +23,7 @@ import pm_model as pm, sk_tools as sk, gpd_app, ext, assembly, settings
 addons.startup(); addons.register_extensions(ext); addons.activate()
 import lab_tab, lab_probe
 
-settings.set_many({"outline_mode": "baked", "hover": True}, persist=False)
+settings.set_many({"hover": True}, persist=False)
 
 
 def make_part(name, rect, depth):

@@ -1,10 +1,10 @@
 """lab_highlight.py - Constraint Lab: a picked or hovered face is shown by recolouring the face's own triangles.
 
 The assembly window draws a picked face as a COPY of its triangles, lifted a hair along their normals and drawn over the part (part_refgeo.add_face_highlight).
-It is a separate piece, so on a large part it hovers visibly off the face (and a thin sheet shows the gap).  In the baked outline drawing every part is one
-mesh with a colour per cell, so the better way is to change the colour of the face's own cells: nothing floats, nothing can z-fight, and edges and points are
+It is a separate piece, so on a large part it hovers visibly off the face (and a thin sheet shows the gap).  Every part's surface is one mesh with a colour per
+cell (entry["tint"]), so the better way is to change the colour of the face's own cells: nothing floats, nothing can z-fight, and edges and points are
 drawn exactly as before.  The lab window mixes this in (LabWindow); the real assembly window is not changed.  The ribbon button "Face Recolour" switches back
-to the old lifted copy for comparison, and the old copy is also what the classic outline drawing (no per-cell colours) still gets.
+to the old lifted copy for comparison.
 
 Four methods of AssemblyWindow are overridden, the rest is inherited: draw_highlights, on_hover / clear_hover (the face branch only differs), and paint (the
 part colour is re-applied under the tints)."""
@@ -35,13 +35,13 @@ class FaceTint:
     def retint(self, cid, col=None):
         """Paint the surface cells of one part: its own colour everywhere, the hover colour on the hovered face, the pick colour on the picked faces."""
         e = self.entries.get(cid)
-        if e is None or e.get("baked") is None:
+        if e is None or e.get("tint") is None:
             return
-        mb, n_lines = e["baked"]
+        mb = e["tint"]
         face = np.asarray(mb.cell_data["face"])
         base = np.array(self.rgb255(col if col is not None else self.part_colour(cid, e)), float)
         arr = np.array(mb.cell_data["rgb"])
-        arr[n_lines:] = base.astype(np.uint8)
+        arr[:] = base.astype(np.uint8)
         hv = self.__dict__.get("_tint_hover")
         if hv is not None and hv[0] == cid:
             arr[face == hv[1]] = np.round(self.HOVER_MIX * np.array(self.rgb255(self.HOVER_COL)) + (1 - self.HOVER_MIX) * base).astype(np.uint8)
@@ -53,7 +53,7 @@ class FaceTint:
         mb.Modified()
 
     def tintable(self, e):
-        return self.face_tint and e is not None and e.get("baked") is not None
+        return self.face_tint and e is not None and e.get("tint") is not None
 
     # ------------------------------------------------------------------ overridden: scene, paint
     def rebuild_scene(self, fit=False):

@@ -93,6 +93,12 @@ def face_pairs(faces, base=0, crease_deg=CREASE_DEG):
     return (np.array([(lo << KEY_SHIFT) | hi for lo, hi in ks], np.int64), np.array([pairs[k] for k in ks], bool))
 
 
+def shift_pairs(pair, base):
+    """The (keys, sharp) of one solid made for faces 0 ... n, for the same solid whose faces are numbered base + 0 ... base + n."""
+    keys, sharp = pair
+    return keys + np.int64(base) * np.int64((1 << KEY_SHIFT) + 1), sharp
+
+
 def merge_pairs(parts):
     """Join the (keys, sharp) of several solids (their face numbers must not overlap) into one sorted pair."""
     parts = [p for p in parts if p is not None and len(p[0])]
@@ -277,6 +283,7 @@ class IdPicture:
     def __init__(self):
         self.pl = None
         self.actors = []
+        self.by_item = {}
         self.size = None
 
     def _plotter(self, w, h):
@@ -302,7 +309,8 @@ class IdPicture:
             except Exception:
                 pass
         self.actors = []
-        for mesh, ids, matrix in items or []:
+        self.by_item = {}
+        for i, (mesh, ids, matrix) in enumerate(items or []):
             if mesh is None or mesh.n_cells == 0:
                 continue
             m = mesh.copy(deep=False)
@@ -313,6 +321,13 @@ class IdPicture:
             if matrix is not None:
                 a.user_matrix = np.asarray(matrix, float)
             self.actors.append(a)
+            self.by_item[i] = a
+
+    def set_matrix(self, i, matrix):
+        """Move item i of the scene (the model of a part in an assembly) to a new place."""
+        a = self.by_item.get(i)
+        if a is not None:
+            a.user_matrix = np.eye(4) if matrix is None else np.asarray(matrix, float)
 
     def capture(self, camera, w, h):
         pl = self._plotter(w, h)
@@ -372,7 +387,7 @@ class IdPicture:
         return vtk_to_numpy(im.GetPointData().GetScalars()).reshape(h, w).astype(np.float32, copy=True)
 
     def close(self):
-        pl, self.pl, self.actors = self.pl, None, []
+        pl, self.pl, self.actors, self.by_item = self.pl, None, [], {}
         if pl is not None:
             try:
                 pl.close()
@@ -454,6 +469,7 @@ class OutlineLayer:
         self.picture = IdPicture() if self.active else None
         self.overlay = None
         self.sig = None              # the view the overlay shows
+        self._seen = None            # the view of the last frame
         self.last = None             # (F, zb, clip, size) of the picture the overlay was made from (picking reads it, VW-11)
         self.stats = {}
         self.readout = None          # (label, timer) of the Playground read-out, see attach_readout
@@ -522,12 +538,17 @@ class OutlineLayer:
         try:
             if not self.active or self.overlay is None:
                 return
-            if self.sig is not None and self.sig != _signature(self.pl):
+            cur = _signature(self.pl)
+            changed = cur != self._seen              # a frame of the same view (a label repainting over it, say) is not a move
+            self._seen = cur
+            if self.sig is not None and self.sig != cur:
                 self.overlay.show(False)
                 self._show_motion(True)
                 self.sig = None
                 self.gen += 1
                 self._arm(QUIET_MS)
+            elif changed and self.sig is None and self.items and not self._busy:
+                self._arm(QUIET_MS)                  # a view with no picture yet that has just moved: make it when it has been still for a moment
         except Exception as ex:                      # noqa: BLE001
             self._fail(ex)
 
@@ -549,6 +570,39 @@ class OutlineLayer:
             if self.items:
                 self.picture.set_scene(self.items)
                 self._arm(30 if self._timer is not None else 0)
+        except Exception as ex:                      # noqa: BLE001
+            self._fail(ex)
+
+    def touch(self):
+        """The model changed but the camera did not (a part was moved): the picture shows what was, so hide it and show the old lines; a new
+        picture is made when things have been still for a moment."""
+        self.sig = None
+        self.last = None
+        self.gen += 1
+        if not self.active or self.overlay is None:
+            return
+        self.overlay.show(False)
+        self._show_motion(True)
+        if self.items:
+            self._arm(QUIET_MS)
+
+    def set_matrices(self, matrices):
+        """The parts of the scene moved: matrices[i] is the new 4x4 of item i (None = no change of that one)."""
+        if not self.active or self.picture is None:
+            return
+        try:
+            moved = False
+            for i, M in enumerate(matrices):
+                if M is None or i >= len(self.items):
+                    continue
+                m, ids, old = self.items[i]
+                if old is not None and np.array_equal(np.asarray(old, float), np.asarray(M, float)):
+                    continue
+                self.items[i] = (m, ids, np.array(M, float))
+                self.picture.set_matrix(i, M)
+                moved = True
+            if moved:
+                self.touch()
         except Exception as ex:                      # noqa: BLE001
             self._fail(ex)
 
@@ -648,8 +702,8 @@ class OutlineLayer:
 
 
 # ---------------------------------------------------------------------------------------------------------------- the Playground read-out
-def attach_readout(layer, widget, tag):
-    """Playground build only (a normal OpenPara returns None): a small label at the bottom right of `widget` (the 3D view) with the timings of the
+def attach_readout(layer, widget, tag, lift=0):
+    """Playground build only (a normal OpenPara returns None): a small label at the bottom right of `widget` (the 3D view; `lift` pixels higher when something else sits there) with the timings of the
     last picture of `layer` - the picture (hidden render + read back), the detector, the showing - and a line per picture in outlines.log in the
     user folder (with the graphics card's name on the first line), so the speed can be read off a real computer.  Returns the timer."""
     try:
@@ -707,7 +761,7 @@ def attach_readout(layer, widget, tag):
             write("%s %s off %s" % (time.strftime("%H:%M:%S"), tag, layer.error))
         lbl.setText(text)
         lbl.adjustSize()
-        lbl.move(max(0, widget.width() - lbl.width() - 8), max(0, widget.height() - lbl.height() - 8))
+        lbl.move(max(0, widget.width() - lbl.width() - 8), max(0, widget.height() - lbl.height() - 8 - int(lift)))
         lbl.show()
         lbl.raise_()
 

@@ -4,6 +4,9 @@ import faulthandler; faulthandler.dump_traceback_later(170, exit=True)
 import os, tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 import numpy as np
+def colour_of(e):
+    """The colour a part is drawn in: its surface keeps one colour per cell."""
+    return tuple(round(v / 255.0, 2) for v in np.asarray(e["tint"].cell_data["rgb"])[0])
 from PyQt6.QtWidgets import QApplication, QLabel
 app = QApplication([])
 import pm_model as pm, sk_tools as sk, asm_model as am, asm_patterns
@@ -68,8 +71,8 @@ assert copies() and all(c["derived"]["pat"] == p["id"] for c in copies())
 # blue preview while the pattern is being made
 for c in copies():
     e = w.entries[c["id"]]
-    assert abs(e["actor"].prop.opacity - 0.42) < 1e-6 and tuple(round(v, 2) for v in e["actor"].prop.color.float_rgb) == (0.2, 0.45, 0.95), "copies not faded blue"
-assert not np.allclose(w.entries[blk["id"]]["actor"].prop.color.float_rgb, (0.2, 0.45, 0.95), atol=0.02), "the seed itself must not be blue"
+    assert abs(e["actor"].prop.opacity - 0.42) < 1e-6 and colour_of(e) == (0.2, 0.45, 0.95), "copies not faded blue"
+assert not np.allclose(colour_of(w.entries[blk["id"]]), (0.2, 0.45, 0.95), atol=0.02), "the seed itself must not be blue"
 # selection rows
 txt = " ".join(l.text() for l in w.props_host.findChildren(QLabel)) if hasattr(w, "props_host") else " ".join(l.text() for l in w.findChildren(QLabel))
 assert "Components" in txt and "Direction 1" in txt and "faded blue" in txt, txt[:300]

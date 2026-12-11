@@ -101,9 +101,11 @@ def smooth_normals(mesh, face_of_cell):
 
 
 class Lighting:
-    """The light of one 3D view.  apply(diag) puts it as File > Settings > Shading and lighting says: off = the light kit the view always had; on = three
-    lights fixed to the camera (key from the upper left, a cool fill from the right, a rim from behind) and soft darkening where surfaces come close
-    (SSAO, radius a small part of `diag`, the size of the model).  Cheap to call: it changes what changed."""
+    """The light of one 3D view.  apply(diag) puts it as File > Settings > Shading and lighting says: off = no lights of its own, the one light at the
+    camera that VTK gives a scene without lights, which is how the views always looked; on = three lights fixed to the camera (key from the upper left,
+    a cool fill from the right, a rim from behind) and soft darkening where surfaces come close (SSAO, radius a small part of `diag`, the size of the
+    model).  A window that clears its plotter to draw again loses its lights, so apply() looks at what is there and puts it right; call it after the
+    scene is drawn."""
 
     def __init__(self, plotter):
         self.pl = plotter
@@ -111,21 +113,24 @@ class Lighting:
         self.ssao_radius = None
         self.failed = False
 
+    def _count(self):
+        try:
+            return int(self.pl.renderer.GetLights().GetNumberOfItems())
+        except Exception:
+            return -1
+
     def apply(self, diag=None):
         if self.pl is None:
             return
         on = shading_on()
-        ren = self.pl.renderer
-        if on != self.mode:
+        want = 3 if on else 0
+        if on != self.mode or self._count() != want:
             self.mode = on
             try:
                 self.pl.remove_all_lights()
                 if on:
                     for pos, inten, col in (((-0.75, 0.95, 1.0), 0.90, (1.0, 0.98, 0.94)), ((0.95, -0.15, 1.0), 0.38, (0.88, 0.92, 1.0)), ((0.25, 1.10, -1.0), 0.38, (1, 1, 1))):
                         self.pl.add_light(pv.Light(position=pos, focal_point=(0, 0, 0), color=col, intensity=inten, light_type="camera light"))
-                else:
-                    import vtk
-                    vtk.vtkLightKit().AddLightsToRenderer(ren)
             except Exception:
                 pass
         if on and diag and not self.failed:

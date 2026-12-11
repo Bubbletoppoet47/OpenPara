@@ -252,9 +252,41 @@ off.set_scene([(mesh, fid, None)], (pk, ps), [])
 ok(off.refresh(wait=True) is False, "and it makes no picture")
 del os.environ["OPARA_OUTLINES"]
 
-# ------------------------------------------------------------------------------------------------------------ the Playground read-out
-from PyQt6.QtWidgets import QApplication, QLabel, QWidget
+# ------------------------------------------------------------------------------------------------------------ a window that repaints while nothing moves
+from PyQt6.QtWidgets import QApplication
 app = QApplication.instance() or QApplication([])
+plq = pv.Plotter(off_screen=True, window_size=(320, 240))
+plq.add_mesh(mesh, color="#aaaaaa")
+plq.camera_position = "iso"
+plq.reset_camera()
+layq = O.OutlineLayer(plq, qt=True)
+layq.set_scene([(mesh, fid, None)], (pk, ps), [])
+t0 = time.perf_counter()
+n_frames = 0
+while time.perf_counter() - t0 < 0.7:                 # a label over the view repaints it every 30 ms: not a move, the picture must still come
+    plq.ren_win.Render()
+    n_frames += 1
+    app.processEvents()
+    time.sleep(0.03)
+t0 = time.perf_counter()
+while time.perf_counter() - t0 < 3.0 and not layq.overlay.shown:
+    app.processEvents()
+    time.sleep(0.02)
+ok(layq.overlay.shown and layq.sig is not None, "frames of an unchanged view (%d of them) do not keep the picture from coming" % n_frames)
+plq.ren_win.Render()
+ok(layq.overlay.shown, "and they do not hide it either")
+plq.camera.azimuth = 20
+plq.ren_win.Render()
+ok(not layq.overlay.shown, "a turn of the view hides it at once")
+t0 = time.perf_counter()
+while time.perf_counter() - t0 < 3.0 and not layq.overlay.shown:
+    app.processEvents()
+    time.sleep(0.02)
+ok(layq.overlay.shown, "and it comes back when the view is still (made in a worker thread)")
+layq.close()
+
+# ------------------------------------------------------------------------------------------------------------ the Playground read-out
+from PyQt6.QtWidgets import QLabel, QWidget
 host = QWidget()
 host.resize(400, 300)
 pl3 = pv.Plotter(off_screen=True, window_size=(320, 240))

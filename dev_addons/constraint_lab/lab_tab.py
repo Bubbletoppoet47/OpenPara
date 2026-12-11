@@ -54,7 +54,7 @@ class LabWindow(lab_highlight.FaceTint, assembly.AssemblyWindow):
              lambda: self.set_engine("Experimental")),
             "|",
             ("lab_tint", "◧", "Face\nRecolour", "On: a picked or hovered face is shown by recolouring its own triangles (nothing floats).  Off: the old lifted copy "
-             "of the face.  Needs the baked outline drawing (Settings); the classic drawing always uses the old copy.", lambda: self.tint_toggle()),
+             "of the face.", lambda: self.tint_toggle()),
             "|",
             ("lab_rec", "●", "Drag\nRecorder", "Records what the mouse, the camera and the part do during a drag, and says who moved the camera.  Press once to start, do "
              "a drag, press again to stop and see the report (it is also saved in the user folder as drag_record.txt).", lambda: self.rec_toggle()),
@@ -91,10 +91,7 @@ class LabWindow(lab_highlight.FaceTint, assembly.AssemblyWindow):
     def tint_toggle(self):
         on = self.act["lab_tint"].isChecked()
         self.set_face_tint(on)
-        baked = assembly.settings.get("outline_mode") == "baked"
-        self.say("Face highlight: " + ("recolours the face's own triangles." if on and baked else
-                                       "recolour is on, but this view uses the classic outline drawing (Settings > Outline drawing = baked), so the old lifted copy is drawn." if on
-                                       else "the old lifted copy of the face."))
+        self.say("Face highlight: " + ("recolours the face's own triangles." if on else "the old lifted copy of the face."))
 
     def rec_toggle(self):
         on = self.act["lab_rec"].isChecked()

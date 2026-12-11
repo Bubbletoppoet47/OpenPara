@@ -187,8 +187,11 @@ w.settings_changed(["shading"])
 ok(w.lighting.mode is True and len(list(w.plotter.renderer.lights)) == 3, "Shading on: three lights fixed to the camera")
 ok("phong" in str(w.actor_part.prop.interpolation).lower() and abs(w.actor_part.prop.ambient - view3d.SHADING_ON["ambient"]) < 1e-6,
    "the part is drawn smooth with the shaded material")
+w.draw()
+ok(len(list(w.plotter.renderer.lights)) == 3, "and drawing the part again (the window clears its plotter) keeps them")
 settings.set_many({"shading": False})
 w.settings_changed(["shading"])
+ok(len(list(w.plotter.renderer.lights)) == 0, "Shading off: no lights of its own (the one at the camera that VTK adds, as the view always had)")
 ok(w.lighting.mode is False and w.lighting.ssao_radius is None and abs(w.actor_part.prop.ambient - view3d.SHADING["ambient"]) < 1e-6, "Shading off gives the flat look back")
 
 verts = np.array([tuple(v.center()) for v in solid.vertices()])

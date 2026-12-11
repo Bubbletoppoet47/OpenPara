@@ -41,6 +41,7 @@ import pm_app
 import part_refgeo
 import nav
 import navpivot
+import outlines
 import view3d
 import viewpick
 
@@ -243,6 +244,9 @@ class AssemblyWindow(QMainWindow):
         self.hover_key, self.hover_actor = None, None
         self.pivot_actor, self.pivot_pull = None, None     # the feature the view turns about (nav_show), drawn in the pivot colour
         self.mesh_cache = {}              # (part path, id(solid)) -> (mesh, edge polylines, local bbox centre)
+        self.pair_cache = {}              # id(mesh) -> (mesh, keys, sharp, number of faces): which faces of a shape meet, for the outline picture
+        self.outlines, self.lighting = None, None
+        self.outline_cids = []            # the component of each item the outline layer was given
         self.embed_edit = {}              # embedded part key -> the temporary file it is being edited in (Edit Component), see sync_embedded
         self._link_declined = None        # what the originals were when the person answered "Not now" to the rebuild question: the same changes are not asked again
         self.embed_dir = None
@@ -350,8 +354,10 @@ class AssemblyWindow(QMainWindow):
             self.plotter.add_axes()
             self.ed = ViewGeom(self.plotter)
             self.setup_fps()
-            self.setup_pick_renderer()
             self.shadow = view3d.Shadow(self.plotter)
+            self.outlines = outlines.OutlineLayer(self.plotter)
+            outlines.attach_readout(self.outlines, self.plotter, "assembly", lift=30)
+            self.lighting = view3d.Lighting(self.plotter)
             self.hook = viewpick.ClickHook(self.plotter, self.on_click, on_move=self.on_hover)
             self.drag_hook = DragHook(self.plotter, self)
             self.nav = nav.NavHook(self.plotter, self)         # installed last: it sees the mouse events first
@@ -753,6 +759,46 @@ class AssemblyWindow(QMainWindow):
             self.mesh_cache[key] = hit
         return hit
 
+    def scene_diag(self):
+        """The diagonal of the box around every component as placed (mm): the size the soft darkening of the shaded look is scaled to."""
+        lo, hi = None, None
+        for cid, e in self.entries.items():
+            c = self.asm.comp(cid)
+            if c is None or e.get("mesh") is None or e["mesh"].n_points == 0:
+                continue
+            b = e["mesh"].bounds
+            M = self.asm.T4(c)
+            P = np.array([[x, y, z, 1.0] for x in b[0:2] for y in b[2:4] for z in b[4:6]]) @ M.T
+            lo = P[:, :3].min(axis=0) if lo is None else np.minimum(lo, P[:, :3].min(axis=0))
+            hi = P[:, :3].max(axis=0) if hi is None else np.maximum(hi, P[:, :3].max(axis=0))
+        return 0.0 if lo is None else float(np.linalg.norm(hi - lo))
+
+    def pairs_entry(self, m, c):
+        """(keys, sharp, number of faces) of a part's shape for the outline picture (outlines.face_pairs), kept per cached mesh."""
+        hit = self.pair_cache.get(id(m))
+        if hit is None or hit[0] is not m:
+            solid = self.solid_of(c)
+            faces = list(solid.faces()) if solid is not None else []
+            keys, sharp = outlines.face_pairs(faces)
+            hit = (m, keys, sharp, len(faces))
+            if len(self.pair_cache) > 80:
+                self.pair_cache.clear()
+            self.pair_cache[id(m)] = hit
+        return hit[1], hit[2], hit[3]
+
+    def set_outlines(self, items, pairs, motion):
+        """Give the outline layer the model as drawn now (see rebuild_scene); the view's outlines are found in a picture of it when it is still."""
+        ol = self.outlines
+        if ol is None:
+            return
+        try:
+            if items:
+                ol.set_scene(items, outlines.merge_pairs(pairs), motion)
+            else:
+                ol.clear()
+        except Exception:  # noqa: BLE001
+            ol.clear()
+
     PULL_K = 3e-5       # outline depth bias per pixel of "pull": a fraction of the distance to the camera, so it stays far thinner than any wall
 
     def pull_matrix(self):
@@ -828,9 +874,9 @@ class AssemblyWindow(QMainWindow):
         if self.shadow is not None:
             self.shadow.actor = None
         self.entries, self.hi_actors, self.pull_actors, self.hover_pull = {}, [], [], None
-        baked = settings.get("outline_mode") == "baked"
-        if getattr(self, "pick_ren", None) is not None:
-            self.pick_ren.RemoveAllViewProps()
+        shaded = view3d.shading_on()
+        ol_items, ol_actors, ol_pairs, ol_cids = [], [], [], []
+        face_base = 0
         for k, c in enumerate(self.asm.components):
             if c.get("hidden") or c.get("suppressed"):
                 continue
@@ -842,43 +888,43 @@ class AssemblyWindow(QMainWindow):
             opa = self.opacity_of(c)
             if self.pat is not None and (c.get("derived") or {}).get("pat") == self.pat["data"]["id"]:
                 col, opa = PREVIEW_COL, PREVIEW_FADE                # the copies the pattern / mirror being made will add: faded blue until OK
-            if baked:
-                mb, n_lines = self.baked_mesh(m, polys, col)
-                a = pl.add_mesh(mb, scalars="rgb", rgb=True, preference="cell", opacity=opa, smooth_shading=False, pickable=False, show_edges=False,
-                                reset_camera=False, line_width=settings.get("line_px"), **view3d.SHADING)
-                try:                    # faces sit a hair behind, lines a hair in front - one mesh, so the lines are hidden exactly where the part is
-                    mp = a.mapper
+            if shaded and "Normals" not in m.point_data:
+                view3d.smooth_normals(m, np.asarray(m.cell_data["face"]))       # once per shape (the mesh is shared by the copies of a part)
+            mt = m.copy(deep=False)                                  # this part's own colour per cell (the cached mesh is shared by its copies)
+            rgb = np.empty((mt.n_cells, 3), np.uint8)
+            rgb[:] = self.rgb255(col)
+            mt.cell_data["rgb"] = rgb
+            a = pl.add_mesh(mt, scalars="rgb", rgb=True, preference="cell", opacity=opa, smooth_shading=False, pickable=True, show_edges=False,
+                            reset_camera=False, **view3d.surface_style())
+            if shaded:
+                try:
+                    a.prop.interpolation = "Phong"
+                except Exception:  # noqa: BLE001
+                    pass
+            ml = pm_app.MainWindow.merged_lines(polys)
+            ea = pl.add_mesh(ml, color=(0.13, 0.15, 0.20), line_width=settings.get("line_px"), pickable=False, reset_camera=False) if ml is not None else None
+            if ea is not None:          # while the view moves: lines pulled a little towards the viewer, so a joint between two parts shows its line
+                try:
                     pp = settings.get("pull_px")
-                    mp.SetResolveCoincidentTopologyToPolygonOffset()
-                    mp.SetRelativeCoincidentTopologyPolygonOffsetParameters(1.0, 1.0)
-                    mp.SetRelativeCoincidentTopologyLineOffsetParameters(-pp, -pp)
+                    ea.mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-pp, -pp)
                 except Exception:
                     pass
-                ea, bk, pa = None, (mb, n_lines), None
-                if self.pick_ren is not None:                         # the surface-only copy that clicks land on
-                    try:
-                        pa = pv.Actor(mapper=pv.DataSetMapper(m))
-                        self.pick_ren.AddActor(pa)
-                    except Exception:
-                        pa = None
-                if pa is None:                                        # no hidden renderer: pick on the baked mesh itself (line cells are skipped later)
-                    a.SetPickable(True)
-            else:
-                a = pl.add_mesh(m, color=col, opacity=opa, smooth_shading=False, pickable=True, show_edges=False, reset_camera=False,
-                                **view3d.SHADING)
-                ml = pm_app.MainWindow.merged_lines(polys)
-                ea = pl.add_mesh(ml, color=(0.13, 0.15, 0.20), line_width=settings.get("line_px"), pickable=False, reset_camera=False) if ml is not None else None
-                if ea is not None:          # pull the outlines a little more towards the viewer, so a joint between two parts always shows its line
-                    try:
-                        pp = settings.get("pull_px")
-                        ea.mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-pp, -pp)
-                    except Exception:
-                        pass
-                bk, pa = None, None
-            self.entries[c["id"]] = {"actor": a, "edges": ea, "mesh": m, "polys": polys, "lc": lc, "k": k, "baked": bk, "pick": pa}
+            self.entries[c["id"]] = {"actor": a, "edges": ea, "mesh": m, "polys": polys, "lc": lc, "k": k, "tint": mt}
+            if opa >= 0.999:            # a see-through part keeps its drawn lines (the picture of the model has no see-through)
+                keys, sharp, n_faces = self.pairs_entry(m, c)
+                ol_items.append((m, np.asarray(m.cell_data["face"], dtype=np.int64) + face_base, self.asm.T4(c)))
+                ol_cids.append(c["id"])
+                ol_pairs.append(outlines.shift_pairs((keys, sharp), face_base))
+                if ea is not None:
+                    ol_actors.append(ea)
+                face_base += n_faces
         self.hook_edge_pull(pl)
         asm_refs.draw_world(self, pl, pv)             # the origin, its planes, reference planes and axes
         self.update_poses(render=False)
+        self.outline_cids = ol_cids
+        if self.lighting is not None:
+            self.lighting.apply(self.scene_diag())
+        self.set_outlines(ol_items, ol_pairs, ol_actors)
         self.update_shadow()
         self.draw_highlights(render=False)
         if self.cam is not None:
@@ -908,69 +954,20 @@ class AssemblyWindow(QMainWindow):
         except Exception:
             pass
 
-    def setup_pick_renderer(self):
-        """A second renderer that is never drawn: it holds surface-only copies of the parts, and clicks are picked in it (the visible parts carry
-        their outline lines in the same mesh, and a click must only ever land on a surface).  It shares the camera of the real view."""
-        self.pick_ren = None
-        try:
-            from vtkmodules.vtkRenderingCore import vtkRenderer
-            pr = vtkRenderer()
-            pr.SetLayer(1)
-            pr.DrawOff()
-            pr.InteractiveOff()
-            rw = self.plotter.render_window
-            rw.SetNumberOfLayers(max(2, rw.GetNumberOfLayers()))
-            rw.AddRenderer(pr)
-            self.pick_ren = pr
-        except Exception:  # noqa: BLE001
-            self.pick_ren = None
-
     LINE_RGB = (33, 38, 51)
 
     @staticmethod
     def rgb255(col):
         return [int(round(255 * float(v))) for v in col]
 
-    def baked_mesh(self, m, polys, col):
-        """The part's surface triangles AND its outline lines as ONE mesh (lines first, then triangles - the order VTK numbers cells in), with a colour
-        per cell: dark for lines, the part colour for surfaces.  -> (mesh, number of line cells)."""
-        ml = pm_app.MainWindow.merged_lines(polys)
-        n_pts = m.n_points
-        mb = pv.PolyData()
-        if ml is None:
-            mb.points = np.asarray(m.points)
-            mb.faces = np.asarray(m.faces)
-            n_lines = 0
-        else:
-            mb.points = np.vstack([np.asarray(m.points), np.asarray(ml.points)])
-            mb.faces = np.asarray(m.faces)
-            lines = np.asarray(ml.lines).copy()
-            i = 0
-            while i < len(lines):                                          # shift the line point numbers behind the triangle points
-                k = int(lines[i])
-                lines[i + 1:i + 1 + k] += n_pts
-                i += k + 1
-            mb.lines = lines
-            n_lines = int(ml.n_cells)
-        face = np.concatenate([np.full(n_lines, -1), np.asarray(m.cell_data["face"])]).astype(int)
-        rgb = np.empty((mb.n_cells, 3), np.uint8)
-        rgb[:n_lines] = self.LINE_RGB
-        rgb[n_lines:] = self.rgb255(col)
-        mb.cell_data["face"] = face
-        mb.cell_data["rgb"] = rgb
-        return mb, n_lines
-
     def paint(self, e, col):
-        """A part's surface colour (the baked mesh keeps it per cell; the old drawing sets the actor's colour)."""
-        if e.get("baked") is not None:
-            mb, n_lines = e["baked"]
-            arr = mb.cell_data["rgb"]
-            arr[n_lines:] = self.rgb255(col)
-            mb.cell_data["rgb"] = arr
-            mb.GetCellData().Modified()
-            mb.Modified()
-        else:
-            e["actor"].prop.color = col
+        """A part's surface colour (kept per cell, so that a face can be tinted on its own)."""
+        mt = e["tint"]
+        arr = mt.cell_data["rgb"]
+        arr[:] = self.rgb255(col)
+        mt.cell_data["rgb"] = arr
+        mt.GetCellData().Modified()
+        mt.Modified()
 
     def setup_fps(self):
         """Dev (Playground) build only: a frame-rate read-out at the bottom right of the 3D view, counted from the renders that really happen."""
@@ -1007,16 +1004,18 @@ class AssemblyWindow(QMainWindow):
         self.fps_timer.start(400)
 
     def update_poses(self, render=True):
+        poses = {}
         for cid, e in self.entries.items():
             c = self.asm.comp(cid)
             if c is None:
                 continue
             M = self.asm.T4(c)
+            poses[cid] = M
             e["actor"].user_matrix = M
-            if e.get("pick") is not None:
-                e["pick"].user_matrix = M
             if e["edges"] is not None:
                 e["edges"].user_matrix = getattr(self, "_pull_S", np.eye(4)) @ M
+        if self.outlines is not None and self.outlines.items:
+            self.outlines.set_matrices([poses.get(cid) for cid in self.outline_cids])
         pulled = {id(a) for a, _c in getattr(self, "pull_actors", [])}
         S = getattr(self, "_pull_S", np.eye(4))
         for a, cid in self.hi_actors:
@@ -2090,28 +2089,18 @@ class AssemblyWindow(QMainWindow):
 
     def comp_at(self, actor):
         for cid, e in self.entries.items():
-            if viewpick.same_actor(e["actor"], actor) or (e.get("pick") is not None and viewpick.same_actor(e["pick"], actor)):
+            if viewpick.same_actor(e["actor"], actor):
                 return cid
         return None
 
     def surface_hit(self, x, y, wide=True):
-        pr = getattr(self, "pick_ren", None)
-        if pr is not None and any(e.get("pick") is not None for e in self.entries.values()):
-            pr.SetActiveCamera(self.plotter.renderer.GetActiveCamera())          # the hidden renderer looks through the same camera
-            r = viewpick.pick_surface(self.plotter, x, y, renderer=pr, wide=wide)
-        else:
-            r = viewpick.pick_surface(self.plotter, x, y, wide=wide)
+        r = viewpick.pick_surface(self.plotter, x, y, wide=wide)
         if r is None:
             return None
         pos, actor, cid_cell = r
         cid = self.comp_at(actor)
         if cid is None:
             return None
-        e = self.entries.get(cid) or {}
-        if e.get("baked") is not None and e.get("pick") is None:             # picked on the baked mesh itself: its line cells come first
-            cid_cell -= e["baked"][1]
-            if cid_cell < 0:
-                return None
         return np.array(pos), cid, int(cid_cell)
 
     def pick_item(self, x, y):
@@ -2182,7 +2171,7 @@ class AssemblyWindow(QMainWindow):
         keys = set(keys)
         if keys & {"edge_gap", "surf_gap"}:
             self.mesh_cache.clear()
-        if keys & {"edge_gap", "surf_gap", "line_px", "pull_px", "outline_mode"}:
+        if keys & {"edge_gap", "surf_gap", "line_px", "pull_px", "shading"}:
             try:
                 self.rebuild_scene()
             except Exception:

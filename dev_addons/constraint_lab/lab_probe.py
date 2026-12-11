@@ -151,7 +151,7 @@ class DragProbe(QObject):
         try:
             lines.append(f"interactor style now: {style_name(self.pl)}; pyvista believes: {type(self.pl.iren.style).__name__}")
             lines.append(f"projection: {'parallel' if self.cam.GetParallelProjection() else 'perspective'}; engine: {getattr(self.win, 'engine_name', '?')}; "
-                         f"outline drawing: {self.win_setting('outline_mode')}; face recolour: {getattr(self.win, 'face_tint', '?')}")
+                         f"outlines in the picture: {'on' if getattr(getattr(self.win, 'outlines', None), 'active', False) else 'off'}; face recolour: {getattr(self.win, 'face_tint', '?')}")
         except Exception:
             pass
         return lines

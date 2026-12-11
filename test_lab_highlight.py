@@ -1,6 +1,6 @@
-"""Constraint Lab face highlight: in the baked outline drawing a picked or hovered face is shown by recolouring the face's own triangles (a colour per cell), not
+"""Constraint Lab face highlight: a picked or hovered face is shown by recolouring the face's own triangles (a colour per cell), not
 by a lifted copy.  Picks and hover come and go without leaving a tint behind, edges and points still get their own pieces, the part colour (selected / own
-colour) stays under the tints, the classic drawing and the button fall back to the old lifted copy, and the real assembly window is not changed."""
+colour) stays under the tints, the button falls back to the old lifted copy, and the real assembly window is not changed."""
 import faulthandler; faulthandler.dump_traceback_later(250, exit=True)
 import os, sys, tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -21,7 +21,7 @@ import pm_model as pm, sk_tools as sk, gpd_app, ext, assembly, settings, view3d
 addons.startup(); addons.register_extensions(ext); addons.activate()
 import lab_tab, lab_highlight
 
-settings.set_many({"outline_mode": "baked", "hover": True}, persist=False)
+settings.set_many({"hover": True}, persist=False)
 
 
 def make_part(name, rect, depth):
@@ -41,7 +41,7 @@ HI, HOV, LINE = w.rgb255(assembly.HI_COL), w.rgb255(w.HOVER_COL), list(w.LINE_RG
 
 
 def parts(cid):
-    e = w.entries[cid]; mb, nl = e["baked"]
+    e = w.entries[cid]; mb, nl = e["tint"], 0          # the surface of a part: a colour per cell (the lines are a separate actor)
     return mb, nl, np.asarray(mb.cell_data["face"]), np.asarray(mb.cell_data["rgb"])
 def part_col(cid): return w.rgb255(w.part_colour(cid, w.entries[cid]))
 def faces_of(cid): return sorted(set(parts(cid)[2][parts(cid)[1]:].tolist()))
@@ -128,16 +128,6 @@ assert w.hover_actor is not None and others_plain(blk["id"], -999), "hover is th
 fake_pick(None); w.on_hover(23, 10)
 w.act["lab_tint"].setChecked(True); w.tint_toggle()
 assert w.face_tint is True and only(base["id"], fb[2], HI) and w.hi_actors == []
-
-# ---- 6. the classic outline drawing has no per-cell colours: the lifted copy is used whatever the button says
-settings.set_many({"outline_mode": "classic"}, persist=False); w.rebuild_scene()
-assert all(e["baked"] is None for e in w.entries.values()) and w.face_tint is True
-assert len(w.hi_actors) == 1 and w.hi_actors[0][1] == base["id"]
-fake_pick({"cid": blk["id"], "kind": "face", "idx": fk[1], "label": "Face"}); w.on_hover(24, 10); assert w.hover_actor is not None
-fake_pick(None); w.on_hover(25, 10)
-w.sel_comp = blk["id"]; w.set_selected_color(); w.sel_comp = None; w.set_selected_color()
-settings.set_many({"outline_mode": "baked"}, persist=False); w.rebuild_scene()
-assert only(base["id"], fb[2], HI) and w.hi_actors == []
 
 # ---- 7. ending the mate (OK or cancel) leaves no tint; the engine switch does not disturb it
 w.mate_cancel(quiet=True)

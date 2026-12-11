@@ -83,6 +83,13 @@ part and the sketches (the origin always inside them), also while a sketch is be
 Each of the three planes is a translucent square with a thin outline in its own colour and carries a letter cut out of its top right corner, with the
 letter's edge outlined too: F for Front, T for Top, R for Right (planetag.py).  The letter lies in the plane, so it turns and scales with it (it reads
 correctly from the side the plane faces and mirrored from behind), it is always on while the planes are shown, and the reference planes have none.
+The outlines of a part (and of every part in an assembly) are not lines in space: while the view is still, the model is drawn once more into a hidden
+picture in which each pixel holds the number of the face it shows, and an outline is where two neighbouring pixels belong to different faces or the
+depth jumps (outlines.py).  Only what is visible has a pixel, so a line of the far side never shows through a wall, however far you zoom out; a smooth
+(tangent) edge, such as a fillet meeting its plane, is drawn lighter than a sharp one.  While the view moves, the old line objects are shown and the
+picture is made again a moment after it stops.  File > Settings > 3D View > Shading and lighting (off by default) gives smooth curved surfaces, three
+lights that follow the view, a little shine and soft darkening where parts come close.  If the picture cannot be made the old lines simply stay
+(OPARA_OUTLINES=0 does that on purpose).
 Icons are drawn in the program (icons.py), light theme in pm_app.py (THEME).
 
 
