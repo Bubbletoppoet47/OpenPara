@@ -356,20 +356,25 @@ class ViewCube:
 class NavHook(QObject):
     """Mouse navigation (see the module text).  Installed last on the view so that it sees the events first."""
 
-    def __init__(self, plotter, app):
+    def __init__(self, plotter, app, cube=True, lock=True, owns_right=True, user_style=True):
+        """cube / lock: the view cube and the Lock view setting belong to the part window and the assembly; the other 3D viewers (navview.py) go without.
+        owns_right: the right button is taken for the app's context menu (a viewer that turns or picks with it keeps it for itself).
+        user_style: the view's own mouse style is replaced by an empty one (a left drag moves nothing); False leaves the viewer's style as it is."""
         super().__init__(plotter)
         self.pl, self.app = plotter, app
+        self.owns_right = owns_right
         self.mode = None                     # "rotate" | "pan" | "zoom" while the middle button is down
         self.last = None
         self.moved = False
         self.press_pos = None
+        self.left_press = None               # where a left press went down while the app wants plain left clicks (app.click_pick)
         s = QSettings("GenParametricDesigner", "Modeller")
         try:
             self.wheel_sign = -1 if s.value("flip_zoom", "0") in ("1", 1, True, "true") else 1
         except Exception:
             self.wheel_sign = 1
         # the wheel as asked: rolling toward you zooms in  ->  sign for angleDelta().y() < 0 is zoom in
-        self.lock = QSettings("GenParametricDesigner", "Modeller").value("lock_view", "0") in ("1", 1, True, "true")   # Show > Lock view
+        self.lock = lock and QSettings("GenParametricDesigner", "Modeller").value("lock_view", "0") in ("1", 1, True, "true")   # Show > Lock view
         self.cube = None
         self.pivot = None                    # the navpivot.Feature the view is turning about while the middle button is down (None: the view's centre)
         self._hit = None                     # (x, y, time, point): the surface point of the last zoom, reused while the cursor stays put
@@ -379,25 +384,30 @@ class NavHook(QObject):
             pass
         try:
             from PyQt6.QtWidgets import QWidget as _W
-            iren = getattr(plotter, "iren", None)
-            inter = getattr(iren, "interactor", None) or iren
-            # The empty style is set through pyvista's own property, not straight on the VTK interactor: pyvista has a double-click handler that puts ITS style (the
-            # orbiting one) back with update_style(), and it would only keep this one if it knew about it.  Left unset, two quick left clicks gave the view a second way
-            # to turn (a left drag orbited as well as the middle button) until the window was made again.
-            try:
-                iren.style = vtkInteractorStyleUser()
-            except Exception:
-                pass
-            if not isinstance(inter.GetInteractorStyle(), vtkInteractorStyleUser):       # an older pyvista without that property: straight on the interactor
-                inter.SetInteractorStyle(vtkInteractorStyleUser())
+            if user_style:
+                self.set_user_style()
             for w in [plotter] + list(plotter.findChildren(_W)):
                 w.installEventFilter(self)
         except Exception:
             pass
         try:
-            self.cube = ViewCube(app)
+            self.cube = ViewCube(app) if cube else None
         except Exception:
             self.cube = None
+
+    def set_user_style(self):
+        """The view's own mouse style is replaced by an empty one (a left drag moves nothing).  Through pyvista's own property, not straight on the VTK
+        interactor: pyvista has a double-click handler that puts ITS style (the orbiting one) back with update_style(), and it would only keep this one if it
+        knew about it.  Left unset, two quick left clicks gave the view a second way to turn (a left drag orbited as well as the middle button) until the
+        window was made again.  A viewer that changes its style itself (a picking mode) calls this again when it is done."""
+        iren = getattr(self.pl, "iren", None)
+        inter = getattr(iren, "interactor", None) or iren
+        try:
+            iren.style = vtkInteractorStyleUser()
+        except Exception:
+            pass
+        if not isinstance(inter.GetInteractorStyle(), vtkInteractorStyleUser):       # an older pyvista without that property: straight on the interactor
+            inter.SetInteractorStyle(vtkInteractorStyleUser())
 
     def set_lock(self, on):
         """Lock view: a plain middle-button drag pans (instead of rotating), so sketching does not need Ctrl held down."""
@@ -569,6 +579,8 @@ class NavHook(QObject):
                     if h is not None:
                         self.cube.click(h)
                         return True
+                if ev.button() == Qt.MouseButton.LeftButton:
+                    self.left_press = (px, py) if getattr(self.app, "click_pick", None) is not None else None
                 if ev.button() == Qt.MouseButton.MiddleButton:
                     mods = ev.modifiers()
                     self.mode = ("zoom" if mods & Qt.KeyboardModifier.ShiftModifier else
@@ -579,7 +591,7 @@ class NavHook(QObject):
                     return True
                 if ev.button() == Qt.MouseButton.RightButton:
                     self.press_pos, self.moved = (px, py), False
-                    return getattr(self.app, "drag_hook", None) is None      # a window with a drag hook (the assembly) wants the right button too
+                    return self.owns_right and getattr(self.app, "drag_hook", None) is None      # a window with a drag hook (the assembly) wants the right button too
                 return False
             if t == QEvent.Type.MouseMove:
                 px, py = self.xy(obj, ev)
@@ -602,6 +614,13 @@ class NavHook(QObject):
                     self.cube.set_hover(self.cube.hit(px, py))
                 return False
             if t == QEvent.Type.MouseButtonRelease:
+                if ev.button() == Qt.MouseButton.LeftButton and self.left_press is not None:
+                    px, py = self.xy(obj, ev)
+                    down, self.left_press = self.left_press, None
+                    fn = getattr(self.app, "click_pick", None)
+                    if fn is not None and math.hypot(px - down[0], py - down[1]) <= 4:
+                        fn(px, py)                       # a click, not a drag: the viewer's own pick (navview.NavView.pick_click); the event goes on
+                    return False
                 if ev.button() == Qt.MouseButton.MiddleButton and self.mode:
                     self.mode = None
                     self.end_pivot()
@@ -611,7 +630,7 @@ class NavHook(QObject):
                     pos, self.press_pos = self.press_pos, None
                     if not self.moved and hasattr(self.app, "context_menu"):
                         self.app.context_menu(px, py, ev.globalPosition().toPoint())
-                    return getattr(self.app, "drag_hook", None) is None
+                    return self.owns_right and getattr(self.app, "drag_hook", None) is None
         except Exception:
             import traceback
             self.mode = None
