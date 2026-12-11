@@ -23,6 +23,7 @@ FUNCS.update({"abs": abs, "min": min, "max": max, "round": round})
 TYPES = ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle", "symmetric"]
 LINELIKE = ("axis", "circle", "line")
 BASE_N = {"Front": (0.0, -1.0, 0.0), "Top": (0.0, 0.0, 1.0), "Right": (1.0, 0.0, 0.0)}
+BASE_X = {"Front": (1.0, 0.0, 0.0), "Top": (1.0, 0.0, 0.0), "Right": (0.0, 1.0, 0.0)}      # an in-plane direction of each plane (the Right plane's must not be along X: that is its normal)
 
 
 EMBED = "embedded:"                      # a component whose path starts with this lives INSIDE the assembly file: "embedded:<key>/<name>.gpd" (see asm_embed.py)
@@ -695,7 +696,7 @@ class Assembly:
             if k == "origin":
                 return {"t": "point", "p": np.zeros(3)}
             if k == "plane" and "n" in r:
-                return {"t": "plane", "p": np.zeros(3), "n": np.array(BASE_N[r["n"]]), "x": np.array([1.0, 0, 0])}
+                return {"t": "plane", "p": np.zeros(3), "n": np.array(BASE_N[r["n"]]), "x": np.array(BASE_X[r["n"]])}
             if k in ("plane", "axis") and "id" in r:
                 return self.ref_entity(r["id"], poses, depth)
             raise MateError("unknown assembly reference")

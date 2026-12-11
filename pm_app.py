@@ -88,7 +88,7 @@ class MainWindow(QMainWindow):
         self.busy = False
         self.cam = None
         self.actor_part = None
-        self.actor_planes = {}
+        self.actor_planes, self.actor_plane_edges = {}, {}
         self.setWindowTitle("Parametric Modeller")
         self.resize(1300, 800)
         self.build_ui()
@@ -2032,12 +2032,11 @@ class MainWindow(QMainWindow):
         if abs(k - getattr(self, "plane_k", 1.0)) < 0.02 * k:
             return
         self.plane_k = k
-        for a in list(self.actor_planes.values()) + list(getattr(self, "actor_origin", [])):
+        for a in (list(self.actor_planes.values()) + list(getattr(self, "actor_plane_edges", {}).values()) + list(getattr(self, "actor_origin", []))):
             try:
-                a.SetScale(k, k, k)
+                a.SetScale(k, k, k)                               # the outline and the letter are part of the plane's meshes, so they grow with it
             except Exception:
                 pass
-        planetag.tags_for(self).set_scale(k)                      # the letters stay on the corners
 
     def fit_view(self):
         """Zoom to Fit: the whole part and the sketches (and, in a sketch, the sketch) fill the view, from the direction the camera looks now.  An empty
@@ -2184,17 +2183,16 @@ class MainWindow(QMainWindow):
         size = self.plane_size(has_solid=solid is not None)
         self.plane_drawn, self.plane_k = size, 1.0
         self.actor_planes, self.actor_origin = {}, []
-        letters = []
+        self.actor_plane_edges = {}
         if self.vis["planes"]:
-            for nm, plane in pm.BASE_PLANES.items():
+            for nm in pm.BASE_PLANES:
                 if not self.plane_show.get(nm, True) and self.sel_plane != nm:
                     continue
-                sq = pv.Plane(center=(0, 0, 0), direction=tuple(plane.z_dir), i_size=size, j_size=size)
                 sel = self.sel_plane == nm
-                a_ = pl.add_mesh(sq, color=PLANE_COL[nm], opacity=0.45 if sel else 0.12, pickable=True, lighting=False, reset_camera=False)
+                # the square, its thin outline and the letter F / T / R cut out of its top right corner (reference planes have names instead)
+                a_, e_ = planetag.draw_plane(pl, pv, nm, size / 2, PLANE_COL[nm], 0.45 if sel else 0.12, 2.5 if sel else 1.25, pickable=True)
                 self.actor_planes[nm] = a_
-                letters.append((nm, PLANE_COL[nm], planetag.corners_of(sq)))
-        planetag.tags_for(self).set(letters)                       # F / T / R in the top right corner of each plane drawn (reference planes have names)
+                self.actor_plane_edges[nm] = e_
         self.draw_refgeo(pl, pv, solid, size)
         self.draw_preview(pl, pv)
         self.draw_section(pl, pv)

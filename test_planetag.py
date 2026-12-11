@@ -1,8 +1,9 @@
 """
-test_planetag.py - the letters F / T / R on the Front / Top / Right planes of the part window and the assembly window.
+test_planetag.py - the Front / Top / Right planes as the part window and the assembly window draw them: a translucent square with a thin outline and the
+letter F / T / R cut out of its top right corner, lying IN the plane.
 
-Headless: the letters are text actors whose positions are worked out from the camera, so the checks read those positions (a real GL window is
-not needed).  What the letters LOOK like was checked separately in a real render.
+Headless: the letter is part of the plane's geometry, so everything is checked on the meshes and the actors (no GL window is needed).  What it LOOKS like
+was checked separately in a real render (Xvfb).
 """
 import faulthandler; faulthandler.dump_traceback_later(280, exit=True)
 import os, sys, tempfile
@@ -14,10 +15,11 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 app = QApplication([])
 import pyvista as pv
-import planetag, viewpick, asm_refs
+import planetag, planetag_glyphs, viewpick, asm_refs, asm_model
 import pm_model as pm, sk_tools as sk, gpd_app, pm_app
 
 FAILS = []
+NAMES = ("Front", "Top", "Right")
 
 
 def ok(cond, msg):
@@ -26,160 +28,155 @@ def ok(cond, msg):
         FAILS.append(msg)
 
 
-# ------------------------------------------------------------------------------------------------ 1. where the letter goes
-sq = np.array([[100, 100], [200, 100], [200, 200], [100, 200]], float)
-spot = planetag.screen_spot(sq, np.array([150.0, 150.0]))
-ok(spot is not None and abs(spot[0] - spot[1]) < 1e-9 and 150 < spot[0] < 200, f"a square seen face on: the letter is inside the top right corner {np.round(spot, 1)}")
-ok(abs(np.hypot(spot[0] - 200, spot[1] - 200) - planetag.PAD) < 1e-6, "  ... PAD pixels from the corner towards the middle")
-dia = np.array([[150, 70], [230, 150], [150, 230], [70, 150]], float)           # the same square turned a quarter of a way round
-spot2 = planetag.screen_spot(dia, np.array([150.0, 150.0]))
-ok(spot2 is not None and (np.hypot(spot2[0] - 230, spot2[1] - 150) < 20 or np.hypot(spot2[0] - 150, spot2[1] - 230) < 20), f"  turned 45 degrees: a vertex on the upper right side {np.round(spot2, 1)}")
-ok(planetag.screen_spot(sq * 0.05, np.array([7.5, 7.5])) is None, "a square drawn tiny gets no letter")
-ok(planetag.screen_spot(np.full((4, 2), np.nan), np.array([0.0, 0.0])) is None, "a square behind the camera gets no letter")
-
-# ------------------------------------------------------------------------------------------------ 2. the engine on a real plotter
-class Win:
-    pass
+def shoelace(p):
+    p = np.asarray(p, float)
+    return 0.5 * (np.dot(p[:, 0], np.roll(p[:, 1], -1)) - np.dot(p[:, 1], np.roll(p[:, 0], -1)))
 
 
-def plotter(w=900, h=700):
-    pl = pv.Plotter(off_screen=True, window_size=(w, h))
-    pl.render_window.SetSize(w, h)
-    return pl
+def in_ring(pt, ring):
+    """Point in polygon (even-odd) for a ring [(u, v), ...]."""
+    x, y = pt
+    inside = False
+    n = len(ring)
+    for i in range(n):
+        x1, y1 = ring[i]; x2, y2 = ring[(i + 1) % n]
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            inside = not inside
+    return inside
 
 
-def planes(size=60.0):
-    out = {}
-    for nm, n in (("Front", (0, -1, 0)), ("Top", (0, 0, 1)), ("Right", (1, 0, 0))):
-        out[nm] = pv.Plane(center=(0, 0, 0), direction=n, i_size=size, j_size=size)
-    return out
+def in_triangles(pt, verts, tris):
+    for a, b, c in tris:
+        A, B, C = verts[a], verts[b], verts[c]
+        d1 = (pt[0] - B[0]) * (A[1] - B[1]) - (A[0] - B[0]) * (pt[1] - B[1])
+        d2 = (pt[0] - C[0]) * (B[1] - C[1]) - (B[0] - C[0]) * (pt[1] - C[1])
+        d3 = (pt[0] - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (pt[1] - A[1])
+        if not ((d1 < 0 or d2 < 0 or d3 < 0) and (d1 > 0 or d2 > 0 or d3 > 0)):
+            return True
+    return False
 
 
-def letters_in(pl):
-    return sorted(str(k) for k in pl.renderer.actors if str(k).startswith("planetag_"))
+# ------------------------------------------------------------------------------------------------ 1. the letter shapes (numbers, no font needed)
+G = planetag_glyphs.GLYPHS
+ok(sorted(G) == sorted(NAMES) and [G[n]["letter"] for n in NAMES] == ["F", "T", "R"], "glyph data: F for Front, T for Top, R for Right")
+ok(abs(planetag_glyphs.GLYPH_H / 2 - 0.0825) < 1e-9 and abs(planetag_glyphs.MARGIN / 2 - 0.03) < 1e-9, "the letter is 8.25 % of the plane's side tall, 3 % from the edges")
+rng = np.random.default_rng(7)
+for nm in NAMES:
+    g = G[nm]
+    allp = np.array([p for r in g["rings"] for p in r])
+    ok(abs(allp[:, 1].max() - (1 - planetag_glyphs.MARGIN)) < 1e-4 and abs(allp[:, 0].max() - (1 - planetag_glyphs.MARGIN)) < 1e-4,
+       f"{nm}: the letter touches the margin line at the top and at the right ({allp[:, 0].max():.4f}, {allp[:, 1].max():.4f})")
+    ok(abs((allp[:, 1].max() - allp[:, 1].min()) - planetag_glyphs.GLYPH_H) < 1e-4, f"{nm}: the letter is {allp[:, 1].max() - allp[:, 1].min():.4f} tall (half side = 1)")
+    ok(allp[:, 0].min() > 0.7 and allp[:, 1].min() > 0.7, f"{nm}: the letter lies in the top right corner")
+    # orientation: read from the normal side (u right, v up) the stem of the F and the R is on the LEFT and the T is symmetric
+    left = allp[allp[:, 0] <= allp[:, 0].min() + 1e-6]
+    if nm in ("Front", "Right"):
+        ok(abs((left[:, 1].max() - left[:, 1].min()) - planetag_glyphs.GLYPH_H) < 1e-4, f"{nm}: the stem is on the left and spans the whole letter (the letter is not mirrored)")
+    else:
+        mid = (allp[:, 0].min() + allp[:, 0].max()) / 2
+        stem = allp[(allp[:, 1] <= allp[:, 1].min() + 1e-6)]
+        ok(abs(stem[:, 0].mean() - mid) < 0.01, f"{nm}: the stem is in the middle of the bar")
+    # the fill: the square minus the letter (the R's counter is fill again)
+    verts, tris = g["verts"], g["tris"]
+    area = sum(abs(shoelace([verts[a], verts[b], verts[c]])) for a, b, c in tris)
+    outer = abs(shoelace(g["rings"][0]))
+    counter = abs(shoelace(g["rings"][1])) if len(g["rings"]) > 1 else 0.0
+    ok(abs(area - (4.0 - (outer - counter))) < 1e-4, f"{nm}: the fill covers the square minus the letter (area {area:.5f})")
+    bad = 0
+    for _ in range(4000):
+        pt = (rng.uniform(0.72, 1.0), rng.uniform(0.72, 1.0))
+        in_letter = in_ring(pt, g["rings"][0]) and not (len(g["rings"]) > 1 and in_ring(pt, g["rings"][1]))
+        if in_triangles(pt, verts, tris) == in_letter:
+            bad += 1
+    ok(bad == 0, f"{nm}: 4000 points near the corner: the letter is a hole in the fill and everything else is fill ({bad} wrong)")
+    ok(in_triangles((-0.5, -0.5), verts, tris) and in_triangles((0.0, 0.0), verts, tris), f"{nm}: the rest of the square is fill")
+ok(not in_triangles(np.array(G["Right"]["rings"][0]).mean(axis=0) * 0 + (0.88, 0.85), G["Right"]["verts"], G["Right"]["tris"]), "R: the stem of the letter is cut out of the fill")
+cx = np.array(G["Right"]["rings"][1]).mean(axis=0)
+ok(in_triangles(cx, G["Right"]["verts"], G["Right"]["tris"]), "R: the counter (the little window inside the R) is fill, like the rest of the plane")
+
+# ------------------------------------------------------------------------------------------------ 2. frames and meshes
+for nm in NAMES:
+    r, u, n = planetag.frame(nm)
+    ok(np.allclose(np.cross(r, u), n) and abs(r @ u) < 1e-12 and abs(np.linalg.norm(r) - 1) < 1e-12, f"{nm}: right x up = normal (right-handed, so the letter reads from the normal side)")
+    plane = pm.BASE_PLANES[nm]
+    ok(np.allclose(r, plane.x_dir.to_tuple() if hasattr(plane.x_dir, "to_tuple") else tuple(plane.x_dir)) and
+       np.allclose(n, plane.z_dir.to_tuple() if hasattr(plane.z_dir, "to_tuple") else tuple(plane.z_dir)), f"{nm}: the same frame as the part window's base plane")
+    ok(np.allclose(n, asm_model.BASE_N[nm]) and np.allclose(r, asm_model.BASE_X[nm]), f"{nm}: the same frame as the assembly's world plane (normal and x)")
+    half = 72.0
+    pts, faces = planetag.fill_data(nm, half)
+    ok(abs(pts @ n).max() < 1e-9 and abs(pts @ r).max() <= half + 1e-9 and abs(pts @ u).max() <= half + 1e-9, f"{nm}: the fill lies in the plane, inside the square")
+    rings = planetag.ring_list(nm, half)
+    sq = rings[0]
+    ok(len(rings) == 1 + len(G[nm]["rings"]) and all(np.allclose(r_[0], r_[-1]) for r_ in rings), f"{nm}: the outline is the square and the letter's edge, every ring closed")
+    ok(abs(sq @ r).max() == half and abs(sq @ u).max() == half and abs(sq @ n).max() < 1e-12,
+       f"{nm}: the outline square reaches {half:g} in BOTH in-plane directions ({abs(sq @ r).max():g}, {abs(sq @ u).max():g})")
+    epts, lines = planetag.edge_data(nm, half)
+    ok(abs(epts @ n).max() < 1e-9 and int(lines[0]) == len(sq), f"{nm}: the outline data is a set of polylines in the plane")
+
+# ------------------------------------------------------------------------------------------------ 3. drawing into a plotter
+pl = pv.Plotter(off_screen=True, window_size=(600, 500))
+fill, edge = planetag.draw_plane(pl, pv, "Right", 50.0, asm_refs.PLANE_COL["Right"], 0.12, 1.25, pickable=True)
+fb, eb = fill.GetBounds(), edge.GetBounds()
+ok(abs(fb[0]) < 1e-9 and abs(fb[1]) < 1e-9 and fb[2] >= -50 - 1e-9 and fb[3] <= 50 + 1e-9, "draw_plane: the Right plane's fill is flat in X")
+ok(abs(eb[2] + 50) < 1e-9 and abs(eb[3] - 50) < 1e-9 and abs(eb[4] + 50) < 1e-9 and abs(eb[5] - 50) < 1e-9, f"draw_plane: the Right plane's outline is the full square (Y {eb[2]:g}..{eb[3]:g}, Z {eb[4]:g}..{eb[5]:g})")
+ok(fill.GetPickable() and not edge.GetPickable(), "draw_plane: only the fill can be picked")
+ok(abs(fill.GetProperty().GetOpacity() - 0.12) < 1e-9 and abs(edge.GetProperty().GetLineWidth() - 1.25) < 1e-9, "draw_plane: opacity and outline width as asked")
+ok(np.allclose(fill.GetProperty().GetColor(), asm_refs.PLANE_COL["Right"], atol=0.005) and np.allclose(edge.GetProperty().GetColor(), asm_refs.PLANE_COL["Right"], atol=0.005), "draw_plane: fill and outline in the plane's colour")
+ok(not any(str(k).startswith("planetag_") for k in pl.renderer.actors), "no text actors: the letter is geometry")
 
 
-def set_cam(pl, pos, up):
-    cam = pl.camera
-    cam.SetFocalPoint(0, 0, 0)
-    cam.SetPosition(*pos)
-    cam.SetViewUp(*up)
-    pl.renderer.ResetCameraClippingRange()
+def plane_actors(plotter, nm):
+    """(fill, outline) actors of a plane found by colour: the fill is a polygon mesh, the outline is lines."""
+    fills, edges = [], []
+    for a in plotter.renderer.actors.values():
+        try:
+            if not np.allclose(a.GetProperty().GetColor(), asm_refs.PLANE_COL[nm], atol=0.005):
+                continue
+            d = a.GetMapper().GetInput()
+        except Exception:
+            continue
+        if d is None:
+            continue
+        (fills if d.GetNumberOfPolys() > 0 else edges).append(a)
+    return fills, edges
 
 
-pl = plotter()
-win = Win(); win.plotter = pl
-P = planes()
-tags = planetag.tags_for(win)
-ok(planetag.tags_for(win) is tags, "one PlaneTags per window")
-tags.set([(nm, asm_refs.PLANE_COL[nm], planetag.corners_of(P[nm])) for nm in ("Front", "Top", "Right")])
-ok(len(planetag.corners_of(P["Top"])) == 4, "the four corners of a plane mesh are found")
-ok([it["name"] for it in tags.items] == ["Front", "Top", "Right"], "three letters")
-ok(sorted(it["actor"].GetInput() for it in tags.items) == ["F", "R", "T"], f"they read F, T and R {[it['actor'].GetInput() for it in tags.items]}")
-ok(letters_in(pl) == ["planetag_Front", "planetag_Right", "planetag_Top"], "three text actors in the view")
-ok(not any(it["actor"].GetPickable() for it in tags.items), "the letters cannot be picked")
-
-
-def world_corner_top_right(corners, cam):
-    """Independent of the code under test: the corner with the largest (right + up) component of the view."""
-    d = np.array(cam.GetFocalPoint()) - np.array(cam.GetPosition())
-    up = np.array(cam.GetViewUp(), float)
-    right = np.cross(d, up)
-    right /= np.linalg.norm(right)
-    up = np.cross(right, d)
-    up /= np.linalg.norm(up)
-    return corners[int(np.argmax(corners @ (right + up)))]
-
-
-Hh = 30.0
-for label, pos, up in (("seen from the front", (0, -200, 0), (0, 0, 1)), ("from above", (0, 0, 200), (0, 1, 0)), ("from the right", (200, 0, 0), (0, 0, 1)),
-                       ("from above, turned a quarter", (0, 0, 200), (1, 0, 0)), ("from above, upside down", (0, 0, 200), (0, -1, 0))):
-    set_cam(pl, pos, up)
-    pl.renderer.InvokeEvent("StartEvent")                           # what every render does first
-    dv = np.array(pl.camera.GetFocalPoint()) - np.array(pl.camera.GetPosition()); dv /= np.linalg.norm(dv)
-    for it in tags.items:
-        nrm = np.cross(it["corners"][1] - it["corners"][0], it["corners"][3] - it["corners"][0]); nrm /= np.linalg.norm(nrm)
-        if it["spot"] is None or abs(float(nrm @ dv)) < 0.05:
-            continue                                                # seen edge on, the square is a line and every corner of it is as far up as another
-        want = world_corner_top_right(it["corners"], pl.camera)
-        px = viewpick.project_display(pl, np.vstack([want, it["centre"]]))
-        near = np.hypot(*(np.array(it["spot"]) - px[0]))
-        ok(abs(near - planetag.PAD) < 1.5, f"{label}: the {it['name']} letter sits {near:.1f}px from its top right corner")
-        ok(it["actor"].GetVisibility(), f"  ... and is shown")
-    shown = tags.visible()
-    ok(len(shown) >= 1, f"{label}: letters shown {shown}")
-
-# the world corner that carries the letter changes as the view turns (it stays top right on the screen)
-set_cam(pl, (0, 0, 200), (0, 1, 0))
-c1 = world_corner_top_right(next(it for it in tags.items if it["name"] == "Top")["corners"], pl.camera)
-set_cam(pl, (0, 0, 200), (-1, 0, 0))
-c2 = world_corner_top_right(next(it for it in tags.items if it["name"] == "Top")["corners"], pl.camera)
-ok(np.linalg.norm(c1 - c2) > 30, f"turning the view a quarter turn puts the Top letter on another corner of the plane {np.round(c1)} -> {np.round(c2)}")
-
-# a plane seen edge on: the letters of the other two are still there
-set_cam(pl, (0, 0, 200), (0, 1, 0)); pl.renderer.InvokeEvent("StartEvent")
-ok(tags.visible().get("Top") == "T", "the Top letter is shown when looking down on the Top plane")
-
-# zoomed far out the letters would be clutter: they go
-set_cam(pl, (0, 0, 30000), (0, 1, 0)); pl.renderer.InvokeEvent("StartEvent")
-ok(tags.visible() == {}, "a plane drawn as a speck has no letter")
-set_cam(pl, (0, 0, 200), (0, 1, 0)); pl.renderer.InvokeEvent("StartEvent")
-ok("Top" in tags.visible(), "... and it comes back when you zoom in")
-
-# the part window scales the planes about the origin: the letters follow
-set_cam(pl, (0, 0, 200), (0, 1, 0)); pl.renderer.InvokeEvent("StartEvent")
-t = next(it for it in tags.items if it["name"] == "Top")
-before = np.array(t["spot"])
-tags.set_scale(1.5)
-after = np.array(t["spot"])
-ok(np.hypot(*(after - np.array([450, 350]))) > np.hypot(*(before - np.array([450, 350]))) * 1.2, f"scaling the planes by 1.5 moves the letter outwards {np.round(before)} -> {np.round(after)}")
-tags.set_scale(1.0)
-
-# setting again replaces the letters (no doubles); a missing plane has no letter; clearing the scene removes them all
-tags.set([("Top", asm_refs.PLANE_COL["Top"], planetag.corners_of(P["Top"]))])
-ok([it["name"] for it in tags.items] == ["Top"] and letters_in(pl) == ["planetag_Top"], f"only the planes that are drawn have a letter {letters_in(pl)}")
-pl.clear()
-ok(letters_in(pl) == [], "clearing the scene removes the letters")
-tags.set([(nm, asm_refs.PLANE_COL[nm], planetag.corners_of(P[nm])) for nm in ("Front", "Top", "Right")])
-ok(len(letters_in(pl)) == 3, "and they are made again for the next scene (3 text actors, not more)")
-tags.set([])
-ok(letters_in(pl) == [] and tags.items == [], "no planes drawn: no letters")
-# names outside Front / Top / Right never get a letter (reference planes keep their names)
-tags.set([("Plane1", (0.2, 0.7, 0.7), planetag.corners_of(P["Top"]))])
-ok(tags.items == [], "a reference plane gets no letter")
-
-# ------------------------------------------------------------------------------------------------ 3. the part window
+# ------------------------------------------------------------------------------------------------ 4. the part window
 w = pm_app.MainWindow()
 w.resize(1000, 700); w.show()
-w.plotter.render_window.SetSize(1000, 700)
 w.draw()
-t = w.plane_tags
-ok([it["name"] for it in t.items] == ["Front", "Top", "Right"] and sorted(i["actor"].GetInput() for i in t.items) == ["F", "R", "T"], "part window: F, T and R on its three planes")
-ok(t.pl is w.plotter and len(letters_in(w.plotter)) == 3, "  ... three text actors in its view")
+ok(sorted(w.actor_planes) == sorted(NAMES) and sorted(w.actor_plane_edges) == sorted(NAMES), "part window: the three planes each have a fill and an outline")
+ok(all(w.actor_planes[n].GetPickable() and not w.actor_plane_edges[n].GetPickable() for n in NAMES), "  ... the fill is clickable (select the plane), the outline is not")
+ok(not any(str(k).startswith("planetag_") for k in w.plotter.renderer.actors), "  ... no text actors in the view")
+for nm in NAMES:
+    eb = w.actor_plane_edges[nm].GetMapper().GetInput().GetBounds()
+    r, u, n = planetag.frame(nm)
+    span = [eb[1] - eb[0], eb[3] - eb[2], eb[5] - eb[4]]
+    ok(abs(span @ np.abs(r) - w.plane_drawn) < 1e-6 and abs(span @ np.abs(u) - w.plane_drawn) < 1e-6 and abs(span @ np.abs(n)) < 1e-9,
+       f"  ... {nm}: the outline is the whole square, {w.plane_drawn:g} on a side")
+ok(all(abs(w.actor_planes[n].GetProperty().GetOpacity() - 0.12) < 1e-9 for n in NAMES), "  ... translucent as before")
 w.plane_show["Top"] = False; w.draw()
-ok([it["name"] for it in w.plane_tags.items] == ["Front", "Right"], "part window: a plane switched off in the tree loses its letter")
+ok(sorted(w.actor_planes) == ["Front", "Right"] and sorted(w.actor_plane_edges) == ["Front", "Right"], "part window: a plane switched off in the tree loses fill, outline and letter")
 w.sel_plane = "Top"; w.draw()
-ok([it["name"] for it in w.plane_tags.items] == ["Front", "Top", "Right"], "  ... but a selected plane is drawn, so it has its letter")
+ok(sorted(w.actor_planes) == sorted(NAMES), "  ... but a selected plane is drawn")
+ok(abs(w.actor_planes["Top"].GetProperty().GetOpacity() - 0.45) < 1e-9 and w.actor_plane_edges["Top"].GetProperty().GetLineWidth() > w.actor_plane_edges["Front"].GetProperty().GetLineWidth(),
+   "  ... stronger fill and a thicker outline, so it shows which one is selected")
 w.sel_plane = None; w.plane_show["Top"] = True
 w.vis["planes"] = False; w.draw()
-ok(w.plane_tags.items == [] and letters_in(w.plotter) == [], "part window: Show > Planes off: no planes, no letters")
+ok(w.actor_planes == {} and w.actor_plane_edges == {}, "part window: Show > Planes off: nothing of them is drawn")
 w.vis["planes"] = True; w.draw()
-ok(len(w.plane_tags.items) == 3, "  ... and back on")
-w.plotter.renderer.ResetCameraClippingRange()
-w.plotter.renderer.InvokeEvent("StartEvent")
-shown = w.plane_tags.visible()
-ok(len(shown) >= 2, f"  ... shown in the iso view {shown}")
-# the planes grow with the sketch: the letters follow the scale
-w.plane_drawn = 30.0; k_before = w.plane_tags.scale
+ok(len(w.actor_planes) == 3, "  ... and back on")
+w.plane_drawn = 30.0
 w.plane_size = lambda b=None, has_solid=None: 60.0
 w.rescale_planes()
-ok(abs(w.plane_k - 2.0) < 1e-9 and abs(w.plane_tags.scale - 2.0) < 1e-9, "part window: the planes were scaled and the letters know it")
+ok(abs(w.plane_k - 2.0) < 1e-9 and all(np.allclose(w.actor_planes[n].GetScale(), 2.0) and np.allclose(w.actor_plane_edges[n].GetScale(), 2.0) for n in NAMES),
+   "part window: the planes grow with the sketch, the outline and the letter with them")
 del w.plane_size
-# a reference plane: no letter
+w.draw()
 w.sel_plane = "Top"; w.command("refplane"); w.pm_ok(); w.draw()
-ok(len(w.plane_tags.items) == 3, "part window: a reference plane is drawn without a letter (still only F, T, R)")
+ok(sorted(w.actor_planes) == sorted(NAMES), "part window: a reference plane is drawn as its own square and gets no F / T / R")
 
-# ------------------------------------------------------------------------------------------------ 4. the assembly window
+# ------------------------------------------------------------------------------------------------ 5. the assembly window
 tmp = tempfile.mkdtemp()
 
 
@@ -195,21 +192,59 @@ sh = gpd_app.AppShell(); sh.new_assembly()
 A = sh.tabs.currentWidget(); A.resize(1200, 800); A.show()
 A.insert_files([pa, pb]); A.update_all(fit=True)
 app.processEvents()
-tg = A.plane_tags
-ok([it["name"] for it in tg.items] == ["Front", "Top", "Right"] and sorted(i["actor"].GetInput() for i in tg.items) == ["F", "R", "T"], "assembly: F, T and R on the three planes")
-A.plotter.render_window.SetSize(1200, 800); A.plotter.renderer.ResetCameraClippingRange(); A.plotter.renderer.InvokeEvent("StartEvent")
-ok(len(A.plane_tags.visible()) >= 2, f"  ... shown {A.plane_tags.visible()}")
+half = asm_refs.scene_size(A) / 2
+ok(not any(str(k).startswith("planetag_") for k in A.plotter.renderer.actors), "assembly: no text actors in the view")
+infos = {g["label"]: g for g in A.world_geo if g["type"] == "plane"}
+for nm in NAMES:
+    g = infos[f"{nm} Plane"]
+    p, xv, yv, h = g["info"]
+    r, u, n = planetag.frame(nm)
+    ok(abs(h - half) < 1e-9 and np.allclose(p, 0) and np.allclose(xv, r) and np.allclose(yv, u) and np.allclose(g["n"], n),
+       f"assembly: {nm} plane's frame for picking is its own right / up / normal (REGRESSION: the Right plane's frame used to collapse)")
+    fills, edges = plane_actors(A.plotter, nm)
+    ok(len(fills) >= 1 and len(edges) >= 1, f"assembly: {nm} has a fill and an outline")
+    eb = edges[0].GetMapper().GetInput().GetBounds()
+    span = np.array([eb[1] - eb[0], eb[3] - eb[2], eb[5] - eb[4]])
+    ok(abs(span @ np.abs(r) - 2 * half) < 1e-6 and abs(span @ np.abs(u) - 2 * half) < 1e-6,
+       f"assembly: {nm}'s outline is the whole square ({span @ np.abs(r):.1f} x {span @ np.abs(u):.1f}, want {2 * half:.1f})")
+    ok(edges[0].GetMapper().GetInput().GetNumberOfLines() == 1 + len(G[nm]["rings"]),
+       f"assembly: {nm}'s outline has the square and the letter's edge")
+    nfill = fills[0].GetMapper().GetInput().GetNumberOfPolys()
+    ok(nfill == len(G[nm]["tris"]), f"assembly: {nm}'s fill is the square with the letter cut out ({nfill} triangles)")
+
+# picking a plane by a ray: the Right plane is bounded (it used to be picked across its whole infinite plane)
+viewpick.world_per_pixel = lambda pl_: 0.5
+A.ed.ray = lambda x, y: (np.array([half * 3, 10.0, 10.0]), np.array([-1.0, 0.0, 0.0]))
+g = asm_refs.world_pick(A, 0, 0)
+ok(g is not None and g["label"] == "Right Plane", f"assembly: a ray along -X through the square picks the Right plane ({g and g['label']})")
+A.ed.ray = lambda x, y: (np.array([half * 3, half * 3, 0.0]), np.array([-1.0, 0.0, 0.0]))
+ok(asm_refs.world_pick(A, 0, 0) is None, "assembly: a ray far outside the Right square picks nothing (it used to pick the Right plane)")
+A.ed.ray = lambda x, y: (np.array([half * 3, 0.0, half * 3]), np.array([-1.0, 0.0, 0.0]))
+ok(asm_refs.world_pick(A, 0, 0) is None, "  ... above it either")
+A.ed.ray = lambda x, y: (np.array([20.0, 20.0, half * 3]), np.array([0.0, 0.0, -1.0]))
+g = asm_refs.world_pick(A, 0, 0)
+ok(g is not None and g["label"] == "Top Plane", f"assembly: a ray down through the Top square picks the Top plane ({g and g['label']})")
+A.ed.ray = lambda x, y: (np.array([20.0, -half * 3, 20.0]), np.array([0.0, 1.0, 0.0]))
+g = asm_refs.world_pick(A, 0, 0)
+ok(g is not None and g["label"] == "Front Plane", f"assembly: a ray along +Y through the Front square picks the Front plane ({g and g['label']})")
+
 root = A.tree.topLevelItem(0)
-top_row = next(root.child(i) for i in range(root.childCount()) if (root.child(i).data(0, Qt.ItemDataRole.UserRole) or ("",))[0] == "wplane" and root.child(i).data(0, Qt.ItemDataRole.UserRole)[1] == "Top")
-top_row.setCheckState(0, Qt.CheckState.Unchecked); app.processEvents(); app.processEvents()
-ok([it["name"] for it in A.plane_tags.items] == ["Front", "Right"], "assembly: a plane unticked in the tree loses its letter")
-top_row = next(root.child(i) for i in range(root.childCount()) if (root.child(i).data(0, Qt.ItemDataRole.UserRole) or ("",))[0] == "wplane" and root.child(i).data(0, Qt.ItemDataRole.UserRole)[1] == "Top")
-top_row.setCheckState(0, Qt.CheckState.Checked); app.processEvents(); app.processEvents()
-ok(len(A.plane_tags.items) == 3, "  ... and ticked again")
+
+
+def wplane_row(name):
+    return next(root.child(i) for i in range(root.childCount())
+                if (root.child(i).data(0, Qt.ItemDataRole.UserRole) or ("",))[0] == "wplane" and root.child(i).data(0, Qt.ItemDataRole.UserRole)[1] == name)
+
+
+wplane_row("Top").setCheckState(0, Qt.CheckState.Unchecked); app.processEvents(); app.processEvents()
+ok(plane_actors(A.plotter, "Top") == ([], []) and plane_actors(A.plotter, "Front")[0] != [], "assembly: a plane unticked in the tree loses fill, outline and letter")
+wplane_row("Top").setCheckState(0, Qt.CheckState.Checked); app.processEvents(); app.processEvents()
+ok(plane_actors(A.plotter, "Top")[0] != [], "  ... and ticked again")
 asm_refs.set_show(A, "planes", False)
-ok(A.plane_tags.items == [] and letters_in(A.plotter) == [], "assembly: Show > Planes off: no letters")
+ok(all(plane_actors(A.plotter, n) == ([], []) for n in NAMES), "assembly: Show > Planes off: no planes, no letters")
 asm_refs.set_show(A, "planes", True)
-ok(len(A.plane_tags.items) == 3, "  ... and back on")
+ok(all(plane_actors(A.plotter, n)[0] != [] for n in NAMES), "  ... and back on")
+
 # an assembly reference plane is drawn but gets no letter
 mt = A.mini
 
@@ -225,7 +260,11 @@ def find(kind, key=None):
 
 asm_refs.start(A, "refplane"); mt.clicked(find("wplane", "Front")); A.rg["d"] = "25"; asm_refs.refresh(A); asm_refs.ok(A)
 ok(len(A.asm.refs) == 1 and any(g["type"] == "plane" and g["label"] == A.asm.refs[0]["name"] for g in A.world_geo), "assembly: a reference plane exists and is drawn")
-ok([it["name"] for it in A.plane_tags.items] == ["Front", "Top", "Right"], "  ... with no letter of its own")
+ref_col = asm_refs.REF_COL
+mine = [a for a in A.plotter.renderer.actors.values() if a.GetMapper() is not None and a.GetMapper().GetInput() is not None
+        and np.allclose(a.GetProperty().GetColor(), ref_col, atol=0.005)]
+lines = [a.GetMapper().GetInput() for a in mine if a.GetMapper().GetInput().GetNumberOfLines() > 0]
+ok(len(mine) == 2 and len(lines) == 1 and lines[0].GetNumberOfLines() == 1, "  ... as a plain square with a plain outline (one ring): no letter cut into it")
 
 print()
 if FAILS:

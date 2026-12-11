@@ -1,159 +1,85 @@
 """
-planetag.py - the letters F, T and R on the Front, Top and Right planes (SolidWorks' way of telling the three origin planes apart).
+planetag.py - the three origin planes (Front, Top, Right) as the part window and the assembly window draw them: a translucent square with a thin
+outline, and the letter F, T or R cut out of the square's top right corner.
 
-The part window and the assembly window both draw the three origin planes as translucent squares.  With only their colours to go by, nothing in
-the view says which square is which - a problem when a mate or a sketch asks for "a plane".  A letter in the plane's own (darker) colour sits at
-whichever corner of the square is top right ON THE SCREEN, a little inside the square, and moves to another corner as the view turns.
+The letter lies IN the plane (it is part of the plane's geometry, like lettering on glass): the fill has a hole in the shape of the letter, and the
+letter's edge is outlined with the same thin line as the square.  It reads correctly from the side the plane's normal points to (the side the standard
+Front / Top / Right views look from) and mirrored from behind, and it turns, shrinks and grows with the plane.  It is 8.25 % of the plane's side tall
+and sits 3 % of the side from the top and the right edge.  Only the three origin planes get a letter: reference planes keep their names (Plane1 ...) and
+a component's own planes are not drawn in the view.
 
-Only the three origin planes get a letter: reference planes keep their names (Plane1 ...) and a component's own planes are not drawn in the view.
+The letter shapes are numbers (planetag_glyphs.py, made by tools/make_planetag_glyphs.py), so nothing here needs a font or another library.
 
 How a window uses it:
-    tags = planetag.tags_for(win)                      # one PlaneTags per window, kept as win.plane_tags
-    tags.set([(name, rgb, corners_xyz_4x3), ...])      # after the planes were drawn (the scene was cleared first, which removes the old letters)
-    tags.set_scale(k)                                  # the part window grows the planes about the origin; the letters follow
+    fill, edge = planetag.draw_plane(pl, pv, "Front", half_side, rgb, opacity, line_width, pickable)      # centred on the origin
 """
 import numpy as np
 
-import viewpick
+import planetag_glyphs
 
 LETTER = {"Front": "F", "Top": "T", "Right": "R"}
-FONT = 17                   # pixels
-PAD = 16.0                  # pixels from the corner towards the middle of the square
-MIN_DIAGONAL = 26.0         # a square drawn smaller than this (pixels, corner to middle) gets no letter: it would only be clutter
-DARKEN = 0.66               # the plane colours are pale; the letter wears a deeper shade of the same hue so it reads on the light background
+
+# In-plane frame of each origin plane: (right, up, normal).  Right-handed (right x up = normal), the way the standard view that looks at the plane sees it:
+# Front looks along +Y (normal -Y), Top looks down (normal +Z), Right looks along -X (normal +X).
+FRAMES = {"Front": ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, -1.0, 0.0)),
+          "Top": ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+          "Right": ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))}
 
 
-def letter_colour(rgb):
-    return tuple(min(1.0, max(0.0, float(c) * DARKEN)) for c in rgb)
+def frame(name):
+    """(right, up, normal) of an origin plane as arrays."""
+    r, u, n = FRAMES[name]
+    return np.array(r), np.array(u), np.array(n)
 
 
-def corners_of(mesh):
-    """The four corners of a square plane mesh (the points farthest from its middle)."""
-    pts = np.asarray(mesh.points, float)
-    c = pts.mean(axis=0)
-    d = np.linalg.norm(pts - c, axis=1)
-    far = pts[d >= 0.999 * d.max()]
-    out = []
-    for p in far:
-        if not any(np.linalg.norm(p - q) < 1e-6 * max(1.0, d.max()) for q in out):
-            out.append(p)
-    return np.array(out[:4], float)
+def to_world(name, uv, half):
+    """Points (n, 2) in the plane's own units (half side = 1) -> world coordinates of the plane centred on the origin with the half side `half`."""
+    r, u, _n = frame(name)
+    uv = np.asarray(uv, float).reshape(-1, 2)
+    return (uv[:, 0:1] * r + uv[:, 1:2] * u) * float(half)
 
 
-def square_corners(centre, x, y, h):
-    """Corners of the square with the middle `centre`, in-plane axes x and y and half side h."""
-    p, x, y = (np.asarray(v, float) for v in (centre, x, y))
-    return np.array([p - x * h - y * h, p + x * h - y * h, p + x * h + y * h, p - x * h + y * h])
+def square_corners(name, half):
+    """The four corners of the plane (world coordinates), going round."""
+    return to_world(name, [(-1, -1), (1, -1), (1, 1), (-1, 1)], half)
 
 
-def screen_spot(P, centre_px):
-    """Where the letter of a square goes: P (4, 2) are its corners in pixels, centre_px its middle.  Returns (x, y) or None when it cannot be placed."""
-    if not np.all(np.isfinite(P)) or not np.all(np.isfinite(centre_px)):
-        return None
-    k = int(np.argmax(P[:, 0] + P[:, 1]))              # top right on the screen (y grows upwards in display coordinates)
-    corner = P[k]
-    v = np.asarray(centre_px, float) - corner
-    n = float(np.linalg.norm(v))
-    if n < MIN_DIAGONAL:
-        return None
-    return tuple(corner + v / n * min(PAD, 0.45 * n))
+def fill_data(name, half):
+    """The translucent fill: the square with the letter cut out.  Returns (points (n, 3), faces) for pyvista (faces = [3, a, b, c, ...])."""
+    g = planetag_glyphs.GLYPHS[name]
+    pts = to_world(name, g["verts"], half)
+    faces = np.array([[3, a, b, c] for a, b, c in g["tris"]], dtype=np.int64).ravel()
+    return pts, faces
 
 
-class PlaneTags:
-    """The letters of one window.  They are text actors in screen coordinates, repositioned just before every render of the view."""
-
-    def __init__(self, plotter):
-        self.pl = plotter
-        self.items = []             # {"name", "actor", "corners" (4, 3), "centre" (3,)}
-        self.scale = 1.0
-        self.obs = None             # (renderer, observer id)
-
-    # ----------------------------------------------------------------------------------------- setting up
-    def clear(self):
-        for it in self.items:
-            try:
-                self.pl.remove_actor(it["actor"], render=False)
-            except Exception:
-                pass
-        self.items = []
-        self.scale = 1.0
-
-    def set(self, specs):
-        """specs: (name, rgb, corners (4, 3)) for each plane that is drawn.  The letters of the planes not listed are removed."""
-        self.clear()
-        for nm, rgb, corners in specs:
-            if nm not in LETTER:
-                continue
-            corners = np.asarray(corners, float).reshape(4, 3)
-            try:
-                actor = self.pl.add_text(LETTER[nm], position=(0, 0), font_size=FONT, color=letter_colour(rgb), name="planetag_" + nm,
-                                         shadow=False, render=False)
-                tp = actor.GetTextProperty()
-                tp.SetBold(True)
-                tp.SetJustificationToCentered()
-                tp.SetVerticalJustificationToCentered()
-                actor.SetPickable(False)
-                actor.SetVisibility(False)
-            except Exception:
-                continue
-            self.items.append({"name": nm, "actor": actor, "corners": corners, "centre": corners.mean(axis=0)})
-        self.hook()
-        self.place()
-
-    def set_scale(self, k):
-        """The planes were scaled by k about the origin."""
-        self.scale = float(k)
-        self.place()
-
-    def hook(self):
-        """Reposition the letters before every render, so they follow the camera exactly (no lag, no extra render)."""
-        try:
-            ren = self.pl.renderer
-            if self.obs is not None:
-                try:
-                    self.obs[0].RemoveObserver(self.obs[1])
-                except Exception:
-                    pass
-                self.obs = None
-            if self.items:
-                self.obs = (ren, ren.AddObserver("StartEvent", self.place))
-        except Exception:
-            self.obs = None
-
-    # ----------------------------------------------------------------------------------------- placing
-    def place(self, *_a):
-        try:
-            if not self.items:
-                return
-            w, h = self.pl.renderer.GetSize()
-            if w < 2 or h < 2:                  # the window is not sized yet (the first render): the next render places the letters
-                for it in self.items:
-                    it["actor"].SetVisibility(False)
-                return
-            k = self.scale
-            pts = np.vstack([it["corners"] * k for it in self.items] + [it["centre"][None, :] * k for it in self.items])
-            P = viewpick.project_display(self.pl, pts)
-            n = len(self.items)
-            for i, it in enumerate(self.items):
-                spot = screen_spot(P[4 * i:4 * i + 4], P[4 * n + i])
-                it["spot"] = spot
-                if spot is None:
-                    it["actor"].SetVisibility(False)
-                else:
-                    it["actor"].SetPosition(spot[0], spot[1])
-                    it["actor"].SetVisibility(True)
-        except Exception:
-            pass
-
-    def visible(self):
-        """The letters now shown: {'Front': 'F', ...}."""
-        return {it["name"]: LETTER[it["name"]] for it in self.items if it["actor"].GetVisibility()}
+def ring_list(name, half):
+    """The outline: the square, then the letter's edge (and the R's counter).  A list of closed rings, each (k, 3) with the first point repeated."""
+    out = [np.vstack([square_corners(name, half), square_corners(name, half)[:1]])]
+    for ring in planetag_glyphs.GLYPHS[name]["rings"]:
+        p = to_world(name, ring, half)
+        out.append(np.vstack([p, p[:1]]))
+    return out
 
 
-def tags_for(win):
-    """The window's PlaneTags (made the first time)."""
-    t = getattr(win, "plane_tags", None)
-    if t is None or t.pl is not win.plotter:
-        t = PlaneTags(win.plotter)
-        win.plane_tags = t
-    return t
+def edge_data(name, half):
+    """The outline as (points (n, 3), lines) for pyvista (one polyline per ring)."""
+    pts, lines, n0 = [], [], 0
+    for r in ring_list(name, half):
+        pts.append(r)
+        lines += [len(r)] + list(range(n0, n0 + len(r)))
+        n0 += len(r)
+    return np.vstack(pts), np.array(lines, dtype=np.int64)
+
+
+def draw_plane(pl, pv, name, half, rgb, opacity, line_width=1.25, pickable=False):
+    """Draw one origin plane (centred on the origin, half side `half`) in plotter `pl`.  Returns (fill actor, outline actor); only the fill is pickable
+    (when `pickable`), the outline never is."""
+    pts, faces = fill_data(name, half)
+    fill = pv.PolyData(pts, faces=faces)
+    a = pl.add_mesh(fill, color=tuple(rgb), opacity=float(opacity), pickable=bool(pickable), lighting=False, reset_camera=False)
+    epts, lines = edge_data(name, half)
+    edge = pv.PolyData()
+    edge.points = epts
+    edge.lines = lines
+    e = pl.add_mesh(edge, color=tuple(rgb), line_width=float(line_width), pickable=False, lighting=False, reset_camera=False)
+    return a, e
