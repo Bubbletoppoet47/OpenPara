@@ -15,7 +15,7 @@ import sl_export
 import sl_read
 import sl_view
 
-UP_CHOICES = (("Guess from the shape", None), ("+Z of the LiDAR", (0, 0, 1)), ("-Z of the LiDAR", (0, 0, -1)), ("+Y of the LiDAR", (0, 1, 0)), ("-Y of the LiDAR", (0, -1, 0)),
+UP_CHOICES = (("Automatic (IMU gravity, else the shape)", None), ("+Z of the LiDAR", (0, 0, 1)), ("-Z of the LiDAR", (0, 0, -1)), ("+Y of the LiDAR", (0, 1, 0)), ("-Y of the LiDAR", (0, -1, 0)),
               ("+X of the LiDAR", (1, 0, 0)), ("-X of the LiDAR", (-1, 0, 0)))
 COLOUR_CHOICES = (("Height", "height"), ("How bright the LiDAR saw it", "intensity"), ("One colour", "flat"))
 ERROR_COLOUR = "#d6453d"
@@ -117,10 +117,20 @@ class SlamTab(QWidget):
         self.deskew = QCheckBox("Straighten each scan for the motion")
         self.deskew.setChecked(True)
         self.deskew.setToolTip("A scan takes a moment, and the rig moves meanwhile.  This moves each point to where it would be had the rig kept still.")
+        self.use_imu = QCheckBox("Level the map with the IMU's gravity")
+        self.use_imu.setChecked(True)
+        self.use_imu.setToolTip("When the recording has an IMU, its accelerometer says which way is up in every scan, and that keeps a long run from tilting.  It is used only when the IMU's turns "
+                                "agree with the LiDAR's; the line under the map says whether it was.  The rig must have been turned about more than one axis.")
+        self.close_loops = QCheckBox("Close loops when the rig comes back")
+        self.close_loops.setChecked(True)
+        self.close_loops.setToolTip("When the rig comes back to a place it has seen, its scan is placed on the earlier map there and the whole path is adjusted so that both agree.  "
+                                    "The gap that was found is shown under the map.  Needs a walk of at least 10 s that comes back.")
         for label, w in (("Scan length", self.scan_s), ("Map detail", self.voxel), ("Furthest point", self.max_range), ("Nearest point", self.min_range), ("From", self.from_s),
                          ("To", self.to_s)):
             form.addRow(label, w)
         form.addRow(self.deskew)
+        form.addRow(self.use_imu)
+        form.addRow(self.close_loops)
         col.addWidget(g)
 
         row = QHBoxLayout()
@@ -290,7 +300,8 @@ class SlamTab(QWidget):
     # ------------------------------------------------------------------ the map
     def params(self):
         return sl_core.Params(scan_s=self.scan_s.value(), voxel=self.voxel.value(), max_range=self.max_range.value(), min_range=self.min_range.value(),
-                              start_s=self.from_s.value(), end_s=self.to_s.value(), deskew=self.deskew.isChecked()).checked()
+                              start_s=self.from_s.value(), end_s=self.to_s.value(), deskew=self.deskew.isChecked(), use_imu=self.use_imu.isChecked(),
+                              close_loops=self.close_loops.isChecked()).checked()
 
     def build_map(self):
         if self.rec is None:
@@ -303,6 +314,8 @@ class SlamTab(QWidget):
     def _built(self, res):
         self.result = res
         up = self.up.currentData()
+        if up is None and res.up is not None:                                    # automatic: the IMU's gravity when it was used (else the viewer guesses from the shape)
+            up = res.up
         self.view.set_cloud(res.points, res.intensity, res.positions(), up=up)
         if not len(res.points):
             self._say("Nothing could be placed: the recording has too few LiDAR points in the part chosen (nearest and furthest point, from and to).", bad=True)
@@ -314,7 +327,7 @@ class SlamTab(QWidget):
             return
         vec = self.up.currentData()
         if vec is None:
-            vec = sl_core.up_from_shape(self.result.points, self.result.positions())
+            vec = self.result.up if self.result.up is not None else sl_core.up_from_shape(self.result.points, self.result.positions())
         self.view.set_up(vec, refit=True)
 
     # ------------------------------------------------------------------ saving

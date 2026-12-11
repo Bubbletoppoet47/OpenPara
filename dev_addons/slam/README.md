@@ -25,26 +25,38 @@ placed": it keeps the guessed place and its points are not added to the map.
 ## What has been checked, and what has not
 * Checked on made-up data only: a room with a known path (the map comes out within about 3 mm of the truth, turns within 0.1 degree), and the Annotator's simulated recording of a rig walking
   0.6 m/s for 4 s (found 2.3 to 2.4 m).
-* **Not checked on a real recording from the Gimble's L2.** Its real scan pattern, clocks and noise may need other settings; the first thing to try is the scan length (first choice 0.2 s: on the
+* IMU and loops: checked on a made-up room with a synthetic IMU (unknown mounting, noise) and a walk in circles; also on a path that was bent on purpose (the gap of 0.28 m / 7 degrees closes to 0.02 m / 0.1 degree), and on a tilting path.
+* **Not checked on a real recording from the Gimble's L2.** The real IMU's mounting, axes, noise and clock offset are unknown, and so is how much a real walk drifts. Its real scan pattern, clocks and noise may need other settings; the first thing to try is the scan length (first choice 0.2 s: on the
   made-up recording 0.1 s left too little of the view in one scan and the path jumped about, 0.15 s and longer held steady).
 
+## The second look: IMU and loops
+After all scans are placed, the map is looked at once more (checkbox choices in the tab: "Level the map with the IMU's gravity" and "Close loops when the rig comes back").
+* **IMU, how the rig's own turns and the LiDAR's turns are compared.** Where the LiDAR turned between two scans, the gyro turned the same way in the IMU's own axes. How the IMU is mounted on the LiDAR is not known,
+  so it is *worked out from the recording* (needs the rig to have turned at least 20 degrees about more than one axis; if not, the IMU is not used and the notes say so). A mounting that does not fit (turns too
+  unlike, scale off) is left out. The IMU is used **after** the scans were placed, never to guess where the next scan goes.
+* **Gravity.** The accelerometer, in stretches where the rig is not being pushed (its size is near 1 g), says which way is down. Every scan that has such a stretch votes; if they agree once turned into the map,
+  the map is levelled with it and "Up is: Automatic" uses it instead of a guess from the shape. If they do not agree (wrong mounting, a rig that is always shaken) gravity is left out.
+* **Loops.** About every second the scan is tried against what was seen at least 10 s and 5 m of path earlier, near the same place. A match counts only if enough points have partners, the gap is small, and a second
+  look a moment later gives the same correction. The scans are then moved the least that makes all the step links, the loops and gravity fit together (a pose graph, solved with scipy's least squares); a loop
+  that still does not fit after that is dropped. The map is built again from the moved scans. The tab says how many loops were found, how many used, and how far the loop gaps closed.
+
 ## What it does not do yet
-* **The IMU is not used.** Only the shape of what the LiDAR sees places the scans, so a very fast turn, or a place with nothing to hold on to (an empty field, a long smooth
-  corridor) loses the rig. The IMU is the next thing to add.
-* **No loop closing.** Coming back to a place already seen does not pull the map straight, so a long walk drifts a little.
-* **Moving things** (a person walking by) are not told from still ones and leave a smear.
-* **No colour from the camera, no surface mesh, no loading of a saved map.** Saving is for other programs (CloudCompare, MeshLab, Blender).
-* Speed: the numbers are worked out in Python (numpy, scipy). A long recording takes minutes; Scan length and Map detail are the knobs.
-* Which way is up is a guess from the shape of the map (rooms and streets are wider than they are high); a long corridor can fool it, and the "Up is" box then says it.
+* **The IMU does not help placing a scan.** A very fast turn, or a place with nothing to hold on to (an empty field, a long smooth corridor), still loses the rig.
+* **Moving things** (a person walking by) are not told from still ones and leave a smear. A static scene is assumed.
+* **No colour from the camera, no loading of a saved map.** Saving is for other programs (CloudCompare, MeshLab, Blender), or the Mesh viewer's "Build surface" (it reads the saved `.ply` and the path `.csv`).
+* Speed: the numbers are worked out in Python (numpy, scipy). A long recording takes minutes; Scan length and Map detail are the knobs. Loop closing adds a few seconds on a short walk.
+* Which way is up falls back to a guess from the shape of the map when the IMU cannot say; a long corridor can fool it, and the "Up is" box then says it.
 
 ## Files
 | file | what |
 |---|---|
 | `sl_core.py` | the matching: scans, the map (one point per cube), placing a scan on the map, the run, which way is up. numpy and scipy only, no Qt. |
+| `sl_imu.py` | the IMU of a recording: turn between two moments from the gyro, which way is down from the accelerometer. |
+| `sl_graph.py` | the second look: the IMU's mounting, gravity, finding loops, the pose graph and its solving. |
 | `sl_export.py` | `.ply`, `.xyz` and path files out (and `.ply` back in for checking). No Qt. |
 | `sl_render.py` | the map as a picture (3D and top), colours from the palette. numpy only, no Qt. |
 | `sl_read.py` | opens a recording with the Annotator add-on's reader, and says in words when it cannot. |
 | `sl_view.py` | the widget that shows the picture and takes the mouse. |
 | `sl_tab.py` | the tab. `make_tab(path)` is the factory in `addon.json`. |
 
-Tests (repository root): `test_slam_core.py` (no Qt), `test_slam_render.py` (no Qt), `test_slam_tab.py` (the tab found from its folder, a made-up recording opened, built, looked at and saved).
+Tests (repository root): `test_slam_core.py` (no Qt), `test_slam_loop.py` (IMU, loops, gravity; no Qt; made-up rooms from `tests_support/scan_sim.py`), `test_slam_render.py` (no Qt), `test_slam_tab.py` (the tab found from its folder, a made-up recording opened, built, looked at and saved).

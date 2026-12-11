@@ -153,14 +153,16 @@ assert len(set(map(tuple, np.floor(vm2.points() / 0.1).astype(int).tolist()))) =
 # ---------------------------------------------------------------------------------------------------------------- placing scans on a path with known poses
 scans, truth = make_scans(seconds=10.0)
 calls = []
-res = sc.build_map(scans, sc.Params(), progress=lambda d, t, s: calls.append((d, t)), total=len(scans))
+res = sc.build_map(scans, sc.Params(), progress=lambda d, t, s: calls.append((d, t, s)), total=len(scans))
 te, re = errors(res, truth)
 print("plain path: translation error mean %.3f max %.3f m, rotation max %.2f deg, %d points, %.1f s" % (te.mean(), te.max(), re.max(), len(res.points), res.seconds))
 assert len(res.poses) == len(scans) == len(res.times) == len(res.lost) and res.lost_count() == 0 and res.scans_used == len(scans)
 assert te.max() < 0.15 and te.mean() < 0.06, (te.mean(), te.max())
 assert re.max() < 1.5, re.max()
 assert len(res.points) > 5000 and res.intensity.shape == (len(res.points),) and res.intensity.dtype == np.uint8
-assert calls and calls[-1] == (len(scans), len(scans)) and [d for d, _t in calls] == sorted(d for d, _t in calls), calls[-3:]
+first = [(d, t) for d, t, s in calls if s.startswith("Scan ") or s in ("Done", "Stopped")]            # the placing; the second look (loops, the map built again) reports after it
+assert first and first[-1] == (len(scans), len(scans)) and [d for d, _t in first] == sorted(d for d, _t in first), first[-3:]
+assert all(0 <= d <= t for d, t, _s in calls if t), "no report is further along than its total"
 assert abs(res.path_length() - sum(np.linalg.norm(np.diff(np.array([t[:3, 3] for t in truth]), axis=0), axis=1))) < 0.5, "the path is as long as the true one"
 ex_lo, ex_hi = res.extent()
 assert 10 < (ex_hi - ex_lo)[0] < 20, "the map is the size of the room (14 m)"

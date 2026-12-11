@@ -7,9 +7,11 @@ shifted) until its points lie on the map of the scans before it; that move says 
     scans_of(rec, params)     the scans of a recording opened with the Annotator's bf_session.Recording (its points, the time of each point inside its scan)
     build_map(scans, params)  the whole run -> MapResult: the pose of the rig at every scan, the map as points, and what could not be placed
 
-What it does NOT do (this is the first, simple version): it does not use the IMU, it does not close loops (coming back to a place it has seen), and it does not tell moving things
-from still ones, so a map made over a long walk drifts a little and a person who walked by leaves a smear.  The map is in the frame of the LiDAR as it was in the first scan:
-which way is up is for the viewer to say (see up_rotation).
+What it does NOT do: it does not tell moving things from still ones, so a person who walked by leaves a smear (a map is of a STATIC scene).  Placing one scan after another
+drifts a little, so after the run sl_graph.close looks at the whole of it: where the rig came back to a place it had seen, the scan is placed on the map of that place and the path is
+adjusted so that both hold (a LOOP CLOSURE), and where the IMU's accelerometer can be trusted it says which way is up in every scan, which keeps the map level.  Both are checked
+before they are used and the summary says what was used.  The map is in the frame of the LiDAR as it was in the first scan: which way is up comes from the IMU when it was used,
+else it is for the viewer to say (see up_rotation).
 
 How a scan is placed (the idea of KISS-ICP, with the match made along the surface): the rig is taken to keep the speed it had (so the first guess is "as far again as last
 time"); the points of the scan are first straightened for that motion (the scan takes 0.1 s, and the rig moves meanwhile); then each point is matched to its nearest map point and
@@ -47,6 +49,12 @@ class Params:
     start_s: float = 0.0            # use the recording from this second ...
     end_s: float = 0.0              # ... to this one (0 = to the end)
     deskew: bool = True             # straighten the points of a scan for the motion during it
+    use_imu: bool = True            # level the map with the IMU's gravity (when the recording has an IMU that agrees with the LiDAR)
+    close_loops: bool = True        # when the rig comes back to a place it has seen, place the scan on the earlier map and adjust the path
+    loop_radius: float = 2.0        # a loop is looked for where the rig is within this (m) of the earlier path, plus 3 % of the way gone (drift)
+    loop_min_s: float = 10.0        # ... at least this many seconds later
+    loop_min_arc: float = 5.0       # ... and at least this far (m) along the path
+    loop_every_s: float = 1.0       # the rig is looked at for a loop this often
 
     def checked(self):
         """The same settings with every number held to what the maths can take."""
@@ -59,18 +67,26 @@ class Params:
         p.iterations = int(min(max(p.iterations, 1), 200))
         p.start_s = float(max(p.start_s, 0.0))
         p.end_s = float(max(p.end_s, 0.0))
+        p.loop_radius = float(min(max(p.loop_radius, 0.2), 50.0))
+        p.loop_min_s = float(min(max(p.loop_min_s, 2.0), 3600.0))
+        p.loop_min_arc = float(min(max(p.loop_min_arc, 0.5), 10000.0))
+        p.loop_every_s = float(min(max(p.loop_every_s, p.scan_s), 30.0))
+        p.use_imu, p.close_loops = bool(p.use_imu), bool(p.close_loops)
         return p
 
 
 class Scan:
     """The points of one stretch of the recording: pts (N,3) in the LiDAR's own axes, `s` (N,) where in the scan each was measured (0 = start, 1 = end),
-    `inten` (N,) uint8, `t` the time of the middle of the scan (seconds from the start of the recording)."""
+    `inten` (N,) uint8, `t` the time of the middle of the scan (seconds from the start of the recording); and, when the recording has an IMU: `up`, `up_w`, `dR`."""
 
-    def __init__(self, pts, s, inten, t):
+    def __init__(self, pts, s, inten, t, up=None, up_w=0.0, dR=None):
         self.pts = np.asarray(pts, np.float32).reshape(-1, 3)
         self.s = np.asarray(s, np.float32).reshape(-1)
         self.inten = np.asarray(inten, np.uint8).reshape(-1)
         self.t = float(t)
+        self.up = None if up is None else np.asarray(up, float).reshape(3)       # from the IMU, in the IMU's axes: which way the accelerometer pushes (up, when still)
+        self.up_w = float(up_w)                                                  # how far that can be trusted, 0..1
+        self.dR = None if dR is None else np.asarray(dR, float).reshape(3, 3)    # how the IMU turned since the scan before (its axes)
 
 
 @dataclass
@@ -84,6 +100,10 @@ class MapResult:
     params: Params = field(default_factory=Params)
     scans_used: int = 0
     cancelled: bool = False
+    up: object = None               # (3,) which way is up in the map's axes, from the IMU's gravity (None when the IMU was not used)
+    loops: list = field(default_factory=list)       # the loop closures that were found (sl_graph.Loop), each with the gap it showed
+    notes: list = field(default_factory=list)       # what the IMU and the loops did, in words
+    poses_before: object = None     # the poses as placed one after the other, before the path was adjusted (None when it was not)
 
     def path_length(self):
         """How far the rig went (m), along the path of the placed scans."""
@@ -107,7 +127,14 @@ class MapResult:
         size = "" if ex is None else "  Size %.1f x %.1f x %.1f m." % tuple(ex[1] - ex[0])
         lost = f"  {self.lost_count()} could not be placed." if self.lost_count() else ""
         return (f"{len(self.points):,} map points from {self.scans_used} scans; the rig went {self.path_length():.1f} m.{size}{lost}  Took {self.seconds:.1f} s."
-                + ("  Stopped early." if self.cancelled else ""))
+                + ("  Stopped early." if self.cancelled else "") + ("  " + "  ".join(self.notes) if self.notes else ""))
+
+    def loop_gap(self):
+        """(before m, before degrees, after m, after degrees): how far out the path was where it came back to a place (the biggest of the loops), and how far out it is now.
+        None when no loop was closed."""
+        if not self.loops:
+            return None
+        return (max(l.gap_m for l in self.loops), max(l.gap_deg for l in self.loops), max(l.after_m for l in self.loops), max(l.after_deg for l in self.loops))
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ turns
@@ -361,14 +388,26 @@ def _in_range(scan, p):
     return np.isfinite(r) & (r >= p.min_range) & (r <= p.max_range)
 
 
-def build_map(scans, params=None, progress=None, cancel=None, total=None):
+def build_map(scans, params=None, progress=None, cancel=None, total=None, rescans=None):
     """Places every scan (an iterable of Scan, in order of time) and returns a MapResult.
-    progress(done, total, text) is called now and then; cancel() returning True stops the run (what is done so far is returned)."""
+    progress(done, total, text) is called now and then; cancel() returning True stops the run (what is done so far is returned).
+    Afterwards (params.close_loops / params.use_imu) the whole run is looked at once more (sl_graph.close): loops are closed and the map is levelled with gravity, and then the map is
+    built again from the scans on their adjusted poses.  `rescans` is a function that gives the same scans again for that (a list is read twice as it is; any other iterable is kept)."""
     p = (params or Params()).checked()
     t_start = time.perf_counter()
     vmap = VoxelMap(p.voxel)
     near = _Near()
     times, poses, lost = [], [], []
+    thins, deltas, ups, upw, dRs = [], [], [], [], []              # what the second look needs of every scan
+    which = []                                                      # the number (in the scans given) of the scan of each pose
+    again = p.close_loops or p.use_imu
+    kept = None
+    if again and rescans is None:
+        if isinstance(scans, (list, tuple)):
+            rescans = lambda: scans                                  # noqa: E731
+        else:
+            kept = []
+            rescans = lambda: kept                                   # noqa: E731
     T_prev = np.eye(4)
     delta = np.eye(4)                       # how the rig moved between the last two scans: the guess for the next
     sum_sq, n_dev = 0.0, 0
@@ -376,6 +415,8 @@ def build_map(scans, params=None, progress=None, cancel=None, total=None):
     cancelled = False
     used = 0
     for k, scan in enumerate(scans):
+        if kept is not None:
+            kept.append(scan)
         if cancel is not None and cancel():
             cancelled = True
             break
@@ -387,14 +428,21 @@ def build_map(scans, params=None, progress=None, cancel=None, total=None):
                 times.append(scan.t)
                 poses.append(T_prev.copy())
                 lost.append(True)
+                which.append(k)
+                thins.append(np.zeros((0, 3), np.float32))
+                deltas.append(delta.copy())
+                ups.append(scan.up)
+                upw.append(scan.up_w)
+                dRs.append(scan.dR)
             continue
+        delta_used = delta.copy()
         flat = deskew(pts, s, delta) if (p.deskew and poses) else pts
+        src, _i, _c = voxel_thin(flat, p.match_voxel)
         if not poses:                                                            # the first scan is the start of the map
             T = np.eye(4)
             ok = True
         else:
             guess = orthonormal(T_prev @ delta)
-            src, _i, _c = voxel_thin(flat, p.match_voxel)
             tgt = near.get(vmap, guess[:3, 3], p.max_range + 5.0)
             T, ok = None, False
             if tgt is not None:
@@ -413,6 +461,12 @@ def build_map(scans, params=None, progress=None, cancel=None, total=None):
         times.append(scan.t)
         poses.append(T.copy())
         lost.append(not ok)
+        which.append(k)
+        thins.append(src.astype(np.float32) if again else None)
+        deltas.append(delta_used)
+        ups.append(scan.up)
+        upw.append(scan.up_w)
+        dRs.append(scan.dR)
         if ok:
             vmap.add(transform(T, flat), inten)
             used += 1
@@ -421,19 +475,72 @@ def build_map(scans, params=None, progress=None, cancel=None, total=None):
             progress(k + 1, total or 0, f"Scan {k + 1}" + (f" of {total}" if total else ""))
     if progress is not None:
         progress(len(poses), total or len(poses), "Done" if not cancelled else "Stopped")
-    return MapResult(times=np.array(times, float), poses=np.array(poses, float).reshape(-1, 4, 4), lost=np.array(lost, bool), points=vmap.points(), intensity=vmap.intensity(),
-                     seconds=time.perf_counter() - t_start, params=p, scans_used=used, cancelled=cancelled)
+    res = MapResult(times=np.array(times, float), poses=np.array(poses, float).reshape(-1, 4, 4), lost=np.array(lost, bool), points=vmap.points(), intensity=vmap.intensity(),
+                    seconds=time.perf_counter() - t_start, params=p, scans_used=used, cancelled=cancelled)
+    if again and not cancelled and len(poses) >= 20:
+        _second_look(res, rescans, which, thins, deltas, ups, upw, dRs, p, progress, cancel)
+        res.seconds = time.perf_counter() - t_start
+    return res
+
+
+def _second_look(res, rescans, which, thins, deltas, ups, upw, dRs, p, progress, cancel):
+    """Closes loops and levels the run (sl_graph.close); when that moved any pose, builds the map again from the scans on the adjusted poses."""
+    import sl_graph
+    gr = sl_graph.close(res.poses, res.lost, thins, ups, upw, dRs, p, progress=progress, cancel=cancel)
+    res.notes = list(gr.notes)
+    res.loops = gr.loops
+    if not gr.changed:
+        return
+    if cancel is not None and cancel():
+        return
+    res.poses_before = res.poses
+    res.poses = gr.poses
+    up = gr.up_map
+    if up is not None:                                                           # the sign of "up" from the picture: the floor is below the path
+        shape = up_from_shape(res.points, res.positions())
+        if abs(float(up @ shape)) > 0.8 and float(up @ shape) < 0:
+            up = -up
+            res.notes.append("(The accelerometer's up was turned round to agree with the floor lying below the path.)")
+    res.up = up
+    vmap = VoxelMap(p.voxel)
+    n = 0
+    total = len(res.poses)
+    pose_of = {k: i for i, k in enumerate(which)}
+    for k, scan in enumerate(rescans()):
+        i = pose_of.get(k)
+        if i is None:
+            continue
+        if cancel is not None and cancel():
+            break
+        if not res.lost[i]:
+            keep = _in_range(scan, p)
+            pts, inten, s = scan.pts[keep], scan.inten[keep], scan.s[keep]
+            if len(pts) >= MIN_PAIRS:
+                flat = deskew(pts, s, deltas[i]) if (p.deskew and i > 0) else pts
+                vmap.add(transform(res.poses[i], flat), inten)
+                n += 1
+        if progress is not None and i % 10 == 0:
+            progress(i + 1, total, f"Building the map again ({i + 1} of {total})")
+    res.points = vmap.points()
+    res.intensity = vmap.intensity()
+    res.scans_used = n
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ from a recording
-def scans_of(rec, params=None):
-    """The scans of a recording opened with bf_session.Recording: a generator of Scan.  Time is in the recording's own seconds (internal time)."""
+def scans_of(rec, params=None, with_imu=True):
+    """The scans of a recording opened with bf_session.Recording: a generator of Scan.  Time is in the recording's own seconds (internal time).
+    A recording with an IMU gives every scan its reading of up and the turn since the scan before (unless params.use_imu is off or with_imu=False)."""
     p = (params or Params()).checked()
     t = rec.pk_t
     off = rec.pk_off
     t0 = float(t[0]) + p.start_s
     t_end = float(t[-1]) if p.end_s <= 0 else min(float(t[-1]), float(t[0]) + p.end_s)
     n = max(0, int(math.ceil((t_end - t0) / p.scan_s - 1e-6)))                  # (a stretch of exactly three scans is three, whatever the rounding says)
+    imu = None
+    if with_imu and p.use_imu:
+        import sl_imu
+        imu = sl_imu.ImuTrack.of(rec)
+    prev_mid = None
     for i in range(n):
         ts = t0 + i * p.scan_s
         a = int(np.searchsorted(t, ts - _EDGE, "left"))                  # a packet exactly on the edge belongs to the scan that starts there
@@ -446,7 +553,13 @@ def scans_of(rec, params=None):
         which = np.repeat(np.arange(a, b), np.diff(off[a:b + 1]))
         tp = t[which] + rec.pt_dt[lo:hi]
         s = np.clip((tp - ts) / p.scan_s, 0.0, 1.0)
-        yield Scan(rec.pts[lo:hi], s, rec.pts_i[lo:hi], ts + 0.5 * p.scan_s - float(t[0]))
+        mid = ts + 0.5 * p.scan_s
+        up, up_w, dR = None, 0.0, None
+        if imu is not None:
+            up, up_w = imu.up_between(ts, ts + p.scan_s)
+            dR = imu.rotation_between(prev_mid, mid) if prev_mid is not None else None
+        prev_mid = mid
+        yield Scan(rec.pts[lo:hi], s, rec.pts_i[lo:hi], mid - float(t[0]), up=up, up_w=up_w, dR=dR)
 
 
 def scan_count(rec, params=None):
@@ -458,7 +571,7 @@ def scan_count(rec, params=None):
 
 def build_from_recording(rec, params=None, progress=None, cancel=None):
     p = (params or Params()).checked()
-    return build_map(scans_of(rec, p), p, progress=progress, cancel=cancel, total=scan_count(rec, p))
+    return build_map(scans_of(rec, p), p, progress=progress, cancel=cancel, total=scan_count(rec, p), rescans=lambda: scans_of(rec, p, with_imu=False))
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ which way is up

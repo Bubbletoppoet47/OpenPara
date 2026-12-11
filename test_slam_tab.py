@@ -128,11 +128,11 @@ assert v.colour_mode == "intensity" and not np.array_equal(a, v.picture(300, 200
 w.colour.setCurrentIndex(cols["flat"])
 assert v.colour_mode == "flat"
 ups = {w.up.itemText(i): i for i in range(w.up.count())}
-assert "Guess from the shape" in ups and "+Z of the LiDAR" in ups
+assert "Automatic (IMU gravity, else the shape)" in ups and "+Z of the LiDAR" in ups
 R0 = v.up_matrix().copy()
 w.up.setCurrentIndex(ups["+X of the LiDAR"])
 assert np.allclose(v.up, [1, 0, 0]) and np.allclose(v.up_matrix() @ np.array([1.0, 0, 0]), [0, 0, 1]), "the choice of up stands the map that way up"
-w.up.setCurrentIndex(ups["Guess from the shape"])
+w.up.setCurrentIndex(ups["Automatic (IMU gravity, else the shape)"])
 assert abs(np.linalg.norm(v.up) - 1) < 1e-9
 
 # saving
