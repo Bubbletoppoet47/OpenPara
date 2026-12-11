@@ -277,7 +277,7 @@ def _fill_pockets(free3, unknown3, passes=4):
     return total
 
 
-def build_surface(points, origins, voxel=0.05, trunc=TRUNC, margin=MARGIN, keep_near=KEEP_NEAR, max_rays=MAX_RAYS, max_cells=MAX_CELLS, progress=None, _debug=None):
+def build_surface(points, origins, voxel=0.05, trunc=TRUNC, margin=MARGIN, keep_near=KEEP_NEAR, max_rays=MAX_RAYS, max_cells=MAX_CELLS, progress=None):
     """The surface mesh of a scan.  `points` (N,3) and `origins` (N,3): where each point was seen from.  `voxel`: size of a cube (m).  keep_near=None keeps the whole boundary of the
     empty space, also where nothing was measured.  progress(text, fraction) may raise Cancelled.  Raises SurfaceError for what the person can fix."""
     t0 = _time.perf_counter()
@@ -391,8 +391,6 @@ def build_surface(points, origins, voxel=0.05, trunc=TRUNC, margin=MARGIN, keep_
         del fw
     del S, W, F
     D = D.reshape(nx, ny, nz)
-    if _debug is not None:
-        _debug.update(D=D, lo=lo, voxel=voxel)
 
     tick(progress, "Finding the surface", 0.78)
     grid = pv.ImageData(dimensions=(nx, ny, nz), spacing=(voxel, voxel, voxel), origin=tuple(lo + 0.5 * voxel))

@@ -171,6 +171,15 @@ register("model_test", "Model testing", "Component Tools",
          [CellSpec("models", "Models", "import", (), ("models",), many=True, optional=True), ("data", "Test data", "data"), ("setup", "Setup", "data"), ("analysis", "Analysis", "data"),
           ("results", "Results", "view")],
          "Runs trained models over a recorded session of the Gimble rig and compares the distance they give with the LiDAR, frame by frame", "")
+# Scan map and Mesh: a raw recording of the Gimble rig becomes a point cloud (Scan map, the Scan map add-on), and the point cloud becomes a surface whose volume can be read (Mesh, the Mesh viewer
+# add-on).  The Scan map's Recording cell is a LINK to the recording folder; its Scan cell is the point cloud and the path of the rig, written beside the project file when a map is built in
+# the window (never inside the project file).  The Mesh takes the Scan in its optional Scan cell; its Mesh cell is the mesh on the window's screen, written as an STL beside the project file.
+register("scan_map", "Scan map", "Component Tools",
+         [("recording", "Recording", "data"), ("scan", "Scan", "data", ("pointcloud",))],
+         "A 3D map of the places the rig went, built from a raw recording of the Gimble (LiDAR + IMU); gives the point cloud and the path of the rig to a Mesh block", "")
+register("mesh", "Mesh", "Component Tools",
+         [CellSpec("scan", "Scan", "import", (), ("pointcloud",), optional=True), ("mesh", "Mesh", "data", ("mesh",))],
+         "A surface made from a scan (free space carved from the path of the rig, then marching cubes), or any STL: repair, remesh, section, volume; the mesh is saved beside the project", "")
 # A study takes any number of wires into its Parameters cell: the dimensions of Parts (they change the geometry of every analysis that works on that Part) and the Setup of analyses
 # (their own inputs; the outputs recorded come from every analysis wired).  It needs at least one analysis.  The study itself is kept in the study block.
 register("study", "Parametric Study", "Design Exploration",

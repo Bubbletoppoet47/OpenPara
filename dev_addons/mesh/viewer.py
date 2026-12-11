@@ -83,6 +83,10 @@ class Viewer(QMainWindow, JobMixin):
         self.scan = None                    # a scan opened for "Scan to surface": dict(points (m), time, path_t, path_p, name, ...), see open_scan
         self.scan_view = False              # the 3D view shows the scan's points instead of the mesh
         self.scan_result = None             # the last SurfaceResult (surface.py)
+        self.mesh_version = 0               # counts the meshes that were put on the screen (a Workbench block reads it to see that the mesh changed)
+        self.mesh_origin = ""               # "shape" while the mesh is one of the test shapes, "file" while it is the file mesh_source as it was read, else "work" (a surface, an edit)
+        self.mesh_source = None
+        self._pending = ("work", None)      # what the next mesh put on the screen is (set by load_shape / open_file, taken by install)
         self._drag = None
 
         self.tabs = QTabWidget()
@@ -385,6 +389,9 @@ class Viewer(QMainWindow, JobMixin):
     def install(self, m, analysis, reset=False):
         self.scan_view = False
         self.mesh = m
+        self.mesh_version += 1
+        self.mesh_origin, self.mesh_source = self._pending
+        self._pending = ("work", None)
         if getattr(self, "bar_lbl", None) is not None:
             self.bar_lbl.setText(f"<b>{m.n_cells:,}</b> triangles")
         self.diagnosis = analysis["diag"]
@@ -418,11 +425,14 @@ class Viewer(QMainWindow, JobMixin):
                 self.corpus = shapes.corpus()
             m = self.corpus[name].copy()
             return lambda cb: m
+        self._pending = ("shape", None)
         self.mesh_job("Load", make, keep_undo=False, reset=True, clear_history=True, note=lambda m: f"Test shape '{name}' ({m.n_cells:,} triangles)")
 
     def open_file(self, path):
+        self._pending = ("work", None)
         if SF.is_cloud(path):                                       # points without triangles (what the Scan map saves): a scan, not a mesh
             return self.open_scan(path)
+        self._pending = ("file", os.path.abspath(path))
 
         def make():
             def f(cb):
@@ -538,6 +548,7 @@ class Viewer(QMainWindow, JobMixin):
             self.cb_points.setChecked(False)                         # the surface is seen without the points on it
             return f"Surface from the scan: {m.n_cells:,} triangles"
         self.scan_view = False
+        self._pending = ("work", None)
         return self.mesh_job("Build surface", make, keep_undo=True, reset=True, note=note)
 
     def open_dialog(self):

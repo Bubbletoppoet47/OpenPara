@@ -2,7 +2,7 @@
  "name": "Scan map",
  "order": 9,
  "status": "workshopping",
- "description": "Builds a 3D map from a raw recording of the Gimble rig (Record raw data): it places the LiDAR scans one after the other on what was seen before, then looks at the whole run: where the rig came back to a place it had seen it closes the loop and adjusts the path, and the IMU's gravity keeps the map level.  Shows the map from every side or from above with the path of the rig, and saves it as a point cloud (.ply or .xyz), the path (.csv) and a top view (.png).  For a still scene: it does not tell moving things from still ones (a person who walks by leaves a smear). Checked on made-up data only, not yet on a real L2 recording.",
+ "description": "Builds a 3D map from a raw recording of the Gimble rig (Record raw data): it places the LiDAR scans one after the other on what was seen before, then looks at the whole run: where the rig came back to a place it had seen it closes the loop and adjusts the path, and the IMU's gravity keeps the map level.  Shows the map from every side or from above with the path of the rig, and saves it as a point cloud (.ply or .xyz), the path (.csv) and a top view (.png).  For a still scene: it does not tell moving things from still ones (a person who walks by leaves a smear). Checked on made-up data; the one real recording tried (an outdoor walk) is lost after 8 s, so it is for a still room or object, not a walk outside, and has not been shown to work on a real L2 recording yet.",
  "requires": [],
  "tabs": [
   {

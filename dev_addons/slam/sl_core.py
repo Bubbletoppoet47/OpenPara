@@ -29,6 +29,7 @@ from scipy.spatial import cKDTree
 _OFF = 1 << 20                      # voxel numbers are packed into one integer, 21 bits each: a map may reach 1 million voxels from the start in any direction
 MAX_WEIGHT = 20.0                   # a map point is the mean of up to this many measurements (older ones fade, so a new measurement is never ignored)
 MIN_PAIRS = 40                      # fewer matched points than this and the scan is "lost"
+LOST_FADE = 0.5                     # a scan that could not be placed: the guess for the next one moves this much as far as the last (see fade)
 THRESHOLD_MIN, THRESHOLD_MAX = 0.25, 1.5     # how far (m) a point may be from its map point and still be matched
 TREE_EVERY = 4                      # the nearest-point search tree is rebuilt at least every this many scans
 NEIGHBOURS = 10                     # map points looked at to work out which way the surface faces at a point
@@ -51,6 +52,8 @@ class Params:
     deskew: bool = True             # straighten the points of a scan for the motion during it
     use_imu: bool = True            # level the map with the IMU's gravity (when the recording has an IMU that agrees with the LiDAR)
     close_loops: bool = True        # when the rig comes back to a place it has seen, place the scan on the earlier map and adjust the path
+    max_speed: float = 4.0          # a match that says the rig moved faster than this (m/s) is not believed: the scan counts as lost (a hand-held rig does not do 4 m/s)
+    max_turn: float = 180.0         # ... or turned faster than this (degrees per second)
     loop_radius: float = 2.0        # a loop is looked for where the rig is within this (m) of the earlier path, plus 3 % of the way gone (drift)
     loop_min_s: float = 10.0        # ... at least this many seconds later
     loop_min_arc: float = 5.0       # ... and at least this far (m) along the path
@@ -71,6 +74,8 @@ class Params:
         p.loop_min_s = float(min(max(p.loop_min_s, 2.0), 3600.0))
         p.loop_min_arc = float(min(max(p.loop_min_arc, 0.5), 10000.0))
         p.loop_every_s = float(min(max(p.loop_every_s, p.scan_s), 30.0))
+        p.max_speed = float(min(max(p.max_speed, 0.1), 100.0))
+        p.max_turn = float(min(max(p.max_turn, 10.0), 3600.0))
         p.use_imu, p.close_loops = bool(p.use_imu), bool(p.close_loops)
         return p
 
@@ -202,6 +207,15 @@ def inverse(T):
 
 def transform(T, pts):
     return pts @ T[:3, :3].T + T[:3, 3]
+
+
+def fade(delta, f):
+    """The move `delta` made f times as small (f = 0.5: half the shift and half the turn).  A rig that could not be placed is not taken to go on at the speed it had: that sends the
+    guess further off with every scan, out of reach of the map it has to find again; the guess slows down and stays where the rig last was seen."""
+    out = np.eye(4)
+    out[:3, :3] = rot_exp(rot_log(delta[:3, :3]) * f)
+    out[:3, 3] = delta[:3, 3] * f
+    return out
 
 
 def deskew(pts, s, delta):
@@ -432,6 +446,7 @@ def build_map(scans, params=None, progress=None, cancel=None, total=None, rescan
         pts, inten, s = scan.pts[keep], scan.inten[keep], scan.s[keep]
         if len(pts) < MIN_PAIRS:
             if poses:                                                            # nothing to place this scan with: it stays where the guess puts it
+                delta = fade(delta, LOST_FADE)
                 T_prev = orthonormal(T_prev @ delta)
                 times.append(scan.t)
                 poses.append(T_prev.copy())
@@ -458,6 +473,11 @@ def build_map(scans, params=None, progress=None, cancel=None, total=None, rescan
                 ok = T is not None
             if ok:
                 T = orthonormal(T)
+                step = inverse(T_prev) @ T
+                dt = max(scan.t - times[-1], 1e-3) if times else p.scan_s
+                if np.linalg.norm(step[:3, 3]) / dt > p.max_speed or math.degrees(rot_angle(step[:3, :3])) / dt > p.max_turn:
+                    ok = False                                                   # the match says the rig flew: a wrong match on a bare wall, not a move
+            if ok:
                 dev = inverse(guess) @ T                                         # how far the guess was from what was found
                 err = float(np.linalg.norm(dev[:3, 3])) + 2.0 * p.max_range * 0.25 * math.sin(rot_angle(dev[:3, :3]) / 2.0)
                 sum_sq += err * err
@@ -465,7 +485,8 @@ def build_map(scans, params=None, progress=None, cancel=None, total=None, rescan
                 threshold = min(THRESHOLD_MAX, max(THRESHOLD_MIN, 3.0 * math.sqrt(sum_sq / n_dev)))
                 delta = inverse(T_prev) @ T
             else:
-                T = guess
+                delta = fade(delta, LOST_FADE)
+                T = orthonormal(T_prev @ delta)
         times.append(scan.t)
         poses.append(T.copy())
         lost.append(not ok)

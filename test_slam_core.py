@@ -180,6 +180,24 @@ assert res2.lost[40] and res2.lost_count() == 1, res2.lost.nonzero()
 assert te2[41:].max() < 0.25, "after the lost scan the rig is found again (%.3f)" % te2[41:].max()
 assert res2.scans_used == len(bad) - 1 and "could not be placed" in res2.summary()
 
+# a long stretch that cannot be placed: the guess slows down and stays near where the rig last was seen (it does not fly off at the speed it had)
+gap = list(scans)
+for k in range(30, 42):
+    gap[k] = sc.Scan(np.zeros((5, 3)) + 3.0, np.zeros(5), np.zeros(5, np.uint8), scans[k].t)
+res4 = sc.build_map(gap, sc.Params(use_imu=False, close_loops=False))
+pos4 = res4.positions()
+step4 = float(np.linalg.norm(pos4[29] - pos4[28]))
+assert step4 > 0.05 and res4.lost[30:42].all() and not res4.lost[:30].any(), (step4, res4.lost.nonzero())
+assert np.linalg.norm(pos4[41] - pos4[29]) < 2.2 * step4, "12 lost scans: the guess went %.2f m from the last placed scan (one step is %.3f m)" % (np.linalg.norm(pos4[41] - pos4[29]), step4)
+f = sc.fade(sc.pose(Rz(0.4), [0.2, 0.0, 0.0]), 0.5)
+assert np.allclose(f[:3, 3], [0.1, 0, 0]) and abs(sc.rot_angle(f[:3, :3]) - 0.2) < 1e-9, "fade makes a move half as big, shift and turn"
+assert np.allclose(sc.fade(sc.pose(np.eye(3), [1.0, 2.0, 3.0]), 0.0), np.eye(4))
+
+# a match that says the rig flew is not believed (here: a limit far below the speed of the made-up walk)
+slow = sc.build_map(scans, sc.Params(use_imu=False, close_loops=False, max_speed=0.1))
+assert slow.lost_count() > len(scans) // 2, "with a speed limit far below the real speed most matches are refused (%d lost)" % slow.lost_count()
+assert sc.Params(max_speed=-1.0, max_turn=0.0).checked().max_speed == 0.1 and sc.Params(max_turn=0.0).checked().max_turn == 10.0
+
 # stopping
 n_seen = []
 

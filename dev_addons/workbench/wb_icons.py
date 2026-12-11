@@ -297,9 +297,30 @@ def _g_slicer(p):
     p.drawLine(QPointF(12, 4), QPointF(12, 6.4))
 
 
+def _g_scan_map(p):
+    p.setPen(_pen(NAVY, 1.5))
+    p.drawPolyline(_poly([(3, 4), (3, 20), (21, 20)]))
+    p.setPen(_pen(BLUE, 1.3))
+    for x, y in ((3, 7), (13, 4), (20, 10)):
+        p.drawLine(QPointF(9, 15), QPointF(x, y))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(ORANGE))
+    p.drawEllipse(QPointF(9, 15), 2.2, 2.2)
+
+
+def _g_mesh(p):
+    p.setPen(_pen(NAVY, 1.4))
+    p.setBrush(QBrush(PALE))
+    p.drawPolygon(_poly([(3, 16), (9, 6), (15, 11), (21, 4), (21, 17), (15, 20), (9, 16)]))
+    p.setPen(_pen(BLUE, 1.2))
+    p.drawLine(QPointF(9, 6), QPointF(9, 16))
+    p.drawLine(QPointF(15, 11), QPointF(15, 20))
+    p.drawLine(QPointF(9, 16), QPointF(15, 11))
+
+
 KIND_GLYPH = {"coupled": _g_coupled, "part": _g_part, "assembly": _g_assembly, "assembly2d": _g_assembly2d, "solid": _g_solid, "thermal3d": _g_thermal3d, "fluid3d": _g_fluid3d, "fea": _g_fea, "thermal": _g_thermal, "cfd": _g_cfd,
               "beam": _g_beam, "sheets": _g_sheets, "pdf": _g_pdf, "controls": _g_controls, "circuits": _g_circuits, "visualize": _g_visualize, "motor": _g_motor,
-              "trainer": _g_trainer, "trained_models": _g_trained_models, "model_test": _g_model_test, "annotator": _g_annotator, "truss": _g_truss, "study": _g_study, "drawing": _g_drawing, "slicer": _g_slicer, "document": _g_document}
+              "trainer": _g_trainer, "trained_models": _g_trained_models, "model_test": _g_model_test, "annotator": _g_annotator, "truss": _g_truss, "study": _g_study, "drawing": _g_drawing, "slicer": _g_slicer, "document": _g_document, "scan_map": _g_scan_map, "mesh": _g_mesh}
 
 
 def _g_unknown(p):

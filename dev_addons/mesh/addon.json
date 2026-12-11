@@ -2,7 +2,7 @@
  "name": "Mesh viewer",
  "order": 1,
  "status": "workshopping",
- "description": "Open, look at, repair, remesh and section STL meshes (picking, holes, shells, thickness). Being polished before it becomes a proper OpenPara add-on.",
+ "description": "Open, look at, repair, remesh and section STL meshes (picking, holes, shells, thickness), and make a surface from a scan (the point cloud and path of the rig that the Scan map saves: free space is carved from where the rig was, then marching cubes; checked on made-up rooms only). Being polished before it becomes a proper OpenPara add-on.",
  "tabs": [
   {
    "kind": "mesh",

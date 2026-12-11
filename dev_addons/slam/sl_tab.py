@@ -64,6 +64,7 @@ class SlamTab(QWidget):
         self.path = None                                   # the recording's folder, once it is read
         self.rec = None
         self.result = None
+        self.built = 0                                     # how many maps were built in this tab (a Workbench block reads it to see that there is a new one)
         self.job = None
         self._t0 = 0.0
         self._build_ui()
@@ -313,6 +314,7 @@ class SlamTab(QWidget):
 
     def _built(self, res):
         self.result = res
+        self.built += 1
         up = self.up.currentData()
         if up is None and res.up is not None:                                    # automatic: the IMU's gravity when it was used (else the viewer guesses from the shape)
             up = res.up

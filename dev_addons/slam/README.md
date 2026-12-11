@@ -20,13 +20,20 @@ It is its own add-on and has no inputs or outputs in the Workbench.
 The first scan is the start of the map. For each next scan the rig is taken to keep the speed it had, so the first guess is "as far again as last time"; the scan is straightened
 for that motion; each of its points is matched to the nearest map point (points far from any, or that are not alike, count less); the best turn and shift of the match is found;
 this is repeated until it stops changing. How far a match may reach follows how wrong the guess has been so far. A scan that finds too few partners is marked "could not be
-placed": it keeps the guessed place and its points are not added to the map.
+placed": it keeps the guessed place and its points are not added to the map. The guess for the scan after a lost one slows down (half as far as the last move, again and again), so a rig
+that cannot be found stays where it was last seen instead of flying off at the speed it had; and a match that says the rig moved faster than 4 m/s or turned faster than 180 degrees a second
+(`Params.max_speed`, `max_turn`) is not believed: the scan counts as lost.
 
 ## What has been checked, and what has not
 * Checked on made-up data only: a room with a known path (the map comes out within about 3 mm of the truth, turns within 0.1 degree), and the Annotator's simulated recording of a rig walking
   0.6 m/s for 4 s (found 2.3 to 2.4 m).
 * IMU and loops: checked on a made-up room with a synthetic IMU (unknown mounting, noise) and a walk in circles; also on a path that was bent on purpose (the gap of 0.28 m / 7 degrees closes to 0.02 m / 0.1 degree), and on a tilting path.
-* **Not checked on a real recording from the Gimble's L2.** The real IMU's mounting, axes, noise and clock offset are unknown, and so is how much a real walk drifts. Its real scan pattern, clocks and noise may need other settings; the first thing to try is the scan length (first choice 0.2 s: on the
+* **One real recording was tried, and it did not work.** `20261206_235423` (139 s, 4.85 M points, an L2 on a rig carried along a sidewalk past a school sign, fences and planters: OUTDOORS, 1.7 m median range, a walking
+  speed of about 1 m/s). The first 8 s were placed with plausible steps (0.05 to 0.25 m a scan); then the match was lost and, before the lost-scan fix, the path ran away (3,300 m for a space about 20 m across, 205 lost scans,
+  no loops, the IMU's mounting not found). With the fix the path is 146 m and 376 of 697 scans are still lost; a finer match (0.15 m) or longer scans (0.3 to 0.4 s) lose far fewer in the first 20 s (3 to 4 of 50 to 100) but
+  the whole run is still a smear 57 x 82 x 78 m across. The cause is not found; the likely one is that an open sidewalk, ground and a few fences hold the match in only some directions (the Scan map is made for a STILL
+  room or object, not a walk outside). All 20 recordings on the Gimble's drive (`rd_dataset`) are outdoor walks, so there is **no real room or object recording to try yet**.
+* **Not checked on an indoor recording from the Gimble's L2.** The real IMU's mounting, axes, noise and clock offset are unknown, and so is how much a real walk drifts. Its real scan pattern, clocks and noise may need other settings; the first thing to try is the scan length (first choice 0.2 s: on the
   made-up recording 0.1 s left too little of the view in one scan and the path jumped about, 0.15 s and longer held steady).
 
 ## The second look: IMU and loops
