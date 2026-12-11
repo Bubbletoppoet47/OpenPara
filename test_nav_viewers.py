@@ -8,6 +8,7 @@
   4. the 3D FEA window (dev_addons/solid_fea/solid_view.py), and the 3D Thermal and 3D Fluid windows that use the same view: the same on the part (and the slice of a flow), a flow line does
      not count, a left click (no drag) still picks a face with the geometry selector, Flip zoom reaches the view through the window
   5. Render Studio (addons_src/render/render_studio.py): the same on the bodies of the model, in Previs and in Preview (the floor, the lights and the camera marks do not count)
+  6. the Part Generator's preview and its Gear systems preview (addons_src/partgen): the same on the generated gear, the edge lines do not count
 Real Qt events are sent to the widgets, the same way the mouse reaches them."""
 import faulthandler
 faulthandler.dump_traceback_later(600, exit=True)
@@ -21,7 +22,7 @@ UD = tempfile.mkdtemp(prefix="opara_ud_")
 os.environ["OPARA_USER_DIR"] = UD
 os.environ["OPARA_NO_UPDATE"] = "1"
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [HERE, os.path.join(HERE, "tests_support"), os.path.join(HERE, "dev_addons", "mesh"), os.path.join(HERE, "dev_addons", "fea3d"), os.path.join(HERE, "addons_src", "truss"), os.path.join(HERE, "addons_src", "render"), os.path.join(HERE, "dev_addons", "thermal2d"), os.path.join(HERE, "dev_addons", "thermal3d"),
+sys.path[:0] = [HERE, os.path.join(HERE, "tests_support"), os.path.join(HERE, "dev_addons", "mesh"), os.path.join(HERE, "dev_addons", "fea3d"), os.path.join(HERE, "addons_src", "truss"), os.path.join(HERE, "addons_src", "render"), os.path.join(HERE, "addons_src", "partgen"), os.path.join(HERE, "dev_addons", "thermal2d"), os.path.join(HERE, "dev_addons", "thermal3d"),
                 os.path.join(HERE, "dev_addons", "cfd3d"), os.path.join(HERE, "addons_src", "parametric"), next(p_ for p_ in (os.path.join(HERE, "addons_src", "simulation"), os.path.join(HERE, "dev_addons", "simulation")) if os.path.isdir(p_)),
                 os.path.join(HERE, "dev_addons", "solid_fea"), os.path.join(HERE, "shared")]
 import numpy as np
@@ -554,6 +555,85 @@ for mode in ("previs", "preview"):
     dist1 = float(np.linalg.norm(np.array(pl7.camera.GetPosition()) - hp7))
     ok(dist1 < dist0 * 0.97 and float(np.abs(after - before).max()) < 1.5, f"{mode}: the wheel zooms in on the point under the cursor ({dist0:.0f} -> {dist1:.0f}, it moved {float(np.abs(after - before).max()):.2f} px)")
 w7.close()
+
+# ------------------------------------------------------------------------------------------------------------ 6. the Part Generator and its Gear systems preview
+import partgen_dialog as pgd
+
+doc8 = pm.Document()
+dlg = pgd.PartGenDialog(doc8, None, None)
+dlg.resize(1100, 660)
+dlg.show()
+dlg.set_kind("Spur gear")
+dlg.refresh()
+for _ in range(3):
+    app.processEvents()
+pl8 = dlg.plotter
+ok(pl8 is not None and dlg.nav is not None and dlg.nav is dlg.navview.hook and style_name(pl8) == "vtkInteractorStyleUser", "the Part Generator preview has the navigation and the empty mouse style")
+d8 = Drive(pl8, dlg.nav)
+pl8.render_window.SetSize(pl8.width(), pl8.height())
+pl8.reset_camera()
+pl8.renderer.ResetCameraClippingRange()
+ms8 = dlg.navview.models()
+ok(len(ms8) == 1 and len(ms8[0][1].tris) > 100, f"the gear is what the preview turns about ({len(ms8)} model, {len(ms8[0][1].tris) if ms8 else 0} triangles); its edge lines are not")
+h8 = first_hit(pl8)
+ok(h8 is not None, "the gear is on the screen")
+gx8, gy8, hp8 = h8
+cam0 = np.array(pl8.camera.GetPosition())
+d8.press(gx8, gy8)
+f8 = dlg.nav.pivot
+ok(f8 is not None, f"middle press: it turns about {f8}")
+piv8 = np.array(f8.centre)
+s0 = screen(pl8, piv8)[0]
+for i in range(6):
+    d8.move(gx8 + 8 * (i + 1), gy8 - 3 * (i + 1))
+s1 = screen(pl8, piv8)[0]
+ok(float(np.abs(s1 - s0).max()) < 1e-6 and not np.allclose(pl8.camera.GetPosition(), cam0), f"it stays put on the screen while the view turns ({float(np.abs(s1 - s0).max()):.1e} px)")
+d8.release(gx8 + 48, gy8 - 18)
+cam0 = np.array(pl8.camera.GetPosition())
+d8.drag(gx8, gy8, 60, 25, btn=L_)
+ok(np.allclose(pl8.camera.GetPosition(), cam0), "a left drag moves nothing")
+h8 = first_hit(pl8)
+gx8, gy8, hp8 = h8
+before = screen(pl8, hp8)[0]
+dist0 = float(np.linalg.norm(np.array(pl8.camera.GetPosition()) - hp8))
+d8.wheel(-120, gx8, gy8)
+d8.wheel(-120, gx8, gy8)
+after = screen(pl8, hp8)[0]
+dist1 = float(np.linalg.norm(np.array(pl8.camera.GetPosition()) - hp8))
+ok(dist1 < dist0 * 0.97 and float(np.abs(after - before).max()) < 1.5, f"the wheel zooms in on the point under the cursor ({dist0:.0f} -> {dist1:.0f}, it moved {float(np.abs(after - before).max()):.2f} px)")
+dlg.edits["teeth"].setText("24")
+dlg.edits["teeth"].textEdited.emit("24")
+dlg.refresh()
+ok(len(dlg.navview.models()) == 1, "the gear drawn again (another tooth count) is the one thing it turns about")
+
+# the Gear systems tab
+pg = dlg.systems
+pg.solve_now()
+ok(pg.result is not None, "a gear train is solved")
+pg.preview()
+for _ in range(3):
+    app.processEvents()
+ok(pg.plotter is not None and pg.nav is not None and pg.nav is pg.navview.hook and style_name(pg.plotter) == "vtkInteractorStyleUser", "the Gear systems preview has the navigation and the empty mouse style")
+ms9 = pg.navview.models()
+ok(len(ms9) >= 2, f"the gears are what it turns about ({len(ms9)} models)")
+pl9 = pg.plotter
+pl9.render_window.SetSize(pl9.width(), pl9.height())
+pl9.reset_camera()
+pl9.renderer.ResetCameraClippingRange()
+h9 = first_hit(pl9)
+ok(h9 is not None, "a gear is on the screen")
+if h9 is not None:
+    d9 = Drive(pl9, pg.nav)
+    gx9, gy9, hp9 = h9
+    cam0 = np.array(pl9.camera.GetPosition())
+    d9.press(gx9, gy9)
+    f9 = pg.nav.pivot
+    ok(f9 is not None, f"middle press: it turns about {f9}")
+    for i in range(4):
+        d9.move(gx9 + 8 * (i + 1), gy9 - 3 * (i + 1))
+    d9.release(gx9 + 32, gy9 - 12)
+    ok(not np.allclose(pl9.camera.GetPosition(), cam0), "the view turned")
+dlg.close()
 
 print()
 print("FAILED: " + "; ".join(FAILS) if FAILS else "PASS")

@@ -15,6 +15,11 @@ try:
 except Exception:
     pv = QtInteractor = None
 
+try:
+    import navview                                             # the part window's mouse in a plain pyvista view (it is in the program folder, next to ui_kit)
+except Exception:                                              # noqa: BLE001 - without it the preview keeps pyvista's own mouse
+    navview = None
+
 
 def g(v, n=4):
     return f"{v:.{n}f}".rstrip("0").rstrip(".") if "." in f"{v:.{n}f}" else f"{v:.{n}f}"
@@ -74,6 +79,7 @@ class GearSystemsPage(QWidget):
         self.dialog = dialog
         self.result = None
         self.plotter = None
+        self.nav = self.navview = None                       # the preview's mouse is the part window's (navview.py)
         ch = self.changed
         root = QHBoxLayout(self)
         # ---------------------------------------------------------------- left: inputs
@@ -370,6 +376,12 @@ class GearSystemsPage(QWidget):
                 self.plotter.set_background("#f7f9fc", top="#cfd9ea")
                 self.plotter.setMinimumSize(380, 240)
                 self.plot_host.addWidget(self.plotter)
+                if navview is not None:
+                    try:
+                        self.navview = navview.attach(self.plotter)
+                        self.nav = self.navview.hook
+                    except Exception:                        # noqa: BLE001
+                        self.nav = self.navview = None
             except Exception:
                 self.plotter = None
                 return

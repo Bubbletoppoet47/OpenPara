@@ -12,6 +12,11 @@ try:
 except Exception:                                              # no 3D view available: the dialog still works without the preview
     pv = QtInteractor = None
 
+try:
+    import navview                                             # the part window's mouse in a plain pyvista view (it is in the program folder, next to ui_kit)
+except Exception:                                              # noqa: BLE001 - without it the preview keeps pyvista's own mouse
+    navview = None
+
 CHOICE_TEXT = {"right": "Right hand", "left": "Left hand", "Top": "Z (Top plane)", "Front": "-Y (Front plane)", "Right": "X (Right plane)",
                **dict(partgen.SIZE_MODES)}
 
@@ -78,12 +83,19 @@ class PartGenDialog(QDialog):
         self.msg.setWordWrap(True)
         right.addWidget(self.msg)
         self.plotter = None
+        self.nav = self.navview = None                     # the preview's mouse is the part window's (navview.py): middle drag turns about a feature of the part, the wheel zooms to the cursor
         if QtInteractor is not None:
             try:
                 self.plotter = QtInteractor(self)
                 self.plotter.set_background("#f7f9fc", top="#cfd9ea")
                 self.plotter.setMinimumSize(380, 300)
                 right.addWidget(self.plotter, 1)
+                if navview is not None:
+                    try:
+                        self.navview = navview.attach(self.plotter)         # the solid is the pickable actor; its edge lines are not
+                        self.nav = self.navview.hook
+                    except Exception:                                       # noqa: BLE001
+                        self.nav = self.navview = None
             except Exception:
                 self.plotter = None
         if self.plotter is None:
