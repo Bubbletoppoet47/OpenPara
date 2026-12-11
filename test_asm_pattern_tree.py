@@ -57,10 +57,10 @@ def find(kind, key=None):
 
 blk = A.asm.components[1]
 A.sel_comp = blk["id"]
-for kind in ("linear", "mirror"):
+for kind in ("linear", "mirror", "circular"):
     A.pattern_start(kind); asm_patterns.ok(A)
 app.processEvents()
-ok(len(A.asm.patterns) == 2, f"two patterns made ({[p['name'] for p in A.asm.patterns]})")
+ok([p["type"] for p in A.asm.patterns] == ["linear", "mirror", "circular"], f"a linear, a mirror and a circular pattern made ({[p['name'] for p in A.asm.patterns]})")
 
 
 def right_click(win, item):
@@ -86,7 +86,7 @@ def pattern_rows(win):
 
 
 rows = pattern_rows(A)
-ok(len(rows) == 2, "two pattern rows in the tree")
+ok(len(rows) == 3, "three pattern rows in the tree")
 n_comp, n_pat, undo0 = len(A.asm.components), len(A.asm.patterns), len(A.undo)
 A.tree.setCurrentItem(rows[0]); app.processEvents()
 ok(A.mode is None and A.pat is None and A.left.currentIndex() == 0, "selecting a pattern row only selects it (the tree stays, no editor)")
@@ -95,6 +95,16 @@ rows = pattern_rows(A)
 rect = A.tree.visualItemRect(rows[1])
 QTest.mouseClick(A.tree.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, rect.center()); app.processEvents()
 ok(A.mode is None and A.left.currentIndex() == 0 and A.tree.currentItem() is not None and A.tree.currentItem().text(0) == rows[1].text(0), "a real click on a pattern row: selected, nothing opened")
+# every kind of pattern behaves the same way
+for pat in list(A.asm.patterns):
+    row = next(r for r in pattern_rows(A) if r.data(0, Qt.ItemDataRole.UserRole)[1] == pat["id"])
+    A.tree.setCurrentItem(row); app.processEvents()
+    ok(A.mode is None and A.left.currentIndex() == 0, f"a {pat['type']} pattern row is only selected by a click")
+    row = next(r for r in pattern_rows(A) if r.data(0, Qt.ItemDataRole.UserRole)[1] == pat["id"])
+    A.tree_double(row, 0); app.processEvents()
+    ok(A.mode == "pattern" and A.pat is not None and A.pat["data"]["id"] == pat["id"], f"  ... and a double-click opens it ({pat['type']})")
+    asm_patterns.cancel(A, quiet=True); app.processEvents()
+ok(A.mode is None and len(A.undo) == undo0, "  ... Cancel leaves no undo step behind")
 # the small tree
 mrow = find("pattern", A.asm.patterns[0]["id"])
 mt.clicked(mrow); app.processEvents()

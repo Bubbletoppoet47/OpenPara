@@ -80,6 +80,8 @@ dimension from the origin to a corner).  Box selection was left out on purpose.
 Zoom to Fit (F, also View > Zoom to Fit) fits the whole part and the sketches that are shown - and, in an open sketch, the sketch - from the
 direction the view looks now; only an empty part fits the origin planes.  The Front / Top / Right planes and the origin axes grow with the
 part and the sketches (the origin always inside them), also while a sketch is being drawn.
+Each of the three planes carries a letter in its own colour at the corner that is top right on the screen: F for Front, T for Top, R for Right
+(planetag.py).  The letter follows the view as it turns, is always on while the planes are shown, and the reference planes have none.
 Icons are drawn in the program (icons.py), light theme in pm_app.py (THEME).
 
 
@@ -160,6 +162,8 @@ ASSEMBLIES AND TABS  (start with:  python gpd_app.py   or   python pm_app.py)
     The tree shows (-) for components that can still move, mates in red when they cannot all be satisfied.
   Linear / Circular Component Pattern and Mirror Components: click the components to repeat, set the options, press OK. Copies are
   derived (shown "(pattern)" / "(mirror)", not mated). Mirror makes a flipped copy of the same part (exact for symmetric parts).
+  In the tree a pattern row is selected by a click like a mate; double-click or right-click > Edit opens it, right-click > Suppress / Delete
+  and the Delete key (tree in focus) act on the whole pattern.  A single copy cannot be deleted; delete or suppress its pattern.
   Assembly Mass Properties: uses each part's own density.
 
 LEFT PANEL TABS, CONFIGURATIONS, DISPLAY
@@ -187,6 +191,7 @@ LEFT PANEL TABS, CONFIGURATIONS, DISPLAY
   - Sketching is for parts only.  An assembly has no sketches; its reference planes/axes are built from components and the assembly
     planes, they move with the components, and they can be mated to, mirrored about or patterned around.
 * An assembly has its own Origin and Front / Top / Right planes (tree + Show menu + a checkbox for each) which can be mated to.
+  They carry the same F / T / R letters as in the part window, so a plane can be told apart in the view when a mate asks for one.
   A component's own reference planes/axes appear under it in the tree and can be picked for mates.
 * The small tree (top left of the 3D view, "Tree" button): a see-through copy of the big tree.  While a command asks for picks (mate,
   reference plane/axis, mirror, pattern) a click on an item adds it; otherwise a click selects it in the big tree.
