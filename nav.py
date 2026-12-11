@@ -369,7 +369,15 @@ class NavHook(QObject):
             from PyQt6.QtWidgets import QWidget as _W
             iren = getattr(plotter, "iren", None)
             inter = getattr(iren, "interactor", None) or iren
-            inter.SetInteractorStyle(vtkInteractorStyleUser())
+            # The empty style is set through pyvista's own property, not straight on the VTK interactor: pyvista has a double-click handler that puts ITS style (the
+            # orbiting one) back with update_style(), and it would only keep this one if it knew about it.  Left unset, two quick left clicks gave the view a second way
+            # to turn (a left drag orbited as well as the middle button) until the window was made again.
+            try:
+                iren.style = vtkInteractorStyleUser()
+            except Exception:
+                pass
+            if not isinstance(inter.GetInteractorStyle(), vtkInteractorStyleUser):       # an older pyvista without that property: straight on the interactor
+                inter.SetInteractorStyle(vtkInteractorStyleUser())
             for w in [plotter] + list(plotter.findChildren(_W)):
                 w.installEventFilter(self)
         except Exception:
