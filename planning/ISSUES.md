@@ -292,7 +292,7 @@ Design: `planning/design/viewport/README.md`. Asked for by Ian, 2026-11-27.
 
 ### Open
 
-*(nothing open)*
+- **VW-10** *(in progress, phases 0-4)* **Outlines found in a picture of the model instead of drawn as lines in space; shading and lighting as a setting; picking from the same picture (VW-11).** Asked for by Ian, Fri 2026-12-11 07:51 / 07:57 / 08:38 / 08:51 (the SolidWorks clamp: OpenPara's parts look "fake" because the surface and the outline are two different things, and when a part is small on the screen the lines that should be hidden show through). Chosen from renders by Ian: option 3, image-based outlines from a face-number picture plus depth; approved after the prototype ("This looks really good", 08:51); phases 0-4 started on his go at 09:03, one push to `dev` per phase. **Phase 0 (spike, done):** the picture is made by drawing the model once more, off screen, with one flat colour per face (the face number) and reading back the colours and the depth; an outline is where two neighbouring pixels belong to different faces or the depth jumps. Findings are in `design/viewport/README.md`, "Outlines in the picture". **Phase 1 (Part window + the Shading and lighting setting), phase 2 (assembly), phase 3 (picking), phase 4 (retire Pull toward viewer, the baked / classic mode and the old line code)** follow; see the design note for what each one changes. *Fixed when:* all five phases are in, the old line actor is only what shows while the view moves, no outline shows through a wall at any zoom (`test_outlines.py`), and Ian has seen it on his laptop.
 
 ### Done
 
