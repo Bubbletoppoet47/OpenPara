@@ -19,6 +19,7 @@ Files
   pm_app.py     the window
   viewpick.py   picking helper copied from the sketcher project
   navpivot.py   the maths of turning about a feature and of zooming to the cursor (no UI); nav.py is the mouse hook that uses it
+  navview.py    the same mouse for views that are plain pyvista (the Mesh, FEA, Thermal, Fluid and Visualize windows, the Truss and Part Generator previews, the slice dialog)
   sketch_edit.py   sketching in the 3D view: plane maths, tools, snapping, the drawing layer
   test_model.py, test_app.py, test_sketch.py   self-checks (python test_model.py)
 
@@ -69,6 +70,8 @@ NAVIGATION, VIEW CUBE, RIGHT-CLICK (new)
 ----------------------------------------
 Middle button drag = rotate, Ctrl + middle drag = pan, Shift + middle drag = zoom.  Wheel: rolling toward you zooms in (toward the cursor);
 the toolbar item "Zoom: wheel toward you = in" reverses it (remembered).  The left button only selects / sketches, it never turns the view.
+The other 3D windows (Mesh, FEA, Thermal, Fluid, Visualize, Truss, Part Generator, the slice dialog) turn the same way: about the point, edge or face nearest the cursor
+(a left drag there no longer turns the view).
 View cube (top right): click a face / edge / corner to snap to that view, the arrows turn the view by 90 degrees, the house = isometric.
 Axes: Z up; Front looks along +Y, Top looks down.  Right click: sketch = Make construction / Normal geometry, Delete, Edit dimension, Normal To,
 Exit Sketch (the entity under the cursor is selected first); part = Fillet / Chamfer / Sketch on this face.  Sketch > Construction does

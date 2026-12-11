@@ -90,9 +90,31 @@ The wheel zooms toward the **surface point under the cursor**. Each notch moves 
 
 ### Where
 
-`navpivot.py` (the maths and the choosing, no Qt: turning about a point, the zoom step, the nearest-in-pixels rule, the hidden test, a ring search around the cursor), `nav.py` (the mouse hook: press, move, release), and the feature providers `nav_feature`, `nav_show`, `nav_hide` in `pm_app.py` and `assembly.py`. Tests: `test_nav_pivot.py` (the maths against VTK, the pivot fixed on the screen, 150 and 120 notches of zoom, nearest feature against a separate calculation, hidden corners, each selector, the colours, sketch and nothing-in-view, in the part window and the assembly); `test_nav.py`, `test_nav_left_drag.py`, `test_zoom_setting.py` still pass.
+`navpivot.py` (the maths and the choosing, no Qt: turning about a point, the zoom step, the nearest-in-pixels rule, the hidden test, a ring search around the cursor), `nav.py` (the mouse hook: press, move, release), the feature providers `nav_feature`, `nav_show`, `nav_hide` in `pm_app.py` and `assembly.py`, and `navview.py` (the same for plain pyvista views, see below). Tests: `test_nav_pivot.py` (the maths against VTK, the pivot fixed on the screen, 150 and 120 notches of zoom, nearest feature against a separate calculation, hidden corners, each selector, the colours, sketch and nothing-in-view, in the part window and the assembly); `test_nav.py`, `test_nav_left_drag.py`, `test_zoom_setting.py` still pass.
 
-Other 3D windows (Mesh viewer, FEA 3D, Solid FEA, Render Studio, Truss, Part generator, Simulation slice, Constraint lab probe) follow with the same mapping, one commit each.
+### The other 3D windows (VW-7)
+
+Every window with a 3D view that is not the part window or the assembly has the same mouse, made by `navview.py`. It has no model of its own to ask for a feature, so it **reads the features off the meshes on show** (only visible, pickable surfaces and lines count; the things drawn over the model for information do not):
+
+- **Faces** are smooth patches (neighbouring triangles whose normals differ by less than 30 degrees), with their area centroid. **Edges** are chains of sharp edges (more than 30 degrees) and open borders, cut at corners (where the chain meets three or more edges, or turns by more than 40 degrees); a closed rim is one edge and its centre is the centre of the circle. **Points** are the corners, the ends of lines and loose points. Coincident points are welded first. A closed smooth body (a scanned bone, say) has no edges and no corners: its patches are the faces, and the green layer fills the patch.
+- The choosing is the one of the part window (`navpivot.choose`: nearest in pixels, visible only, ties point, edge, face), and a point or an edge within the General reach (4 px) beats the face under the cursor. The model is read once per change of the mesh (a mesh of 180 000 triangles: 0.23 s the first time, 0.4 s a press).
+- Mouse: middle drag turns, Ctrl + middle drag pans, Shift + middle drag zooms, the wheel zooms to the cursor (Flip zoom reaches these windows through `window.nav`). **A left drag moves nothing**; a left click (no drag, 4 px) still picks, through `NavView.pick_click` (pyvista's own picking needs its own mouse style, which these windows no longer have). Nothing visible: the old turn about the focal point.
+
+| Window | File | What counts |
+|---|---|---|
+| Mesh viewer | `dev_addons/mesh/viewer.py` | the mesh (not the zone sphere); zone pick and facet selection (click and box) kept |
+| Voxel FEA tab | `dev_addons/fea3d/tabs.py` | the source, the voxels, the result (not the nodes drawn over them); the box that selects nodes kept |
+| Truss Generator | `addons_src/truss/truss_tab.py` | the members (not the outlines, dotted sketch lines or joint marks); `enable_pick` kept |
+| 3D FEA, 3D Thermal, 3D Fluid | `dev_addons/solid_fea/solid_view.py` (also `cfd3d_view.py`) | the part, the result surface, the mesh on show, the slice of a flow (not a flow line); the geometry-selector click kept |
+| Visualize (Render Studio) | `addons_src/render/render_studio.py` | the bodies, in Previs and Preview (not the floor, the lights or the camera marks) |
+| Part Generator, Gear systems | `addons_src/partgen/partgen_dialog.py`, `gearsys_page.py` | the generated solids (not their edge lines) |
+| Slice dialog (Simulation) | `addons_src/simulation/sim_slice.py` | the model (not the planes, the cutting plane or the cut); the click that chooses a plane or face kept |
+
+The Constraint lab probe is a diagnostic about the part window's mouse style, not a view, and is unchanged. The 2D "Sketch" view of the Mesh viewer is a 2D view and is unchanged.
+
+One bug found on the way: pyvista hangs a left-release observer on the mouse style it finds, so after the empty style replaced it the 3D FEA face click never fired. `solid_view.py` now registers its click observers after the style is settled.
+
+**Tested** headless (offscreen Qt, real mouse events sent to the widgets): `test_nav_view.py` (the engine: shapes, the features against a separate projection, hidden corners, the pivot fixed on the screen, the zoom steps, nothing in view, a large mesh) and `test_nav_viewers.py` (one section per window above). **Not tried** on a real Windows machine with a real mouse, and nothing was looked at with a real GL window (the lit Preview of Visualize in particular).
 
 ## Where the build is
 
