@@ -39,6 +39,7 @@ import part_repeat
 import part_section
 import planetag
 import outlines
+import pixelpick
 import view3d
 import viewpick
 
@@ -2315,7 +2316,7 @@ class MainWindow(QMainWindow):
             if ei is not None and ps is not None:
                 item = {"kind": "edge", "idx": int(ei), "shape": ps.edges()[ei]}
         if item is None:
-            r = viewpick.pick_surface(self.plotter, x, y)
+            r = self.surface_at(x, y)
             if r is not None and self.actor_part is not None and viewpick.same_actor(self.actor_part, r[1]):
                 idx = int(self.view_cells.cell_data["face"][r[2]])
                 item = {"kind": "face", "idx": idx, "shape": solid.faces()[idx]}
@@ -2367,14 +2368,93 @@ class MainWindow(QMainWindow):
             menu.addAction(label).triggered.connect(lambda _c=False, f=fn: f())
         menu.exec(gpos)
 
+    # ------------------------------------------------------------------ picking from the picture of the view (pixelpick.py, VW-11)
+    def pixel_view(self):
+        """The picture of the view as it stands (outlines.py), ready to answer picks, or None when there is none that fits: the view has just moved or been
+        redrawn (the picture is made when it has been still for a moment), the part's lines are off, or the faces shown are not the ones that can be picked
+        (a feature is being previewed).  Every pick then falls back on rays and screen distances, as it was before the picture."""
+        ol = self.outlines
+        if ol is None or self.view_cells is None or self.actor_part is None:
+            return None
+        pvw = ol.pick_view()
+        if pvw is None or not ol.items or ol.items[0][0] is not self.view_cells:
+            return None
+        if self.pick_solid() is not self.shown_solid():
+            return None
+        return pvw
+
+    def edge_set(self):
+        """The edges of the part in one array for pixelpick (kept while the edge list is the same)."""
+        c = getattr(self, "_edge_set", None)
+        if c is None or c[0] is not self.edge_polys:
+            c = (self.edge_polys, pixelpick.EdgeSet(self.edge_polys))
+            self._edge_set = c
+        return c[1]
+
+    def vertex_points(self, solid):
+        """(vertices, their points (N, 3)) of the solid, kept while it is the same solid."""
+        c = getattr(self, "_vert_pts", None)
+        if c is None or c[0] is not solid:
+            verts = solid.vertices()
+            c = (solid, verts, np.array([tuple(v.center()) for v in verts]).reshape(-1, 3))
+            self._vert_pts = c
+        return c[1], c[2]
+
+    def first_cell(self, face):
+        """A cell of the view's mesh that belongs to face number `face` (callers want 'the cell that was hit', and read the face number off it)."""
+        c = getattr(self, "_first_cell", None)
+        if c is None or c[0] is not self.view_cells:
+            ids = np.asarray(self.view_cells.cell_data["face"], dtype=np.int64)
+            first = np.full(int(ids.max()) + 2, -1, np.int64)
+            u, i = np.unique(ids, return_index=True)
+            first[u] = i
+            c = (self.view_cells, first)
+            self._first_cell = c
+        return int(c[1][face]) if 0 <= face < len(c[1]) else -1
+
+    def other_actors(self):
+        """The pickable things in the view that are not the part and so are not in the picture: the origin planes and the reference planes, axes and points."""
+        acts = list(getattr(self, "actor_planes", {}).values()) + list(getattr(self, "actor_refs", {}).values())
+        return [a for a in acts if a is not None]
+
+    def surface_at(self, x, y, wide=True):
+        """What viewpick.pick_surface gives - (point in space, actor, cell number) of the surface under the pixel - but taken from the picture of the view
+        when there is one: the face the eye sees at that pixel (wide: or, failing that, within a few pixels of it), no ray to miss a thin part and no reach
+        that takes the face beside a silhouette.  The planes and reference geometry are not in the picture; a ray finds those, and wins where it is nearer."""
+        pvw = self.pixel_view()
+        if pvw is None:
+            return viewpick.pick_surface(self.plotter, x, y) if wide else viewpick.pick_surface(self.plotter, x, y, wide=False)
+        others = self.other_actors()
+        reach = pixelpick.FACE_REACH_PX * self.plotter.devicePixelRatioF() if wide else 0.0
+        for r_px, wide_ray in ((0.0, False), (reach, True)):          # first what is exactly at the pixel, then (a click) what is within a few pixels of it
+            if wide_ray and not wide:
+                break
+            hit = pvw.face_near(x, y, r_px)
+            other = viewpick.pick_among(self.plotter, x, y, others, wide=wide_ray)
+            part = None
+            if hit is not None:
+                cell, pos = self.first_cell(hit[0]), pvw.point_at(hit[2], hit[3])
+                if cell >= 0 and pos is not None:
+                    part = (tuple(float(c) for c in pos), self.actor_part, cell)
+            if part is not None and other is not None:
+                return other if pvw.nearer(other[0], part[0]) else part
+            if part is not None or other is not None:
+                return part or other
+        return None
+
     def pick_edge(self, x, y, reach=None):
         """Index of the edge (in the shown solid) closest to the pixel and not hidden behind the part, or None.  reach: how many pixels away it may be
-        (8 when not given; the selector gives a wider one)."""
+        (8 when not given; the selector gives a wider one).  With a picture of the view the nearest edge is the one whose nearest VISIBLE point is the
+        nearest to the cursor; without one it is the nearest on the screen whose nearest point a ray finds in front."""
         solid = self.pick_solid()
         if solid is None or not self.edge_polys or self.ed is None:
             return None
         ed = self.ed
         tol = (8.0 if reach is None else float(reach)) * self.plotter.devicePixelRatioF()
+        pvw = self.pixel_view()
+        if pvw is not None:
+            got = pvw.nearest_edge(self.edge_set(), x, y, tol)
+            return None if got is None else int(got[0])
         cands = []
         for i, pts in enumerate(self.edge_polys):
             try:
@@ -2399,11 +2479,14 @@ class MainWindow(QMainWindow):
         solid = self.shown_solid()
         if solid is None or self.ed is None:
             return None
-        verts = solid.vertices()
+        verts, pts = self.vertex_points(solid)
         if not verts:
             return None
+        pvw = self.pixel_view()
+        if pvw is not None:
+            got = pvw.nearest_point(pts, x, y, reach * self.plotter.devicePixelRatioF())
+            return None if got is None else (got[0], verts[got[0]])
         wpp = viewpick.world_per_pixel(self.plotter)
-        pts = np.array([tuple(v.center()) for v in verts])
         scr = np.array(self.ed.to_screen(pts))
         dd = np.hypot(scr[:, 0] - x, scr[:, 1] - y)
         for i in np.argsort(dd)[:3]:
@@ -2454,7 +2537,7 @@ class MainWindow(QMainWindow):
                 return {"kind": "edge", "idx": int(ei)}
             if kind == "edge":
                 return None
-        r = viewpick.pick_surface(self.plotter, x, y)
+        r = self.surface_at(x, y)
         if r is None or not viewpick.same_actor(self.actor_part, r[1]):
             return None
         if kind == "body":
@@ -2505,7 +2588,7 @@ class MainWindow(QMainWindow):
         """The world point of the part's surface under the pixel (the zoom goes toward it), or None."""
         if self.actor_part is None:
             return None
-        r = viewpick.pick_surface(self.plotter, x, y, wide=False)
+        r = self.surface_at(x, y, wide=False)
         return tuple(r[0]) if r is not None and viewpick.same_actor(self.actor_part, r[1]) else None
 
     def nav_vertex(self, x, y, tries=40):
@@ -2513,10 +2596,13 @@ class MainWindow(QMainWindow):
         solid = self.shown_solid()
         if solid is None or self.ed is None or self.actor_part is None:
             return None
-        verts = solid.vertices()
+        verts, pts = self.vertex_points(solid)
         if not verts:
             return None
-        pts = np.array([tuple(v.center()) for v in verts])
+        pvw = self.pixel_view()
+        if pvw is not None:
+            got = pvw.nearest_visible_point(pts, x, y)
+            return None if got is None else (got[1], got[0], verts[got[0]])
         scr = np.array(self.ed.to_screen(pts))
         dd = np.hypot(scr[:, 0] - x, scr[:, 1] - y)
         cam, hpx = self.plotter.camera, self.ed.size_fn()[1]
@@ -2532,6 +2618,10 @@ class MainWindow(QMainWindow):
         if solid is None or not self.edge_polys or self.ed is None or self.actor_part is None:
             return None
         ed = self.ed
+        pvw = self.pixel_view()
+        if pvw is not None:
+            got = pvw.nearest_edge(self.edge_set(), x, y, math.inf)
+            return None if got is None else (got[1], got[0], got[2])
         cands = []
         for i, pts in enumerate(self.edge_polys):
             try:
@@ -2553,7 +2643,7 @@ class MainWindow(QMainWindow):
 
     def nav_face_at(self, x, y):
         """Number of the face of the part drawn at the pixel, or None."""
-        r = viewpick.pick_surface(self.plotter, x, y, wide=False)
+        r = self.surface_at(x, y, wide=False)
         if r is None or not viewpick.same_actor(self.actor_part, r[1]):
             return None
         return int(self.view_cells.cell_data["face"][r[2]])
@@ -2561,8 +2651,13 @@ class MainWindow(QMainWindow):
     def nav_face(self, x, y, rmax, near_edge=None):
         """(distance in pixels, face number) of the face drawn nearest the pixel: rings of picks around the cursor out to rmax; failing that the face beside
         the nearest edge."""
+        pvw = self.pixel_view()
+        if pvw is not None:
+            got = pvw.face_nearest(x, y, rmax)
+            if got is not None:
+                return got[0], got[1]
         size = tuple(self.ed.size_fn())
-        found = navpivot.ring_probe(x, y, rmax, self.nav_face_at, size=size)
+        found = navpivot.ring_probe(x, y, rmax, self.nav_face_at, size=size) if pvw is None else None
         if found is not None:
             return found[0], found[1]
         if near_edge is not None:
@@ -2736,7 +2831,7 @@ class MainWindow(QMainWindow):
             self.say(f"{n} edge(s) selected" + ("  -  press Convert Entities to copy them into the sketch." if sketching
                                                   else "  -  press Fillet or Chamfer (Shift-click adds more edges)."))
             return
-        r = viewpick.pick_surface(pl, x, y)
+        r = self.surface_at(x, y)
         if r is None:
             self.sel_points, self.sel_body = [], False
             if not shift:

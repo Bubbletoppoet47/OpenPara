@@ -83,6 +83,26 @@ def pick_surface(plotter, x, y, tolerance=0.0005, renderer=None, wide=True):
     return tuple(picker.GetPickPosition()), picker.GetActor(), int(cid)
 
 
+def pick_among(plotter, x, y, actors, tolerance=0.0005, wide=True):
+    """pick_surface restricted to the given actors (the planes and reference geometry, which are not in the picture of the view): (world point, actor, cell id)
+    of the nearest surface of any of them under the pixel, or None."""
+    if vtkCellPicker is None or not actors:
+        return None
+    picker = vtkCellPicker()
+    picker.SetTolerance(tolerance)
+    picker.PickFromListOn()
+    for a in actors:
+        picker.AddPickList(a)
+    ok = picker.Pick(x, y, 0, plotter.renderer)
+    if wide and (not ok or picker.GetCellId() < 0):
+        picker.SetTolerance(0.004)
+        ok = picker.Pick(x, y, 0, plotter.renderer)
+    cid = picker.GetCellId()
+    if not ok or cid < 0:
+        return None
+    return tuple(picker.GetPickPosition()), picker.GetActor(), int(cid)
+
+
 def pick_actor(plotter, x, y, actor, tolerance=0.0005):
     """World point where the pixel hits `actor` (nearest surface of that actor only), or None."""
     if vtkCellPicker is None:

@@ -376,7 +376,7 @@ def face_row(self, form, f):
 def pick_to_face(self, x, y):
     """A click while the face row is armed: a flat face of the part (before the feature) becomes the 'up to' face."""
     f = self.doc.feature(self.sel) if self.sel else None
-    r = viewpick.pick_surface(self.plotter, x, y)
+    r = self.surface_at(x, y)
     solid = self.shown_solid()
     if f is None or r is None or solid is None or self.actor_part is None or not viewpick.same_actor(self.actor_part, r[1]):
         self.say("Click a flat face of the part.")

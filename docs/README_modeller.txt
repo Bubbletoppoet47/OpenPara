@@ -90,6 +90,10 @@ depth jumps (outlines.py).  Only what is visible has a pixel, so a line of the f
 picture is made again a moment after it stops.  File > Settings > 3D View > Shading and lighting (off by default) gives smooth curved surfaces, three
 lights that follow the view, a little shine and soft darkening where parts come close.  If the picture cannot be made the old lines simply stay
 (OPARA_OUTLINES=0 does that on purpose).
+Picking uses the same picture while it is current (pixelpick.py): the face under the pointer is the face number at that pixel, a click up to 3 pixels
+outside a part's outline still takes the face, and the corner or edge you are pointing at is the nearest one that is actually visible, so a hidden
+edge or corner behind a wall can no longer be hovered, picked or measured.  Right after a redraw, while the view moves, with Show edges off, while a
+feature is previewed and in an assembly with a see-through part, the older ray and distance picks answer instead.
 Icons are drawn in the program (icons.py), light theme in pm_app.py (THEME).
 
 

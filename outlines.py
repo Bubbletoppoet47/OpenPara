@@ -470,7 +470,8 @@ class OutlineLayer:
         self.overlay = None
         self.sig = None              # the view the overlay shows
         self._seen = None            # the view of the last frame
-        self.last = None             # (F, zb, clip, size) of the picture the overlay was made from (picking reads it, VW-11)
+        self.last = None             # (F, zb, clip, size) of the picture the overlay was made from (picking reads it, pick_view)
+        self._pv = None              # (last, PickView) kept for the picture on show
         self.stats = {}
         self.readout = None          # (label, timer) of the Playground read-out, see attach_readout
         self.gen = 0
@@ -605,6 +606,21 @@ class OutlineLayer:
                 self.touch()
         except Exception as ex:                      # noqa: BLE001
             self._fail(ex)
+
+    def pick_view(self):
+        """A pixelpick.PickView of the picture on show, or None when there is none that fits the view as it is now: the layer is off, the picture is
+        still being made, or the view or the model has changed since (picking then falls back on rays)."""
+        try:
+            if not self.active or self.last is None or self.sig is None or not self.items:
+                return None
+            if self.sig != _signature(self.pl):
+                return None
+            if self._pv is None or self._pv[0] is not self.last:
+                import pixelpick
+                self._pv = (self.last, pixelpick.PickView.make(self.pl.renderer.GetActiveCamera(), self.last))
+            return self._pv[1]
+        except Exception:                        # noqa: BLE001
+            return None
 
     def clear(self):
         self.items, self.pairs, self.motion = [], None, []

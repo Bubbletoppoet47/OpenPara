@@ -162,6 +162,10 @@ def pick_vertex(self, x, y):
     if not vs:
         return None
     P = np.array([tuple(v.center()) for v in vs])
+    pvw = self.pixel_view()
+    if pvw is not None:
+        got = pvw.nearest_point(P, x, y, 9.0 * self.plotter.devicePixelRatioF())
+        return None if got is None else P[got[0]]
     S = self.ed.to_screen(P)
     dist = np.hypot(S[:, 0] - x, S[:, 1] - y)
     i = int(np.argmin(dist))
@@ -184,7 +188,7 @@ def rg_pick(self, x, y):
     ei = self.pick_edge(x, y)
     if ei is not None and self.pick_solid() is not None:
         return rg_toggle(self, f, {"k": "edge", "r": self.doc.edge_ref(self.pick_solid().edges()[ei])})
-    r = viewpick.pick_surface(self.plotter, x, y)
+    r = self.surface_at(x, y)
     if r is None:
         return
     pos, actor, cid = r

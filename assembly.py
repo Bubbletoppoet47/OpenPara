@@ -42,6 +42,7 @@ import part_refgeo
 import nav
 import navpivot
 import outlines
+import pixelpick
 import view3d
 import viewpick
 
@@ -245,8 +246,10 @@ class AssemblyWindow(QMainWindow):
         self.pivot_actor, self.pivot_pull = None, None     # the feature the view turns about (nav_show), drawn in the pivot colour
         self.mesh_cache = {}              # (part path, id(solid)) -> (mesh, edge polylines, local bbox centre)
         self.pair_cache = {}              # id(mesh) -> (mesh, keys, sharp, number of faces): which faces of a shape meet, for the outline picture
+        self.first_cells = {}             # id(mesh) -> (mesh, a cell of each face): what a pick from the picture hands back as 'the cell that was hit'
         self.outlines, self.lighting = None, None
         self.outline_cids = []            # the component of each item the outline layer was given
+        self.outline_bases = []           # and the first face number of each (a part's faces are numbered from there in the picture)
         self.embed_edit = {}              # embedded part key -> the temporary file it is being edited in (Edit Component), see sync_embedded
         self._link_declined = None        # what the originals were when the person answered "Not now" to the rebuild question: the same changes are not asked again
         self.embed_dir = None
@@ -875,7 +878,7 @@ class AssemblyWindow(QMainWindow):
             self.shadow.actor = None
         self.entries, self.hi_actors, self.pull_actors, self.hover_pull = {}, [], [], None
         shaded = view3d.shading_on()
-        ol_items, ol_actors, ol_pairs, ol_cids = [], [], [], []
+        ol_items, ol_actors, ol_pairs, ol_cids, ol_bases = [], [], [], [], []
         face_base = 0
         for k, c in enumerate(self.asm.components):
             if c.get("hidden") or c.get("suppressed"):
@@ -914,6 +917,7 @@ class AssemblyWindow(QMainWindow):
                 keys, sharp, n_faces = self.pairs_entry(m, c)
                 ol_items.append((m, np.asarray(m.cell_data["face"], dtype=np.int64) + face_base, self.asm.T4(c)))
                 ol_cids.append(c["id"])
+                ol_bases.append(face_base)
                 ol_pairs.append(outlines.shift_pairs((keys, sharp), face_base))
                 if ea is not None:
                     ol_actors.append(ea)
@@ -921,7 +925,7 @@ class AssemblyWindow(QMainWindow):
         self.hook_edge_pull(pl)
         asm_refs.draw_world(self, pl, pv)             # the origin, its planes, reference planes and axes
         self.update_poses(render=False)
-        self.outline_cids = ol_cids
+        self.outline_cids, self.outline_bases = ol_cids, ol_bases
         if self.lighting is not None:
             self.lighting.apply(self.scene_diag())
         self.set_outlines(ol_items, ol_pairs, ol_actors)
@@ -2093,7 +2097,50 @@ class AssemblyWindow(QMainWindow):
                 return cid
         return None
 
+    # ---- picking from the picture of the view (pixelpick.py, VW-11)
+    def pixel_view(self):
+        """The picture of the view as it stands (outlines.py), ready to answer picks, or None when there is none that fits: the view has just moved or the
+        scene has been redrawn (the picture is made when it has been still for a moment), or a see-through part is shown (it is not in the picture).  Every
+        pick then falls back on rays and screen distances, as it was before the picture."""
+        ol = self.outlines
+        if ol is None or not self.outline_cids or len(self.outline_cids) != len(self.entries) or len(ol.items) != len(self.outline_cids):
+            return None
+        return ol.pick_view()
+
+    def face_owner(self, g):
+        """(index in outline_cids, face number inside that part) of face number g of the picture."""
+        i = int(np.searchsorted(self.outline_bases, g, side="right")) - 1
+        return i, int(g - self.outline_bases[i])
+
+    def first_cell(self, cid, face):
+        """A cell of the component's mesh that belongs to its face number `face`."""
+        m = self.entries[cid]["mesh"]
+        c = self.first_cells.get(id(m))
+        if c is None or c[0] is not m:
+            ids = np.asarray(m.cell_data["face"], dtype=np.int64)
+            first = np.full(int(ids.max()) + 2 if len(ids) else 1, -1, np.int64)
+            u, i = np.unique(ids, return_index=True)
+            first[u] = i
+            c = (m, first)
+            if len(self.first_cells) > 200:
+                self.first_cells.clear()
+            self.first_cells[id(m)] = c
+        return int(c[1][face]) if 0 <= face < len(c[1]) else -1
+
     def surface_hit(self, x, y, wide=True):
+        """(point in space, component id, cell number) of the part surface under the pixel, or None: the face the eye sees there when the picture of the
+        view is current (wide: failing that, the nearest within a few pixels), else a ray."""
+        pvw = self.pixel_view()
+        if pvw is not None:
+            hit = pvw.face_near(x, y, pixelpick.FACE_REACH_PX * self.plotter.devicePixelRatioF() if wide else 0.0)
+            if hit is None:
+                return None
+            i, local = self.face_owner(hit[0])
+            cid = self.outline_cids[i]
+            pos, cell = pvw.point_at(hit[2], hit[3]), self.first_cell(cid, local)
+            if pos is None or cell < 0:
+                return None
+            return np.array(pos), cid, cell
         r = viewpick.pick_surface(self.plotter, x, y, wide=wide)
         if r is None:
             return None
@@ -2103,8 +2150,60 @@ class AssemblyWindow(QMainWindow):
             return None
         return np.array(pos), cid, int(cid_cell)
 
+    def pick_item_picture(self, pvw, x, y):
+        """pick_item from the picture: the corner, else the edge, else the face nearest the cursor on the screen among what can be SEEN there, of every
+        part that is drawn within reach of the cursor (a part behind the one under the cursor can give an edge that sticks out beside it)."""
+        flt = self.pick_filter
+        dpr = self.plotter.devicePixelRatioF()
+        px = view3d.pick_px(self.selector.kind if self.selector is not None else "general") * dpr
+        face = pvw.face_near(x, y, pixelpick.FACE_REACH_PX * dpr)
+        near = pvw.faces_within(x, y, px + 1.0)
+        if face is not None:
+            near.add(face[0])
+        owners = sorted({self.face_owner(g)[0] for g in near})
+        best_v, best_e = None, None
+        for i in owners:
+            cid = self.outline_cids[i]
+            e, c = self.entries.get(cid), self.asm.comp(cid)
+            solid = self.solid_of(c) if c is not None else None
+            if e is None or solid is None:
+                continue
+            M = self.asm.T4(c)
+            if flt["vertex"]:
+                d = self.nav_data(cid)
+                if d is not None and len(d["verts"]):
+                    got = pvw.nearest_point(self.nav_world(cid, d["verts"]), x, y, px)
+                    if got is not None and (best_v is None or got[1] < best_v[0]):
+                        best_v = (got[1], cid, got[0], solid, d["verts"][got[0]])
+            if flt["edge"]:
+                es = e.get("eset")
+                if es is None:
+                    es = e["eset"] = pixelpick.EdgeSet(e["polys"])
+                got = pvw.nearest_edge(es, x, y, px, pts=(es.pts @ M[:3, :3].T) + M[:3, 3]) if len(es.pts) else None
+                if got is not None and (best_e is None or got[1] < best_e[0]):
+                    best_e = (got[1], cid, got[0], solid)
+        if best_v is not None:
+            _d, cid, i, solid, P = best_v
+            return {"cid": cid, "kind": "vertex", "idx": i, "pt": list(P), "ref": {"c": cid, "k": "vertex", "r": am.vertex_ref(solid.vertices()[i])}, "label": "Point"}
+        if best_e is not None:
+            _d, cid, k, solid = best_e
+            return {"cid": cid, "kind": "edge", "idx": k, "pt": None, "ref": {"c": cid, "k": "edge", "r": am.edge_ref(solid.edges()[k])}, "label": "Edge"}
+        if face is None or not flt["face"]:
+            return None
+        i, fi = self.face_owner(face[0])
+        cid = self.outline_cids[i]
+        solid = self.solid_of(self.asm.comp(cid))
+        if solid is None:
+            return None
+        f = solid.faces()[fi]
+        return {"cid": cid, "kind": "face", "idx": fi, "pt": None, "ref": {"c": cid, "k": "face", "r": am.face_ref(f)},
+                "label": {"PLANE": "Face", "CYLINDER": "Cylindrical face", "SPHERE": "Spherical face"}.get(f.geom_type.name, "Face")}
+
     def pick_item(self, x, y):
         """What is under the cursor: {"cid", "kind": vertex | edge | face, "idx", "ref", "pt", "label"} or None."""
+        pvw = self.pixel_view()
+        if pvw is not None:
+            return self.pick_item_picture(pvw, x, y)
         h = self.surface_hit(x, y)
         if h is None:
             return None
@@ -2367,8 +2466,14 @@ class AssemblyWindow(QMainWindow):
     def nav_face(self, x, y, rmax, near_edge=None):
         """(distance in pixels, component, face number) of the face drawn nearest the pixel: rings of picks around the cursor out to rmax; failing that the
         face beside the nearest edge."""
+        pvw = self.pixel_view()
+        if pvw is not None:
+            got = pvw.face_nearest(x, y, rmax)
+            if got is not None:
+                i, local = self.face_owner(got[1])
+                return got[0], self.outline_cids[i], local
         size = tuple(self.ed.size_fn())
-        found = navpivot.ring_probe(x, y, rmax, self.nav_face_at, size=size)
+        found = navpivot.ring_probe(x, y, rmax, self.nav_face_at, size=size) if pvw is None else None
         if found is not None:
             return found[0], found[1][0], found[1][1]
         if near_edge is not None:
