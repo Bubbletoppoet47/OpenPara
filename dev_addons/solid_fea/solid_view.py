@@ -1,6 +1,9 @@
 """solid_view.py - the 3D view of the 3D FEA window: the part with its faces coloured, click-to-pick a face, the result as a coloured surface
 (the same colour scheme and legend look as 1D FEA), an X / Y / Z axes triad in the bottom-left corner, and the pictures of an animation.
 
+The mouse is the part window's (navview.py): middle drag turns about the point, edge or face of the part nearest the cursor, Ctrl + middle drag pans, Shift + middle drag zooms,
+the wheel zooms to the cursor.  A left click (no drag) still picks what the geometry selector says; a left drag moves nothing.
+
 The result surface is built once; an animation only moves its points and recolours them (set_ramp), so a frame is cheap.
 """
 import time
@@ -16,6 +19,11 @@ import settings
 import sim_tags
 import view3d
 import viewpick
+
+try:
+    import navview                                   # the part window's mouse in a plain pyvista view (it is in the program folder, next to ui_kit)
+except Exception:                                    # noqa: BLE001 - without it the view keeps pyvista's own mouse
+    navview = None
 
 try:
     import pyvista as pv
@@ -134,16 +142,29 @@ class SolidView:
         self._t_move = 0.0
         self.mark_actors = {}                      # name -> actors of the edges and points drawn over the part (see set_marks)
         self.mark_data = {}                        # name -> the items last given to set_marks
+        self.nav = self.navview = None             # nav: the mouse hook (the tabbed window's Flip zoom talks to it), navview: what it turns about
         if QtInteractor is None:
             return
         try:
             self.plotter = QtInteractor(parent)
             self.widget = self.plotter
             self.plotter.set_background("white")
+            self.hover_layer = view3d.HoverLayer(self.plotter)
+        except Exception:
+            self.plotter = None
+            self.widget = None
+            return
+        if navview is not None:
+            try:
+                self.navview = navview.attach(self.plotter, ignore=self.nav_ignore)
+                self.nav = self.navview.hook
+            except Exception:                        # noqa: BLE001 - the view then keeps pyvista's own mouse (left drag turns)
+                self.nav = self.navview = None
+        # after the mouse style is settled: pyvista hangs a release observer on the style it finds (a trackball), and the empty one that navview puts in its place would not have it
+        try:
             self.plotter.iren.add_observer("LeftButtonPressEvent", self._press)
             self.plotter.iren.add_observer("LeftButtonReleaseEvent", self._release)
             self.plotter.iren.add_observer("MouseMoveEvent", self._move)
-            self.hover_layer = view3d.HoverLayer(self.plotter)
         except Exception:
             self.plotter = None
             self.widget = None
@@ -151,6 +172,10 @@ class SolidView:
         self.axes_on = draw_axes(self.plotter)
         self._resized = _Resized(self.place_all)
         self.plotter.installEventFilter(self._resized)
+
+    def nav_ignore(self, actor):
+        """True for what the view does not turn about.  The part, the result and the mesh on show (the visible, pickable surfaces) do count; a window may leave more out."""
+        return False
 
     # ------------------------------------------------------------------ the part
     def set_geometry(self, P, T, F, keep_camera=False):

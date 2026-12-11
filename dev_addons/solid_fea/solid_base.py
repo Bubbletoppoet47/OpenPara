@@ -114,7 +114,12 @@ class SolidBase(QWidget):
     kind = "solid"
     label = "3D FEA"
     plotter = None
-    nav = None
+
+    @property
+    def nav(self):
+        """The mouse hook of the 3D view (the tabbed window's Flip zoom talks to it); None while there is no 3D view."""
+        return getattr(getattr(self, "view", None), "nav", None)
+
     study_geometry = True                       # a study can change the part's dimensions
     MESH_SEC = 5                                # the numbers of the Mesh and the Results sections
     RESULTS_SEC = 6

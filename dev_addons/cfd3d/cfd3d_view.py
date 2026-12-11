@@ -13,6 +13,7 @@ import numpy as np
 import result_style
 import solid_view as sv
 import view3d
+import viewpick
 
 pv = sv.pv
 
@@ -52,6 +53,11 @@ class FluidView(sv.SolidView):
         self.scene = {}                            # name -> actor: "slice", "lines"
         self.info = {}                             # what the last show_fluid drew: {"slice_points", "stream_points", "stream_lines", "part_triangles"}
         super().__init__(parent)
+
+    def nav_ignore(self, actor):
+        """The view turns about the part and the slice, not about a flow line."""
+        ln = self.scene.get("lines")
+        return ln is not None and viewpick.same_actor(actor, ln)
 
     def clear_result(self):
         if self.scene and self.plotter is not None:

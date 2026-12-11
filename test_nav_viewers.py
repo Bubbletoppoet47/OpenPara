@@ -5,6 +5,8 @@
   2. the Voxel FEA tab (dev_addons/fea3d/tabs.py): the same on the voxel surface, the nodes drawn over it do not count, the box that selects nodes works
   3. the Truss Generator's 3D view (addons_src/truss/truss_tab.py): the same on the members, the outlines and the dotted sketch lines do not count, the click that picks a point on a
      member (enable_pick) still works with the empty style, the tabbed window's Flip zoom reaches the view through the tab
+  4. the 3D FEA window (dev_addons/solid_fea/solid_view.py), and the 3D Thermal and 3D Fluid windows that use the same view: the same on the part (and the slice of a flow), a flow line does
+     not count, a left click (no drag) still picks a face with the geometry selector, Flip zoom reaches the view through the window
 Real Qt events are sent to the widgets, the same way the mouse reaches them."""
 import faulthandler
 faulthandler.dump_traceback_later(280, exit=True)
@@ -18,7 +20,8 @@ UD = tempfile.mkdtemp(prefix="opara_ud_")
 os.environ["OPARA_USER_DIR"] = UD
 os.environ["OPARA_NO_UPDATE"] = "1"
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [HERE, os.path.join(HERE, "tests_support"), os.path.join(HERE, "dev_addons", "mesh"), os.path.join(HERE, "dev_addons", "fea3d"), os.path.join(HERE, "addons_src", "truss"),
+sys.path[:0] = [HERE, os.path.join(HERE, "tests_support"), os.path.join(HERE, "dev_addons", "mesh"), os.path.join(HERE, "dev_addons", "fea3d"), os.path.join(HERE, "addons_src", "truss"), os.path.join(HERE, "dev_addons", "thermal2d"), os.path.join(HERE, "dev_addons", "thermal3d"),
+                os.path.join(HERE, "dev_addons", "cfd3d"), os.path.join(HERE, "addons_src", "parametric"), next(p_ for p_ in (os.path.join(HERE, "addons_src", "simulation"), os.path.join(HERE, "dev_addons", "simulation")) if os.path.isdir(p_)),
                 os.path.join(HERE, "dev_addons", "solid_fea"), os.path.join(HERE, "shared")]
 import numpy as np
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
@@ -378,6 +381,117 @@ t3.refresh_all()
 for _ in range(3):
     app.processEvents()
 ok(len(v3.navview.models()) == 3, "after the truss is drawn again the three members are still what counts")
+
+# ------------------------------------------------------------------------------------------------------------ 4. the 3D FEA window (and the Thermal and Fluid windows on the same view)
+import shutil
+import solid_tab
+
+T4 = tempfile.mkdtemp(prefix="opara_nav4_")
+doc4 = pm.Document()
+doc4.params = {"T": "10"}
+sid4 = doc4.add(pm.new_feature("sketch", plane={"base": "Top"}))["id"]
+doc4.rebuild()
+m4 = doc4.models[sid4]
+r4 = sk.add_rect_corner(m4, (0, 0), (100, 10))
+m4.add_con("dim_h", [("ln", r4["lns"][0])], value=100.0)
+m4.add_con("dim_v", [("ln", r4["lns"][1])], value=10.0)
+sk.solve_model(m4)
+doc4.store_sketch(sid4)
+doc4.add(pm.new_feature("extrude", sketch=sid4, depth="T"))
+doc4.rebuild()
+part4 = os.path.join(T4, "bar.gpd")
+open(part4, "w").write(doc4.to_json())
+
+w4 = solid_tab.SolidWindow(threaded=False)
+w4.resize(1300, 800)
+w4.show()
+ok(w4.create_project(os.path.join(T4, "bar_nav")) and w4.import_file(part4), "a 3D FEA project with a bar")
+for _ in range(3):
+    app.processEvents()
+v4 = w4.view
+pl4 = v4.plotter
+pl4.render_window.SetSize(pl4.width(), pl4.height())
+pl4.renderer.ResetCameraClippingRange()
+app.processEvents()
+ok(v4.nav is not None and v4.nav is v4.navview.hook and style_name(pl4) == "vtkInteractorStyleUser", "the 3D view has the navigation and the empty mouse style")
+ok(w4.nav is v4.nav, "the window hands its mouse hook to the tabbed window (Flip zoom)")
+d4 = Drive(pl4, v4.nav)
+ms4 = v4.navview.models()
+ok(len(ms4) == 1 and len(ms4[0][1].tris) >= 12, f"the bar is what the view turns about ({len(ms4)} model, {len(ms4[0][1].tris) if ms4 else 0} triangles)")
+ok(len(ms4[0][1].corners) == 8, f"read off the surface: the bar has {len(ms4[0][1].corners)} corners")
+h4 = first_hit(pl4)
+ok(h4 is not None, "the bar is on the screen")
+gx4, gy4, hp4 = h4
+cam0 = np.array(pl4.camera.GetPosition())
+d4.press(gx4, gy4)
+f4 = v4.nav.pivot
+ok(f4 is not None, f"middle press: it turns about {f4}")
+piv4 = np.array(f4.centre)
+s0 = screen(pl4, piv4)[0]
+for i in range(6):
+    d4.move(gx4 + 8 * (i + 1), gy4 - 3 * (i + 1))
+s1 = screen(pl4, piv4)[0]
+ok(float(np.abs(s1 - s0).max()) < 1e-6 and not np.allclose(pl4.camera.GetPosition(), cam0), f"it stays put on the screen while the view turns ({float(np.abs(s1 - s0).max()):.1e} px)")
+d4.release(gx4 + 48, gy4 - 18)
+ok(v4.navview.layer.actor is None, "letting go takes the drawing away")
+cam0 = np.array(pl4.camera.GetPosition())
+d4.drag(gx4, gy4, 60, 25, btn=L_)
+ok(np.allclose(pl4.camera.GetPosition(), cam0), "a left drag moves nothing")
+# a left click still picks a face (the viewer's own observers), with the General selector
+pl4.view_isometric()
+pl4.reset_camera()
+pl4.renderer.ResetCameraClippingRange()
+app.processEvents()
+h4 = first_hit(pl4)
+gx4, gy4, hp4 = h4
+PICKED = []
+v4.on_pick = lambda fid, pt: PICKED.append((fid, pt))
+v4.set_kind("face")
+d4.press(gx4, gy4, L_)
+d4.release(gx4, gy4, L_)
+ok(len(PICKED) == 1, f"a left click still picks a face ({PICKED[:1] and PICKED[0][0]})")
+d4.drag(gx4, gy4, 40, 0, btn=L_)
+ok(len(PICKED) == 1, "a left drag does not pick")
+before = screen(pl4, hp4)[0]
+dist0 = float(np.linalg.norm(np.array(pl4.camera.GetPosition()) - hp4))
+d4.wheel(-120, gx4, gy4)
+d4.wheel(-120, gx4, gy4)
+after = screen(pl4, hp4)[0]
+dist1 = float(np.linalg.norm(np.array(pl4.camera.GetPosition()) - hp4))
+ok(dist1 < dist0 * 0.97 and float(np.abs(after - before).max()) < 1.5, f"the wheel zooms in on the point under the cursor ({dist0:.0f} -> {dist1:.0f}, it moved {float(np.abs(after - before).max()):.2f} px)")
+w0 = w4.nav.wheel_sign
+w4.nav.flip_zoom(w0 == 1)
+before_d = float(np.linalg.norm(np.array(pl4.camera.GetPosition()) - hp4))
+d4.wheel(-120, gx4, gy4)
+ok(float(np.linalg.norm(np.array(pl4.camera.GetPosition()) - hp4)) > before_d, "Flip zoom turns the wheel the other way")
+w4.nav.flip_zoom(w0 == -1)
+# the mesh drawn over the part (Mesh focus) and the result: the visible surface is what counts
+n_before = len(v4.navview.models())
+ok(n_before == 1, "only the part counts while it is the only surface on show")
+w4.close()
+w4.deleteLater()
+
+# the 3D Thermal and 3D Fluid windows are built on the same view
+import thermal3d_tab as tt3
+import cfd3d_tab as ft3
+w5 = tt3.ThermalWindow(threaded=False)
+w5.resize(1100, 720)
+w5.show()
+app.processEvents()
+ok(w5.nav is not None and w5.nav is w5.view.navview.hook, "the 3D Thermal window has the navigation and hands it to Flip zoom")
+w5.close()
+w6 = ft3.FluidWindow(threaded=False)
+w6.resize(1100, 720)
+w6.show()
+app.processEvents()
+ok(w6.nav is not None and w6.nav is w6.view.navview.hook, "the 3D Fluid window has the navigation and hands it to Flip zoom")
+pl6 = w6.view.plotter
+actors_before = len(w6.view.navview.actors())
+ln = pl6.add_mesh(pv.Line((0, 0, 0), (1, 1, 1)), pickable=True)
+w6.view.scene["lines"] = ln
+ok(w6.view.nav_ignore(ln) and not w6.view.nav_ignore(pl6.add_mesh(pv.Cube(), pickable=True)), "a flow line does not count, a surface does")
+w6.close()
+shutil.rmtree(T4, ignore_errors=True)
 
 print()
 print("FAILED: " + "; ".join(FAILS) if FAILS else "PASS")
