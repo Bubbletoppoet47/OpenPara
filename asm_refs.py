@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QFormLayout, QHBoxLayout, 
                              QToolButton, QWidget, QWidgetAction)
 
 import asm_model as am
+import planetag
 import pm_app
 import refgeo
 import viewpick
@@ -118,6 +119,7 @@ def draw_world(win, pl, pv):
     size = scene_size(win)
     win.world_geo = []
     sel_refs = {s["ref"].get("r", {}).get("id") for s in (win.rg["refs"] if win.rg else []) if s["ref"]["c"] == "@"}
+    letters = []                    # F / T / R on the planes that are drawn (reference planes keep their own names)
     if win.vis.get("planes", True):
         for nm in ("Front", "Top", "Right"):
             if a.world_show.get(nm, True):
@@ -125,6 +127,8 @@ def draw_world(win, pl, pv):
                 _x, info = shape_actor(win, pl, pv, ent, PLANE_COL[nm], 0.12, size, 0.5)
                 win.world_geo.append({"type": "plane", "ref": {"c": "@", "k": "plane", "r": {"n": nm}}, "label": f"{nm} Plane", "info": info,
                                       "n": ent["n"]})
+                letters.append((nm, PLANE_COL[nm], planetag.square_corners(*info)))
+    planetag.tags_for(win).set(letters)
     if win.vis.get("origin", True) and a.world_show.get("origin", True):
         L = 0.3 * size
         for vec, col in (((L, 0, 0), (0.85, 0.2, 0.2)), ((0, L, 0), (0.2, 0.7, 0.2)), ((0, 0, L), (0.2, 0.35, 0.9))):

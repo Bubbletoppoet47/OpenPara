@@ -37,6 +37,7 @@ import part_refgeo
 import part_preview
 import part_repeat
 import part_section
+import planetag
 import view3d
 import viewpick
 
@@ -2036,6 +2037,7 @@ class MainWindow(QMainWindow):
                 a.SetScale(k, k, k)
             except Exception:
                 pass
+        planetag.tags_for(self).set_scale(k)                      # the letters stay on the corners
 
     def fit_view(self):
         """Zoom to Fit: the whole part and the sketches (and, in a sketch, the sketch) fill the view, from the direction the camera looks now.  An empty
@@ -2182,6 +2184,7 @@ class MainWindow(QMainWindow):
         size = self.plane_size(has_solid=solid is not None)
         self.plane_drawn, self.plane_k = size, 1.0
         self.actor_planes, self.actor_origin = {}, []
+        letters = []
         if self.vis["planes"]:
             for nm, plane in pm.BASE_PLANES.items():
                 if not self.plane_show.get(nm, True) and self.sel_plane != nm:
@@ -2190,6 +2193,8 @@ class MainWindow(QMainWindow):
                 sel = self.sel_plane == nm
                 a_ = pl.add_mesh(sq, color=PLANE_COL[nm], opacity=0.45 if sel else 0.12, pickable=True, lighting=False, reset_camera=False)
                 self.actor_planes[nm] = a_
+                letters.append((nm, PLANE_COL[nm], planetag.corners_of(sq)))
+        planetag.tags_for(self).set(letters)                       # F / T / R in the top right corner of each plane drawn (reference planes have names)
         self.draw_refgeo(pl, pv, solid, size)
         self.draw_preview(pl, pv)
         self.draw_section(pl, pv)
