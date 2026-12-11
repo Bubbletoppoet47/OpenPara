@@ -80,8 +80,9 @@ dimension from the origin to a corner).  Box selection was left out on purpose.
 Zoom to Fit (F, also View > Zoom to Fit) fits the whole part and the sketches that are shown - and, in an open sketch, the sketch - from the
 direction the view looks now; only an empty part fits the origin planes.  The Front / Top / Right planes and the origin axes grow with the
 part and the sketches (the origin always inside them), also while a sketch is being drawn.
-Each of the three planes carries a letter in its own colour at the corner that is top right on the screen: F for Front, T for Top, R for Right
-(planetag.py).  The letter follows the view as it turns, is always on while the planes are shown, and the reference planes have none.
+Each of the three planes is a translucent square with a thin outline in its own colour and carries a letter cut out of its top right corner, with the
+letter's edge outlined too: F for Front, T for Top, R for Right (planetag.py).  The letter lies in the plane, so it turns and scales with it (it reads
+correctly from the side the plane faces and mirrored from behind), it is always on while the planes are shown, and the reference planes have none.
 Icons are drawn in the program (icons.py), light theme in pm_app.py (THEME).
 
 
@@ -191,7 +192,7 @@ LEFT PANEL TABS, CONFIGURATIONS, DISPLAY
   - Sketching is for parts only.  An assembly has no sketches; its reference planes/axes are built from components and the assembly
     planes, they move with the components, and they can be mated to, mirrored about or patterned around.
 * An assembly has its own Origin and Front / Top / Right planes (tree + Show menu + a checkbox for each) which can be mated to.
-  They carry the same F / T / R letters as in the part window, so a plane can be told apart in the view when a mate asks for one.
+  They carry the same cut-out F / T / R letters and outline as in the part window, so a plane can be told apart in the view when a mate asks for one.
   A component's own reference planes/axes appear under it in the tree and can be picked for mates.
 * The small tree (top left of the 3D view, "Tree" button): a see-through copy of the big tree.  While a command asks for picks (mate,
   reference plane/axis, mirror, pattern) a click on an item adds it; otherwise a click selects it in the big tree.
