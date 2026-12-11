@@ -1269,6 +1269,7 @@ class AssemblyWindow(QMainWindow):
             for p in a.patterns:
                 it = QTreeWidgetItem(pp, [p["name"] + ("  (suppressed)" if p.get("suppressed") else "")])
                 it.setData(0, Qt.ItemDataRole.UserRole, ("pattern", p["id"]))
+                it.setToolTip(0, "Double-click (or right-click > Edit) to change the pattern.  Right-click: Suppress, Delete.  The Delete key removes it with its copies.")
                 if p.get("suppressed"):
                     self.mark_suppressed(it, p)
         import sim_links
@@ -1368,8 +1369,8 @@ class AssemblyWindow(QMainWindow):
             self.show_comp_props()                      # filled in for when you open Properties; the tab itself is left alone
         elif data[0] == "mate":
             self.show_mate_props(data[1])
-        elif data[0] == "pattern":
-            self.pattern_edit(data[1])
+        # a pattern row is only selected by a click (like a mate or a reference plane): it opens by double-click or right-click > Edit,
+        # so Delete, Suppress and Rename can act on it from the tree
 
     def tree_menu(self, pos):
         it = self.tree.itemAt(pos)
@@ -1628,6 +1629,8 @@ class AssemblyWindow(QMainWindow):
             self.mate_edit_start(data[1])
         elif data[0] == "aref" and self.mode is None:
             asm_refs.start(self, "refplane", edit=data[1])
+        elif data[0] == "pattern" and self.mode is None:
+            self.pattern_edit(data[1])
 
     def tree_checked(self, it, col):
         if self.busy:
@@ -1660,6 +1663,9 @@ class AssemblyWindow(QMainWindow):
             return
         if self.mode is None and data[0] == "aref" and self.tree.hasFocus():
             asm_refs.delete_ref(self, data[1])
+            return
+        if self.mode is None and data[0] == "pattern" and self.tree.hasFocus():
+            self.pattern_delete(data[1])                # the pattern goes with its copies; the original components stay
             return
         if self.mode is None and self.sel_comp and self.tree.hasFocus():
             self.delete_component(self.sel_comp)
