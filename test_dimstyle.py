@@ -108,7 +108,7 @@ assert settings.get("arrow_style") == "dot" and settings.get("ext_line_style") =
 dlg.reset_defaults(); dlg.ok(); assert settings.all_values() == settings.defaults()
 # no caption under the pictures, and one short line under each input
 from PyQt6.QtWidgets import QLabel
-for pv in (dlg.curve, dlg.surf, dlg.line, dlg.pull, dlg.dimprev):
+for pv in (dlg.curve, dlg.surf, dlg.line, dlg.dimprev):
     assert pv.height() <= 240
 assert all(len(settings_dialog.HINTS[k]) <= 80 for k in settings_dialog.HINTS), "brief explanations"
 assert set(settings.SPEC) - {"hover"} <= set(settings_dialog.HINTS), "every setting has its line"

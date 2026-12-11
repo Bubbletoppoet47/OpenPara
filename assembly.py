@@ -818,7 +818,7 @@ class AssemblyWindow(QMainWindow):
             dist = float(np.linalg.norm(v))
             if dist < 1e-9:
                 return S
-            k = settings.get("pull_px") * self.PULL_K
+            k = settings.PULL_PX * self.PULL_K
             if cam.GetParallelProjection():
                 S[:3, 3] = v / dist * (k * dist)
             else:
@@ -908,7 +908,7 @@ class AssemblyWindow(QMainWindow):
             ea = pl.add_mesh(ml, color=(0.13, 0.15, 0.20), line_width=settings.get("line_px"), pickable=False, reset_camera=False) if ml is not None else None
             if ea is not None:          # while the view moves: lines pulled a little towards the viewer, so a joint between two parts shows its line
                 try:
-                    pp = settings.get("pull_px")
+                    pp = settings.PULL_PX
                     ea.mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-pp, -pp)
                 except Exception:
                     pass
@@ -2270,7 +2270,7 @@ class AssemblyWindow(QMainWindow):
         keys = set(keys)
         if keys & {"edge_gap", "surf_gap"}:
             self.mesh_cache.clear()
-        if keys & {"edge_gap", "surf_gap", "line_px", "pull_px", "shading"}:
+        if keys & {"edge_gap", "surf_gap", "line_px", "shading"}:
             try:
                 self.rebuild_scene()
             except Exception:

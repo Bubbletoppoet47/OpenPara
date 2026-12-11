@@ -64,12 +64,12 @@ f.edit.setText("0.002"); f.typing("0.002"); f.finish()
 n_fine = len(dlg.curve.pieces()) - 1
 print("preview pieces", n_coarse, n_fine); assert n_fine > n_coarse > 1
 assert "slow" in dlg.warn.text()
-for w in (dlg.curve, dlg.surf, dlg.line, dlg.pull):
+for w in (dlg.curve, dlg.surf, dlg.line):
     img = w.grab(); assert not img.isNull() and img.width() > 100
 g = dlg.fields["pick3d_px"]; g.edit.setText("500"); g.typing("500"); g.finish()
 assert g.value == 20.0 and "allowed range" in g.note.text()
 g.edit.setText("xyz"); g.finish(); assert g.value == 20.0
-dlg.fields["pull_px"].edit.setText("5"); dlg.fields["pull_px"].typing("5"); assert dlg.pull.pull == 5.0
+assert "pull_px" not in dlg.fields and "pull_px" not in settings.SPEC and not hasattr(dlg, "pull"), "the pull setting is retired"
 dlg.hover.setChecked(False)
 dlg.ok()
 assert settings.get("pick3d_px") == 20.0 and settings.get("hover") is False and abs(settings.get("edge_gap") - 0.002) < 1e-12
@@ -181,7 +181,7 @@ w.selector.set_kind("general"); w.clear_hover(); settings.set_many({"hover_gener
 # ---- lines and the pull follow the settings
 w.mate_cancel() if w.mode == "mate" else None
 ea = list(w.entries.values())[0]["edges"]
-settings.set_many({"line_px": 2.5, "pull_px": 3.0})
+settings.set_many({"line_px": 2.5})
 ea = list(w.entries.values())[0]["edges"]
 print("line width", ea.prop.line_width); assert abs(ea.prop.line_width - 2.5) < 1e-6
 nsol = len(list(w.entries.values())[0]["polys"])

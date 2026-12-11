@@ -21,12 +21,15 @@ ARROW_STYLES = {"open": "Open arrow", "filled": "Filled arrow", "closed": "Close
                 "tick": "Tick (slash)", "none": "None"}
 LINE_STYLES = {"solid": "Solid", "dashed": "Dashed", "dotted": "Dotted", "dashdot": "Dash-dot"}
 
+# How far (in pixels' worth of depth) the old line actors, which show only while the view moves and for the highlights, are drawn toward the viewer so
+# they win the depth test against their own surface.  Not a setting any more (VW-10): the outlines you see while the view is still come from the picture.
+PULL_PX = 2.0
+
 # key: (default, minimum, maximum, label).  A text default is a choice (the maximum is then the dict of choices) or a colour (maximum "color").
 SPEC = {
     "edge_gap": (0.02, 0.001, 1.0, "Curve accuracy (edges)"),
     "surf_gap": (0.05, 0.005, 1.0, "Surface accuracy (shading)"),
     "line_px": (1.2, 0.5, 4.0, "Outline thickness"),
-    "pull_px": (2.0, 0.0, 8.0, "Outline pull toward viewer"),
     "pick3d_px": (4.0, 1.0, 20.0, "3D pick distance (General)"),
     "pick_point_px": (14.0, 2.0, 40.0, "Point pick distance (Point selected)"),          # view3d.py: the wider reach of the chosen kind
     "pick_edge_px": (10.0, 2.0, 40.0, "Edge pick distance (Edge selected)"),

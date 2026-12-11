@@ -122,35 +122,6 @@ class LinePreview(Preview):
         p.drawEllipse(box.center(), 28, 28)
 
 
-class PullPreview(Preview):
-    """Side view, viewer at the top: the outline lies in a surface and a thin wall is slightly closer to the viewer.  Amber = the line
-    sinks into the surface, green = right, red = it shows through the wall."""
-    WALL = 3.0
-
-    def __init__(self):
-        super().__init__()
-        self.pull = settings.get("pull_px")
-
-    def paintEvent(self, _e):
-        p = QPainter(self)
-        self.paint_frame(p)
-        base, k = 100, 7.0
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(QColor("#cdd6e4")))
-        p.drawRect(QRectF(20, base, self.W - 40, 24))
-        wall_top = base - self.WALL * k
-        p.setBrush(QBrush(QColor("#8696b0")))
-        p.drawRect(QRectF(self.W / 2 + 10, wall_top, 14, base - wall_top))
-        y = base - self.pull * k
-        col = QColor("#d08a00") if self.pull < 0.5 else BAD if self.pull > self.WALL else QColor("#2e8b57")
-        p.setPen(QPen(col, 3))
-        p.drawLine(QPointF(40, y), QPointF(self.W / 2 - 4, y))
-        p.setPen(QPen(col, 3, Qt.PenStyle.DashLine if self.pull >= 0.5 else Qt.PenStyle.DotLine))
-        p.drawLine(QPointF(self.W / 2 + 10, y), QPointF(self.W - 40, y))
-        p.setPen(QPen(QColor("#6a7a92"), 1))
-        p.drawText(QPointF(24, 18), "viewer ↑")
-
-
 class DimPreview(Preview):
     """A small drawing with a length, a diameter and an angle dimension, drawn by the same code as the sketch, with the typed values."""
     W, H = 440, 230
@@ -241,7 +212,6 @@ HINTS = {
     "edge_gap": "Largest gap between a drawn line and the true curve.",
     "surf_gap": "Largest gap between shaded facets and the true surface.",
     "line_px": "Thickness of outlines.",
-    "pull_px": "How far outlines move toward you. Lower it if thin faces are covered.",
     "pick3d_px": "Distance from an edge or corner at which a click picks it (selector: General).",
     "pick_point_px": "Distance from a corner at which a click picks it while the selector is on Point.",
     "pick_edge_px": "Distance from an edge at which a click picks it while the selector is on Edge.",
@@ -266,7 +236,7 @@ HINTS = {
     "dim_sel_color": "Colour of a selected dimension.",
     "dim_driven_color": "Colour of a driven dimension (it measures; label in brackets).",
 }
-UNITS = {"autosave_s": "min:sec", "zoom_pct": "%", "line_px": "px", "pull_px": "px", "pick3d_px": "px", "pick_point_px": "px", "pick_edge_px": "px", "snap_px": "px", "pick_px": "px", "label_px": "px", "dim_line_px": "px",
+UNITS = {"autosave_s": "min:sec", "zoom_pct": "%", "line_px": "px", "pick3d_px": "px", "pick_point_px": "px", "pick_edge_px": "px", "snap_px": "px", "pick_px": "px", "label_px": "px", "dim_line_px": "px",
          "ext_line_px": "px", "ext_gap_pct": "%", "ext_over_pct": "%", "arrow_pct": "%", "text_pt": "pt"}
 LENGTHY = ("edge_gap", "surf_gap")
 
@@ -436,7 +406,7 @@ class SettingsDialog(QDialog):
         self.warn.setStyleSheet("color:#b04000;")
         self.warn.setWordWrap(True)
 
-        self.curve, self.surf, self.line, self.pull = CurvePreview(), SurfacePreview(), LinePreview(), PullPreview()
+        self.curve, self.surf, self.line = CurvePreview(), SurfacePreview(), LinePreview()
         self.dimprev = DimPreview()
         self.reopen = QCheckBox("Reopen my tabs after an update")
         self.reopen.setChecked(bool(settings.get("reopen_tabs")))
@@ -445,7 +415,7 @@ class SettingsDialog(QDialog):
                                "you are asked to save it before the update restarts the program.")
         self.section("General", [], extra=self.reopen)
         self.section("Curves && Surfaces", [("edge_gap", self.curve), ("surf_gap", self.surf)], extra=self.warn)
-        self.section("Outlines", [("line_px", self.line), ("pull_px", self.pull)])
+        self.section("Outlines", [("line_px", self.line)])
         self.section("Dimensions", [("dim_line_px", None), ("dim_line_style", None), ("ext_line_px", None), ("ext_line_style", None),
                                     ("ext_gap_pct", None), ("ext_over_pct", None), ("arrow_pct", None), ("arrow_style", None),
                                     ("text_pt", None), ("dim_color", None), ("dim_sel_color", None), ("dim_driven_color", None)], top=self.dimprev)
@@ -528,9 +498,9 @@ class SettingsDialog(QDialog):
 
     def update_previews(self):
         v = self.values()
-        self.curve.gap, self.surf.gap, self.line.px, self.pull.pull = v["edge_gap"], v["surf_gap"], v["line_px"], v["pull_px"]
+        self.curve.gap, self.surf.gap, self.line.px = v["edge_gap"], v["surf_gap"], v["line_px"]
         self.dimprev.values = {k: x for k, x in v.items() if k not in ("hover", "hover_general", "shadow", "shading")}
-        for w in (self.curve, self.surf, self.line, self.pull, self.dimprev):
+        for w in (self.curve, self.surf, self.line, self.dimprev):
             w.update()
         try:
             import perf

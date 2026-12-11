@@ -353,7 +353,7 @@ class MainWindow(QMainWindow):
                     import vtk
                     vtk.vtkMapper.SetResolveCoincidentTopologyToPolygonOffset()
                     vtk.vtkMapper.SetResolveCoincidentTopologyPolygonOffsetParameters(1.5, 1.5)
-                    vtk.vtkMapper.SetResolveCoincidentTopologyLineOffsetParameters(-settings.get("pull_px"), -settings.get("pull_px"))
+                    vtk.vtkMapper.SetResolveCoincidentTopologyLineOffsetParameters(-settings.PULL_PX, -settings.PULL_PX)
                 except Exception:
                     pass
             except Exception:
@@ -1746,13 +1746,7 @@ class MainWindow(QMainWindow):
     def settings_changed(self, keys):
         """File > Settings was changed: the view is redrawn with the new accuracy / line values."""
         keys = set(keys)
-        if "pull_px" in keys:
-            try:
-                import vtk
-                vtk.vtkMapper.SetResolveCoincidentTopologyLineOffsetParameters(-settings.get("pull_px"), -settings.get("pull_px"))
-            except Exception:
-                pass
-        if keys & {"edge_gap", "surf_gap", "line_px", "pull_px", "part_color", "hover_color", "select_color", "shadow", "shading"} and self.plotter is not None:
+        if keys & {"edge_gap", "surf_gap", "line_px", "part_color", "hover_color", "select_color", "shadow", "shading"} and self.plotter is not None:
             try:
                 self.draw()
             except Exception:
