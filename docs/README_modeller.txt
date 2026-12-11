@@ -86,7 +86,8 @@ correctly from the side the plane faces and mirrored from behind), it is always 
 The outlines of a part (and of every part in an assembly) are not lines in space: while the view is still, the model is drawn once more into a hidden
 picture in which each pixel holds the number of the face it shows, and an outline is where two neighbouring pixels belong to different faces or the
 depth jumps (outlines.py).  Only what is visible has a pixel, so a line of the far side never shows through a wall, however far you zoom out; a smooth
-(tangent) edge, such as a fillet meeting its plane, is drawn lighter than a sharp one.  While the view moves, the old line objects are shown and the
+(tangent) edge, such as a fillet meeting its plane, is drawn lighter than a sharp one.  While the view moves, lines drawn in space are shown (made to look like the
+picture's lines: sharp edges dark, smooth ones lighter, as thin; a line behind a wall can still show through them while the view moves) and the
 picture is made again a moment after it stops.  File > Settings > 3D View > Shading and lighting (off by default) gives smooth curved surfaces, three
 lights that follow the view, a little shine and soft darkening where parts come close.  If the picture cannot be made the old lines simply stay
 (OPARA_OUTLINES=0 does that on purpose).

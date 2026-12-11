@@ -38,6 +38,7 @@ import part_preview
 import part_repeat
 import part_section
 import planetag
+import motionlines
 import outlines
 import pixelpick
 import view3d
@@ -326,6 +327,7 @@ class MainWindow(QMainWindow):
         self.hover_layer, self.pivot_layer, self.shadow = None, None, None
         self.lighting = None
         self.outlines, self._pair_cache = None, None             # outlines.py: the outlines found in a picture of the model (VW-10)
+        self._sharp_cache = None                                 # (solid, a bool per edge: sharp, not tangent): the colour of the lines shown while the view moves
         self.sel_points, self.sel_body, self.sel_sig = [], False, None
         if pv is None:
             body.addWidget(QLabel("The 3D view needs:  pip install pyvista pyvistaqt\n\n" + (VIEW_ERROR or "")), 1)
@@ -2083,6 +2085,17 @@ class MainWindow(QMainWindow):
     def zoom_fit(self):
         self.fit_view()
 
+    def sharp_flags(self, solid):
+        """A bool per edge of `solid` (in the order of d.edge_lines): True = sharp, False = tangent; None when it cannot be told.  Kept for the solid."""
+        c = self._sharp_cache
+        if c is None or c[0] is not solid:
+            try:
+                flags = motionlines.edge_sharpness(solid)
+            except Exception:
+                flags = None
+            c = self._sharp_cache = (solid, flags)
+        return c[1]
+
     def set_outlines(self, solid, line_actor):
         """Give the part that was just drawn to the outline layer: while the view stands still it shows outlines found in a picture of the part (outlines.py,
         VW-10), while the view moves it shows `line_actor`, the lines in space."""
@@ -2169,10 +2182,15 @@ class MainWindow(QMainWindow):
         if pick is not None:
             self.edge_polys = d.edge_lines(pick)
             if self.vis["edges"]:
-                ml = self.merged_lines(self.edge_polys)
-                if ml is not None:
-                    line_actor = pl.add_mesh(ml, color=(0.13, 0.15, 0.20) if pick is solid else (0.45, 0.50, 0.60), line_width=settings.get("line_px") if pick is solid else 0.7 * settings.get("line_px"),
-                                             pickable=False, reset_camera=False)
+                if pick is solid:        # the lines in space look like those of the picture: sharp edges dark, tangent ones lighter, as thin
+                    ml = motionlines.build(self.edge_polys, self.sharp_flags(solid))
+                    line_actor = pl.add_mesh(ml, scalars="rgb", rgb=True, line_width=outlines.WIDTH_PER_LINE_PX * settings.get("line_px"), pickable=False,
+                                             reset_camera=False) if ml is not None else None
+                else:
+                    ml = self.merged_lines(self.edge_polys)
+                    line_actor = pl.add_mesh(ml, color=(0.45, 0.50, 0.60), line_width=0.7 * settings.get("line_px"), pickable=False,
+                                             reset_camera=False) if ml is not None else None
+                if line_actor is not None:
                     if pick is solid and self.view_cells is not None:      # a view that stands still gets the outlines of a picture of the part instead (outlines.py)
                         self.set_outlines(solid, line_actor)
             f = d.feature(self.sel) if self.sel else None

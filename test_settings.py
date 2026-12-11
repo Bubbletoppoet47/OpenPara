@@ -183,7 +183,8 @@ w.mate_cancel() if w.mode == "mate" else None
 ea = list(w.entries.values())[0]["edges"]
 settings.set_many({"line_px": 2.5})
 ea = list(w.entries.values())[0]["edges"]
-print("line width", ea.prop.line_width); assert abs(ea.prop.line_width - 2.5) < 1e-6
+import outlines
+print("line width", ea.prop.line_width); assert abs(ea.prop.line_width - outlines.WIDTH_PER_LINE_PX * 2.5) < 1e-6      # the lines shown while the view moves are as thin as the picture's (0.70 x the setting)
 nsol = len(list(w.entries.values())[0]["polys"])
 settings.set_many({"edge_gap": 0.002}); assert len(w.mesh_cache) >= 0
 print("settings applied to windows ok")

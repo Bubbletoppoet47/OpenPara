@@ -41,6 +41,7 @@ import pm_app
 import part_refgeo
 import nav
 import navpivot
+import motionlines
 import outlines
 import pixelpick
 import view3d
@@ -246,6 +247,7 @@ class AssemblyWindow(QMainWindow):
         self.pivot_actor, self.pivot_pull = None, None     # the feature the view turns about (nav_show), drawn in the pivot colour
         self.mesh_cache = {}              # (part path, id(solid)) -> (mesh, edge polylines, local bbox centre)
         self.pair_cache = {}              # id(mesh) -> (mesh, keys, sharp, number of faces): which faces of a shape meet, for the outline picture
+        self.sharp_cache = {}             # id(mesh) -> (mesh, a bool per edge: sharp, not tangent): the colour of the lines shown while the view moves
         self.first_cells = {}             # id(mesh) -> (mesh, a cell of each face): what a pick from the picture hands back as 'the cell that was hit'
         self.outlines, self.lighting = None, None
         self.outline_cids = []            # the component of each item the outline layer was given
@@ -789,6 +791,21 @@ class AssemblyWindow(QMainWindow):
             self.pair_cache[id(m)] = hit
         return hit[1], hit[2], hit[3]
 
+    def sharp_entry(self, m, c):
+        """A bool per edge of the part's shape (in the order of its edge lines): True = sharp, False = tangent; kept per cached mesh."""
+        hit = self.sharp_cache.get(id(m))
+        if hit is None or hit[0] is not m:
+            solid = self.solid_of(c)
+            try:
+                flags = motionlines.edge_sharpness(solid) if solid is not None else None
+            except Exception:  # noqa: BLE001
+                flags = None
+            hit = (m, flags)
+            if len(self.sharp_cache) > 80:
+                self.sharp_cache.clear()
+            self.sharp_cache[id(m)] = hit
+        return hit[1]
+
     def set_outlines(self, items, pairs, motion):
         """Give the outline layer the model as drawn now (see rebuild_scene); the view's outlines are found in a picture of it when it is still."""
         ol = self.outlines
@@ -904,8 +921,9 @@ class AssemblyWindow(QMainWindow):
                     a.prop.interpolation = "Phong"
                 except Exception:  # noqa: BLE001
                     pass
-            ml = pm_app.MainWindow.merged_lines(polys)
-            ea = pl.add_mesh(ml, color=(0.13, 0.15, 0.20), line_width=settings.get("line_px"), pickable=False, reset_camera=False) if ml is not None else None
+            ml = motionlines.build(polys, self.sharp_entry(m, c))
+            ea = pl.add_mesh(ml, scalars="rgb", rgb=True, line_width=outlines.WIDTH_PER_LINE_PX * settings.get("line_px"), pickable=False,
+                             reset_camera=False) if ml is not None else None
             if ea is not None:          # while the view moves: lines pulled a little towards the viewer, so a joint between two parts shows its line
                 try:
                     pp = settings.PULL_PX
