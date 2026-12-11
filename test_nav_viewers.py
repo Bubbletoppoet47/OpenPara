@@ -3,6 +3,8 @@
   1. the Mesh viewer (dev_addons/mesh/viewer.py): middle drag turns about a feature of the mesh, only the mesh counts (not the zone sphere), the zone pick
      and the facet selection (click and box) still work with a plain left click / drag, a left drag moves nothing
   2. the Voxel FEA tab (dev_addons/fea3d/tabs.py): the same on the voxel surface, the nodes drawn over it do not count, the box that selects nodes works
+  3. the Truss Generator's 3D view (addons_src/truss/truss_tab.py): the same on the members, the outlines and the dotted sketch lines do not count, the click that picks a point on a
+     member (enable_pick) still works with the empty style, the tabbed window's Flip zoom reaches the view through the tab
 Real Qt events are sent to the widgets, the same way the mouse reaches them."""
 import faulthandler
 faulthandler.dump_traceback_later(280, exit=True)
@@ -16,7 +18,7 @@ UD = tempfile.mkdtemp(prefix="opara_ud_")
 os.environ["OPARA_USER_DIR"] = UD
 os.environ["OPARA_NO_UPDATE"] = "1"
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [HERE, os.path.join(HERE, "tests_support"), os.path.join(HERE, "dev_addons", "mesh"), os.path.join(HERE, "dev_addons", "fea3d"),
+sys.path[:0] = [HERE, os.path.join(HERE, "tests_support"), os.path.join(HERE, "dev_addons", "mesh"), os.path.join(HERE, "dev_addons", "fea3d"), os.path.join(HERE, "addons_src", "truss"),
                 os.path.join(HERE, "dev_addons", "solid_fea"), os.path.join(HERE, "shared")]
 import numpy as np
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
@@ -271,6 +273,111 @@ d2.drag(pl2.width() * 0.5, pl2.height() * 0.5, 30, 10, btn=M_)
 ok(not np.allclose(pl2.camera.GetPosition(), cam0), "the middle button still turns the view while Select is on")
 w2.sel_btn.setChecked(False)
 ok(style_name(pl2) == "vtkInteractorStyleUser", "leaving Select leaves the empty style")
+
+# ------------------------------------------------------------------------------------------------------------ 3. the Truss Generator's 3D view
+import truss_core as tc
+import truss_tab as tt
+import pm_model as pm
+import sk_tools as sk
+
+doc3 = pm.Document()
+sid3 = doc3.add(pm.new_feature("sketch", plane={"base": "Top"}))["id"]
+doc3.rebuild()
+m3 = doc3.models[sid3]
+sk.add_line(m3, (0, 0), (3000, 0))
+sk.add_line(m3, (3000, 0), (1500, 800))
+sk.add_line(m3, (1500, 800), (0, 0))
+sk.solve_model(m3)
+doc3.store_sketch(sid3)
+proj = tc.new_project("Nav")
+proj["sketch"] = {"doc": doc3.to_json(), "sid": sid3, "name": "Sketch"}
+tc.sync_members(proj, tc.SketchSource(doc3.to_json(), sid3))
+prof = tc.add_profile(proj, "round_tube")
+for mem in proj["members"]:
+    mem["profile"] = prof["id"]
+folder3 = os.path.join(UD, "Nav.truss")
+tc.save(proj, folder3)
+
+t3 = tt.TrussTab(None, folder3)
+t3.resize(1300, 800)
+t3.show()
+for _ in range(3):
+    app.processEvents()
+v3 = t3.view_m
+pl3 = v3.plotter
+pl3.render_window.SetSize(pl3.width(), pl3.height())
+pl3.renderer.ResetCameraClippingRange()
+app.processEvents()
+ok(len(t3.built.members) == 3 and not t3.built.errors, "the truss is built: three members")
+ok(v3.nav is not None and v3.nav is v3.navview.hook and style_name(pl3) == "vtkInteractorStyleUser", "the 3D view has the navigation and the empty mouse style")
+ok(t3.nav is v3.nav, "the tab hands its mouse hook to the tabbed window (Flip zoom)")
+d3 = Drive(pl3, v3.nav)
+ms3 = v3.navview.models()
+n_lines = len(v3.navview.actors())
+ok(len(ms3) == 3, f"the three members are what the view turns about; the outlines and the dotted sketch lines are not ({len(ms3)} models, {n_lines} actors counted)")
+ok(all(len(m.tris) > 0 and len(m.corners) > 0 for a, m in ms3), f"read off their surfaces: {sum(len(m.tris) for a, m in ms3):,} triangles, {sum(len(m.corners) for a, m in ms3):,} corners")
+h3 = first_hit(pl3)
+ok(h3 is not None, "a member is on the screen")
+gx3, gy3, hp3 = h3
+cam0 = np.array(pl3.camera.GetPosition())
+d3.press(gx3, gy3)
+f3 = v3.nav.pivot
+ok(f3 is not None, f"middle press: it turns about {f3}")
+piv3 = np.array(f3.centre)
+s0 = screen(pl3, piv3)[0]
+for i in range(6):
+    d3.move(gx3 + 8 * (i + 1), gy3 - 3 * (i + 1))
+s1 = screen(pl3, piv3)[0]
+ok(float(np.abs(s1 - s0).max()) < 1e-6 and not np.allclose(pl3.camera.GetPosition(), cam0), f"it stays put on the screen while the view turns ({float(np.abs(s1 - s0).max()):.1e} px)")
+d3.release(gx3 + 48, gy3 - 18)
+ok(v3.navview.layer.actor is None, "letting go takes the drawing away")
+cam0 = np.array(pl3.camera.GetPosition())
+d3.drag(gx3, gy3, 60, 25, btn=L_)
+ok(np.allclose(pl3.camera.GetPosition(), cam0), "a left drag moves nothing")
+# the wheel zooms to the surface point under the cursor
+pl3.renderer.ResetCameraClippingRange()
+h3 = first_hit(pl3)
+gx3, gy3, hp3 = h3
+before = screen(pl3, hp3)[0]
+dist0 = float(np.linalg.norm(np.array(pl3.camera.GetPosition()) - hp3))
+for _ in range(3):
+    d3.wheel(-120, gx3, gy3)
+after = screen(pl3, hp3)[0]
+dist1 = float(np.linalg.norm(np.array(pl3.camera.GetPosition()) - hp3))
+ok(dist1 < dist0 * 0.95 and float(np.abs(after - before).max()) < 1.5, f"the wheel zooms in on the point under the cursor ({dist0:.0f} -> {dist1:.0f}, it moved {float(np.abs(after - before).max()):.2f} px)")
+# Flip zoom reaches the view through the tab
+w0 = t3.nav.wheel_sign
+t3.nav.flip_zoom(w0 == 1)
+ok(t3.nav.wheel_sign == -w0, "Flip zoom turns the wheel the other way")
+before = float(np.linalg.norm(np.array(pl3.camera.GetPosition()) - hp3))
+d3.wheel(-120, gx3, gy3)
+ok(float(np.linalg.norm(np.array(pl3.camera.GetPosition()) - hp3)) > before, "and a roll that zoomed in now zooms out")
+t3.nav.flip_zoom(w0 == -1)
+ok(t3.nav.wheel_sign == w0, "put back")
+# a click that picks a point on a member
+pl3.view_isometric()
+pl3.reset_camera()
+pl3.renderer.ResetCameraClippingRange()
+app.processEvents()
+h3 = first_hit(pl3)
+gx3, gy3, hp3 = h3
+GOT = []
+ok(v3.enable_pick(GOT.append), "enable_pick is accepted")
+d3.press(gx3, gy3, L_)
+d3.release(gx3, gy3, L_)
+ok(len(GOT) == 1 and float(np.linalg.norm(np.array(GOT[0]) - hp3)) < 1e-3 * max(1.0, float(np.linalg.norm(hp3))), f"a left click calls back with the point on the member ({GOT[:1]})")
+d3.drag(gx3, gy3, 40, 0, btn=L_)
+ok(len(GOT) == 1, "a left drag does not pick")
+v3.disable_pick()
+d3.press(gx3, gy3, L_)
+d3.release(gx3, gy3, L_)
+ok(len(GOT) == 1, "after disable_pick a click picks nothing")
+ok(style_name(pl3) == "vtkInteractorStyleUser", "the empty style is still on")
+# the member drawn again (a change in the sketch) is read again
+t3.refresh_all()
+for _ in range(3):
+    app.processEvents()
+ok(len(v3.navview.models()) == 3, "after the truss is drawn again the three members are still what counts")
 
 print()
 print("FAILED: " + "; ".join(FAILS) if FAILS else "PASS")

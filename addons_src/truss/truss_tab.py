@@ -12,6 +12,11 @@ import truss_core as tc
 import ui_kit
 import unitctl
 
+try:
+    import navview                           # the part window's mouse in a plain pyvista view (it is in the program folder, next to ui_kit)
+except Exception:                            # noqa: BLE001 - without it the view keeps pyvista's own mouse
+    navview = None
+
 
 def disp(text):
     """A length formula stored in mm -> text in the current unit (File > Units)."""
@@ -51,18 +56,27 @@ def _wheel_step():
 
 
 class View3D(QWidget):
-    """A small 3D view (pyvista); if it cannot start, a label says so and the rest keeps working."""
+    """A small 3D view (pyvista); if it cannot start, a label says so and the rest keeps working.
+    The mouse is the part window's (navview.py): middle drag turns about the point, edge or face of the truss nearest the cursor, Ctrl + middle drag pans,
+    Shift + middle drag zooms, the wheel zooms to the cursor; a left click only picks (enable_pick), a left drag moves nothing."""
 
     def __init__(self):
         super().__init__()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         self.plotter = None
+        self.nav = self.navview = None                       # nav: the mouse hook, navview: what it turns about
         try:
             from pyvistaqt import QtInteractor
             self.plotter = QtInteractor(self)
             ui_kit.view_background(self.plotter)             # the same soft gradient as the Part and Assembly views
             lay.addWidget(self.plotter.interactor, 1)
+            if navview is not None:
+                try:
+                    self.navview = navview.attach(self.plotter)      # the solids are the pickable actors; the outlines, the dotted lines and the joint marks are not
+                    self.nav = self.navview.hook
+                except Exception:                            # noqa: BLE001
+                    self.nav = self.navview = None
             row = QHBoxLayout()
             for text, fn in (("Iso", lambda: self.set_view("iso")), ("Truss plane", lambda: self.set_view("xy")), ("Side", lambda: self.set_view("xz")), ("Fit", lambda: self.set_view("fit"))):
                 b = QPushButton(text)
@@ -114,6 +128,9 @@ class View3D(QWidget):
         """The next click on a solid calls callback((x, y, z)) with the point on its surface."""
         if self.plotter is None:
             return False
+        if self.navview is not None:
+            self.navview.pick_click(callback)                # pyvista's own picking needs its own mouse style, which this view no longer uses
+            return True
         try:
             self.plotter.enable_surface_point_picking(callback=lambda *a: callback(tuple(float(v) for v in a[0])), show_message=False, show_point=False,
                                                       left_clicking=True, pickable_window=False)
@@ -122,6 +139,9 @@ class View3D(QWidget):
             return False
 
     def disable_pick(self):
+        if self.navview is not None:
+            self.navview.stop_click()
+            return
         if self.plotter is not None:
             try:
                 self.plotter.disable_picking()
@@ -839,6 +859,12 @@ def pane_head(text):
 
 class TrussTab(QWidget):
     KIND = "truss"
+
+    @property
+    def nav(self):
+        """The mouse hook of the 3D view: the tabbed window's Flip zoom talks to it (None while there is no 3D view)."""
+        v = getattr(self, "view_m", None)
+        return getattr(v, "nav", None)
 
     def __init__(self, host=None, path=None):
         super().__init__()
