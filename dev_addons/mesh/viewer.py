@@ -4,8 +4,9 @@ subdivide, cut it, make a sketch from the cut and mesh the sketch.
     python viewer.py [file.stl]      (the full tabbed window, with the Voxel FEA and Mesh FEA tabs, is: python app.py)
 
 Left: the tools.  Right: the 3D view (tab "3D") and the sketch made from a slice (tab "Sketch").
-3D view: left drag turns, right drag / wheel zooms, middle drag pans.  In select mode (button or key S): left click selects a facet, left drag
-draws a box, Shift adds, Ctrl removes; right drag turns the view.
+3D view: as in the part window - middle drag turns (about the point, edge or face of the mesh nearest the cursor), Ctrl + middle drag pans, Shift + middle
+drag zooms, the wheel zooms toward the cursor (navview.py).  A left drag moves nothing.  In select mode (button or key S): left click selects a facet, left drag
+draws a box, Shift adds, Ctrl removes.
 Long jobs run in a background thread: the bar at the bottom shows what is happening and the time, Cancel stops it.
 Scan to surface: Open scan... (a point cloud from the Scan map, with its path file next to it) shows the points; Build surface makes the mesh (surface.py), in millimetres.
 """
@@ -21,6 +22,10 @@ sys.path.insert(0, HERE)
 import numpy as np
 import pyvista as pv
 from pyvistaqt import QtInteractor
+try:
+    import navview                           # the part window's mouse in a plain pyvista view (it is in the program folder, next to ui_kit)
+except Exception:                            # run on its own without the program folder: pyvista's own mouse
+    navview = None
 from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, QThread, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QApplication, QFrame, QCheckBox, QComboBox, QDialog, QDockWidget, QDoubleSpinBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QMainWindow,
@@ -99,6 +104,13 @@ class Viewer(QMainWindow, JobMixin):
         self.setCentralWidget(self.tabs)
         self.band = QRubberBand(QRubberBand.Shape.Rectangle, self.p3.interactor)
         self.p3.interactor.installEventFilter(self)
+        self.nav = self.navview = None            # nav: the mouse hook (the tabbed window's Flip zoom talks to it), navview: what it turns about
+        if navview is not None:
+            try:
+                self.navview = navview.attach(self.p3, say=lambda m: self.statusBar().showMessage(str(m)[:300]), ignore=self.nav_ignore)
+                self.nav = self.navview.hook
+            except Exception:
+                self.nav = self.navview = None
         self.build_panel()
         self.build_statusbar()
         QShortcut(QKeySequence("S"), self, activated=lambda: self.sel_btn.toggle(), context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -634,13 +646,20 @@ class Viewer(QMainWindow, JobMixin):
         try:
             if on:
                 self.tabs.setCurrentIndex(0)
-                self.p3.enable_custom_trackball_style(left=None, shift_left=None, control_left=None, right="rotate", control_right="rotate", shift_right="pan")
+                if self.navview is None:                 # without navview the view turns with pyvista's own mouse: the right button, so the left stays free for picking
+                    self.p3.enable_custom_trackball_style(left=None, shift_left=None, control_left=None, right="rotate", control_right="rotate", shift_right="pan")
                 w.setCursor(Qt.CursorShape.CrossCursor)
             else:
-                self.p3.enable_trackball_style()
+                if self.navview is None:
+                    self.p3.enable_trackball_style()
                 w.unsetCursor()
         except Exception:
             pass
+
+    def nav_ignore(self, actor):
+        """The things drawn over the mesh that the view does not turn about (the zone sphere, the section's line, the flip marks)."""
+        m = self.actors.get("mesh")
+        return m is None or m.GetAddressAsString("") != actor.GetAddressAsString("")
 
     def get_picker(self):
         if self.picker is None:
@@ -879,7 +898,10 @@ class Viewer(QMainWindow, JobMixin):
         self.sel_btn.setChecked(False)
         self.picking = True
         self.zone_btn.setText("Click on the surface...")
-        self.p3.enable_surface_point_picking(callback=self.zone_picked, show_point=False, show_message=False, left_clicking=True)
+        if self.navview is not None:
+            self.navview.pick_click(self.zone_picked)            # a left click (not a drag) on the surface; pyvista's own picking needs its own mouse style
+        else:
+            self.p3.enable_surface_point_picking(callback=self.zone_picked, show_point=False, show_message=False, left_clicking=True)
 
     def zone_picked(self, pt, *args):
         if pt is None or not self.picking:
@@ -892,10 +914,13 @@ class Viewer(QMainWindow, JobMixin):
         self.zone_btn.setText("Pick zone centre, then click the surface")
         self.zone_lbl.setText("Zone centre: %.2f, %.2f, %.2f" % tuple(self.zone_center))
         self.cb_zone.setChecked(True)
-        try:
-            self.p3.disable_picking()
-        except Exception:
-            pass
+        if self.navview is not None:
+            self.navview.stop_click()
+        else:
+            try:
+                self.p3.disable_picking()
+            except Exception:
+                pass
         self.draw_zone()
 
     def draw_zone(self):

@@ -1,0 +1,213 @@
+"""The part window's mouse in the other 3D viewers, one section each (the engine is tested by test_nav_view.py).   python test_nav_viewers.py
+
+  1. the Mesh viewer (dev_addons/mesh/viewer.py): middle drag turns about a feature of the mesh, only the mesh counts (not the zone sphere), the zone pick
+     and the facet selection (click and box) still work with a plain left click / drag, a left drag moves nothing
+Real Qt events are sent to the widgets, the same way the mouse reaches them."""
+import faulthandler
+faulthandler.dump_traceback_later(280, exit=True)
+import math
+import os
+import sys
+import tempfile
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+UD = tempfile.mkdtemp(prefix="opara_ud_")
+os.environ["OPARA_USER_DIR"] = UD
+os.environ["OPARA_NO_UPDATE"] = "1"
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, "tests_support"), os.path.join(HERE, "dev_addons", "mesh"), os.path.join(HERE, "dev_addons", "fea3d"),
+                os.path.join(HERE, "dev_addons", "solid_fea"), os.path.join(HERE, "shared")]
+import numpy as np
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+from PyQt6.QtGui import QMouseEvent, QWheelEvent
+from PyQt6.QtWidgets import QApplication, QMessageBox
+
+app = QApplication([])
+import pyvista as pv
+from vtkmodules.vtkInteractionStyle import vtkInteractorStyleUser
+
+import navpivot as NP
+import view3d
+import viewpick
+
+FAILS = []
+
+
+def ok(cond, what):
+    print(("ok   " if cond else "FAIL ") + what)
+    if not cond:
+        FAILS.append(what)
+
+
+NOMOD = Qt.KeyboardModifier.NoModifier
+M_, L_, R_ = Qt.MouseButton.MiddleButton, Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton
+NOB = Qt.MouseButton.NoButton
+BOXES = []
+for nme in ("information", "warning", "critical"):
+    setattr(QMessageBox, nme, staticmethod(lambda *a, **k: BOXES.append(a[2] if len(a) > 2 else "")))
+
+
+class Drive:
+    """Mouse events for one view (pixels with the origin at the bottom left, as the picks give them)."""
+
+    def __init__(self, plotter, hook):
+        self.pl, self.hook = plotter, hook
+
+    def qpos(self, x, y):
+        return QPointF(x, self.pl.height() - 1 - y)
+
+    def ev(self, t, x, y, btn, btns, mods=NOMOD):
+        q = self.qpos(x, y)
+        return QMouseEvent(t, q, QPointF(self.pl.mapToGlobal(QPoint(int(q.x()), int(q.y())))), btn, btns, mods)
+
+    def send(self, t, x, y, btn, btns, mods=NOMOD):
+        """Through Qt's own dispatch: the filters of the viewer and of the navigation see it as they would a real one."""
+        QApplication.sendEvent(self.pl.interactor, self.ev(t, x, y, btn, btns, mods))
+
+    def press(self, x, y, btn=M_, mods=NOMOD):
+        self.send(QEvent.Type.MouseButtonPress, x, y, btn, btn, mods)
+
+    def move(self, x, y, held=M_, mods=NOMOD):
+        self.send(QEvent.Type.MouseMove, x, y, NOB, held, mods)
+
+    def release(self, x, y, btn=M_, mods=NOMOD):
+        self.send(QEvent.Type.MouseButtonRelease, x, y, btn, NOB, mods)
+
+    def drag(self, x, y, dx, dy, btn=M_, n=6, mods=NOMOD):
+        self.press(x, y, btn, mods)
+        for i in range(n):
+            self.move(x + dx * (i + 1) / n, y + dy * (i + 1) / n, btn, mods)
+        self.release(x + dx, y + dy, btn, mods)
+
+    def wheel(self, delta, x, y):
+        ev = QWheelEvent(self.qpos(x, y), self.qpos(x, y), QPoint(0, 0), QPoint(0, delta), NOB, NOMOD, Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(self.pl.interactor, ev)
+
+
+def screen(pl, P):
+    return viewpick.project_display(pl, np.atleast_2d(P))
+
+
+def style_name(pl):
+    return type(pl.iren.interactor.GetInteractorStyle()).__name__
+
+
+# ------------------------------------------------------------------------------------------------------------ 1. the Mesh viewer
+import viewer as VW
+
+w = VW.Viewer(quiet=True, threaded=False)
+w.resize(1100, 760)
+w.show()
+w.tabs.setCurrentIndex(0)
+app.processEvents()
+pl = w.p3
+pl.render_window.SetSize(pl.width(), pl.height())
+w.load_shape("bone")
+w.show_mesh(reset=True)
+pl.renderer.ResetCameraClippingRange()
+app.processEvents()
+ok(w.nav is not None and w.navview is not None and w.nav is w.navview.hook, "the Mesh viewer has the navigation (nav is the hook, as the tabbed window's Flip zoom expects)")
+ok(style_name(pl) == "vtkInteractorStyleUser", "the part window's empty mouse style is on")
+d = Drive(pl, w.nav)
+ok(hasattr(w.nav, "wheel_sign") and hasattr(w.nav, "flip_zoom"), "it has what the tabbed window's Flip zoom needs")
+b = w.mesh.bounds
+diag = float(np.linalg.norm([b[1] - b[0], b[3] - b[2], b[5] - b[4]]))
+ms = w.navview.models()
+ok(len(ms) == 1 and len(ms[0][1].tris) == w.mesh.n_cells, f"the mesh is the one thing the view turns about ({len(ms)}, {len(ms[0][1].tris):,} triangles)")
+
+# a cursor on the mesh: its face (the surface point under the cursor, a patch of the mesh)
+hit = None
+for gx in np.linspace(pl.width() * 0.3, pl.width() * 0.7, 9):
+    for gy in np.linspace(pl.height() * 0.3, pl.height() * 0.7, 9):
+        r = viewpick.pick_surface(pl, gx, gy, wide=False)
+        if r is not None:
+            hit = (gx, gy, np.array(r[0]))
+            break
+    if hit:
+        break
+ok(hit is not None, "the mesh is on the screen")
+gx, gy, hp = hit
+cam0 = np.array(pl.camera.GetPosition())
+d.press(gx, gy)
+ok(w.nav.mode == "rotate" and w.nav.pivot is not None, f"middle press: it turns about {w.nav.pivot}")
+ok(w.navview.layer.actor is not None and np.allclose(w.navview.layer.actor.GetProperty().GetColor(), view3d.pivot_rgb(), atol=0.01), "drawn in the pivot colour")
+piv = np.array(w.nav.pivot.centre)
+s0 = screen(pl, piv)[0]
+for i in range(6):
+    d.move(gx + 8 * (i + 1), gy - 3 * (i + 1))
+s1 = screen(pl, piv)[0]
+ok(float(np.abs(s1 - s0).max()) < 1e-6, f"it stays put on the screen while the view turns ({float(np.abs(s1 - s0).max()):.1e} px)")
+ok(not np.allclose(pl.camera.GetPosition(), cam0), "and the camera moved")
+d.release(gx + 48, gy - 18)
+ok(w.navview.layer.actor is None and w.nav.pivot is None, "letting go takes the drawing away")
+
+# a left drag moves nothing
+cam0 = np.array(pl.camera.GetPosition())
+d.drag(gx, gy, 60, 25, btn=L_)
+ok(np.allclose(pl.camera.GetPosition(), cam0), "a left drag moves nothing")
+# Ctrl pans, the wheel zooms to the cursor
+f0 = np.array(pl.camera.GetFocalPoint())
+d.drag(gx, gy, 40, 10, btn=M_, mods=Qt.KeyboardModifier.ControlModifier)
+ok(not np.allclose(pl.camera.GetFocalPoint(), f0), "Ctrl + middle drag pans")
+w.show_mesh(reset=True)
+pl.renderer.ResetCameraClippingRange()
+r = viewpick.pick_surface(pl, gx, gy, wide=False)
+tp = np.array(r[0])
+sx, sy = screen(pl, tp)[0]
+for i in range(30):
+    d.wheel(-120, sx, sy)
+drift = float(np.abs(screen(pl, tp)[0] - np.array([sx, sy])).max())
+ok(drift < 1e-3, f"30 notches in: the spot stays under the cursor (drift {drift:.1e} px)")
+dist = float(np.linalg.norm(np.array(pl.camera.GetPosition()) - tp))
+ok(0.5 * NP.NEAR_STOP * diag < dist < 0.6 * diag, f"the camera is {dist:.3f} from it, no closer than the stop ({NP.NEAR_STOP * w.nav.model_size():.3f})")
+w.show_mesh(reset=True)
+pl.renderer.ResetCameraClippingRange()
+
+# the zone circle and the section's line are not what the view turns about
+hit = None
+for gx2 in np.linspace(pl.width() * 0.3, pl.width() * 0.7, 9):                  # the camera was reset: look for a spot on the mesh again
+    for gy2 in np.linspace(pl.height() * 0.3, pl.height() * 0.7, 9):
+        r = viewpick.pick_surface(pl, gx2, gy2, wide=False)
+        if r is not None:
+            hit = (gx2, gy2, np.array(r[0]))
+            break
+    if hit:
+        break
+gx, gy, hp = hit
+w.set_zone(hp)
+w.show_mesh(reset=False)
+ok(len(w.navview.models()) == 1, "the zone sphere is drawn but only the mesh counts")
+
+# picking the zone centre: a plain left click on the surface, not pyvista's own picking
+w.zone_center = None
+w.start_pick()
+ok(w.picking and w.navview.click_pick is not None, "Pick zone centre: the next left click is waited for")
+cam0 = np.array(pl.camera.GetPosition())
+d.drag(gx, gy, 50, 20, btn=L_)
+ok(w.picking and np.allclose(pl.camera.GetPosition(), cam0), "a left drag is not a pick and does not move the view")
+d.press(gx, gy, L_)
+d.release(gx, gy, L_)
+ok((not w.picking) and w.zone_center is not None and np.allclose(w.zone_center, hp, atol=1e-6 * diag + 1e-6), f"a left click sets the zone centre on the surface ({w.zone_center})")
+ok(w.navview.click_pick is None, "and the viewer stops waiting")
+
+# selecting facets: left click and left box, as before
+w.show_mesh(reset=True)
+pl.renderer.ResetCameraClippingRange()
+w.sel_btn.setChecked(True)
+ok(w.select_mode, "select mode is on")
+d.press(gx, gy, L_)
+d.release(gx, gy, L_)
+ok(int(w.sel.sum()) == 1, f"a left click selects one facet ({int(w.sel.sum())})")
+d.drag(pl.width() * 0.2, pl.height() * 0.2, pl.width() * 0.6, pl.height() * 0.6, btn=L_, n=4)
+app.processEvents()
+ok(int(w.sel.sum()) > 5, f"a left drag draws a box and selects the facets in it ({int(w.sel.sum())})")
+cam0 = np.array(pl.camera.GetPosition())
+d.drag(gx, gy, 30, 10, btn=M_)
+ok(not np.allclose(pl.camera.GetPosition(), cam0), "the middle button still turns the view in select mode")
+w.sel_btn.setChecked(False)
+ok(style_name(pl) == "vtkInteractorStyleUser", "leaving select mode leaves the empty style")
+
+
+print()
+print("FAILED: " + "; ".join(FAILS) if FAILS else "PASS")
+sys.exit(1 if FAILS else 0)
