@@ -10,7 +10,8 @@ What it does, in order:
     3  the network, from scratch (lidar_net): the loss only at real dots, each cell pulling as hard as it can be trusted (how many dots it holds, how well they agree; the "weights"
        setting, on unless switched off), no zoom or scale change, scored at the held-out dots after every epoch (not weighted), and at a sample of the training frames the same way
        (the training error); the best epoch is kept.  The "head" setting says what the network answers with: "bins" (the default; a spread of chances over `bins` distance ranges, with
-       a bell of credit `softness` per cent wide around the true distance) or "number" (one number per cell, as before)
+       a bell of credit `softness` per cent wide around the true distance) or "number" (one number per cell, as before).  The "support" setting (on unless switched off) adds the second
+       answer, "insufficient LiDAR support": which cells have no dots near them and so cannot be answered (lidar_data.support_labels; the radii are set from the training frames)
     4  the verdict: the network's error at the hidden dots next to the baseline's at the same dots, by distance range, and which shares of dots the baseline needs to do as well
     5  box by box (lidar_eval): the held-out boxes that have a confirmed distance, answered by the network (the middle half of the box on its map), by plain interpolation from the
        dots around the box, and by each geo model (.opdm) of the project; boxes.json in the run folder.  The plain-interpolation size does this too, without the network.
@@ -39,7 +40,7 @@ import lidar_data as ld  # noqa: E402
 import lidar_eval as le  # noqa: E402
 import lidar_model as lm  # noqa: E402
 
-DEFAULTS = {"range_m": None, "seed": 0, "lr": 2e-3, "patience": 0, "workers": None, "weights": True, "head": "bins", "bins": 64, "softness": 10, "cores": 0, "weight_decay": "soft"}
+DEFAULTS = {"range_m": None, "seed": 0, "lr": 2e-3, "patience": 0, "workers": None, "weights": True, "head": "bins", "bins": 64, "softness": 10, "cores": 0, "weight_decay": "soft", "support": True}
 
 
 def fail(job, message):
@@ -112,6 +113,8 @@ def diagnostic_text(lnet, net, res, cfg, job, fr, train_rows, val_rows, extra, s
     settings = [("Trainer", job.get("trainer") or "?"), ("network", f"{size_name} ({cfg['size']}), {res['params']:,} parameters"),
                 ("picture fed to it", f"{w} x {h} (recordings {native[0]} x {native[1]}), maximum range {range_m:g} m"),
                 ("answers with", f"{head['bins']} distance ranges, credit bell {head['softness']:g} wide (in ln distance)" if head else "one number per cell"),
+                ("insufficient LiDAR support", (f"said where there are no dots near: dot within {cfg['support']['r1']} cell(s) = supported, none within {cfg['support']['r2']} = empty, blank below a "
+                                                f"{100 * cfg['support']['threshold']:.0f} % chance") if cfg.get("support") else "not said (a distance in every cell)"),
                 ("trust weights", "on" if cfg.get("weights") else "off"), ("weight decay", f"{cfg['weight_decay']} ({ld.WEIGHT_DECAY[cfg['weight_decay']]:g})"),
                 ("learning rate (peak)", f"{cfg['lr']:g}"), ("batch", cfg["batch"]), ("seed", cfg["seed"]),
                 ("epochs", f"{len(hist)} run of {cfg['epochs']}, best epoch {res['best_epoch']}" + (" (stopped early)" if len(hist) < cfg["epochs"] else "")),
@@ -160,7 +163,7 @@ def examples_for(lnet, net, cfg, val_rows, range_m, pw, ph):
         sel = (d["frame"] == k) if d is not None else np.zeros(0, bool)
         rel = d["rel"][sel] if d is not None else np.zeros(0)
         items.append({"id": r["id"], "session": r.get("session", ""), "photo": Image.open(r["image"]).convert("RGB"),
-                      "dots": (d["fu"][sel], d["fv"][sel], rel) if d is not None else ([], [], []), "depth": lnet.predict(net, {"input": [pw, ph]}, r["image"]),
+                      "dots": (d["fu"][sel], d["fv"][sel], rel) if d is not None else ([], [], []), "depth": lnet.predict(net, {"input": [pw, ph], "support": cfg.get("support")}, r["image"], blank=True),
                       "median": float(np.median(rel)) if len(rel) else None})
     return items
 
@@ -279,10 +282,20 @@ def run(job, say=None):
         for line in ld.weights_text(None):
             say(line)
         say("")
+    sup_cal = None
+    if P.get("support", True):                                     # where the network is to say "insufficient LiDAR support": the radii of "near a dot" and "no dot anywhere near", from the training frames
+        t0 = time.time()
+        sup_cal = ld.calibrate_support([frame_of(r) for r in train_rows], pw, ph, range_m, workers=threads)
+        say(f"(setting the support radii took {time.time() - t0:.1f} s; what they are is in the network's lines below)")
+        say("")
+    else:
+        for line in ld.support_text(None):
+            say(line)
+        say("")
     head = ld.clean_head(P["head"], P["bins"], float(P["softness"]) / 100.0)             # the setting is in per cent of the distance; the network's own number is in ln distance
     cfg = {"size": size, "width": pw, "height": ph, "range_m": range_m, "epochs": int(job["epochs"]), "batch": int(job["batch"]), "lr": float(P["lr"]), "seed": seed,
            "workers": int(workers), "threads": int(threads), "patience": int(P["patience"]), "weights": cal, "head": head, "distortions": job.get("distortions"),
-           "weight_decay": ld.clean_weight_decay(P["weight_decay"])}
+           "weight_decay": ld.clean_weight_decay(P["weight_decay"]), "support": ld.clean_support(sup_cal) if sup_cal else None, "support_calibration": sup_cal}
     best_pt = os.path.join(run_dir, "best_state.pt")
     res = lnet.train(train_rows, val_rows, cfg, log=lambda s: print(s, flush=True), on_best=lambda _e, st: torch.save(st, best_pt))
     sc, sh = res["scores"], res["scores_hidden"]
@@ -293,12 +306,18 @@ def run(job, say=None):
         say("\nAll held-out dots by how far their cell can be trusted (how many dots it holds, how well they agree; the same dots as the score, not weighted):")
         for line in ld.trust_text(sc["by_trust"], "  "):
             say(line)
+    ssup = sc.get("support") if sc else None
+    if ssup:
+        say("")
+        for line in ld.support_scores_text(ssup):
+            say(line)
     say("")
     for line in verdict(sh, base):
         say(line)
 
-    net = lnet.from_state(size, range_m, res["state"], head=res["head"])
-    bx = box_report(lambda f: lnet.predict(net, {"input": [pw, ph]}, f.image))
+    net = lnet.from_state(size, range_m, res["state"], head=res["head"], support=res["support"])
+    bhead = {"input": [pw, ph], "support": res["support"]}              # what predict reads to blank the cells with insufficient LiDAR support
+    bx = box_report(lambda f: lnet.predict(net, bhead, f.image, blank=True))
     try:                                                              # how far off the network was, picture by picture, for the Trainer's Correct dots window; it never fails a run
         t0 = time.time()
         n = frame_error_file(lnet, net, cfg, train_rows, val_rows, run_dir, res["best_epoch"])
@@ -311,7 +330,8 @@ def run(job, say=None):
     try:                                                              # the diagnostic can say it could not be made; it never fails the run or the model file
         t0 = time.time()
         extra = [("the baseline (plain interpolation at the hidden dots)", ld.baseline_text(base)), ("box by box", le.boxes_text(bx) + le.box_verdict(bx)),
-                 ("calibration of the recordings", lcal.result_text(fr.get("calibration"))), ("the weights", ld.weights_text(cal)), ("the distances of the dots", ld.hist_text(stats, range_m)),
+                 ("calibration of the recordings", lcal.result_text(fr.get("calibration"))), ("the weights", ld.weights_text(cal)), ("insufficient LiDAR support", ld.support_text(cfg.get("support"), cfg.get("support_calibration")) + ld.support_scores_text(ssup)),
+                 ("the distances of the dots", ld.hist_text(stats, range_m)),
                  ("the camera", list(camera.get("warnings", [])) or ["no warnings"])]
         diag = diagnostic_text(lnet, net, res, cfg, job, fr, train_rows, val_rows, extra, lm.SIZE_NAMES.get(size, size), (W, H), torch.__version__, keep=keep)
         with open(os.path.join(run_dir, "diagnostic.txt"), "w", encoding="utf-8") as f:
@@ -335,12 +355,13 @@ def run(job, say=None):
     trained = {"trainer": job.get("trainer"), "name": job.get("model_name") or None, "frames_train": len(train_rows), "frames_val": len(val_rows), "split": fr.get("split"), "seed": seed, "epochs": cfg["epochs"],
                "best_epoch": res["best_epoch"], "batch": cfg["batch"], "lr": cfg["lr"], "weight_decay": cfg["weight_decay"], "device": res["device"], "torch": torch.__version__, "hidden_dots": sh["n"],
                "held_out_dots": sc["n"] if sc else 0, "histogram": {k: stats.get(k) for k in ("edges", "counts", "percentiles", "dots", "frames")}, "boxes": le.compact(bx),
-               "cell_weights": cal, "by_trust": sc.get("by_trust") if sc else None, "head": res["head"], "distortions": job.get("distortions"), "train_median_rel": best_row.get("train_median_rel"),
+               "cell_weights": cal, "by_trust": sc.get("by_trust") if sc else None, "head": res["head"], "support": res["support"],
+               "support_calibration": sup_cal, "support_scores": ssup, "distortions": job.get("distortions"), "train_median_rel": best_row.get("train_median_rel"),
                "train_within_20": best_row.get("train_within_20")}
     if diag:
         trained["diagnostic"] = diag
     header = lm.make_header(size, (pw, ph), (W, H), range_m, ld.DMIN, camera=cam, params=res["params"], scores=scores, by_range=sh["bins"], baseline=base_rows, trained=trained,
-                            head=res["head"])
+                            head=res["head"], support=res["support"])
     model_path = lm.write(os.path.join(run_dir, "models", "lidar" + lm.EXT), header, lnet.state_bytes(res["state"]))
     saved = []
     mdirs = job.get("models_dirs") or []
@@ -358,7 +379,7 @@ def run(job, say=None):
     with open(os.path.join(run_dir, "history.json"), "w", encoding="utf-8") as f:
         json.dump(res["history"], f, indent=1)
     jc.write_result(job, ok=True, kind="lidar_net", best=model_path, info=info, saved=saved, finished=time.time(), by_range=sh["bins"], baseline=base_rows, range_m=range_m,
-                    history=res["history"], boxes=le.compact(bx), cell_weights=cal, by_trust=sc.get("by_trust") if sc else None,
+                    history=res["history"], boxes=le.compact(bx), cell_weights=cal, by_trust=sc.get("by_trust") if sc else None, support=ssup, support_cfg=res["support"],
                     maps={"files": maps["files"], "summary": maps["summary"]} if maps and maps["files"] else None)
     say(f"\nDone. Best epoch {res['best_epoch']} of {cfg['epochs']}: median error {100 * sh['median_rel']:.1f} % at the hidden dots ({100 * sh['within_20']:.0f} % within 20 %)."
         + (f" At that epoch the training frames scored {100 * best_row['train_median_rel']:.1f} % ({100 * best_row['train_within_20']:.0f} % within 20 %)." if best_row.get("train_median_rel") is not None else ""))
@@ -426,6 +447,13 @@ def selftest():
         w, h = header["input"]
         if m.shape != (h, w) or not np.isfinite(m).all() or m.min() < ld.DMIN * 0.99 or m.max() > header["range_m"] * 1.01:
             print(f"SELF TEST FAILED: the map has the wrong shape or values ({m.shape}, {m.min():.2f} to {m.max():.2f} m)")
+            return 1
+        if not header.get("support"):
+            print("SELF TEST FAILED: the model file does not say it answers \"insufficient LiDAR support\"")
+            return 1
+        d, p = lnet.predict_both(model, header, picture)
+        if p is None or p.shape != m.shape or not ((p >= 0) & (p <= 1)).all():
+            print("SELF TEST FAILED: the chance of support is missing or outside 0 to 1")
             return 1
         print(f"SELF TEST OK: a model file was written ({os.path.getsize(saved):,} bytes), read back, and gave a {w} x {h} map from {m.min():.1f} to {m.max():.1f} m; the maps and the raw dots were written")
         return 0

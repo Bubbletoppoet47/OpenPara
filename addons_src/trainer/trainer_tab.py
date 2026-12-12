@@ -135,6 +135,12 @@ HINTS.update({
                    "seeing through something), pulls less than a cell with several dots that agree, and never less than a fifth of it. The two limits are set from your own frames "
                    "and printed in the log. It changes how the network trains, not what it is or how it is scored: the held-out score counts every dot once, so a run compares directly "
                    "with one made without the weights. The log also shows the error split by how far the cells could be trusted. Unticked, every cell that holds a dot pulls the same.",
+    "lid_support": "Ticked, the network also says where it cannot tell: for every cell it gives a chance that LiDAR dots lie close enough around it for a distance there to mean something, and a cell "
+                   "below one half is left blank (black on the heat map): \"insufficient LiDAR support\". That is not \"far\" and not \"nothing there\": it is the network saying it is outside what it "
+                   "can predict, for any reason (beyond the range, dots too sparse, the corner of the lens, glass, a dark surface). It learns this from your own pictures: a cell with a dot near it is "
+                   "supported, a cell with no dot anywhere near it (how near is set from the gaps between dots in your frames, and printed in the log) is not, and a cell in between is not asked. "
+                   "The distances are trained as before and the held-out score still counts every dot once; the log adds how many dots fall in blank cells and the error at the dots that were answered. "
+                   "Unticked, the network gives a distance in every cell, as every run did before. A file made with this ticked cannot be read by an older Trainer.",
     "lid_head": "What the network answers with for every cell. Distance ranges: a chance for each of a few dozen ranges of distance, trained against a bell of credit around the true distance "
                 "(the ranges next to the right one are partly right), so a wrong cell costs a limited amount and a cell that could be near or far can say so; the distance shown on the heat map is the "
                 "median of the chances. One number: the distance itself, as before. The heat map, Model testing and the score work the same with both. A file made with distance ranges "
@@ -723,6 +729,10 @@ class TrainerTab(QWidget):
         self.lid_weights.setChecked(True)
         self.lid_weights.toggled.connect(lambda _c: self._model_changed())
         row(LID, None, self.lid_weights, "lid_weights")
+        self.lid_support = QCheckBox("Say \"insufficient LiDAR support\" where it cannot tell")
+        self.lid_support.setChecked(True)
+        self.lid_support.toggled.connect(lambda _c: self._model_changed())
+        row(LID, None, self.lid_support, "lid_support")
         self.lid_seed = self._spinbox(0, 999999, 0, "lid_seed")
         row(LID, "Seed", self.lid_seed, "lid_seed")
         self.lid_cores = self._spinbox(0, 64, 0, "lid_cores")
@@ -1478,7 +1488,7 @@ class TrainerTab(QWidget):
         if kind == "lidar":
             return {"range_m": float(self.lid_range.value()) or None, "share": self.lid_share.value(), "stride_train": self.lid_stride_train.value(),
                     "stride_val": self.lid_stride_val.value(), "seed": self.lid_seed.value(), "lr": float(self.lid_lr.value()), "epochs": self.lid_epochs.value(), "batch": self.lid_batch.value(),
-                    "width": self.lid_width.value(), "patience": self.lid_patience.value(), "weights": self.lid_weights.isChecked(), "head": self.lid_head.currentData(),
+                    "width": self.lid_width.value(), "patience": self.lid_patience.value(), "weights": self.lid_weights.isChecked(), "support": self.lid_support.isChecked(), "head": self.lid_head.currentData(),
                     "bins": self.lid_bins.value(), "softness": self.lid_soft.value(), "cores": self.lid_cores.value(), "calibration": self._cal_path,
                     "weight_decay": self.lid_wd.currentData(), "slam": self.lid_slam.currentData(), "slam_cutoff": float(self.lid_slam_cut.value()),
                     "fixes": "on" if self.lid_fixes.isChecked() else "off"}
@@ -1531,6 +1541,7 @@ class TrainerTab(QWidget):
             self.lid_lr.setValue(float(p["lr"]))
             self.lid_wd.setCurrentIndex(max(0, self.lid_wd.findData(tc.lidar_data().clean_weight_decay(p.get("weight_decay")))))
             self.lid_weights.setChecked(bool(p["weights"]))
+            self.lid_support.setChecked(bool(p["support"]))
             self.lid_head.setCurrentIndex(max(0, self.lid_head.findData(p["head"])))
             self.lid_bins.setValue(int(p["bins"]))
             self.lid_soft.setValue(int(round(float(p["softness"]))))

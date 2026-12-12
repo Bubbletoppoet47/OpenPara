@@ -58,12 +58,13 @@ PARAMS = [
     {"id": "width", "label": "Picture width", "group": "net", "kind": "int", "lo": 64, "hi": 1024},
     {"id": "seed", "label": "Seed", "group": "train", "kind": "int", "lo": 0, "hi": 999999},
     {"id": "weights", "label": "Weight cells by how well their dots agree", "group": "train", "kind": "bool"},
+    {"id": "support", "label": "Say \"insufficient LiDAR support\" where it cannot tell", "group": "train", "kind": "bool"},
     {"id": "head", "label": "Answer with", "group": "net", "kind": "choice", "choices": ["bins", "number"]},
     {"id": "bins", "label": "Distance ranges", "group": "net", "kind": "int", "lo": 8, "hi": 256},
     {"id": "softness", "label": "Softness (%)", "group": "net", "kind": "int", "lo": 1, "hi": 50},
 ]
 BY_ID = {p["id"]: p for p in PARAMS}
-SHORT = {"size": "", "epochs": "e", "stride_train": "t", "stride_val": "s", "share": "h", "lr": "lr", "weight_decay": "wd", "batch": "b", "width": "w", "seed": "seed", "weights": "wt", "head": "",
+SHORT = {"size": "", "epochs": "e", "stride_train": "t", "stride_val": "s", "share": "h", "lr": "lr", "weight_decay": "wd", "batch": "b", "width": "w", "seed": "seed", "weights": "wt", "support": "su", "head": "",
          "bins": "bins", "softness": "soft"}
 OUTPUTS = [
     {"id": "err_best", "label": "Held-out error, best epoch (%)", "numeric": True},
@@ -71,6 +72,9 @@ OUTPUTS = [
     {"id": "within20", "label": "Within 20 %, best epoch (%)", "numeric": True},
     {"id": "train_err", "label": "Training-frames error, best epoch (%)", "numeric": True},
     {"id": "best_epoch", "label": "Best epoch", "numeric": True},
+    {"id": "blank_dots", "label": "Dots in cells left blank, best epoch (%)", "numeric": True},
+    {"id": "kept_err", "label": "Error at the dots that were answered, best epoch (%)", "numeric": True},
+    {"id": "empty_blank", "label": "Empty cells left blank, best epoch (%)", "numeric": True},
     {"id": "minutes", "label": "Training time (minutes)", "numeric": True},
     {"id": "parameters", "label": "Network parameters", "numeric": True},
     {"id": "worst_cell", "label": "Worst map cell, error (%)", "numeric": True},
@@ -319,7 +323,8 @@ def metrics_of(result):
     best = next((r for r in hist if r.get("epoch") == ep), hist[-1] if hist else {})
     last = hist[-1] if hist else {}
     return {"err_best": best.get("val_median_rel"), "err_last": last.get("val_median_rel"), "within20": best.get("val_within_20"), "within20_last": last.get("val_within_20"),
-            "train_err": best.get("train_median_rel"), "train_err_last": last.get("train_median_rel"), "best_epoch": ep, "epochs": info.get("total_epochs"), "epochs_run": len(hist),
+            "train_err": best.get("train_median_rel"), "train_err_last": last.get("train_median_rel"), "best_epoch": ep, "blank_dots": best.get("val_blanked"),
+            "kept_err": best.get("val_kept_median_rel"), "empty_blank": best.get("val_empty_blanked"), "supported_blank": best.get("val_supported_blanked"), "epochs": info.get("total_epochs"), "epochs_run": len(hist),
             "mae_m": info.get("dist_mae_m"), "seconds": _training_seconds(hist)}
 
 
@@ -332,6 +337,7 @@ def case_outputs(rec, keys):
         return None if x is None else round(100.0 * float(x), 2)
     secs = m.get("seconds") if m.get("seconds") is not None else (rec or {}).get("seconds")           # the training's own time (all its epochs), else the whole run's
     out = {"err_best": pct(m.get("err_best")), "err_last": pct(m.get("err_last")), "within20": pct(m.get("within20")), "train_err": pct(m.get("train_err")), "best_epoch": m.get("best_epoch"),
+           "blank_dots": pct(m.get("blank_dots")), "kept_err": pct(m.get("kept_err")), "empty_blank": pct(m.get("empty_blank")),
            "minutes": None if secs is None else round(float(secs) / 60.0, 1), "parameters": (rec or {}).get("parameters"),
            "worst_cell": pct(mp.get("worst_cell_error")), "largest_gap": None if mp.get("largest_gap") is None else round(100.0 * float(mp["largest_gap"]), 2),
            "pictures": (lambda p: f"{p.get('train', 0):,} / {p.get('val', 0):,}" if p else None)((rec or {}).get("pictures")), "folder": (rec or {}).get("folder")}
@@ -563,7 +569,8 @@ def setting_text(r, pid):
 
 
 CSV_COLUMNS = ["held_out_error_best_pct", "held_out_error_last_pct", "within_20_best_pct", "training_error_best_pct", "best_epoch", "epochs_run", "training_minutes", "total_minutes",
-               "parameters", "worst_cell_error_pct", "largest_gap_points", "pictures_train", "pictures_held_out", "error"]
+               "parameters", "worst_cell_error_pct", "largest_gap_points", "pictures_train", "pictures_held_out", "error", "blank_dots_best_pct", "error_at_answered_dots_best_pct",
+               "empty_cells_blank_best_pct", "supported_cells_blank_best_pct"]            # (the last four: "insufficient LiDAR support"; empty when the run did not say it)
 
 
 def runs_csv_rows(records):
@@ -578,7 +585,8 @@ def runs_csv_rows(records):
                     + [setting_text(r, p["id"]) for p in PARAMS]
                     + ["" if o[k] is None else o[k] for k in ("err_best", "err_last", "within20", "train_err", "best_epoch")] + [m.get("epochs_run", ""), "" if o["minutes"] is None else o["minutes"],
                        "" if total is None else total, "" if r.get("parameters") is None else r["parameters"], "" if o["worst_cell"] is None else o["worst_cell"],
-                       "" if o["largest_gap"] is None else o["largest_gap"], pic.get("train", ""), pic.get("val", ""), (r.get("error") or "").replace("\n", " | ")])
+                       "" if o["largest_gap"] is None else o["largest_gap"], pic.get("train", ""), pic.get("val", ""), (r.get("error") or "").replace("\n", " | ")]
+                    + ["" if o[k] is None else o[k] for k in ("blank_dots", "kept_err", "empty_blank")] + ["" if m.get("supported_blank") is None else round(100.0 * float(m["supported_blank"]), 2)])
     return rows
 
 

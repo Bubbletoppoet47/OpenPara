@@ -66,7 +66,7 @@ ok(raises(lambda: sw.convert("stride_train", "100001"), "outside")[0] and raises
 ok(raises(lambda: sw.convert("weight_decay", "huge"), "soft", "moderate", "aggressive")[0] and raises(lambda: sw.convert("weights", "maybe"), "yes/no")[0], "a choice and a yes/no that are not one say so")
 ok(sw.param_text("size", "k") == "Speck" and sw.param_text("weights", True) == "yes" and sw.param_text("lr", 0.002) == "0.002" and sw.param_text("epochs", 40) == "40", "the text of a value is the one the table takes back")
 ok(all(sw.convert(p["id"], sw.param_text(p["id"], sw.convert(p["id"], sw.now_values({"lr": 0.002, "epochs": 40, "stride_train": 1, "stride_val": 1, "share": 20, "weight_decay": "soft", "batch": 8, "width": 320, "seed": 0,
-                                                                                    "weights": True, "head": "bins", "bins": 64, "softness": 10}, "n")[p["id"]]))) is not None for p in sw.PARAMS), "what the Trainer holds now reads back through the table")
+                                                                                    "weights": True, "support": True, "head": "bins", "bins": 64, "softness": 10}, "n")[p["id"]]))) is not None for p in sw.PARAMS), "what the Trainer holds now reads back through the table")
 
 # ---------------------------------------------------------------- the lists
 ok(sw.parse_list("1, 10, 50", "stride_train") == [1, 10, 50] and sw.parse_list("1;10 50", "stride_train") == [1, 10, 50] and sw.parse_list(" 7 ", "stride_val") == [7], "a list is split at commas, semicolons or spaces")
@@ -127,6 +127,18 @@ rec = {"index": 1, "status": "ok", "metrics": m, "seconds": 130.0, "parameters":
 o = sw.case_outputs(rec, [x["id"] for x in sw.OUTPUTS])
 ok(o["err_best"] == 15.0 and o["err_last"] == 17.0 and o["within20"] == 50.0 and o["train_err"] == 10.0 and o["best_epoch"] == 2 and o["minutes"] == 1.5 and o["parameters"] == 12345
    and o["worst_cell"] == 31.0 and o["largest_gap"] == 12.0 and o["pictures"] == "1,200 / 300" and o["folder"] == "x", f"the study's table takes them in per cent, minutes and points: {o}")
+ok("support" in sw.BY_ID and sw.BY_ID["support"]["kind"] == "bool" and sw.SHORT["support"] == "su", "the sweep can vary whether the network says 'insufficient LiDAR support'")
+hist_s = [dict(h, val_blanked=0.2 - 0.05 * i, val_empty_blanked=0.9, val_supported_blanked=0.02, val_kept_median_rel=0.11 - 0.01 * i) for i, h in enumerate(hist)]
+ms = sw.metrics_of({"ok": True, "history": hist_s, "info": {"epoch": 2, "total_epochs": 3}})
+ok(abs(ms["blank_dots"] - 0.15) < 1e-12 and ms["empty_blank"] == 0.9 and ms["supported_blank"] == 0.02 and abs(ms["kept_err"] - 0.10) < 1e-12, "the best epoch's blank shares and the error at the dots it answered are read from the history")
+os_ = sw.case_outputs({"metrics": ms}, ["blank_dots", "kept_err", "empty_blank"])
+ok(abs(os_["blank_dots"] - 15.0) < 1e-9 and abs(os_["kept_err"] - 10.0) < 1e-9 and os_["empty_blank"] == 90.0, f"the table takes them in per cent: {os_}")
+ok(m["blank_dots"] is None and sw.case_outputs(rec, ["blank_dots", "kept_err", "empty_blank"]) == {"blank_dots": None, "kept_err": None, "empty_blank": None}, "a run that did not say it has none (nothing is made up)")
+rows_s = sw.runs_csv_rows([dict(rec, metrics=ms, values={}, params={})])
+ok(rows_s[0][-4:] == ["blank_dots_best_pct", "error_at_answered_dots_best_pct", "empty_cells_blank_best_pct", "supported_cells_blank_best_pct"] and rows_s[1][-4:] == [15.0, 10.0, 90.0, 2.0] and len(rows_s[0]) == len(rows_s[1]),
+   f"runs.csv has the four columns, filled for this run: {rows_s[1][-4:]}")
+rows_p = sw.runs_csv_rows([dict(rec, values={}, params={})])
+ok(rows_p[1][-4:] == ["", "", "", ""] and len(rows_p[0]) == len(rows_p[1]), "and empty for a run that did not say it")
 m40 = sw.metrics_of({"history": [{"epoch": i + 1, "val_median_rel": 0.1, "seconds": 28.0} for i in range(40)], "info": {"epoch": 29}})
 ok(m40["seconds"] == 1120.0 and sw.case_outputs({"metrics": m40}, ["minutes"])["minutes"] == 18.7, f"the training time of 40 epochs of 28 s is 18.7 minutes, not one epoch's half minute: {m40['seconds']}")
 ok(sw.metrics_of({"history": [{"epoch": 1, "val_median_rel": 0.1}], "info": {}})["seconds"] is None, "a history with no times gives no training time (nothing is made up)")

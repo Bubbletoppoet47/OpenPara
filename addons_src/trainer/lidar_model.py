@@ -13,6 +13,9 @@ and  trained (frames, hold-out, seed, epochs, ... ).
 It may also say  head:  null (or missing, as in every file made before the second answer existed) when the network answers with one number per cell, or
 {"type": "bins", "bins": n, "softness": s} when it answers with a spread of chances over n distance ranges.  The weights of the two differ only in the last layer, so a file is read with the
 head it says; a Trainer that does not know "head" cannot read a bins file (its network has the wrong last layer) and says the file could not be used.
+It may also say  support:  null (or missing, as in every file made before it existed) when the network answers a distance in every cell, or {"r1", "r2", "threshold"} when it also gives
+every cell a chance of having LiDAR support: a cell below the threshold is blank, "insufficient LiDAR support" (lidar_data.clean_support).  Such a file has one more layer (sup), so a
+Trainer that does not know "support" cannot read it either.
 """
 import json
 import os
@@ -26,16 +29,17 @@ HEADER = "header.json"
 WEIGHTS = "weights.pt"
 SIZES = ("k", "t", "n", "s", "m", "l")
 SIZE_NAMES = {"baseline": "Plain interpolation only (no network, no GPU)", "k": "Speck", "t": "Tiny", "n": "Nano", "s": "Small", "m": "Medium", "l": "Large"}
-KEYS = ("format", "family", "size", "input", "coords", "native_size", "range_m", "dmin", "camera", "params", "created", "scores", "by_range", "baseline", "trained", "head", "id")
+KEYS = ("format", "family", "size", "input", "coords", "native_size", "range_m", "dmin", "camera", "params", "created", "scores", "by_range", "baseline", "trained", "head", "support", "id")
 
 
-def make_header(size, input_wh, native_wh, range_m, dmin, camera=None, params=None, scores=None, by_range=None, baseline=None, trained=None, coords=True, created=None, head=None):
+def make_header(size, input_wh, native_wh, range_m, dmin, camera=None, params=None, scores=None, by_range=None, baseline=None, trained=None, coords=True, created=None, head=None, support=None):
     """The header of a file (a plain dict that json can write).  head: None = the network answers with one number per cell (every file made before the other answer existed has none);
-    {"type": "bins", "bins": n, "softness": s} = it answers with a spread of chances over n distance ranges (lidar_data.clean_head)."""
+    {"type": "bins", "bins": n, "softness": s} = it answers with a spread of chances over n distance ranges (lidar_data.clean_head).
+    support: None = it answers a distance in every cell; {"r1", "r2", "threshold"} = it also says where it cannot tell (lidar_data.clean_support)."""
     return {"format": FORMAT, "family": FAMILY, "size": str(size), "input": [int(input_wh[0]), int(input_wh[1])], "coords": bool(coords),
             "native_size": [int(native_wh[0]), int(native_wh[1])], "range_m": float(range_m), "dmin": float(dmin), "camera": camera, "params": None if params is None else int(params),
             "created": float(created if created is not None else time.time()), "scores": scores or {}, "by_range": by_range or [], "baseline": baseline or [], "trained": trained or {},
-            "head": head or None}
+            "head": head or None, "support": support or None}
 
 
 def write(path, header, weights_bytes):
@@ -88,6 +92,7 @@ def describe(h):
     head = h.get("head") or {}
     return (f"LiDAR network {SIZE_NAMES.get(h.get('size'), h.get('size'))}, camera picture {h['input'][0]} x {h['input'][1]}, sees up to {h['range_m']:g} m"
             + (f", answers with {head['bins']} distance ranges" if head.get("type") == "bins" and head.get("bins") else "")
+            + (", says \"insufficient LiDAR support\" where it cannot tell" if h.get("support") else "")
             + (f", median error {100 * err:.1f} % at held-out dots" if err is not None else ""))
 
 

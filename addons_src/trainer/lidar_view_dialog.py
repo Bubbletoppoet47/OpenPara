@@ -115,11 +115,14 @@ class LegendBar(QWidget):
     def __init__(self):
         super().__init__()
         self.range_m = 30.0
+        self.blank = False
         self.setFixedHeight(40)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
-    def set_range(self, range_m):
+    def set_range(self, range_m, blank=False):
+        """blank: the map has cells the network left blank, so the legend names the black."""
         self.range_m = float(range_m)
+        self.blank = bool(blank)
         self.update()
 
     def paintEvent(self, _e):
@@ -133,6 +136,13 @@ class LegendBar(QWidget):
             p.drawLine(QPointF(x, 14), QPointF(x, 18))
             tw = p.fontMetrics().horizontalAdvance(label)
             p.drawText(QPointF(min(max(left, x - tw / 2), self.width() - tw - 2), 32), label)
+        if self.blank:                                                      # black = the network says "insufficient LiDAR support" there
+            tw = p.fontMetrics().horizontalAdvance(lv.BLANK_TEXT)
+            x = max(left + 14, self.width() - 8 - tw - 14)
+            p.setBrush(QColor(lv.BLANK))
+            p.setPen(QColor(ui_kit.INK))
+            p.drawRect(QRectF(x - 14, 20, 10, 10))
+            p.drawText(QPointF(x, 30), lv.BLANK_TEXT)
 
 
 class LidarViewDialog(QDialog):
@@ -292,12 +302,12 @@ class LidarViewDialog(QDialog):
         if self.heat is None or mode == "picture":
             img = pic
         elif mode == "heat":
-            img = lv.colorize(self.heat, self.heat_range)
+            img = lv.colorize(self.heat, self.heat_range, blank=True)
         else:
-            img = lv.blend(pic, lv.colorize(self.heat, self.heat_range), self.opacity.value() / 100.0)
+            img = lv.blend(pic, lv.colorize(self.heat, self.heat_range, blank=True), self.opacity.value() / 100.0)
         self.canvas.show_dots, self.canvas.show_boxes = self.dots_box.isChecked(), self.boxes_box.isChecked()
         self.canvas.set_content(qimage_of(img), W, H, dots, boxes)
-        self.legend.set_range(self.heat_range)
+        self.legend.set_range(self.heat_range, lv.has_blank(self.heat))
         self.status.setText(note)
         self.readout.setText("")
 

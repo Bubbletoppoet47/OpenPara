@@ -9,6 +9,10 @@ the box and the views change without running the network again.  Two tests are m
                error is at most the tolerance, which the person sets and can change afterwards: the dots are kept, not the verdict.
     box test   a detector finds the boxes, and the network's distance for a box is the median of its map over the middle part of the box (half of its width and height unless the
                person says otherwise: lidar_eval.answer_from_map).  MapOnBoxes gives the Analyse tab's run those distances, so the run is judged as every other model is.
+
+A network that says "insufficient LiDAR support" where it cannot tell (lidar_data.SUPPORT_NAME) gives, next to each map, the chance that each cell has support (lidar_predict.py writes
+<number>_support.npy).  The MapRun blanks the cells below the network's threshold (NaN), and everything here already treats a NaN as "the map says nothing": a dot in a blank cell is not
+answered (it is not an error, and it is counted: DotTest.unanswered_total), and a box whose middle is all blank has no distance (box_answer gives None).
 """
 import json
 import os
@@ -58,9 +62,11 @@ class MapRun:
     """The maps of one network on one session: <folder>/<frame number>.npy, float32 metres at the network's own size.  Read one at a time (the last few stay in memory)."""
     KEEP = 6
 
-    def __init__(self, folder, session, range_m, paths, model_path="", python="", label=""):
+    def __init__(self, folder, session, range_m, paths, model_path="", python="", label="", supports=None, threshold=None):
         self.folder, self.range_m, self.label = folder, float(range_m), label
         self.paths = dict(paths)                                       # frame index -> .npy file
+        self.supports = dict(supports or {})                           # frame index -> _support.npy file (the chance of LiDAR support), for a network that says where it cannot tell
+        self.threshold = 0.5 if threshold is None else float(threshold)
         self.session_folder = os.path.abspath(session.folder)
         self.model_path, self.python = model_path, python
         self.pictures = {os.path.normcase(os.path.abspath(fr.image)): fr.index for fr in session.frames}
@@ -73,7 +79,7 @@ class MapRun:
         return index in self.paths
 
     def get(self, index):
-        """The map of frame `index` (h, w) float32, or None when the network gave none for it."""
+        """The map of frame `index` (h, w) float32 (NaN where the network says "insufficient LiDAR support"), or None when the network gave none for it."""
         path = self.paths.get(index)
         if not path:
             return None
@@ -84,6 +90,9 @@ class MapRun:
                 return hit
         try:
             m = np.load(path).astype(np.float32)
+            sp = self.supports.get(index)
+            if sp:
+                m = np.where(np.load(sp).astype(np.float32) >= self.threshold, m, np.float32(np.nan)).astype(np.float32)
         except (OSError, ValueError):
             return None
         with self._lock:
@@ -130,7 +139,7 @@ def run_maps(python, model_path, session, out_dir, progress=None, stop=None, scr
                 _kill(proc)
                 return
     threading.Thread(target=watch, daemon=True).start()
-    paths, errors, range_m, last, total = {}, [], None, "", len(session.frames)
+    paths, supports, threshold, errors, range_m, last, total = {}, {}, None, [], None, "", len(session.frames)
     try:
         for raw in proc.stdout:
             line = raw.decode("utf-8", "replace").strip()
@@ -152,6 +161,9 @@ def run_maps(python, model_path, session, out_dir, progress=None, stop=None, scr
                     paths[int(os.path.splitext(os.path.basename(d["map"]))[0])] = d["map"]
                 except ValueError:
                     continue
+                if d.get("support"):
+                    supports[int(os.path.splitext(os.path.basename(d["map"]))[0])] = d["support"]
+                    threshold = d.get("threshold", threshold)
                 range_m = d.get("range_m", range_m)
             if progress is not None:
                 progress(len(paths) + len(errors), total)
@@ -167,7 +179,7 @@ def run_maps(python, model_path, session, out_dir, progress=None, stop=None, scr
     if not paths:
         shutil.rmtree(out_dir, ignore_errors=True)
         raise RuntimeError(errors[0] if errors else (last or "The network program gave no maps."))
-    return MapRun(out_dir, session, range_m or 30.0, paths, model_path, python, label), errors
+    return MapRun(out_dir, session, range_m or 30.0, paths, model_path, python, label, supports, threshold), errors
 
 
 # ------------------------------------------------------------------------------------------------------------------ the box test
@@ -200,8 +212,9 @@ class DotTest:
     is (u, v), so that another tolerance gives its numbers at once and the report can say how the error runs with distance, across the picture and across the recording.  The error of
     a dot (a share of its distance, and in metres) is worked out from z and p when it is asked for."""
 
-    def __init__(self, session_name, label, range_m, frames, n_pictures, folder="", sizes=None):
+    def __init__(self, session_name, label, range_m, frames, n_pictures, folder="", sizes=None, unanswered=None):
         self.session_name, self.label, self.range_m, self.folder = session_name, label, float(range_m), folder
+        self.unanswered = unanswered if unanswered is not None else [0] * len(frames)        # per picture: the dots that fall where the map says nothing ("insufficient LiDAR support")
         self.frames = frames                                                 # per picture: None, or (z, p, u, v) arrays (float32, float32, int16, int16)
         self.sizes = sizes if sizes is not None else [None] * len(frames)    # per picture: (width, height) of its photo, or None
         self.n_pictures = n_pictures
@@ -211,12 +224,12 @@ class DotTest:
     @classmethod
     def build(cls, session, maps, label="", progress=None, stop=None):
         ld, _lv, _le, _tc = _t()
-        out, sizes = [], []
+        out, sizes, unanswered = [], [], []
         total = len(session.frames)
         for fr in session.frames:
             if stop is not None and stop():
                 raise Stopped()
-            res, size = None, None
+            res, size, blank = None, None, 0
             m = maps.get(fr.index)
             if m is not None and fr.depth:
                 try:
@@ -230,12 +243,18 @@ class DotTest:
                     if len(z):
                         p = ld.sample_map(m, u, v, W, H)
                         good = np.isfinite(p)
+                        blank = int((~good).sum())
                         res = (z[good].astype(np.float32), p[good].astype(np.float32), u[good].astype(np.int16), v[good].astype(np.int16))
             out.append(res)
             sizes.append(size)
+            unanswered.append(blank)
             if progress is not None:
                 progress(fr.index + 1, total)
-        return cls(session.name, label, maps.range_m, out, total, os.path.abspath(session.folder), sizes)
+        return cls(session.name, label, maps.range_m, out, total, os.path.abspath(session.folder), sizes, unanswered)
+
+    def unanswered_total(self):
+        """How many dots fall where the network says "insufficient LiDAR support": they are not answered, so they are in no error below."""
+        return int(sum(self.unanswered))
 
     # ---- the error of the dots
     def _errors(self, f):
@@ -291,7 +310,7 @@ class DotTest:
         z, rel, err = self._all()
         out = {"tol": float(tol), "frames": self.analysed(), "pictures": self.n_pictures, "range_m": self.range_m}
         s = self._stats(rel, err, tol)
-        out.update(dots=s["n"], within=s["within"], median_rel=s["median_rel"], mae_m=s["mae_m"])
+        out.update(dots=s["n"], within=s["within"], median_rel=s["median_rel"], mae_m=s["mae_m"], unanswered=self.unanswered_total())
         out["bins"] = []
         for name, lo, hi in ld.bins_for(self.range_m):
             sel = (z >= lo) & (z < hi)
@@ -328,6 +347,8 @@ class DotTest:
             w.writerow([])
             w.writerow(["range", "dots", "within", "median error", "mean error (m)"])
             w.writerow(["all", s["dots"], _r(s["within"]), _r(s["median_rel"]), _r(s["mae_m"])])
+            if s["unanswered"]:
+                w.writerow(["insufficient LiDAR support (dots in blank cells, not answered)", s["unanswered"]])
             for b in s["bins"]:
                 if b["n"]:
                     w.writerow([b["name"], b["n"], _r(b["within"]), _r(b["median_rel"]), _r(b["mae_m"])])
@@ -351,7 +372,7 @@ def compose(shape, camera=None, heat_map=None, range_m=30.0, alpha=0.6, grey=(35
     base = np.asarray(camera, np.uint8) if camera is not None else np.full((H, W, 3), grey, np.uint8)
     if heat_map is None:
         return base
-    return lv.blend(base, lv.colorize(heat_map, range_m), float(alpha) if camera is not None else 1.0)
+    return lv.blend(base, lv.colorize(heat_map, range_m, blank=True), float(alpha) if camera is not None else 1.0)
 
 
 def dot_errors(m, u, v, z, W, H, range_m):

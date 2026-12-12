@@ -305,7 +305,7 @@ def render_examples(items, range_m, size=(288, 216)):
             dd.ellipse([x - 2, yy - 2, x + 2, yy + 2], fill=tuple(int(q) for q in c))
         img.paste(dots, (pad + pw + pad, y + lab))
         if it.get("depth") is not None:
-            dm = lv.colorize(np.asarray(it["depth"], np.float64), range_m)
+            dm = lv.colorize(np.asarray(it["depth"], np.float64), range_m, blank=True)
             img.paste(Image.fromarray(dm).resize((pw, ph), Image.NEAREST), (pad + 2 * (pw + pad), y + lab))
         else:
             dr.rectangle([pad + 2 * (pw + pad), y + lab, pad + 2 * (pw + pad) + pw - 1, y + lab + ph - 1], fill=NO_DATA)
@@ -313,7 +313,8 @@ def render_examples(items, range_m, size=(288, 216)):
         _text(dr, (pad, y + 3), f"{it.get('session') or ''} {it.get('id')}" + (f"   median error {100 * med:.1f} %" if med is not None and np.isfinite(med) else ""), f_small, INK)
     by = head + n * (ph + lab + pad) + 6
     _bar(dr, pad, by, 2 * pw, 12, spec, f_small)
-    _text(dr, (pad, by + 48), "dots: error of the answer at the dot (the scale of the maps).  depth map: near to far, " + f"nearest answer to {range_m:g} m, even in the logarithm.", f_small, SOFT)
+    _text(dr, (pad, by + 48), "dots: error of the answer at the dot (the scale of the maps).  depth map: near to far, " + f"nearest answer to {range_m:g} m, even in the logarithm."
+          + (f"  black: {lv.BLANK_TEXT}." if any(lv.has_blank(it.get("depth")) for it in items) else ""), f_small, SOFT)
     return img
 
 

@@ -114,7 +114,7 @@ assert w.size_box.currentData() == "s", w.size_box.currentData()
 ok("the LiDAR network is the fifth type, with its own ribbon button, its own right-hand page, and seven sizes (plain interpolation, then Speck, Tiny, Nano, Small, Medium, Large; Small chosen)")
 
 # ---- its rows are its own
-mine = [w.lid_range, w.lid_share, w.lid_stride_train, w.lid_stride_val, w.lid_epochs, w.lid_patience, w.lid_batch, w.lid_width, w.lid_lr, w.lid_wd, w.lid_head, w.lid_bins, w.lid_soft, w.lid_weights,
+mine = [w.lid_range, w.lid_share, w.lid_stride_train, w.lid_stride_val, w.lid_epochs, w.lid_patience, w.lid_batch, w.lid_width, w.lid_lr, w.lid_wd, w.lid_head, w.lid_bins, w.lid_soft, w.lid_weights, w.lid_support,
         w.lid_seed, w.lid_cores]
 assert not any(x.isHidden() for x in mine), [i for i, x in enumerate(mine) if x.isHidden()]
 assert not w.seeds.isEnabled() and not w.lrs_box.isEnabled() and not w.cont_on.isEnabled(), "no seeds-and-rates, no continuing from a model"
@@ -125,6 +125,8 @@ assert not hasattr(w, "lid_hold") and not hasattr(w, "lid_block") and not hasatt
 assert w.lid_patience.value() == 0 and w.lid_patience.specialValueText() == "never", "stopping early is off ('never') until it is asked for"
 assert w.lid_weights.isChecked() and w.lid_weights.text() == "Weight cells by how well their dots agree", "the cell weights are on until they are switched off"
 assert "held-out score counts every dot once" in w.lid_weights.toolTip() and "fifth" in w.lid_weights.toolTip(), w.lid_weights.toolTip()
+assert w.lid_support.isChecked() and "insufficient LiDAR support" in w.lid_support.text() and tc.LIDAR_DEFAULTS["support"] is True, "the network says where it cannot tell until that is switched off"
+assert "black" in w.lid_support.toolTip() and "not \"far\"" in w.lid_support.toolTip() and "older Trainer" in w.lid_support.toolTip(), w.lid_support.toolTip()
 assert w.lid_head.currentData() == "bins" and [w.lid_head.itemData(i) for i in range(w.lid_head.count())] == ["bins", "number"], "the network answers with distance ranges until it is told otherwise"
 assert (w.lid_bins.value(), w.lid_soft.value()) == (64, 10) and w.lid_bins.isEnabled() and w.lid_soft.isEnabled()
 assert "older Trainer" in w.lid_head.toolTip() and "median" in w.lid_head.toolTip(), w.lid_head.toolTip()
@@ -132,7 +134,7 @@ w.lid_head.setCurrentIndex(w.lid_head.findData("number")); app.processEvents()
 assert not w.lid_bins.isEnabled() and not w.lid_soft.isEnabled(), "the number of ranges and the softness mean nothing for a one-number answer"
 w.lid_head.setCurrentIndex(w.lid_head.findData("bins")); app.processEvents()
 assert w.lid_bins.isEnabled() and w.lid_soft.isEnabled()
-for k in ("lid_range", "lid_share", "lid_stride_train", "lid_stride_val", "lid_epochs", "lid_patience", "lid_batch", "lid_width", "lid_lr", "lid_wd", "lid_head", "lid_bins", "lid_soft", "lid_weights", "lid_seed", "lid_cores"):
+for k in ("lid_range", "lid_share", "lid_stride_train", "lid_stride_val", "lid_epochs", "lid_patience", "lid_batch", "lid_width", "lid_lr", "lid_wd", "lid_head", "lid_bins", "lid_soft", "lid_weights", "lid_support", "lid_seed", "lid_cores"):
     assert tt.HINTS.get(k), f"the row {k} has a hint"
 # the weight decay: a dropdown of three levels directly under the learning rate, soft (what every run used) until it is changed
 assert [(w.lid_wd.itemData(i), w.lid_wd.itemText(i)) for i in range(w.lid_wd.count())] == [("soft", "Soft (1e-4, as before)"), ("moderate", "Moderate (0.01)"), ("aggressive", "Aggressive (0.05)")]
@@ -204,6 +206,7 @@ w.lid_share.setValue(33); w.lid_stride_train.setValue(2); w.lid_stride_val.setVa
 w.lid_seed.setValue(5); w.lid_epochs.setValue(3); w.lid_batch.setValue(2); w.lid_width.setValue(128)
 w.lid_patience.setValue(12)
 w.lid_weights.setChecked(False)
+w.lid_support.setChecked(False)
 w.lid_bins.setValue(48); w.lid_soft.setValue(15)
 assert w.lid_cores.value() == 0 and w.lid_cores.specialValueText() == "automatic", "the cores box starts at automatic"
 w.lid_cores.setValue(6)
@@ -211,7 +214,7 @@ w.lid_lr.setText("0.005"); w.lid_lr.editingFinished.emit(); app.processEvents() 
 w.lid_wd.setCurrentIndex(w.lid_wd.findData("moderate")); app.processEvents()
 wait(lambda: not getattr(w, "_lid_busy", False))
 saved = w.tp.settings["model"]["params"]
-assert saved == {"range_m": None, "share": 33, "stride_train": 2, "stride_val": 3, "seed": 5, "lr": 0.005, "epochs": 3, "batch": 2, "width": 128, "patience": 12, "weights": False,
+assert saved == {"range_m": None, "share": 33, "stride_train": 2, "stride_val": 3, "seed": 5, "lr": 0.005, "epochs": 3, "batch": 2, "width": 128, "patience": 12, "weights": False, "support": False,
                  "head": "bins", "bins": 48, "softness": 15, "cores": 6, "calibration": "", "weight_decay": "moderate", "slam": "off", "slam_cutoff": 0.75, "fixes": "on"}, saved
 assert w.tp.lidar_params()["weight_decay"] == "moderate"
 assert w.tp.lidar_params({"epochs": 5})["weight_decay"] == "soft", "settings saved before the weight decay setting existed train with soft, as they always did"
@@ -220,6 +223,7 @@ assert w.tp.lidar_params()["cores"] == 6 and tc.LIDAR_DEFAULTS["cores"] == 0, "t
 assert w.tp.lidar_params()["patience"] == 12 and w.tp.lidar_params()["weights"] is False
 assert w.tp.lidar_params({"epochs": 5})["weights"] is True and tc.LIDAR_DEFAULTS["weights"] is True, "settings saved before the tick box existed train with the weights, like a new project"
 old = w.tp.lidar_params({"epochs": 5})
+assert old["support"] is True and w.tp.lidar_params()["support"] is False, "settings saved before the support answer existed train with it, like a new project; a project that switched it off keeps it off"
 assert (old["head"], old["bins"], old["softness"]) == ("bins", 64, 10) and tc.LIDAR_DEFAULTS["head"] == "bins", "settings saved before the distance ranges existed train with them, like a new project"
 assert (old["stride_train"], old["stride_val"], old["share"]) == (1, 1, 20), "settings saved before the strides existed use every picture"
 assert "holdout" not in old and "block" not in old and "gap" not in old, "the old hold-out settings are not carried"
@@ -237,6 +241,7 @@ assert w.type_box.currentData() == "lidar_net"
 assert (w.lid_share.value(), w.lid_stride_train.value(), w.lid_stride_val.value(), w.lid_seed.value(), w.lid_epochs.value(), w.lid_batch.value(), w.lid_width.value()) == (33, 2, 3, 5, 3, 2, 128)
 assert w.lid_patience.value() == 12, "the stop-early setting is kept in the project too"
 assert not w.lid_weights.isChecked(), "and so is the cell-weights tick box"
+assert not w.lid_support.isChecked(), "and so is the \"insufficient LiDAR support\" tick box"
 assert w.lid_head.currentData() == "bins" and (w.lid_bins.value(), w.lid_soft.value()) == (48, 15), "and so are the distance ranges and the softness"
 assert abs(w.lid_lr.value() - 0.005) < 1e-12 and w.lid_range.value() == 0
 assert w.lid_wd.currentData() == "moderate", "and so is the weight decay"

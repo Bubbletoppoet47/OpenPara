@@ -90,6 +90,18 @@ ok(lv.readout(mm2, d2, 10, 10, W, H, 30, "network") == "x 10, y 10   network: 7.
 ok(lv.readout(np.full((3, 4), 30.0), d2, 60, 5, W, H, 30) == "x 60, y 5   map: 30 m or more   no LiDAR dot here", "at the range the map says 'range or more'; with no dot near there is none to say")
 ok(lv.readout(None, None, 3, 4, W, H, 30) == "x 3, y 4   no LiDAR dot here", "without a map or dots there are only the place's numbers")
 
+# ---- a network's blank cells: insufficient LiDAR support
+bm = np.full((3, 4), 5.0)
+bm[1, 2] = np.nan
+grey_img, black_img = lv.colorize(bm, 30.0), lv.colorize(bm, 30.0, blank=True)
+ok(tuple(grey_img[1, 2]) == tuple(lv._GREY.astype(np.uint8)), "a NaN is the no-data grey, as ever")
+ok(tuple(black_img[1, 2]) == (0, 0, 0) and np.array_equal(black_img[0], grey_img[0]) and np.array_equal(black_img[2], grey_img[2]), "with blank=True a NaN is black (the network says insufficient LiDAR support), and nothing else changes")
+far = lv.colorize(np.full((1, 1), 30.0), 30.0, blank=True)
+ok(tuple(far[0, 0]) != (0, 0, 0) and tuple(far[0, 0]) != tuple(black_img[1, 2]), "the range ('far', navy) is not the blank")
+ok(lv.has_blank(bm) and not lv.has_blank(np.full((2, 2), 3.0)) and not lv.has_blank(None) and lv.BLANK_TEXT == "insufficient LiDAR support", "has_blank, and the words of the legend")
+ok(lv.readout(bm, d2, 33, 20, W, H, 30, "network") == "x 33, y 20   network: insufficient LiDAR support   no LiDAR dot here", lv.readout(bm, d2, 33, 20, W, H, 30, "network"))
+ok(lv.readout(bm, d2, 10, 10, W, H, 30, "network").startswith("x 10, y 10   network: 5.0 m"), "and a cell that was answered reads as before")
+
 ok(not FAILS, "all of it" if not FAILS else f"{len(FAILS)} failed")
 print("lidar view ok" if not FAILS else "lidar view FAILED")
 sys.exit(1 if FAILS else 0)

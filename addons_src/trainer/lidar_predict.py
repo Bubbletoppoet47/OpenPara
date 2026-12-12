@@ -4,8 +4,10 @@ that shows the window may not have it:
     python lidar_predict.py MODEL.oplm OUT_DIR PICTURE [PICTURE ...]
 
 A PICTURE that starts with @ is a text file with one picture path on each line (a whole recording is more pictures than a command line can hold): its lines are the pictures, in order.
-For each picture it writes OUT_DIR/<number>.npy (float32, (h, w) metres, at the network's own size) and prints one line of JSON: {"picture", "map", "w", "h", "range_m"}.  A picture that
-cannot be read prints {"picture", "error"} and the others go on.  Exit 0 when it ran, 2 when PyTorch is not installed (one line says so), 1 when the model file cannot be used.
+For each picture it writes OUT_DIR/<number>.npy (float32, (h, w) metres, at the network's own size) and prints one line of JSON: {"picture", "map", "w", "h", "range_m"}.  A network that also
+says where it cannot tell ("insufficient LiDAR support") gets a second file, OUT_DIR/<number>_support.npy (float16, the same shape, the chance from 0 to 1 that the cell has support), and the
+line also says {"support": that path, "threshold": the chance below which a cell is blank}; the .npy of metres is the same as without it (the network's guess even where it is blank), and
+the one who shows it blanks the cells (lidar_data.blank_map).  A picture that cannot be read prints {"picture", "error"} and the others go on.  Exit 0 when it ran, 2 when PyTorch is not installed (one line says so), 1 when the model file cannot be used.
 """
 import json
 import os
@@ -56,10 +58,16 @@ def main(argv):
     os.makedirs(out_dir, exist_ok=True)
     for k, pic in enumerate(pictures):
         try:
-            m = np.asarray(lnet.predict(model, header, pic), np.float32)
+            m, p = lnet.predict_both(model, header, pic)
+            m = np.asarray(m, np.float32)
             path = os.path.join(out_dir, f"{k}.npy")
             np.save(path, m)
-            print(json.dumps({"picture": pic, "map": path, "w": int(m.shape[1]), "h": int(m.shape[0]), "range_m": header["range_m"]}), flush=True)
+            line = {"picture": pic, "map": path, "w": int(m.shape[1]), "h": int(m.shape[0]), "range_m": header["range_m"]}
+            if p is not None:
+                line["support"] = os.path.join(out_dir, f"{k}_support.npy")
+                line["threshold"] = lnet.threshold_of(header)
+                np.save(line["support"], np.asarray(p, np.float16))
+            print(json.dumps(line), flush=True)
         except Exception as e:  # noqa: BLE001
             print(json.dumps({"picture": pic, "error": f"{type(e).__name__}: {e}"}), flush=True)
     return 0

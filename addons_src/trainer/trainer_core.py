@@ -225,9 +225,16 @@ def lidar_distort():
 LIDAR_PREDICT_SCRIPT = os.path.join(HERE, "lidar_predict.py")
 
 
+def blank_by_support(depth, support, threshold=None):
+    """A depth map with NaN where the network's chance of LiDAR support (the same shape, 0 to 1) is below the threshold (0.5 when none is given)."""
+    import numpy as np
+    thr = 0.5 if threshold is None else float(threshold)
+    return np.where(np.asarray(support, np.float32) >= thr, np.asarray(depth, np.float32), np.float32(np.nan)).astype(np.float32)
+
+
 def lidar_predict(python, model_path, picture, script=None, timeout=600):
     """The depth map of a LiDAR network for one picture, made by the training Python (it has PyTorch; the Python of the window may not).
-    -> (map (h, w) float32 in metres, "") or (None, a message that says why not)."""
+    -> (map (h, w) float32 in metres, "") or (None, a message that says why not).  A network that says "insufficient LiDAR support" where it cannot tell has NaN in those cells."""
     import tempfile
     script = script or LIDAR_PREDICT_SCRIPT
     out = tempfile.mkdtemp(prefix="lidar_view_")
@@ -253,7 +260,10 @@ def lidar_predict(python, model_path, picture, script=None, timeout=600):
                     return None, d["error"]
                 if d.get("map"):
                     import numpy as np
-                    return np.load(d["map"]).astype(np.float32), ""
+                    m = np.load(d["map"]).astype(np.float32)
+                    if d.get("support") and os.path.exists(d["support"]):               # the network says where it cannot tell: those cells are blank (NaN), "insufficient LiDAR support"
+                        m = blank_by_support(m, np.load(d["support"]), d.get("threshold"))
+                    return m, ""
         return None, "The network program gave no map."
     finally:
         shutil.rmtree(out, ignore_errors=True)
@@ -1654,7 +1664,7 @@ class TrainingProject:
                "imgsz": int(prm["width"]), "workers": 2, "device": None, "classes": [], "counts": {"train": out["train"], "val": out["val"]}, "distance": True, "dist_counts": {"train": 0, "val": 0},
                "lr": None, "start_weights": None, "based_on": None, "distance_only": True, "models_key": spec["models_key"],
                "models_dirs": [self.models_dir] + ([annotator_models_dir()] if self.publish_shared else []), "trainer": (m.get("name") or "").strip() or me_name or "trainer", "model_name": (m.get("name") or "").strip(),
-               "lib_dir": ANNOTATOR_APP, "params": {k: v for k, v in prm.items() if k in ("range_m", "seed", "lr", "patience", "weights", "head", "bins", "softness", "cores", "weight_decay")},
+               "lib_dir": ANNOTATOR_APP, "params": {k: v for k, v in prm.items() if k in ("range_m", "seed", "lr", "patience", "weights", "support", "head", "bins", "softness", "cores", "weight_decay")},
                "prep": dict(plan.get("timing") or {}, **(out.get("timing") or {})),
                "distortions": lidar_distortions(self.settings["distortions"]),
                "geo_models": [v["path"] for v in self.list_distance_models() if v.get("family") != lidar_model().FAMILY and str(v["path"]).lower().endswith(DISTANCE_EXT)]}
@@ -1764,8 +1774,8 @@ class TrainingProject:
         return Job.start(run_dir, spec["script"], python, cwd=self.cache_dir)
 
 
-LIDAR_DEFAULTS = {"range_m": None, "share": 20, "stride_train": 1, "stride_val": 1, "seed": 0, "lr": 0.002, "epochs": 40, "batch": 8, "width": 320, "patience": 0, "weights": True,
-                  "head": "bins", "bins": 64, "softness": 10, "cores": 0, "calibration": "", "weight_decay": "soft", "slam": "off", "slam_cutoff": 0.75, "fixes": "on"}      # weight_decay: "soft" (1e-4, as every run used before), "moderate" or "aggressive" (lidar_data.WEIGHT_DECAY); calibration: the file gimble_calibration.json to bring the depth images to ("" = as recorded); head: "bins" = a spread of chances over `bins` distance ranges (softness in per cent of the distance), "number" = one number per cell
+LIDAR_DEFAULTS = {"range_m": None, "share": 20, "stride_train": 1, "stride_val": 1, "seed": 0, "lr": 0.002, "epochs": 40, "batch": 8, "width": 320, "patience": 0, "weights": True, "support": True,
+                  "head": "bins", "bins": 64, "softness": 10, "cores": 0, "calibration": "", "weight_decay": "soft", "slam": "off", "slam_cutoff": 0.75, "fixes": "on"}      # support: True = the network also says "insufficient LiDAR support" where it cannot tell (lidar_data.clean_support); weight_decay: "soft" (1e-4, as every run used before), "moderate" or "aggressive" (lidar_data.WEIGHT_DECAY); calibration: the file gimble_calibration.json to bring the depth images to ("" = as recorded); head: "bins" = a spread of chances over `bins` distance ranges (softness in per cent of the distance), "number" = one number per cell
 
 
 class Job:

@@ -409,6 +409,7 @@ def build(dt, tol, header=None, runs=(), settings=None, names=None, now=None, bo
         rep["caveats"] = caveats(rep)
         return rep
     rep["dots"] = int(a["zc"].size)
+    rep["unanswered"] = int(dt.unanswered_total())
     rep["block"] = block_for(rep["pictures_with_dots"])
     groups = (a["pic"] // rep["block"]).astype(np.int64)
     rep["overall"] = metrics(a, tol)
@@ -456,6 +457,9 @@ def findings(rep):
     s = f"{pct(o['within'], 0)} of the {o['n']:,} dots are within ±{tol_text(tol)} of the LiDAR distance"
     s += f" ({pct(ci[0], 0)} to {pct(ci[1], 0)} when blocks of {rep['block']} neighbouring pictures are resampled)" if ci else ""
     out.append(s + f". The median error is {pct(o['median_rel'])} of the distance, the mean error {o['mae_m']:.2f} m, and 9 dots in 10 are within {pct(o['p90_rel'], 0)}.")
+    if rep.get("unanswered"):
+        out.append(f"{rep['unanswered']:,} more dots ({pct(rep['unanswered'] / (rep['unanswered'] + rep['dots']), 0)} of all the dots of the session) fall where the network says \"insufficient LiDAR support\": "
+                   "it gave no distance there, so they are in none of the numbers above. A network can lower its error by blanking more, so read this share with the error.")
     good = _adequate(rep["ranges"])
     if len(good) >= 2:
         best = min(good, key=lambda r: r["median_rel"])

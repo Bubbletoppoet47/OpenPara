@@ -57,6 +57,8 @@ for k in lm.SIZES:
     count[k] = lnet.count_params(m)
 ok(count == PARAMS, f"the parameters of every size (64 distance ranges): {count}")
 ok(all(count[a] < count[b] for a, b in zip(lm.SIZES, lm.SIZES[1:])), "each size is bigger than the one before it")
+with_support = {k: lnet.count_params(lnet.build(k, True, ld.DMIN, 30.0, 64, True)) for k in lm.SIZES}
+ok(all(with_support[k] == PARAMS[k] + lnet.WIDTHS[k] + 1 for k in lm.SIZES), "the support answer (\"insufficient LiDAR support\") adds one 1 x 1 layer: the first layer's channels plus one parameters")
 ok(count["k"] < 0.1e6 and 0.3e6 < count["t"] < 0.32e6, "Speck is under a tenth of a million parameters and Tiny about 0.31 million")
 
 torch.manual_seed(0)
@@ -86,7 +88,7 @@ for k in ("k", "t"):
     code = tj.run(job, say=said.append)
     res = json.load(open(os.path.join(fd, "result.json"), encoding="utf-8"))
     h = lm.read_header(res["saved"][0])
-    ok(code == 0 and res["ok"] and h["size"] == k and h["params"] == PARAMS[k], f"a run of size {k!r} ({lm.SIZE_NAMES[k]}) finishes and its model file says size {h['size']!r} with {h['params']:,} parameters")
+    ok(code == 0 and res["ok"] and h["size"] == k and h["params"] == PARAMS[k] + lnet.WIDTHS[k] + 1 and h["support"], f"a run of size {k!r} ({lm.SIZE_NAMES[k]}) finishes and its model file says size {h['size']!r} with {h['params']:,} parameters (the support answer is on by default)")
     ok(os.path.basename(res["saved"][0]).startswith(f"lidar_{k}_"), f"and is saved as {os.path.basename(res['saved'][0])}")
 
 shutil.rmtree(TMP, ignore_errors=True)

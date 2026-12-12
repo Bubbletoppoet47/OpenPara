@@ -3,7 +3,8 @@ window that shows it is lidar_view_dialog.py, the network's own map comes from l
 
 The colour of a distance: near is warm and bright, far is cool and dark, on a ramp made of four colours of OpenPara's palette (sand, teal, blue, navy) whose lightness only goes down.  The
 steps are even in the logarithm of the distance (the same step in the picture means the same ratio: 1 m to 2 m looks like 10 m to 20 m), from 0.3 m to the maximum range.  A cell with no
-answer is the neutral grey.
+answer is the neutral grey, except in the map of a network that says "insufficient LiDAR support" where it cannot tell: there the cell is black (colorize(..., blank=True)), which is not "far"
+(navy) and not "no data" (grey): the network says the cell is outside what it can predict.
 """
 import math
 
@@ -13,6 +14,8 @@ import lidar_data as ld
 
 RAMP = ("#dabe8f", "#0e9488", "#2d60c4", "#10204d")                   # near ... far: sand, teal, blue, navy (all of the palette)
 NO_DATA = "#808a9c"                                                   # the kit's grey
+BLANK = "#000000"                                                     # a network's blank cell: insufficient LiDAR support
+BLANK_TEXT = ld.SUPPORT_NAME
 NICE = (0.5, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 70, 100, 150, 200)    # the distances the legend names, those between the nearest answer and the range
 
 
@@ -23,6 +26,7 @@ def _rgb(h):
 
 _STOPS = np.stack([_rgb(h) for h in RAMP])
 _GREY = _rgb(NO_DATA)
+_BLACK = _rgb(BLANK)
 
 
 def t_of(m, range_m, dmin=ld.DMIN):
@@ -45,9 +49,17 @@ def ramp_at(t):
     return np.round(rgb).astype(np.uint8)
 
 
-def colorize(m, range_m, dmin=ld.DMIN):
-    """A depth map (h, w) in metres -> a picture (h, w, 3) uint8."""
-    return ramp_at(t_of(m, range_m, dmin))
+def colorize(m, range_m, dmin=ld.DMIN, blank=False):
+    """A depth map (h, w) in metres -> a picture (h, w, 3) uint8.  blank=True: a NaN is a cell the network left blank ("insufficient LiDAR support"), black; otherwise it is the no-data grey."""
+    img = ramp_at(t_of(m, range_m, dmin))
+    if blank:
+        img[np.isnan(np.asarray(m, np.float64))] = _BLACK.astype(np.uint8)
+    return img
+
+
+def has_blank(m):
+    """Whether a depth map has blank cells (NaN)."""
+    return m is not None and bool(np.isnan(np.asarray(m, np.float64)).any())
 
 
 def ticks(range_m, dmin=ld.DMIN):
@@ -117,7 +129,7 @@ def readout(m, dots, x, y, W, H, range_m, label="map"):
     parts = [f"x {int(x)}, y {int(y)}"]
     if m is not None:
         d = value_at(m, x, y, W, H)
-        parts.append(f"{label}: " + (f"{range_m:g} m or more" if d >= range_m * 0.999 else f"{d:.1f} m"))
+        parts.append(f"{label}: " + (BLANK_TEXT if d != d else f"{range_m:g} m or more" if d >= range_m * 0.999 else f"{d:.1f} m"))
     nd = nearest_dot(dots, x, y) if dots is not None else None
     parts.append(f"LiDAR dot: {nd[0]:.2f} m ({nd[1]:.0f} px away)" if nd else "no LiDAR dot here")
     return "   ".join(parts)

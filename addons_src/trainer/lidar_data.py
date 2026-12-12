@@ -14,6 +14,9 @@ the Trainer's job (which needs PyTorch) and the tests (which do not) read the sa
     dots_to_grid                  the dots of a picture as a target at the network's size: ln distance per cell (the median of the dots in it), where there is one
     calibrate_weights / weights_to_grid / dot_levels / trust_scores
                                   how far each cell of the target can be trusted (how many dots it holds and how well they agree), the weight it pulls with in training, and the error by trust
+    support_labels / calibrate_support / support_scores / blank_map
+                                  "insufficient LiDAR support": which cells have dots near them (the answer key of the network's second answer), how far "near" and "empty" reach (set from
+                                  the training frames), the share of dots and cells the network left blank, and a depth map with the blank cells as NaN
     score_dots / bins_for         the error at dots by distance range: median relative error, share within 10 % and 20 %, mean error in metres
     baseline_eval                 the plain interpolation baseline: hide some dots, fill them in from the others (nearest dot, or the 4 nearest weighted), at several shares kept
     camera_of                     the camera of the recordings (size and matrix from each session's meta.json) and whether they agree
@@ -759,6 +762,171 @@ def bins_text(head, range_m, dmin=DMIN):
     if s < 0.5 * (hi - lo) / n:
         out.append(f"  warning: the bell is narrower than half a range ({100 * grow:.1f} % wide): the key is then nearly one range, and the distance shown can only be as exact as a range. "
                    "Use more ranges or a wider bell.")
+    return out
+
+
+# ---------------------------------------------------------------- insufficient LiDAR support: where the network says "I cannot tell"
+# The loss of the distance answer is only at cells that hold a dot, so in a place with no dots (a far building, the sky, a dark car, a glass door, the corner of the lens) nothing ever told the
+# network what to answer and it simply extrapolates.  The network therefore also gives every cell a second answer: the chance that the cell has support, that is, that LiDAR dots lie close
+# enough around it for a distance there to mean something.  A cell the network gives less than the threshold is left blank (black in the viewer) and says "insufficient LiDAR support": it
+# is not "far" and not "nothing there", only "outside what I can predict" (beyond the range, dots too sparse, lens corner, glass, dark surface: any reason).  The answer is trained
+# only where the picture's own dots give a clear label (support_labels): near a dot is supported, in a patch with no dot at all is not, in between nothing is asked.
+SUPPORT_NAME = "insufficient LiDAR support"
+SUPPORT_R1 = 1                               # a cell is supported when a dot lies within this many cells of it (its own cell, or one of the eight around it)
+SUPPORT_R2_MIN, SUPPORT_R2_MAX = 3, 12       # a cell is empty when no dot lies within r2 cells of it; r2 is set from the training frames (calibrate_support) and held between these
+SUPPORT_GAP_PERCENTILE = 95.0                # r2 = the gap (in cells) between a dot and the nearest other dot that this share of the dots stays within, plus 2: a hole bigger than the
+                                             # holes the LiDAR leaves between dots in ordinary places
+SUPPORT_THRESHOLD = 0.5                      # a cell whose chance of having support is below this is blank
+SUPPORT_WEIGHT = 0.5                         # how much the support loss counts next to the distance loss in training
+
+
+def _integral(occ):
+    """The summed-area table of a bool grid (h, w): (h + 1, w + 1) int32."""
+    h, w = occ.shape
+    ii = np.zeros((h + 1, w + 1), np.int32)
+    ii[1:, 1:] = np.asarray(occ, bool).cumsum(0, dtype=np.int32).cumsum(1, dtype=np.int32)
+    return ii
+
+
+def window_counts(occ, r):
+    """How many True cells of the bool grid `occ` (h, w) lie in the (2r + 1) x (2r + 1) window around every cell (the window is cut off at the edge of the picture): (h, w) int32."""
+    occ = np.asarray(occ, bool)
+    h, w = occ.shape
+    ii = _integral(occ)
+    y0, y1 = np.clip(np.arange(h) - r, 0, h), np.clip(np.arange(h) + r + 1, 0, h)
+    x0, x1 = np.clip(np.arange(w) - r, 0, w), np.clip(np.arange(w) + r + 1, 0, w)
+    return ii[np.ix_(y1, x1)] - ii[np.ix_(y0, x1)] - ii[np.ix_(y1, x0)] + ii[np.ix_(y0, x0)]
+
+
+def support_labels(occ, r1=SUPPORT_R1, r2=SUPPORT_R2_MIN):
+    """The answer key of the support answer for a picture whose cells that hold dots are `occ` (bool, (h, w); the `mask` of dots_to_grid).
+    -> (h, w) int8: 1 = supported (a dot within r1 cells), 0 = empty (no dot within r2 cells), -1 = in between: nothing is asked there (a gap between dots is not "far")."""
+    occ = np.asarray(occ, bool)
+    out = np.full(occ.shape, -1, np.int8)
+    out[window_counts(occ, r2) == 0] = 0
+    out[window_counts(occ, r1) > 0] = 1
+    return out
+
+
+def dot_gaps(occ, rmax=SUPPORT_R2_MAX):
+    """For every cell of `occ` that holds a dot (in row-major order): how many cells away (the larger of the row and column distance) the nearest OTHER cell with a dot is, 1 to rmax;
+    rmax + 1 when none is that close."""
+    occ = np.asarray(occ, bool)
+    ys, xs = np.nonzero(occ)
+    gap = np.full(ys.size, int(rmax) + 1, np.int64)
+    if not ys.size:
+        return gap
+    h, w = occ.shape
+    ii = _integral(occ)
+    todo = np.arange(ys.size)
+    for r in range(1, int(rmax) + 1):
+        y, x = ys[todo], xs[todo]
+        y0, y1, x0, x1 = np.clip(y - r, 0, h), np.clip(y + r + 1, 0, h), np.clip(x - r, 0, w), np.clip(x + r + 1, 0, w)
+        hit = (ii[y1, x1] - ii[y0, x1] - ii[y1, x0] + ii[y0, x0]) > 1                # more than the cell's own dot
+        gap[todo[hit]] = r
+        todo = todo[~hit]
+        if not todo.size:
+            break
+    return gap
+
+
+def clean_support(s):
+    """What the setting means: a dict -> {"r1", "r2", "threshold"} (held inside their limits, r2 above r1; what is missing is the default); anything else (None, False, missing: every model
+    file made before the support answer existed) -> None, the network does not say where it cannot tell."""
+    if not isinstance(s, dict):
+        return None
+    try:
+        r1 = max(0, min(4, int(s.get("r1", SUPPORT_R1))))
+        r2 = max(r1 + 1, min(SUPPORT_R2_MAX, int(s.get("r2", SUPPORT_R2_MIN))))
+        thr = float(s.get("threshold", SUPPORT_THRESHOLD))
+    except (TypeError, ValueError):
+        r1, r2, thr = SUPPORT_R1, SUPPORT_R2_MIN, SUPPORT_THRESHOLD
+    return {"r1": r1, "r2": r2, "threshold": max(0.05, min(0.95, thr if math.isfinite(thr) else SUPPORT_THRESHOLD))}
+
+
+def calibrate_support(frames, w, h, range_m, max_frames=300, reader=read_depth_mm, workers=1, r1=SUPPORT_R1, threshold=SUPPORT_THRESHOLD):
+    """Sets the radii of the support answer from the training `frames` (at most max_frames, evenly spaced) at network size (w, h): r2 is the SUPPORT_GAP_PERCENTILE of the distance (in cells)
+    from a dot to the nearest other dot, plus 2, held between SUPPORT_R2_MIN and SUPPORT_R2_MAX, so a sparser rig gets a wider "empty" patch than a denser one.
+    -> {"r1", "r2", "threshold", "gap" (that percentile, None with no dots), "frames", "cells" (cells with dots), "labelled": {"supported", "empty", "between"} cell counts}"""
+    fr = list(frames)
+    if len(fr) > max_frames:
+        fr = [fr[k] for k in np.unique(np.linspace(0, len(fr) - 1, max_frames).round().astype(int))]
+
+    def occupied(f):
+        try:
+            d = reader(f.depth)
+        except Exception:
+            return None
+        u, v, z = dots_of(d)
+        occ = np.zeros(h * w, bool)
+        if len(z):
+            cu, cv = cell_of(u, v, d.shape[1], d.shape[0], w, h)
+            occ[cv * w + cu] = True
+        return occ.reshape(h, w)
+    grids = [g for g in par_iter(occupied, fr, workers) if g is not None]
+    gaps = [dot_gaps(g) for g in grids]
+    gaps = np.concatenate(gaps) if gaps else np.zeros(0, np.int64)
+    gap = float(np.percentile(gaps, SUPPORT_GAP_PERCENTILE)) if gaps.size else None
+    r2 = SUPPORT_R2_MIN if gap is None else int(min(SUPPORT_R2_MAX, max(SUPPORT_R2_MIN, math.ceil(gap - 1e-9) + 2)))
+    cfg = clean_support({"r1": r1, "r2": r2, "threshold": threshold})
+    counts = np.zeros(3, np.int64)
+    for g in grids:
+        lab = support_labels(g, cfg["r1"], cfg["r2"])
+        counts += [int((lab == 1).sum()), int((lab == 0).sum()), int((lab == -1).sum())]
+    cfg.update(gap=gap, frames=len(grids), cells=int(gaps.size), labelled={"supported": int(counts[0]), "empty": int(counts[1]), "between": int(counts[2])})
+    return cfg
+
+
+def blank_map(depth, prob, threshold=SUPPORT_THRESHOLD):
+    """A depth map (h, w) in metres with NaN (blank: insufficient LiDAR support) where the chance of support `prob` (the same shape) is below the threshold."""
+    return np.where(np.asarray(prob) >= float(threshold), np.asarray(depth, np.float32), np.float32(np.nan)).astype(np.float32)
+
+
+def support_scores(pred, true, dot_blank, counts, range_m):
+    """How the support answer did at held-out dots and cells.  pred, true: per dot (metres); dot_blank: per dot, whether the cell it falls in is blank; counts = (empty cells, of them blank,
+    supported cells, of them blank) over the labelled cells of the held-out frames.
+    -> {"dots", "blanked", "blanked_share" (of the dots, the network left blank: it could not tell where LiDAR did see something), "kept" (score_dots at the dots it did answer),
+    "all" (the same at every dot, as every score of the run), "empty_cells", "empty_blanked_share" (of the cells that hold no dot anywhere near, the share the network left blank: the higher the
+    better), "supported_cells", "supported_blanked_share" (of the cells that hold a dot or are next to one, the share it left blank: the lower the better)}."""
+    pred, true, db = np.asarray(pred, float), np.asarray(true, float), np.asarray(dot_blank, bool)
+    good = np.isfinite(true) & (true > 0)
+    keep = good & ~db
+    n, nb = int(good.sum()), int((good & db).sum())
+    e0, e0b, e1, e1b = (int(c) for c in counts)
+    return {"dots": n, "blanked": nb, "blanked_share": (nb / n) if n else None, "kept": score_dots(pred[keep], true[keep], range_m), "all": score_dots(pred[good], true[good], range_m),
+            "empty_cells": e0, "empty_blanked_share": (e0b / e0) if e0 else None, "supported_cells": e1, "supported_blanked_share": (e1b / e1) if e1 else None}
+
+
+def support_text(cfg, cal=None):
+    """Lines for the log: what the support answer is and, when `cal` (calibrate_support) is given, how the training frames' cells are labelled."""
+    cfg = clean_support(cfg)
+    if not cfg:
+        return [f"the network does not say \"{SUPPORT_NAME}\": it answers a distance in every cell, also where no dots are near"]
+    out = [f"the network also says where it cannot tell: a cell it gives less than a {100 * cfg['threshold']:.0f} % chance of having LiDAR support is left blank (\"{SUPPORT_NAME}\"; for any reason: "
+           "beyond the range, dots too sparse, lens corner, glass, dark surface); it is not \"far\" and not \"nothing there\"",
+           f"  trained only where the picture's own dots give a clear answer: supported = a dot within {cfg['r1']} cell{'s' if cfg['r1'] != 1 else ''}, empty = no dot within {cfg['r2']} cells, "
+           "the cells in between (a gap between dots) are not asked; supported and empty cells count equally"]
+    if cal:
+        lab = cal.get("labelled") or {}
+        tot = max(1, sum(lab.values()))
+        out.append(f"  radii set from {cal['frames']} training frame{'s' if cal['frames'] != 1 else ''}: " + ("no dots found, so the smallest empty patch is used" if cal.get("gap") is None
+                   else f"{SUPPORT_GAP_PERCENTILE:g} % of the dots have another dot within {cal['gap']:g} cells, so a patch of {cfg['r2']} cells with no dot is empty")
+                   + f"; cells: {100 * lab.get('supported', 0) / tot:.0f} % supported, {100 * lab.get('empty', 0) / tot:.0f} % empty, {100 * lab.get('between', 0) / tot:.0f} % in between")
+    return out
+
+
+def support_scores_text(sc, label=""):
+    """Lines for the log: how much the network blanked, and the error at the dots it did answer."""
+    if not sc or not sc.get("dots"):
+        return []
+    kept, alld = sc["kept"], sc["all"]
+    out = [f"{label}{SUPPORT_NAME}: {100 * sc['blanked_share']:.1f} % of the {sc['dots']:,} held-out dots fall in blank cells (not answered)"]
+    if kept.get("n"):
+        out.append(f"{label}  error at the {kept['n']:,} dots it answered: median {100 * kept['median_rel']:.1f} %, {100 * kept['within_20']:.0f} % within 20 % "
+                   + (f"(at all dots, blank or not: median {100 * alld['median_rel']:.1f} %)" if alld.get("n") else ""))
+    if sc.get("empty_cells"):
+        out.append(f"{label}  blank in {100 * sc['empty_blanked_share']:.0f} % of the {sc['empty_cells']:,} empty cells (no dot near: should be blank), "
+                   + (f"and in {100 * sc['supported_blanked_share']:.0f} % of the {sc['supported_cells']:,} supported cells (a dot near: should not be)" if sc.get("supported_cells") else "no supported cells"))
     return out
 
 

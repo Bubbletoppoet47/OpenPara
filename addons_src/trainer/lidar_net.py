@@ -9,6 +9,10 @@ two ways to answer (the model file's "head" says which; every file made before t
       true distance (lidar_data.soft_target); the distance it shows is the median of the chances (lidar_data.median_ln), so a cell that is split between near and far shows the likelier
       side and not the middle.  The maps, the scoring, predict() and the model file's other contents are the same for both: the viewer and Model testing only ever see a map in metres.
 
+A third, optional answer says where the network cannot tell (lidar_data: "insufficient LiDAR support"): a chance per cell that LiDAR dots lie close enough around it for a distance there to mean
+something, trained with a cross-entropy at the cells whose own picture's dots give a clear label (lidar_data.support_labels).  A cell below the threshold is blank in the maps.  It is a
+separate layer on the same features, so it works with either head, the distances are not touched by it, and a model file without it loads as before.
+
 Five things are kept simple on purpose:
 
     * the answer is held between ln(dmin) and ln(range): a thing at or beyond the maximum range is "range or more"
@@ -74,10 +78,11 @@ class LidarNet(nn.Module):
     """picture (B, 3, H, W) in 0 to 1  ->  ln distance (B, 1, H, W).  H and W are multiples of 16.
     bins = 0: the head is one number per cell.  bins > 0: the head is `bins` scores per cell (logits() gives them), and forward() gives the median of the chances they stand for."""
 
-    def __init__(self, width=24, coords=True, dmin=ld.DMIN, range_m=30.0, bins=0):
+    def __init__(self, width=24, coords=True, dmin=ld.DMIN, range_m=30.0, bins=0, support=False):
         super().__init__()
         self.coords = bool(coords)
         self.bins = max(0, int(bins))
+        self.support = bool(support)
         self.lo, self.hi = math.log(dmin), math.log(range_m)
         self.mid = 0.5 * (self.lo + self.hi)                 # the one-number answer starts in the middle of what is allowed
         c = int(width)
@@ -87,6 +92,7 @@ class LidarNet(nn.Module):
         self.ctx = nn.Sequential(nn.Linear(chs[4], chs[4]), nn.ReLU(inplace=True))        # what the whole picture is like, added to every place of the smallest map
         self.dec = nn.ModuleList([conv_block(chs[4] + chs[3], chs[3]), conv_block(chs[3] + chs[2], chs[2]), conv_block(chs[2] + chs[1], chs[1]), conv_block(chs[1] + chs[0], chs[0])])
         self.head = nn.Conv2d(chs[0], max(1, self.bins), 1)
+        self.sup = nn.Conv2d(chs[0], 1, 1) if self.support else None             # the chance (as a score) that LiDAR dots lie near a cell: "insufficient LiDAR support" below the threshold
 
     def features(self, x):
         """The last layer of the decoder, (B, width, H, W): what both heads read."""
@@ -113,20 +119,33 @@ class LidarNet(nn.Module):
             raise ValueError("this network answers with one number per cell: it has no scores per distance range")
         return self.head(self.features(x))
 
-    def forward(self, x):
-        y = self.head(self.features(x))
+    def heads(self, x):
+        """Both answers' raw scores from one pass: (the distance head's, (B, bins or 1, H, W); the support score, (B, 1, H, W), or None when the network has no support answer)."""
+        f = self.features(x)
+        return self.head(f), (self.sup(f) if self.support else None)
+
+    def ln_of(self, y):
+        """The distance head's raw scores -> ln distance (B, 1, H, W)."""
         return median_ln_t(y, self.lo, self.hi) if self.bins else self.mid + y
+
+    def forward(self, x):
+        return self.ln_of(self.head(self.features(x)))
 
     def depth(self, x):
         """Metres (B, H, W), held between dmin and the range."""
         return torch.exp(self.forward(x).float().clamp(self.lo, self.hi)).squeeze(1)
 
+    def answer(self, x):
+        """(metres (B, H, W), the chance that each cell has LiDAR support (B, H, W) from 0 to 1, or None when the network has no support answer), from one pass."""
+        y, s = self.heads(x)
+        return torch.exp(self.ln_of(y).float().clamp(self.lo, self.hi)).squeeze(1), (None if s is None else torch.sigmoid(s.float()).squeeze(1))
 
-def build(size, coords=True, dmin=ld.DMIN, range_m=30.0, bins=0):
-    """bins: 0 = one number per cell; otherwise the number of distance ranges the network gives chances for."""
+
+def build(size, coords=True, dmin=ld.DMIN, range_m=30.0, bins=0, support=False):
+    """bins: 0 = one number per cell; otherwise the number of distance ranges the network gives chances for.  support: also give every cell a chance of having LiDAR support."""
     if size not in WIDTHS:
         raise ValueError(f"unknown size {size!r}: use one of {', '.join(WIDTHS)}")
-    return LidarNet(WIDTHS[size], coords, dmin, range_m, bins)
+    return LidarNet(WIDTHS[size], coords, dmin, range_m, bins, support)
 
 
 def count_params(model):
@@ -158,6 +177,15 @@ def bins_loss(logits, ln, mask, lo, hi, softness, weight=None):
     return (per * weight[mask].to(per.dtype)).sum() / mask.sum().to(per.dtype)
 
 
+def support_loss(score, label):
+    """The loss of the support answer: the cross-entropy of the chance (sigmoid of `score`, (B, H, W)) against `label` ((B, H, W) int8: 1 supported, 0 empty, -1 not asked) at the labelled
+    cells.  The supported cells and the empty cells count half each (the mean of each, then the mean of the two), so a picture that is mostly one of them does not teach "always that"."""
+    x = score.float()
+    terms = [F.softplus(-x[label == 1]).mean() if bool((label == 1).any()) else None, F.softplus(x[label == 0]).mean() if bool((label == 0).any()) else None]
+    terms = [t for t in terms if t is not None]
+    return sum(terms) / len(terms) if terms else score.sum() * 0.0
+
+
 # ---------------------------------------------------------------- the pictures
 def load_picture(path, w, h):
     """The picture as float32 (3, h, w) in 0 to 1, resized to the network's size."""
@@ -170,10 +198,13 @@ class Frames(torch.utils.data.Dataset):
     """rows: [{"id", "image", "depth"}].  Gives (picture, ln target, mask, far, weight) at the network's size.  train=True mirrors the picture half of the time and, by default, changes
     brightness, contrast and colour a little; with `distort` (lidar_distort.clean's answer, or the raw settings) those small changes are replaced by the Trainer's distortions, new ones
     every time a picture is loaded (seeded by `seed` and the worker, so a run is the same on every start with one worker).
-    weight: with `cal` (lidar_data.calibrate_weights) how far each cell can be trusted, scaled to an average of 1 over the cells that hold dots; without it 1 at every cell that holds a dot."""
+    weight: with `cal` (lidar_data.calibrate_weights) how far each cell can be trusted, scaled to an average of 1 over the cells that hold dots; without it 1 at every cell that holds a dot.
+    With `support` (lidar_data.clean_support's answer) a sixth item: the answer key of the support answer, (h, w) int8 (lidar_data.support_labels), made from the cells that hold dots AFTER the
+    mirror and the distortions, so it always agrees with the picture and the dots the network is given."""
 
-    def __init__(self, rows, w, h, range_m, train, cal=None, distort=None, seed=0):
+    def __init__(self, rows, w, h, range_m, train, cal=None, distort=None, seed=0, support=None):
         self.rows, self.w, self.h, self.range_m, self.train, self.cal = list(rows), int(w), int(h), float(range_m), bool(train), cal
+        self.support = ld.clean_support(support)
         self.distort = lx.clean(distort) if train and distort else None
         self.seed, self._rng = int(seed), None
 
@@ -197,8 +228,11 @@ class Frames(torch.utils.data.Dataset):
             else:
                 gain = np.array([random.uniform(0.92, 1.08) for _ in range(3)], np.float32)[:, None, None]
                 img = np.clip((img * gain - 0.5) * random.uniform(0.8, 1.25) + 0.5 + random.uniform(-0.1, 0.1), 0.0, 1.0)
-        return (torch.from_numpy(np.ascontiguousarray(img, dtype=np.float32)), torch.from_numpy(np.ascontiguousarray(ln)),
-                torch.from_numpy(np.ascontiguousarray(mask)), torch.from_numpy(np.ascontiguousarray(far)), torch.from_numpy(np.ascontiguousarray(wt, dtype=np.float32)))
+        out = (torch.from_numpy(np.ascontiguousarray(img, dtype=np.float32)), torch.from_numpy(np.ascontiguousarray(ln)),
+               torch.from_numpy(np.ascontiguousarray(mask)), torch.from_numpy(np.ascontiguousarray(far)), torch.from_numpy(np.ascontiguousarray(wt, dtype=np.float32)))
+        if self.support:
+            out += (torch.from_numpy(ld.support_labels(np.asarray(mask, bool), self.support["r1"], self.support["r2"])),)
+        return out
 
 
 def make_scaler(enabled):
@@ -225,25 +259,37 @@ def _read_dots(row):
 
 
 @torch.no_grad()
-def evaluate(model, rows, w, h, range_m, device, batch=16, seed=0, workers=0, amp=False, cal=None, loader=None, threads=1):
+def evaluate(model, rows, w, h, range_m, device, batch=16, seed=0, workers=0, amp=False, cal=None, loader=None, threads=1, support=None):
     """The error of the network at the dots of held-out frames.  -> (scores at all dots, scores at the hidden dots the baseline was asked for), both as lidar_data.score_dots.
     With `cal` (lidar_data.calibrate_weights) both also hold "by_trust": the error at the dots of well supported cells, middle ones and poorly supported ones (lidar_data.trust_scores).
     Nothing here is weighted: every dot counts once, so the score is the same with the weights on or off.
+    With `support` (lidar_data.clean_support's answer) and a network that has the support answer, the scores at all dots also hold "support" (lidar_data.support_scores): how many dots fall in
+    cells the network left blank, the error at the dots it answered, and how many empty and supported cells it blanked.  The distances (and so every other score) are the same with it or without.
     `loader` = an eval_loader of the same rows kept between calls (else one is made, with `workers` helpers); `threads` read the depth images of the frames ahead of the scoring: the numbers
     are the same with any of them."""
     model.eval()
     dl = loader if loader is not None else eval_loader(rows, w, h, range_m, batch, workers)
     pa, ta, ph, th, la, lh = [], [], [], [], [], []
+    sup, db, counts = ld.clean_support(support) if getattr(model, "support", False) else None, [], np.zeros(4, np.int64)
     k = 0
     dots = ld.par_iter(_read_dots, rows, threads)
-    for img, _ln, _m, _f, _w in dl:
+    for batch_items in dl:
         with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
-            maps = model.depth(img.to(device)).cpu().numpy()
+            if sup:
+                dm, pm = model.answer(batch_items[0].to(device))
+                maps, probs = dm.cpu().numpy(), pm.cpu().numpy()
+            else:
+                maps = model.depth(batch_items[0].to(device)).cpu().numpy()
         for j in range(maps.shape[0]):
             r = rows[k]
             k += 1
             dw, dh, u, v, z = next(dots)
             p = ld.sample_map(maps[j], u, v, dw, dh)
+            if sup:
+                blank = probs[j] < sup["threshold"]
+                db.append(ld.sample_map(blank, u, v, dw, dh))
+                lab = ld.support_labels(ld.dots_to_grid(u, v, z, dw, dh, w, h, range_m)[1], sup["r1"], sup["r2"])
+                counts += [int((lab == 0).sum()), int(((lab == 0) & blank).sum()), int((lab == 1).sum()), int(((lab == 1) & blank).sum())]
             pa.append(p)
             ta.append(z)
             hide = ld.hidden_dots(r["id"], len(z), seed)
@@ -255,6 +301,9 @@ def evaluate(model, rows, w, h, range_m, device, batch=16, seed=0, workers=0, am
                 lh.append(lv[hide])
     cat = lambda xs, dt=float: np.concatenate(xs) if xs else np.zeros(0, dt)       # noqa: E731
     sc, sh = ld.score_dots(cat(pa), cat(ta), range_m), ld.score_dots(cat(ph), cat(th), range_m)
+    if sup:
+        sc["support"] = ld.support_scores(cat(pa), cat(ta), cat(db, bool), counts, range_m)
+        sc["support"]["threshold"] = sup["threshold"]
     if cal:
         sc["by_trust"] = ld.trust_scores(cat(pa), cat(ta), cat(la, np.int64), range_m)
         sh["by_trust"] = ld.trust_scores(cat(ph), cat(th), cat(lh, np.int64), range_m)
@@ -275,9 +324,9 @@ def collect_dots(model, rows, w, h, range_m, device, batch=16, workers=0, amp=Fa
     srel, sfr = [], []
     capped, k = 0, 0
     dots = ld.par_iter(_read_dots, rows, threads)
-    for img, _ln, _m, _f, _w in dl:
+    for batch_items in dl:
         with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
-            maps = model.depth(img.to(device)).cpu().numpy()
+            maps = model.depth(batch_items[0].to(device)).cpu().numpy()
         for j in range(maps.shape[0]):
             r = rows[k]
             fi = k
@@ -323,11 +372,14 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     None / missing: every cell that holds a dot pulls the same).  The weights only change how hard a cell pulls in training; the held-out score, the choice of the best epoch and the
     stop-early rule never use them.
     head: None / missing = one number per cell, or what lidar_data.clean_head gives for "bins" (the answer is a spread of chances over distance ranges: bins, softness).
+    support: None / missing = the network answers a distance in every cell (every run made before the support answer existed), or what lidar_data.clean_support takes ({"r1", "r2", "threshold"};
+    lidar_data.calibrate_support sets the radii from the training frames): the network also learns where LiDAR dots lie near a cell and where they do not, and the held-out scores say how
+    much of that it left blank.  It adds a loss (lidar_data.SUPPORT_WEIGHT times support_loss) and changes nothing else: the distance loss, the weights, the held-out score and the choice of the best epoch are as they were.
     distortions: None / missing = the built-in small colour change, else what lidar_distort.clean takes (share, ranges, haze, shift): see lidar_distort for what is done to a training picture.
     weight_decay: "soft" (1e-4, the default, what every run used before the setting), "moderate" (1e-2) or "aggressive" (5e-2): lidar_data.WEIGHT_DECAY, passed to AdamW; anything else is "soft".
     probe: how many training frames (evenly spaced, at most; default lidar_data.PROBE_FRAMES, 0 = none) are scored after every epoch the way the held-out frames are (no mirror, no colour
     change, the network in evaluation mode), so the log shows the error on frames the network trains on next to the error on frames it has not seen.
-    -> {"state": best state_dict (cpu), "history": [per epoch dict], "best_epoch", "scores", "scores_hidden", "params", "device", "head"}; on_best(epoch, state) is called at each new best."""
+    -> {"state": best state_dict (cpu), "history": [per epoch dict], "best_epoch", "scores", "scores_hidden", "params", "device", "head", "support"}; on_best(epoch, state) is called at each new best."""
     seed = int(cfg.get("seed", 0))
     torch.manual_seed(seed)
     random.seed(seed)
@@ -336,14 +388,15 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     amp = device.type == "cuda"
     w, h, range_m = int(cfg["width"]), int(cfg["height"]), float(cfg["range_m"])
     head = ld.clean_head(cfg.get("head"))
-    model = build(cfg["size"], True, ld.DMIN, range_m, head["bins"] if head else 0).to(device)
+    sup_cfg = ld.clean_support(cfg.get("support"))
+    model = build(cfg["size"], True, ld.DMIN, range_m, head["bins"] if head else 0, bool(sup_cfg)).to(device)
     params = count_params(model)
     probe = ld.evenly_spaced(rows_train, int(cfg.get("probe", ld.PROBE_FRAMES)))
     cal = cfg.get("weights") or None
     workers = int(cfg.get("workers", 0))
     batch = max(1, min(int(cfg.get("batch", 8)), len(rows_train)))
     distort = lx.clean(cfg.get("distortions"))
-    dl = torch.utils.data.DataLoader(Frames(rows_train, w, h, range_m, True, cal, distort, seed), batch_size=batch, shuffle=True, num_workers=workers, drop_last=len(rows_train) > batch,
+    dl = torch.utils.data.DataLoader(Frames(rows_train, w, h, range_m, True, cal, distort, seed, sup_cfg), batch_size=batch, shuffle=True, num_workers=workers, drop_last=len(rows_train) > batch,
                                      pin_memory=device.type == "cuda", persistent_workers=workers > 0)
     epochs = int(cfg.get("epochs", 30))
     threads = max(1, int(cfg.get("threads", 1)))
@@ -359,6 +412,9 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
         f"{epochs} epochs on {device.type}" + (f" ({torch.cuda.get_device_name(0)})" if device.type == "cuda" else ""))
     for line in ld.bins_text(head, range_m):
         log(line)
+    if sup_cfg:
+        for line in ld.support_text(sup_cfg, cfg.get("support_calibration")):
+            log(line)
     log(f"weight decay: {decay_level} ({ld.WEIGHT_DECAY[decay_level]:g}); at every step each weight is also shrunk by the learning rate times this, so a weight stays large only if the loss keeps asking for it")
     log("training loss: " + ("each cell pulls as hard as it can be trusted (few dots, or dots that disagree, pull less; average weight 1); the held-out score is not weighted" if cal
                              else "every cell that holds a dot pulls the same"))
@@ -378,14 +434,17 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
         t0 = time.time()
         model.train()
         total, n = 0.0, 0
-        for img, ln, mask, far, wt in dl:
+        for item in dl:
+            img, ln, mask, far, wt = item[:5]
             img, ln, mask, far = img.to(device, non_blocking=True), ln.to(device), mask.to(device), far.to(device)
             with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp):
-                out = model.logits(img) if head else model(img)
+                out, sup_score = model.heads(img)
             if head:
                 loss = bins_loss(out, ln, mask, model.lo, model.hi, head["softness"], weight=wt.to(device) if cal else None)
             else:
-                loss = masked_loss(out.float().squeeze(1), ln, mask, far, weight=wt.to(device) if cal else None)
+                loss = masked_loss((model.mid + out.float()).squeeze(1), ln, mask, far, weight=wt.to(device) if cal else None)
+            if sup_cfg:
+                loss = loss + ld.SUPPORT_WEIGHT * support_loss(sup_score.squeeze(1), item[5].to(device))
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
@@ -395,7 +454,7 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
             sched.step()
             total += float(loss)
             n += 1
-        sc, sh = evaluate(model, rows_val, w, h, range_m, device, batch=ebatch, seed=seed, workers=0, amp=amp, cal=cal, loader=val_dl, threads=threads) if rows_val else (None, None)
+        sc, sh = evaluate(model, rows_val, w, h, range_m, device, batch=ebatch, seed=seed, workers=0, amp=amp, cal=cal, loader=val_dl, threads=threads, support=sup_cfg) if rows_val else (None, None)
         tr = evaluate(model, probe, w, h, range_m, device, batch=ebatch, seed=seed, workers=0, amp=amp, loader=probe_dl, threads=threads)[0] if probe else None
         row = {"epoch": epoch, "loss": total / max(1, n), "val_median_rel": sc["median_rel"] if sc else None, "val_within_20": sc["within_20"] if sc else None,
                "val_mae_m": sc["mae_m"] if sc else None, "seconds": time.time() - t0}
@@ -404,10 +463,18 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
         trust = {t["name"]: t["median_rel"] for t in sc.get("by_trust", [])} if sc else {}
         if trust:
             row["val_by_trust"] = trust
+        ss = sc.get("support") if sc else None
+        if ss and ss.get("dots"):
+            row["val_blanked"], row["val_empty_blanked"], row["val_supported_blanked"] = ss["blanked_share"], ss["empty_blanked_share"], ss["supported_blanked_share"]
+            if ss["kept"].get("n"):
+                row["val_kept_median_rel"] = ss["kept"]["median_rel"]
         history.append(row)
         err = row["val_median_rel"]
         by_trust = ("  by trust (high / middle / low): " + " / ".join("-" if trust.get(k) is None else f"{100 * trust[k]:.1f}" for k in ("high", "middle", "low")) + " %") if trust else ""
         on_train = f"  training frames: median error {100 * row['train_median_rel']:.1f} %, {100 * row['train_within_20']:.0f} % within 20 %" if "train_median_rel" in row else ""
+        if "val_blanked" in row:
+            on_train += (f"  blank: {100 * row['val_blanked']:.0f} % of dots" + ("" if row["val_empty_blanked"] is None else f", {100 * row['val_empty_blanked']:.0f} % of empty cells")
+                         + ("" if row["val_supported_blanked"] is None else f", {100 * row['val_supported_blanked']:.0f} % of supported cells"))
         log(f"epoch {epoch}/{epochs}  loss {row['loss']:.4f}" + (f"  held out: median error {100 * err:.1f} %, {100 * row['val_within_20']:.0f} % within 20 %, mean {row['val_mae_m']:.2f} m"
                                                                   if err is not None else "") + on_train + by_trust + f"  ({row['seconds']:.0f} s)")
         score = err if err is not None else row["loss"]
@@ -425,7 +492,7 @@ def train(rows_train, rows_val, cfg, log=print, stop=None, on_best=None):
     if best_state is None:
         raise RuntimeError("training ended before the first epoch finished")
     return {"state": best_state, "history": history, "best_epoch": best_epoch, "scores": best_scores[0], "scores_hidden": best_scores[1], "params": params, "device": device.type,
-            "head": head, "weight_decay": decay_level}
+            "head": head, "weight_decay": decay_level, "support": sup_cfg}
 
 
 # ---------------------------------------------------------------- files and predictions
@@ -442,7 +509,7 @@ def load(path, device=None):
         raise ValueError(f"{os.path.basename(path)} is not a LiDAR network file")
     device = device or pick_device()
     head = ld.clean_head(h.get("head"))                          # a file made before the bins answer existed has no head: one number per cell
-    model = build(h["size"], h.get("coords", True), h["dmin"], h["range_m"], head["bins"] if head else 0)
+    model = build(h["size"], h.get("coords", True), h["dmin"], h["range_m"], head["bins"] if head else 0, bool(ld.clean_support(h.get("support"))))     # no support: a file made before it existed
     data = io.BytesIO(lm.read_weights(path))
     try:
         state = torch.load(data, map_location="cpu", weights_only=True)
@@ -453,17 +520,15 @@ def load(path, device=None):
     return model.to(device).eval(), h
 
 
-def from_state(size, range_m, state, device=None, coords=True, head=None):
-    """A network in eval mode from a state_dict held in memory (what train() returns), for predict() before the file is written.  head: what train() returned under "head"."""
+def from_state(size, range_m, state, device=None, coords=True, head=None, support=None):
+    """A network in eval mode from a state_dict held in memory (what train() returns), for predict() before the file is written.  head, support: what train() returned under those names."""
     head = ld.clean_head(head)
-    model = build(size, coords, ld.DMIN, range_m, head["bins"] if head else 0)
+    model = build(size, coords, ld.DMIN, range_m, head["bins"] if head else 0, bool(ld.clean_support(support)))
     model.load_state_dict(state)
     return model.to(device or pick_device()).eval()
 
 
-@torch.no_grad()
-def predict(model, header, picture, device=None):
-    """The depth map in metres, (h, w) at the network's size, for a picture given as a path or a PIL image or an array (H, W, 3) uint8."""
+def _picture_batch(model, header, picture, device):
     device = device or next(model.parameters()).device
     w, h = header["input"]
     if isinstance(picture, str):
@@ -472,4 +537,24 @@ def predict(model, header, picture, device=None):
         im = picture if isinstance(picture, Image.Image) else Image.fromarray(np.asarray(picture, np.uint8))
         x = np.asarray(im.convert("RGB").resize((int(w), int(h)), Image.BILINEAR), np.float32).transpose(2, 0, 1) / 255.0
     model.eval()
-    return model.depth(torch.from_numpy(np.ascontiguousarray(x))[None].to(device))[0].cpu().numpy()
+    return torch.from_numpy(np.ascontiguousarray(x))[None].to(device)
+
+
+@torch.no_grad()
+def predict_both(model, header, picture, device=None):
+    """(the depth map in metres, (h, w) at the network's size, and the chance that each cell has LiDAR support, (h, w) from 0 to 1, or None when the network has no support answer)."""
+    dm, pm = model.answer(_picture_batch(model, header, picture, device))
+    return dm[0].cpu().numpy(), (None if pm is None else pm[0].cpu().numpy())
+
+
+def threshold_of(header):
+    """The chance of support below which a cell is blank, from a model file's header (lidar_data.SUPPORT_THRESHOLD when it says none)."""
+    return (ld.clean_support((header or {}).get("support")) or {}).get("threshold", ld.SUPPORT_THRESHOLD)
+
+
+@torch.no_grad()
+def predict(model, header, picture, device=None, blank=False):
+    """The depth map in metres, (h, w) at the network's size, for a picture given as a path or a PIL image or an array (H, W, 3) uint8.
+    blank=True: the cells the network says have insufficient LiDAR support are NaN (a network without the support answer has none)."""
+    d, p = predict_both(model, header, picture, device)
+    return ld.blank_map(d, p, threshold_of(header)) if blank and p is not None else d
