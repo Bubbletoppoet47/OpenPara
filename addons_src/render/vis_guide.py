@@ -17,6 +17,8 @@ stay; the cameras, looks, floor and spot light start again, because they depend 
 </ul>
 
 <h3>2. The three stages</h3>
+<p>The ribbon across the top lists the steps in the order you do them: <b>1 Scene, 2 Appearance, 3 Sun and sky, 4 Spot light, 5 Floor,
+6 Cameras, 7 Preview, 8 Render</b>. A click on a step shows only that step's settings on the left; the 3D view stays where it is. The three stages are the views you look at:</p>
 <table cellspacing="0" cellpadding="4">
 <tr><td><b>Previs</b></td><td>The simple, fast view. Set up looks, lights and cameras here. It shows the cameras (the selected one in orange),
 the sun arrow (yellow) and the spot light.</td></tr>
@@ -27,13 +29,17 @@ the sun arrow (yellow) and the spot light.</td></tr>
 
 <h3>3. Looks, lights and floor</h3>
 <ul>
-<li><b>Appearance:</b> one block for each body. Colour; Roughness (0 mirror-like, 1 matt); Metallic (0 paint or plastic, 1 bare metal). The
-start values come from the part's material; <b>Material default</b> goes back to them.</li>
+<li><b>Appearance:</b> one block for each body. Colour; Metallic (0 paint or plastic, 1 bare metal) and Roughness (0 mirror-like, 1 matt),
+both typed as numbers from 0 to 1. They come from the part: its <b>Display</b> tab (colour, metallic, roughness), else its material. In an
+assembly the component's own Display setting wins over its part's. What you set here wins over all of that, and says so under the boxes;
+<b>Back to the part's look</b> (or a right-click on one box) takes it back. <b>Update from original</b> brings a changed part look in
+and keeps what you set here.</li>
 <li><b>Sun and sky:</b> date, clock time, UTC offset, latitude and longitude give the real position of the sun; the readout shows its height
 and direction. <b>North direction</b> says where north is in the model. <b>Sun shadows</b> off leaves only soft sky light. <b>Even light</b>
 adds a plain white light from everywhere, useful at night or with the sun off.</li>
 <li><b>Spot light:</b> where it is, the point it aims at, power, cone angle and colour.</li>
-<li><b>Floor:</b> a flat plane under the model. <b>At the bottom of the model</b> puts it there. With the floor off the model floats in the sky.</li>
+<li><b>Floor:</b> a flat plane under the model, off to begin with. <b>At the bottom of the model</b> puts it there. With the floor off
+the picture is the model alone, with nothing under it.</li>
 <li><b>Scene &gt; Up direction of the model</b> stands the model on another side. A part drawn on the Front plane may need +Y.</li>
 </ul>
 
@@ -58,7 +64,11 @@ that frames the whole model.</li>
 nothing is saved to your folder).</li>
 <li><b>Picture size</b> and <b>Quality</b> (samples per pixel) set the time: it grows in proportion to pixels x samples. For a test use
 Draft at 800 x 600; for a final picture High at 1920 x 1080 or more.</li>
-<li><b>Exposure</b> in stops: + brighter, - darker. <b>Background:</b> the sky, a solid colour, or transparent (a PNG with alpha).</li>
+<li><b>Exposure</b> in stops: + brighter, - darker. <b>Background:</b> <b>transparent</b> to begin with (a PNG with an alpha channel: nothing behind the model; the
+sun and sky still light it), the sky, or a solid colour.</li>
+<li><b>Video file</b> (when you render a video): <b>ProRes 4444 (.mov)</b> to edit, <b>WebM VP9</b> for a web page - both keep a transparent
+background - or <b>Pictures in a folder</b> (a PNG sequence with transparency), which works on any computer. <b>MP4</b> plays anywhere but
+has no transparency, so it is offered only with a sky or a solid colour. Only the kinds this computer can write are listed.</li>
 <li><b>Remove single bright pixels</b> cleans the white speckles shiny metal can make. <b>Denoise</b> needs an NVIDIA graphics card.</li>
 <li>Pictures and videos go to the project's own <b>output</b> folder unless you choose another one.</li>
 </ul>
@@ -66,7 +76,7 @@ Draft at 800 x 600; for a final picture High at 1920 x 1080 or more.</li>
 <tr><td><b>F5</b></td><td>Still preview of the selected camera</td></tr>
 <tr><td><b>F11</b></td><td>Render the selected camera</td></tr>
 <tr><td><b>F12</b></td><td>Render all cameras</td></tr>
-<tr><td><b>Ctrl+F12</b></td><td>Render the video</td></tr>
+<tr><td><b>Ctrl+F12</b></td><td>Render the video (the kind chosen under Video file)</td></tr>
 <tr><td><b>Esc</b></td><td>Stop</td></tr>
 </table>
 
@@ -82,7 +92,10 @@ cameras, to use them in another project.</p>
 <li>The renderer is Mitsuba 3, a path tracer: light bounces as it does for a real camera. It runs as its own process, so a problem there
 cannot close the program, and Stop ends it at once.</li>
 <li>The first line of the log says how it runs: <b>cuda</b> is the graphics card, <b>llvm</b> the fast processor mode, <b>scalar</b> the slow one.</li>
-<li>Looks are colour, roughness and metallic only: no glass, textures or bumps.</li>
+<li>Looks are colour, roughness and metallic only: no glass, textures or bumps. The 3D view shows the colour; metallic and roughness are seen in
+Preview and in the render.</li>
+<li>With a transparent background the floor is still a solid plane when it is on, and the picture has no shadow of its own on nothing:
+turn the floor on to catch the shadow.</li>
 <li>Curved faces are drawn from the same mesh as the 3D view, so a very close camera may show facets.</li>
 </ul>
 """

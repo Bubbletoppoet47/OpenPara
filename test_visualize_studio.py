@@ -21,14 +21,22 @@ d.add(pm.new_feature("extrude", sketch=s["id"], depth="40")); d.rebuild()
 pa = os.path.join(tmp, "plate.gpd"); open(pa, "w").write(d.to_json())
 w = st.RenderStudio(); w.open_any(pa)
 assert w.proj and len(w.bodies) == 1 and w.pl is not None
-# ---- panel: numbered sections in order, the three big buttons
-heads = [s_.head.text() for s_ in (w.s_scene, w.s_app, w.s_sun, w.s_spot, w.s_floor, w.s_cam, w.s_prev, w.s_out)]
+# ---- the ribbon of the eight steps, in order; each opens only its own panel
+steps = ["scene", "appearance", "sun", "spot", "floor", "cameras", "preview", "render"]
+assert w.ribbon.keys() == steps, w.ribbon.keys()
+assert [w.ribbon.button(k).number for k in steps] == list(range(1, 9))
+pages = [w.s_scene, w.s_app, w.s_sun, w.s_spot, w.s_floor, w.s_cam, w.s_prev, w.s_out]
+heads = [p_.head.text() for p_ in pages]
 for i, h in enumerate(heads, 1):
-    assert f" {i} " in h, heads
+    assert h.startswith(f"{i} "), heads
 assert [b.text() for b in (w.b_previs, w.b_preview, w.b_render)] == ["Previs", "Preview", "Render"]
-assert not w.s_sun.head.isChecked() and not w.s_spot.head.isChecked() and not w.s_floor.head.isChecked(), "folded by default"
-w.s_sun.refresh_summary(); assert w.s_sun.sum_lbl.text().startswith("Sun"), w.s_sun.sum_lbl.text()
-assert [w.o_what.itemText(i) for i in range(w.o_what.count())][:3] == ["Selected camera", "All cameras", "Video (MP4)"]
+assert w.steps.current_key() == "scene" and w.ribbon.current() == "scene"
+for k, pg in zip(steps, pages):
+    w.ribbon.button(k).click()
+    assert w.steps.currentWidget() is pg and w.ribbon.current() == k and w.ribbon.button(k).isChecked()
+    assert sum(1 for kk in steps if w.ribbon.button(kk).isChecked()) == 1, "exactly one step is lit"
+w.show_step("scene")
+assert [w.o_what.itemText(i) for i in range(w.o_what.count())][:3] == ["Selected camera", "All cameras", "Video"]
 assert w.b_stop.parent() is not None and w.run_btns == [w.b_render]
 # ---- Previs <-> Preview toggling
 assert w.mode == "previs" and w.b_previs.isChecked() and not w.b_preview.isChecked()
@@ -81,7 +89,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QDockWidget
 docks = w.findChildren(QDockWidget); assert len(docks) == 1 and w.dockWidgetArea(docks[0]) == Qt.DockWidgetArea.LeftDockWidgetArea, docks
 assert not w.log.isVisibleTo(w) and w.b_stop.parent() is not None and w.bar.parent() is not None
-w.log_btn.setChecked(True); assert w.log.isVisibleTo(w); w.log_btn.setChecked(False)
+w.show_step("render"); w.log_btn.setChecked(True); assert w.log.isVisibleTo(w); w.log_btn.setChecked(False)
 # ---- Preview draws (lit, helpers hidden) at all qualities; Previs keeps its helpers
 w.set_view(-1); w.fl_on.setChecked(True); w.sun_shadows.setChecked(True)
 def actors(): return len(w.pl.renderer.actors)

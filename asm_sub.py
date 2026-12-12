@@ -139,6 +139,30 @@ def bodies_of(ctx, a):
     return out
 
 
+def looks_of(ctx, a):
+    """{body name: the look its part and its component set by themselves} for the bodies of bodies_of(ctx, a): only the keys that are set (see
+    material_look); what is not set is left to the material.  A component's own setting is laid over its part's own Display setting; a
+    sub-assembly's component setting is laid over the looks of everything inside it.  Visualize takes these through its link."""
+    import material_look
+    out = {}
+    for c in a.components:
+        if c.get("hidden") or c.get("suppressed"):
+            continue
+        src = (a.root(c) or c) if c.get("derived") else c
+        d = ctx.part_doc(src) if src is not None else None
+        if d is None or d.solid is None:
+            continue
+        own = material_look.explicit(c)
+        if getattr(d, "is_sub", False):
+            for n, lk in getattr(d, "leaf_looks", {}).items():
+                out[f"{c['name']}/{n}"] = material_look.combine(lk, own)
+        else:
+            base = ctx.part_base(src) if hasattr(ctx, "part_base") else None
+            disp = getattr(base if base is not None and not getattr(base, "is_sub", False) else d, "display", None)
+            out[c["name"]] = material_look.combine(material_look.explicit(disp), own)
+    return out
+
+
 def combine(items):
     """items = [(properties of a part, 4x4 pose)] -> properties of the whole (same keys as evaluate.mass_properties)."""
     M = V = A = 0.0
@@ -219,6 +243,7 @@ def sub_doc(ctx, p, cfg=None, text=None):
     doc.solid = Compound(solids) if solids else None
     doc._mass = combine(items)
     doc.leaf_bodies = bodies_of(L, a)
+    doc.leaf_looks = looks_of(L, a)
     doc.hidden_faces = buried_faces(doc.solid) if doc.solid is not None else set()
     doc.material = {"name": "Assembly", "density": (doc._mass["mass"] / doc._mass["volume"] * 1e9) if doc._mass else 1.0}
     if len(cache) > 20:

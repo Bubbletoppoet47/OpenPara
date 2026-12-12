@@ -28,6 +28,7 @@ import asm_model as am
 import asm_refs
 import asm_sub
 import config_panels
+import material_look
 import mini_tree
 import icons
 import mate_icons
@@ -429,8 +430,25 @@ class AssemblyWindow(QMainWindow):
         out = []
         for k, c in enumerate(self.asm.components):
             if not c.get("derived"):
-                out.append((c["name"], c, "hidden", view3d.part_rgb()))
+                out.append((c["name"], c, "hidden", view3d.part_rgb(), self.component_look(c)))
         return out
+
+    def component_look(self, c):
+        """The look a component has without its own setting: its part's own Display setting over its material's look."""
+        try:
+            base = self.part_base(c)
+        except Exception:
+            base = None
+        disp = getattr(base, "display", None) if base is not None and not getattr(base, "is_sub", False) else None
+        return material_look.resolve(self.component_material(c), material_look.explicit(disp))
+
+    def component_material(self, c):
+        """The name of the material of a component's part ("" for a sub-assembly or a part that cannot be read)."""
+        try:
+            base = self.part_base(c)
+        except Exception:
+            return ""
+        return ((getattr(base, "material", None) or {}).get("name", "")) if base is not None and not getattr(base, "is_sub", False) else ""
 
     def display_changed(self):
         self.update_all()

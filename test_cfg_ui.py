@@ -22,7 +22,7 @@ assert abs(w.doc.solid.volume - 60 * 40 * 40) < 1 and w.doc.solid.volume != v0
 cp.activate("Default"); print("back", round(w.doc.solid.volume)); assert abs(w.doc.solid.volume - v0) < 1
 # display
 w.doc.display["color"] = [0.9, 0.2, 0.2]; w.doc.display["opacity"] = 0.5; w.display_changed(); print("display ok", w.doc.display)
-w.disp_panel.table.cellWidget(0, 2).setValue(30); print("opacity", w.doc.display["opacity"])
+w.disp_panel.table.cellWidget(0, w.disp_panel.C_TRANS).setValue(30); print("opacity", w.doc.display["opacity"])
 # equations dialog from the tree
 w.eq_dialog.show(); print("eq visible", w.eq_dialog.isVisible())
 # undo restores

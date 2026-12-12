@@ -5,6 +5,7 @@ ui_kit.py - small building blocks every window of the program and of its add-ons
     fit_dock(window, dock, content)       the same for a dock panel;   tame_combo(combo)  a long drop-down that does not force the panel wide
     EmptyState(title, text, actions)      what a view shows while there is nothing in it yet: what this is for, and the buttons to begin
     Section(kind, n, title)               a numbered, foldable block of a side panel (the look of the simulation panels), fold remembered
+    StepRibbon / StepStack / StepPage     a ribbon of the steps of a piece of work, in the order they are done; a click shows only that step's panel
     top_bar(window, bar)                  the bar on top of a QMainWindow-based tab (its menu bar is hidden, never deleted)
     StatusLine()                          one quiet line for "what just happened" at the bottom of a tab
     kind_chip(text)                       a small coloured label that says what kind of document this is
@@ -13,8 +14,10 @@ ui_kit.py - small building blocks every window of the program and of its add-ons
 
 Colours are the ones of the program's theme (pm_app.THEME); nothing here knows about any add-on.
 """
-from PyQt6.QtCore import QEvent, QObject, Qt, QTimer
-from PyQt6.QtWidgets import QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QStyle, QToolBar, QToolTip, QVBoxLayout, QWidget
+from PyQt6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QPainter
+from PyQt6.QtWidgets import (QApplication, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QStackedWidget, QStyle, QToolBar,
+                             QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 INK = "#1f2a3c"
 MUTED = "#6a7790"
@@ -393,3 +396,172 @@ def hline():
     ln.setFrameShape(QFrame.Shape.HLine)
     ln.setStyleSheet(f"color:{LINE};")
     return ln
+
+
+# ---------------------------------------------------------------------------------------------- steps: a ribbon on top, one panel at a time
+RIBBON_QSS = ("QToolButton { font-size:11px; padding:2px; border:1px solid transparent; border-radius:3px; }"
+              "QToolButton:hover { background:#e6efff; } QToolButton:disabled { color:#a0a0a0; }"
+              "QToolButton:checked { background:#cfe3fb; border:1px solid #6aa0e0; }")
+MARKS = {"check": ("\u2713", GOOD), "bolt": ("\u26a1", WARN), "ask": ("?", BAD)}      # ready / needs a look / something is missing
+
+
+class StepButton(QToolButton):
+    """One step of a ribbon: an icon over its name, a small number top left and, when there is one, a small mark top right."""
+
+    def __init__(self, key, text, number=None, icon=None, tip=""):
+        super().__init__()
+        self.key, self.number, self.mark = key, number, None
+        self.setText(text)
+        if icon is not None:
+            self.setIcon(icon)
+            self.setIconSize(QSize(36, 36))
+            self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.setCheckable(True)
+        self.setAutoRaise(True)
+        self.setMinimumSize(74, 70)
+        self.setToolTip(tip or text)
+        self.setStyleSheet(RIBBON_QSS)
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        f = QFont(self.font())
+        f.setPixelSize(10)
+        f.setBold(True)
+        p.setFont(f)
+        if self.number not in (None, ""):
+            p.setPen(QColor(MUTED if self.isEnabled() else FAINT))
+            p.drawText(QRectF(5, 2, 20, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, str(self.number))
+        if self.mark in MARKS:
+            ch, col = MARKS[self.mark]
+            p.setBrush(QColor(col))
+            p.setPen(Qt.PenStyle.NoPen)
+            r = QRectF(self.width() - 18, 3, 14, 14)
+            p.drawEllipse(r)
+            p.setPen(QColor("#ffffff"))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, ch)
+
+
+class StepRibbon(QFrame):
+    """The ribbon of a piece of work: its steps left to right in the order they are done, each a button (icon over its name; look of the Part
+    window's ribbon).  Exactly one is lit; `picked(key)` is sent when the user chooses one.  A small arrow between two steps says "then".
+
+        add(key, text, icon=None, tip="", number=None)      set_mark(key, "check" | "bolt" | "ask" | None)
+        select(key)   current()   keys()   button(key)      set_step_visible(key, on)   set_step_enabled(key, on)"""
+    picked = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setStyleSheet(f"StepRibbon {{ background:{BG}; border-bottom:1px solid {LINE}; }}")
+        self.lay = QHBoxLayout(self)
+        self.lay.setContentsMargins(6, 2, 6, 2)
+        self.lay.setSpacing(0)
+        self.lay.addStretch(1)
+        self.btns, self.arrows, self._cur = {}, {}, None
+
+    def add(self, key, text, icon=None, tip="", number=None):
+        b = StepButton(key, text, number, icon, tip)
+        b.clicked.connect(lambda _c=False, k=key: self.select(k))
+        if self.btns:
+            ar = QLabel("\u203a")                                   # a small arrow: this step, then the next
+            ar.setStyleSheet(f"color:{FAINT}; font-size:20px; padding:0 1px;")
+            ar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.lay.insertWidget(self.lay.count() - 1, ar)
+            self.arrows[key] = ar
+        self.lay.insertWidget(self.lay.count() - 1, b)
+        self.btns[key] = b
+        return b
+
+    def keys(self):
+        return list(self.btns)
+
+    def button(self, key):
+        return self.btns[key]
+
+    def current(self):
+        return self._cur
+
+    def select(self, key, emit=True):
+        if key not in self.btns:
+            return
+        self._cur = key
+        for k, b in self.btns.items():
+            b.setChecked(k == key)
+        if emit:
+            self.picked.emit(key)
+
+    def set_mark(self, key, mark):
+        b = self.btns.get(key)
+        if b is not None and b.mark != mark:
+            b.mark = mark
+            b.update()
+
+    def set_step_visible(self, key, on):
+        b = self.btns.get(key)
+        if b is None:
+            return
+        b.setVisible(on)
+        if key in self.arrows:
+            self.arrows[key].setVisible(on)
+        shown = [k for k, x in self.btns.items() if not x.isHidden()]          # the first step shown has no arrow before it
+        for k, ar in self.arrows.items():
+            ar.setVisible(k in shown and shown.index(k) > 0)
+
+    def set_step_enabled(self, key, on):
+        b = self.btns.get(key)
+        if b is not None:
+            b.setEnabled(on)
+
+
+class StepPage(QWidget):
+    """The panel of one step: its name (with its number) and a line on what it is for, then a form (.form, a QFormLayout; or add to .lay)."""
+
+    def __init__(self, title, number=None, intro=""):
+        super().__init__()
+        self.title, self.number = title, number
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(10, 8, 8, 8)
+        self.lay.setSpacing(6)
+        self.head = QLabel(f"{number}   {title}" if number not in (None, "") else title)
+        self.head.setStyleSheet(f"color:{INK}; font-size:14px; font-weight:700;")
+        self.lay.addWidget(self.head)
+        if intro:
+            self.lay.addWidget(note(intro))
+        self.lay.addWidget(hline())
+        self.body = QWidget()
+        self.form = QFormLayout(self.body)
+        self.form.setContentsMargins(0, 2, 0, 6)
+        self.lay.addWidget(self.body)
+        self.lay.addStretch(1)
+
+
+class StepStack(QStackedWidget):
+    """The pages of a ribbon's steps, one visible at a time.  Its height is the height of the visible page (not of the tallest), its width the
+    width of the widest page, so the panel does not jump in width from step to step."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pages = {}
+        self.currentChanged.connect(self._sizes)
+
+    def add_page(self, key, page):
+        self.pages[key] = page
+        self.addWidget(page)
+        self._sizes()
+        return page
+
+    def show_key(self, key):
+        if key in self.pages:
+            self.setCurrentWidget(self.pages[key])
+
+    def current_key(self):
+        w = self.currentWidget()
+        return next((k for k, p in self.pages.items() if p is w), None)
+
+    def _sizes(self, *_a):
+        cur = self.currentWidget()
+        for w in self.pages.values():
+            w.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred if w is cur else QSizePolicy.Policy.Ignored)
+        self.updateGeometry()

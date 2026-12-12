@@ -200,8 +200,11 @@ LEFT PANEL TABS, CONFIGURATIONS, DISPLAY
     Assembly columns: Configuration@component (which configuration of that part the component uses), $SUPPRESS@component,
     $SUPPRESS@mate, Value@mate (distance / angle mates), and pattern numbers (copies, spacing, angle).
   Configurations are saved inside the .gpd / .gpa file together with the active one. The tables are internal (no Excel link yet).
-  Display: color (click the swatch, right-click resets), transparency slider and Shown checkbox for each component; a part has its own
-  color / transparency (used when it is drawn alone, and in assemblies unless the component sets its own).
+  Display: color (click the swatch, right-click resets the row), Metallic and Roughness (numbers from 0 to 1, typed; grey = not set here, the
+  material's value), transparency slider and Shown checkbox for each component; a part has its own color / metallic / roughness / transparency
+  (used when it is drawn alone, and in assemblies unless the component sets its own).  Metallic (0 paint or plastic, 1 bare metal) and Roughness
+  (0 mirror, 1 matt) are how Visualize draws it; the 3D view shows the color.  Visualize takes color, metallic and roughness through its link
+  (the component's over the part's, the part's over the material's); what is set in Visualize wins, and Update from original keeps it.
 
 === Starting, saving, reference geometry, the small tree ===
 * The program opens with no document: File > New Part / New Assembly / Open.  Closing a tab or the program asks Save / Don't Save / Cancel

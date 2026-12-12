@@ -384,7 +384,7 @@ ok(w.pivot_layer.actor is not None, "the outline stays while turning")
 release(w, sx + 72, sy + 24)
 ok(nv.pivot is None and nv.mode is None and w.pivot_layer.actor is None, "letting go takes the green outline away")
 w.hover_layer.key = None
-w.on_hover(sx, sy)
+w.on_hover(sx, sy - 40)                                              # a little above the middle of the face: the reference plane through the middle of the part ties with the face on the pixel row at the middle, and which wins depends on the view's width in pixels
 ok(w.hover_layer.actor is not None, "and the normal hover comes back")
 w.hover_layer.clear()
 

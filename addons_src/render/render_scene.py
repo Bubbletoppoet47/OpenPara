@@ -2,9 +2,11 @@
 render_scene.py - from a part / assembly file to a render scene (no Qt windows here; used by render_studio.py).
 
   load_bodies(path)            [(name, solid, material name)] of a part (.gpd) or an assembly (.gpa; only the parts that are visible in it)
-  default_appearance(mat)      colour / roughness / metallic for a material name
+  default_appearance(mat)      colour / roughness / metallic for a material name (material_look.py)
+  Bodies                       the bodies list; .looks holds what the part's / component's Display tab sets (the link into Visualize)
+  effective_look / set_override / clear_override / carry_looks   the look of a body: the part's look with what is set in Visualize laid over it
   mesh_of(solid)               (vertices, normals, triangles): per face, so edges stay sharp and curved faces are smooth
-  new_project(bodies, source)  the starting render project (cameras, sun, floor, ...)
+  new_project(bodies, source)  the starting render project (cameras, sun, floor, ...): a transparent background and no floor, so a picture is the part alone
   scene_for_render(proj, bodies, folder)   the scene dict that render_core.py reads (meshes written to folder as .npz), model turned so
                                            that the chosen "up" axis is Z
 """
@@ -14,57 +16,124 @@ import os
 
 import numpy as np
 
+import material_look as ml
+
 # ---------------------------------------------------------------------------------------------- appearance
-# (keyword in the material name) -> colour (0..1), roughness, metallic.  The first match wins.
-LOOKS = [
-    ("stainless", (0.72, 0.73, 0.75), 0.30, 1.0),
-    ("aluminum", (0.80, 0.81, 0.82), 0.32, 1.0),
-    ("titanium", (0.62, 0.62, 0.64), 0.35, 1.0),
-    ("brass", (0.80, 0.65, 0.28), 0.28, 1.0),
-    ("copper", (0.80, 0.45, 0.30), 0.28, 1.0),
-    ("magnesium", (0.74, 0.75, 0.76), 0.40, 1.0),
-    ("nickel", (0.62, 0.64, 0.66), 0.33, 1.0),
-    ("cast iron", (0.36, 0.37, 0.39), 0.55, 0.9),
-    ("steel", (0.60, 0.62, 0.65), 0.36, 1.0),
-    ("abs", (0.85, 0.85, 0.82), 0.45, 0.0),
-    ("nylon", (0.93, 0.92, 0.86), 0.50, 0.0),
-    ("wood", (0.66, 0.48, 0.30), 0.70, 0.0),
-    ("water", (0.55, 0.75, 0.95), 0.05, 0.0),
-]
-DEFAULT_LOOK = ((0.70, 0.72, 0.75), 0.45, 0.0)
+# The look of a body is: what its material gives (material_look.look_of), with what the part's Display tab and then the assembly's component set
+# laid over it (the link), with what is set here in Visualize laid over that.  The project keeps all three apart, so "Update from original" can
+# bring a changed part colour in without losing what was set here:
+#   proj["source_look"][body]  the look from the part / assembly (material + Display tabs), every key
+#   proj["look_over"][body]    only the keys set in Visualize
+#   proj["appearance"][body]   the two together: what is drawn and rendered
+LOOKS = ml.LOOKS
+DEFAULT_LOOK = ml.DEFAULT_LOOK
+LOOK_KEYS = ml.KEYS
 
 
 def default_appearance(material_name):
-    n = (material_name or "").lower()
-    for key, col, rough, met in LOOKS:
-        if key in n:
-            return {"color": list(col), "roughness": rough, "metallic": met}
-    col, rough, met = DEFAULT_LOOK
-    return {"color": list(col), "roughness": rough, "metallic": met}
+    """colour / roughness / metallic that go with a material name."""
+    return ml.look_of(material_name)
+
+
+def effective_look(proj, name):
+    """The look drawn for a body: the source look with what was set in Visualize over it."""
+    src = (proj.get("source_look") or {}).get(name) or (proj.get("appearance") or {}).get(name) or ml.look_of("")
+    return ml.combine(src, (proj.get("look_over") or {}).get(name))
+
+
+def refresh_appearance(proj):
+    """Works proj["appearance"] out again from the source looks and the overrides."""
+    proj["appearance"] = {n: effective_look(proj, n) for n in (proj.get("source_look") or proj.get("appearance") or {})}
+
+
+def set_override(proj, name, key, value):
+    """Sets one key of a body's look in Visualize (colour: [r, g, b]; metallic / roughness: 0..1).  A value that is not valid is ignored."""
+    v = ml.colour(value) if key == "color" else ml.number(value)
+    if key not in LOOK_KEYS or v is None:
+        return False
+    proj.setdefault("look_over", {}).setdefault(name, {})[key] = v
+    refresh_appearance(proj)
+    return True
+
+
+def clear_override(proj, name, key=None):
+    """Back to the part's look: one key, or (key None) all of the body's."""
+    o = (proj.get("look_over") or {}).get(name)
+    if o:
+        if key is None:
+            o.clear()
+        else:
+            o.pop(key, None)
+        if not o:
+            proj["look_over"].pop(name, None)
+    refresh_appearance(proj)
+
+
+def overridden(proj, name):
+    """The keys of a body's look that are set in Visualize, in the order colour, metallic, roughness."""
+    o = (proj.get("look_over") or {}).get(name) or {}
+    return [k for k in ("color", "metallic", "roughness") if k in o]
+
+
+def legacy_overrides(appearance, bodies):
+    """A project made before the link kept only the whole look of each body: what differs from the material's look counts as set in Visualize."""
+    out = {}
+    for n, _s, m in bodies:
+        ap, base = (appearance or {}).get(n), ml.look_of(m)
+        if not ap:
+            continue
+        d = {}
+        for k in LOOK_KEYS:
+            v = ap.get(k)
+            if v is None:
+                continue
+            same = all(abs(float(x) - float(y)) < 1e-6 for x, y in zip(v, base[k])) if k == "color" else abs(float(v) - float(base[k])) < 1e-6
+            if not same:
+                d[k] = list(v) if k == "color" else float(v)
+        if d:
+            out[n] = d
+    return out
+
+
+def carry_looks(new, old, bodies):
+    """The looks set in Visualize in project `old` carried into `new` (a fresh project round `bodies`): only bodies that are still there; the rest follows the part."""
+    over = old.get("look_over")
+    if over is None:
+        over = legacy_overrides(old.get("appearance"), bodies)
+    new["look_over"] = {n: dict(o) for n, o in over.items() if n in new.get("source_look", {}) and o}
+    refresh_appearance(new)
 
 
 # ---------------------------------------------------------------------------------------------- bodies
+class Bodies(list):
+    """[(name, solid, material name)] and, in .looks, {name: what the part's / component's Display tab sets} (only the keys that are set)."""
+
+    def __init__(self, items=(), looks=None):
+        super().__init__(items)
+        self.looks = dict(looks or {})
+
+
 def bodies_from_widget(w):
-    """[(name, solid, material name)] of an open part or assembly tab (what is on screen, saved or not)."""
+    """Bodies of an open part or assembly tab (what is on screen, saved or not)."""
     if hasattr(w, "asm"):
         import asm_sub
-        return [(n, sd, (m or {}).get("name", "")) for n, sd, m in asm_sub.bodies_of(w, w.asm)]
+        return Bodies([(n, sd, (m or {}).get("name", "")) for n, sd, m in asm_sub.bodies_of(w, w.asm)], asm_sub.looks_of(w, w.asm))
     doc = w.doc
     if getattr(doc, "solid", None) is None:
-        return []
+        return Bodies()
     nm = os.path.splitext(os.path.basename(w.path))[0] if getattr(w, "path", None) else "Part"
-    return [(nm, doc.solid, (doc.material or {}).get("name", ""))]
+    return Bodies([(nm, doc.solid, (doc.material or {}).get("name", ""))], {nm: ml.explicit(doc.display)})
 
 
 def load_bodies(path):
-    """[(name, solid, material name)] of the file.  Needs a QApplication (the assembly is opened without showing it)."""
+    """Bodies of the file.  Needs a QApplication (the assembly is opened without showing it)."""
     low = path.lower()
     if low.endswith(".gpa"):
         import assembly
         import asm_sub
         w = assembly.AssemblyWindow(path, shell=None)
         try:
-            out = [(n, s, (m or {}).get("name", "")) for n, s, m in asm_sub.bodies_of(w, w.asm)]
+            out = Bodies([(n, s, (m or {}).get("name", "")) for n, s, m in asm_sub.bodies_of(w, w.asm)], asm_sub.looks_of(w, w.asm))
         finally:
             w.deleteLater()
         return out
@@ -73,8 +142,9 @@ def load_bodies(path):
         doc = pm.Document.from_json(fh.read())
     doc.rebuild()
     if doc.solid is None:
-        return []
-    return [(os.path.splitext(os.path.basename(path))[0], doc.solid, doc.material.get("name", ""))]
+        return Bodies()
+    nm = os.path.splitext(os.path.basename(path))[0]
+    return Bodies([(nm, doc.solid, doc.material.get("name", ""))], {nm: ml.explicit(doc.display)})
 
 
 def mesh_of(solid, tol=None):
@@ -184,18 +254,20 @@ def new_project(bodies, meshes, source=""):
     diag = float(np.linalg.norm(hi - lo))
     cen = 0.5 * (lo + hi)
     iso = view_camera(lo, hi, PRESET_VIEWS["Iso"], name="Iso")
+    looks = getattr(bodies, "looks", {})
+    src_look = {n: ml.resolve(m, looks.get(n)) for n, _s, m in bodies}
     return {
         "version": 1, "source": source, "up": "+Z",
-        "appearance": {n: default_appearance(m) for n, _s, m in bodies},
+        "source_look": src_look, "look_over": {}, "appearance": {n: dict(v) for n, v in src_look.items()},
         "cameras": [iso, view_camera(lo, hi, PRESET_VIEWS["Front"], name="Front")],
         "sun": {"on": True, "shadows": True, "date": "2026-06-21", "time": "16:00", "tz": -7.0, "lat": 33.45, "lon": -112.07, "north": 0.0,
                 "turbidity": 3.0, "intensity": 1.0},
         "ambient": 0.0,
         "spot": {"on": False, "pos": [float(cen[0] + diag), float(cen[1] - diag), float(hi[2] + diag)], "target": [float(x) for x in cen],
                  "power": 50.0, "cone": 35.0, "color": [1.0, 1.0, 1.0]},
-        "floor": {"on": True, "z": float(lo[2]), "color": [0.62, 0.62, 0.62], "roughness": 0.8},
-        "render": {"width": 1280, "height": 720, "spp": 128, "exposure": 0.5, "max_depth": 8, "background": "sky", "bg_color": [1.0, 1.0, 1.0],
-                   "denoise": False, "fireflies": True},
+        "floor": {"on": False, "z": float(lo[2]), "color": [0.62, 0.62, 0.62], "roughness": 0.8},
+        "render": {"width": 1280, "height": 720, "spp": 128, "exposure": 0.5, "max_depth": 8, "background": "transparent", "bg_color": [1.0, 1.0, 1.0],
+                   "denoise": False, "fireflies": True, "video_format": "prores"},
         "output": {"folder": "", "name": "render"},
         "anim": {"curved": True, "ease": False, "seconds": 10.0, "fps": 30},
     }

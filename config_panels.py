@@ -1,9 +1,10 @@
 """The Configurations and Display tabs of the left panel (for parts and for assemblies)."""
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QBrush, QColor, QFont
-from PyQt6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QMessageBox,
+from PyQt6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QMessageBox,
                              QPushButton, QSlider, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+import material_look
 import unitctl
 
 
@@ -350,52 +351,104 @@ class ConfigPanel(QWidget):
 
 # ---------------------------------------------------------------------------------------------- display
 class DisplayPanel(QWidget):
-    """Colour, transparency and visibility.  `owner.display_items()` gives [(label, store dict, has_visible)] where store has
-    "color" (None = default), "opacity" and, for assembly components, "hidden"."""
+    """Colour, metallic, roughness, transparency and visibility.  `owner.display_items()` gives [(label, store dict, visible key, default colour,
+    material look)]: the store holds "color" (None = the program's colour), "metallic" and "roughness" (None = what the material gives; Visualize
+    uses them), "opacity" and, for assembly components, "hidden".  The material look (a dict from material_look.look_of; may be left out) is what
+    Metallic and Roughness show while they are not set."""
+    COLS = ["", "Color", "Metallic", "Roughness", "Transparency", "Shown"]
+    C_COLOR, C_MET, C_ROUGH, C_TRANS, C_SHOWN = 1, 2, 3, 4, 5
 
     def __init__(self, owner):
         super().__init__()
         self.owner = owner
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(6, 6, 6, 6)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["", "Color", "Transparency", "Shown"])
+        self.table = QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels(self.COLS)
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.lay.addWidget(self.table, 1)
-        self.lay.addWidget(QLabel("Color: click the swatch.  Transparency: 0 = solid, 100 = nearly invisible."))
+        self.lay.addWidget(QLabel("Color: click the swatch (right-click: the whole row back to the default).\n"
+                                  "Metallic and Roughness, 0 to 1, are how Visualize draws it: metallic 0 is paint or plastic, 1 is bare metal; "
+                                  "roughness 0 is a mirror, 1 is matt. A grey number is not set here (the material's or the part's value); type one to set it "
+                                  "(right-click: back).\n"
+                                  "Transparency: 0 = solid, 100 = nearly invisible."))
+        self.lay.itemAt(1).widget().setWordWrap(True)
 
     def refresh(self):
         items = self.owner.display_items()
         t = self.table
         t.clearContents()
         t.setRowCount(len(items))
-        for r, (label, store, visible_key, default_color) in enumerate(items):
+        for r, item in enumerate(items):
+            label, store, visible_key, default_color = item[:4]
+            look = item[4] if len(item) > 4 and item[4] else material_look.look_of("")
             it = QTableWidgetItem(label)
             it.setFlags(Qt.ItemFlag.ItemIsEnabled)
             t.setItem(r, 0, it)
             b = QPushButton("")
             col = store.get("color") or default_color
             b.setStyleSheet(f"background:{color_css(col)}; border:1px solid #6b778c; min-height:18px;")
-            b.setToolTip("Choose a color (right-click: back to the default)")
+            b.setToolTip("Choose a color (right-click: the whole row back to the default)")
             b.clicked.connect(lambda _c=False, s=store, d=default_color: self.pick(s, d))
             b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             b.customContextMenuRequested.connect(lambda _p, s=store: self.reset(s))
-            t.setCellWidget(r, 1, b)
+            t.setCellWidget(r, self.C_COLOR, b)
+            for c, key, tip in ((self.C_MET, "metallic", "0 = paint or plastic, 1 = bare metal."), (self.C_ROUGH, "roughness", "0 = a mirror, 1 = completely matt.")):
+                t.setCellWidget(r, c, self.number_box(store, key, look[key], tip))
             sl = QSlider(Qt.Orientation.Horizontal)
             sl.setRange(0, 95)
             sl.setValue(int(round((1.0 - float(store.get("opacity", 1.0))) * 100)))
             sl.valueChanged.connect(lambda v, s=store: self.set_opacity(s, v))
             sl.sliderReleased.connect(self.owner.display_changed)
-            t.setCellWidget(r, 2, sl)
+            t.setCellWidget(r, self.C_TRANS, sl)
             if visible_key:
                 cb = QCheckBox()
                 cb.setChecked(not store.get(visible_key))
                 cb.toggled.connect(lambda on, s=store, k=visible_key: self.set_shown(s, k, on))
-                t.setCellWidget(r, 3, cb)
+                t.setCellWidget(r, self.C_SHOWN, cb)
         t.resizeColumnsToContents()
         t.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        t.setColumnWidth(2, 120)
+        t.setColumnWidth(self.C_MET, 78)
+        t.setColumnWidth(self.C_ROUGH, 78)
+        t.setColumnWidth(self.C_TRANS, 120)
+
+    def number_box(self, store, key, from_material, tip):
+        """A typed number 0 to 1 (not a slider).  Grey while it is not set (it shows the material's value); right-click sets it back."""
+        sp = QDoubleSpinBox()
+        sp.setRange(0.0, 1.0)
+        sp.setDecimals(2)
+        sp.setSingleStep(0.05)
+        sp.setKeyboardTracking(False)
+        sp.setMinimumWidth(64)
+        v = material_look.number(store.get(key))
+        sp.blockSignals(True)
+        sp.setValue(from_material if v is None else v)
+        sp.blockSignals(False)
+        self.style_box(sp, v is None)
+        sp.setToolTip(tip + ("  Now: not set here (the part's or the material's value)." if v is None else "  Set here (right-click: back to the part / material)."))
+        sp.valueChanged.connect(lambda x, s=store, k=key, w=sp: self.set_number(s, k, x, w))
+        sp.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        sp.customContextMenuRequested.connect(lambda _p, s=store, k=key: self.unset_number(s, k))
+        return sp
+
+    @staticmethod
+    def style_box(sp, from_material):
+        sp.setStyleSheet("color:#8a93a6;" if from_material else "color:#1f2a3c; font-weight:600;")
+
+    def set_number(self, store, key, v, box):
+        self.owner.snapshot()
+        store[key] = material_look.number(v)
+        self.style_box(box, False)
+        box.setToolTip(box.toolTip().split("  Now:")[0].split("  Set here")[0] + "  Set here (right-click: back to the part / material).")
+        self.owner.display_live()                              # the 3D view does not show metallic or roughness: nothing to redraw
+
+    def unset_number(self, store, key):
+        if material_look.number(store.get(key)) is None:
+            return
+        self.owner.snapshot()
+        store[key] = None
+        self.owner.display_changed()
 
     def pick(self, store, default):
         cur = store.get("color") or default
@@ -409,6 +462,8 @@ class DisplayPanel(QWidget):
         self.owner.snapshot()
         store["color"] = None
         store["opacity"] = 1.0
+        store["metallic"] = None
+        store["roughness"] = None
         self.owner.display_changed()
 
     def set_opacity(self, store, v):

@@ -30,18 +30,17 @@ from PyQt6.QtCore import QDate, QEvent, QProcess, QSize, Qt, QTime, QTimer, QUrl
 from PyQt6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDialog, QDockWidget, QDoubleSpinBox, QFileDialog,
                              QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-                             QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QButtonGroup, QScrollArea, QSlider, QSpinBox, QStackedWidget,
-                             QTextBrowser, QTimeEdit, QToolButton, QVBoxLayout, QWidget, QDialogButtonBox)
+                             QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QButtonGroup, QScrollArea, QSizePolicy, QSlider, QSpinBox,
+                             QStackedWidget, QTextBrowser, QTimeEdit, QToolBar, QToolButton, QVBoxLayout, QWidget, QDialogButtonBox)
 
 import render_core as rc
+import ui_kit                                              # the program's shared look: the step ribbon and its panels
+import vis_icons
 import vis_project as vp
 import render_scene as rs
 import unitctl
 
-try:
-    import ui_kit                                          # the program's shared look (a program older than this add-on has none)
-except ImportError:
-    ui_kit = None
+StepPage = ui_kit.StepPage
 
 try:
     import pyvista as pv
@@ -58,7 +57,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_EXT = (".gpd", ".gpa")
 # what a new model keeps from the one it replaces: the settings that do not depend on the size or the bodies of the model
 KEPT_ON_IMPORT = ("sun", "ambient", "render", "output", "anim")
-WHAT = [("Selected camera", "selected"), ("All cameras", "all"), ("Video (MP4)", "video"), ("Still preview (fast)", "preview"),
+WHAT = [("Selected camera", "selected"), ("All cameras", "all"), ("Video", "video"), ("Still preview (fast)", "preview"),
         ("Video preview (fast)", "video_preview")]
 SIZES = [("1280 x 720", 1280, 720), ("1920 x 1080", 1920, 1080), ("800 x 600", 800, 600), ("1080 x 1080 (square)", 1080, 1080),
          ("3840 x 2160 (4K)", 3840, 2160), ("Custom", 0, 0)]
@@ -89,50 +88,6 @@ def note_label(text):
     n.setWordWrap(True)
     n.setStyleSheet("color:#53647c; font-size:11px; padding:0 4px;")
     return n
-
-
-class Section(QWidget):
-    """A numbered block that folds away; `summary` (a callable) is shown under the header while it is folded."""
-
-    def __init__(self, title, open_=True, number=None, summary=None):
-        super().__init__()
-        self.title, self.number, self.summary = title, number, summary
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 2, 0, 2)
-        lay.setSpacing(2)
-        self.head = QPushButton()
-        self.head.setCheckable(True)
-        self.head.setChecked(open_)
-        self.head.setFlat(True)
-        self.head.setMinimumHeight(26)
-        self.head.setStyleSheet("QPushButton { text-align:left; border:none; border-bottom:1px solid #cfd6e0; padding:3px 2px; font-weight:bold; "
-                                "color:#16324f; } QPushButton:hover { background:#eef4f7; }")
-        self.head.toggled.connect(self.toggle)
-        lay.addWidget(self.head)
-        self.sum_lbl = QLabel("")
-        self.sum_lbl.setStyleSheet("color:#53647c; font-size:11px; padding-left:18px;")
-        self.sum_lbl.setWordWrap(True)
-        lay.addWidget(self.sum_lbl)
-        self.body = QWidget()
-        self.form = QFormLayout(self.body)
-        self.form.setContentsMargins(10, 4, 8, 6)            # the contents line up under the heading text, not at the panel's edge
-        lay.addWidget(self.body)
-        self.toggle(open_)
-
-    def toggle(self, on):
-        self.body.setVisible(on)
-        self.head.setText(f"{'▾' if on else '▸'}  {self.number}   {self.title}" if self.number else f"{'▾' if on else '▸'}  {self.title}")
-        self.refresh_summary()
-
-    def refresh_summary(self):
-        txt = ""
-        if not self.head.isChecked() and self.summary is not None:
-            try:
-                txt = self.summary() or ""
-            except Exception:  # noqa: BLE001 - a summary must never break the panel
-                txt = ""
-        self.sum_lbl.setText(txt)
-        self.sum_lbl.setVisible(bool(txt))
 
 
 def bodies_text(n):
@@ -449,10 +404,10 @@ class RenderStudio(QMainWindow):
     def merge_project(self, proj):
         base = self.proj
         for k, v in proj.items():
-            if k == "appearance":
-                base["appearance"].update({n: a for n, a in v.items() if n in base["appearance"]})
-            elif k != "source":
-                base[k] = {**base[k], **v} if isinstance(v, dict) and isinstance(base.get(k), dict) else v
+            if k in ("appearance", "source_look", "look_over", "source"):
+                continue                                      # the looks: what the part gives is read again, what was set here is carried (below)
+            base[k] = {**base[k], **v} if isinstance(v, dict) and isinstance(base.get(k), dict) else v
+        rs.carry_looks(base, proj, self.bodies)
 
     def original(self):
         """Where 'Update from original' reads from: ("tab", widget) while the part / assembly is open, ("file", path) while its file exists,
@@ -588,9 +543,6 @@ class RenderStudio(QMainWindow):
         self.sc_play.clicked.connect(lambda _=False: self.play_toggle(1))
         self.sc_slider.valueChanged.connect(lambda v: self.scrub_to(v / 1000.0, from_ui="bar"))
         self.view_page, self.empty = holder, None
-        if ui_kit is None:                                   # a program older than this add-on: the view alone, as before
-            self.setCentralWidget(holder)
-            return
         self.empty = ui_kit.EmptyState(
             "Show a part or an assembly",
             "Visualize makes lit pictures and videos of a model, with a sun, a floor and cameras. It works on its own copy, "
@@ -648,6 +600,7 @@ class RenderStudio(QMainWindow):
         if getattr(self, "stack", None) is not None:
             self.stack.setCurrentWidget(self.view_page if have else self.empty)
             self.props_dock.setVisible(have)
+            self.step_bar.setVisible(have)
         self.setEnabled_props(have)
         how = self.original()[0] if have else None
         for key, b in getattr(self, "bar_buttons", {}).items():
@@ -694,7 +647,7 @@ class RenderStudio(QMainWindow):
         self.a_all = act(rm, "Render all cameras", lambda: self.start_render("all"), "F12")
         rm.addSeparator()
         self.a_vprev = act(rm, "Preview video (fast)", lambda: self.start_render("video_preview"))
-        self.a_video = act(rm, "Render video (MP4)", lambda: self.start_render("video"), "Ctrl+F12")
+        self.a_video = act(rm, "Render video", lambda: self.start_render("video"), "Ctrl+F12")
         rm.addSeparator()
         self.a_stop = act(rm, "Stop", self.stop_render, "Esc")
         self.a_stop.setEnabled(False)
@@ -707,10 +660,6 @@ class RenderStudio(QMainWindow):
     def make_bar(self):
         """As a tab of the program: the menu bar is replaced by one bar, like the bar of the Truss and simulation tabs - what this is and which
         model, then the project and render commands as drop-down buttons.  The same actions (and their shortcuts) stay."""
-        try:
-            import ui_kit
-        except ImportError:                                  # a program older than this add-on keeps the plain menu bar
-            return
         bar = QWidget()
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(6, 5, 6, 5)
@@ -771,8 +720,10 @@ class RenderStudio(QMainWindow):
         lay = QVBoxLayout(host)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(2)
+        self.steps = ui_kit.StepStack()                       # one panel at a time: the step chosen in the ribbon
+        lay.addWidget(self.steps)
         # ---- scene
-        self.s_scene = Section("Scene", True, 1)
+        self.s_scene = StepPage("Scene", 1)
         self.b_previs = big_button("Previs", checkable=True)
         self.b_previs.setChecked(True)
         self.b_previs.clicked.connect(lambda _=False: self.set_mode("previs"))
@@ -787,16 +738,16 @@ class RenderStudio(QMainWindow):
                                  "another side (a part drawn on the Front plane may need +Y).")
         self.up_combo.currentTextChanged.connect(self.up_changed)
         self.s_scene.form.addRow("Up direction of the model", self.up_combo)
-        lay.addWidget(self.s_scene)
+        self.steps.add_page("scene", self.s_scene)
         # ---- appearance
-        self.s_app = Section("Appearance", True, 2)
+        self.s_app = StepPage("Appearance", 2, "Colour, metallic and roughness of each body. They come from the part's (or assembly's) Display tab; what you set here wins.")
         self.app_host = QWidget()
         self.app_lay = QVBoxLayout(self.app_host)
         self.app_lay.setContentsMargins(0, 0, 0, 0)
         self.s_app.form.addRow(self.app_host)
-        lay.addWidget(self.s_app)
+        self.steps.add_page("appearance", self.s_app)
         # ---- sun
-        self.s_sun = Section("Sun and sky", False, 3, lambda: self.sum_sun())
+        self.s_sun = StepPage("Sun and sky", 3, "Where the sun is and how bright and hazy the sky is. They light the scene; the sky is only drawn behind the model when the background is Sky.")
         f = self.s_sun.form
         self.sun_on = QCheckBox("Sun and sky light")
         self.sun_shadows = QCheckBox("Sun shadows (off = soft sky light only)")
@@ -830,9 +781,9 @@ class RenderStudio(QMainWindow):
         f.addRow("Haze", self.sun_turb)
         f.addRow("Even light", self.sun_amb)
         f.addRow(self.sun_read)
-        lay.addWidget(self.s_sun)
+        self.steps.add_page("sun", self.s_sun)
         # ---- spot
-        self.s_spot = Section("Spot light", False, 4, lambda: "On" if self.sp_on.isChecked() else "Off")
+        self.s_spot = StepPage("Spot light", 4, "An extra light that you place and aim at the model.")
         f = self.s_spot.form
         self.sp_on = QCheckBox("Spot light")
         self.sp_pos = [dlen(-1e6, 1e6, 0) for _ in range(3)]
@@ -849,9 +800,9 @@ class RenderStudio(QMainWindow):
         f.addRow("Power", self.sp_pow)
         f.addRow("Cone angle (deg)", self.sp_cone)
         f.addRow("Colour", self.sp_col)
-        lay.addWidget(self.s_spot)
+        self.steps.add_page("spot", self.s_spot)
         # ---- floor
-        self.s_floor = Section("Floor", False, 5, lambda: ("On - height " + self.fl_z.text()) if self.fl_on.isChecked() else "Off")
+        self.s_floor = StepPage("Floor", 5, "A flat plane under the model that catches its shadow and reflections. Off: the picture is the model alone.")
         f = self.s_floor.form
         self.fl_on = QCheckBox("Floor")
         self.fl_z = dlen(-1e6, 1e6, 0, 1.0, 84)
@@ -866,9 +817,9 @@ class RenderStudio(QMainWindow):
         f.addRow(lb, row(self.fl_z, b1))
         f.addRow("Colour", self.fl_col)
         f.addRow("Roughness", self.fl_rough)
-        lay.addWidget(self.s_floor)
+        self.steps.add_page("floor", self.s_floor)
         # ---- cameras
-        self.s_cam = Section("Cameras", True, 6)
+        self.s_cam = StepPage("Cameras", 6)
         f = self.s_cam.form
         self.cam_list = QListWidget()
         self.cam_list.setMaximumHeight(120)
@@ -916,7 +867,7 @@ class RenderStudio(QMainWindow):
             self.len_labels.append((lb, text))
             f.addRow(lb, row(*ws))
         f.addRow("Field of view (deg)", self.cam_fov)
-        lay.addWidget(self.s_cam)
+        self.steps.add_page("cameras", self.s_cam)
         # ---- animation
         f = self.s_cam.form
         vp = QLabel("Video path")
@@ -944,7 +895,7 @@ class RenderStudio(QMainWindow):
         f.addRow(self.an_info)
         f.addRow(self.an_show)
         # ---- preview
-        self.s_prev = Section("Preview", True, 7)
+        self.s_prev = StepPage("Preview", 7)
         f = self.s_prev.form
         self.b_preview = big_button("Preview", checkable=True)
         self.b_preview.clicked.connect(lambda _=False: self.set_mode("preview"))
@@ -983,9 +934,9 @@ class RenderStudio(QMainWindow):
         f.addRow(row(self.pv_play, self.pv_slider, self.pv_time))
         self.pv_note = note_label("Drag to scrub: the camera moves along the video path (Cameras > Video path), in Previs and in Preview.")
         f.addRow(self.pv_note)
-        lay.addWidget(self.s_prev)
+        self.steps.add_page("preview", self.s_prev)
         # ---- render
-        self.s_out = Section("Render", True, 8)
+        self.s_out = StepPage("Render", 8)
         f = self.s_out.form
         self.b_render = big_button("Render")
         self.b_render.clicked.connect(lambda _=False: self.render_clicked())
@@ -1026,6 +977,10 @@ class RenderStudio(QMainWindow):
         for t, m in WHAT:
             self.o_what.addItem(t, m)
         f.addRow("What to render", self.o_what)
+        self.o_vfmt = QComboBox()
+        self.o_vfmt.setToolTip("The kind of video file. Only the kinds that keep a transparent background are offered while the background is transparent. "
+                               "Pictures in a folder (PNG sequence) always works, whatever is installed.")
+        f.addRow("Video file", self.o_vfmt)
         self.o_size = QComboBox()
         for t, _w, _h in SIZES:
             self.o_size.addItem(t)
@@ -1042,7 +997,7 @@ class RenderStudio(QMainWindow):
         self.o_exp = dspin(-4, 4, 0.5, 0.25, 2)
         self.o_exp.setToolTip("Exposure in stops (EV): + brighter, - darker.")
         self.o_bg = QComboBox()
-        self.o_bg.addItems(["Sky", "Solid colour", "Transparent (PNG with alpha)"])
+        self.o_bg.addItems(["Sky", "Solid colour", "Transparent (nothing behind the model)"])
         self.o_bgc = color_button([1, 1, 1])
         self.o_fire = QCheckBox("Remove single bright pixels (fireflies)")
         self.o_den = QCheckBox("Denoise (NVIDIA graphics card)")
@@ -1066,12 +1021,14 @@ class RenderStudio(QMainWindow):
         f.addRow("Samples per pixel", self.o_spp)
         f.addRow("Exposure (EV)", self.o_exp)
         f.addRow("Background", row(self.o_bg, self.o_bgc))
+        self.bg_note = note_label("")
+        f.addRow(self.bg_note)
         f.addRow(self.o_fire)
         f.addRow(self.o_den)
         f.addRow("File name start", self.o_prefix)
         f.addRow("Folder", self.o_folder)
         f.addRow(row(b_fold, b_fold2, b_open))
-        lay.addWidget(self.s_out)
+        self.steps.add_page("render", self.s_out)
         lay.addStretch(1)
         sc = QScrollArea()
         sc.setWidgetResizable(True)
@@ -1083,13 +1040,44 @@ class RenderStudio(QMainWindow):
         dock.setFeatures(QDockWidget.DockWidgetFeature.NoDockWidgetFeatures)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
         self.props_dock, self.props_host = dock, host
-        try:                                                  # the panel opens as wide as its contents need: nothing cut off, no sideways scroll bar
-            import ui_kit
-            ui_kit.fit_dock(self, dock, host, lo=400, hi=640)
-        except ImportError:
-            pass
+        self.make_ribbon()
+        ui_kit.fit_dock(self, dock, host, lo=400, hi=640)     # the panel opens as wide as its contents need: nothing cut off, no sideways scroll bar
         self.connect_props()
         self.setEnabled_props(False)
+
+    STEPS = [("scene", "Scene", "The model, which way is up, and the simple Previs view."),
+             ("appearance", "Appearance", "Colour, metallic and roughness of each body."),
+             ("sun", "Sun and\nsky", "Where the sun is, and the sky that lights the scene."),
+             ("spot", "Spot\nlight", "An extra light you aim at the model."),
+             ("floor", "Floor", "A plane under the model for shadows and reflections."),
+             ("cameras", "Cameras", "Where pictures are taken from, and the path of a video."),
+             ("preview", "Preview", "A live lit view of the scene."),
+             ("render", "Render", "The finished picture or video.")]
+
+    def make_ribbon(self):
+        """The ribbon of the steps, in the order the work is done (the look of the Part window's ribbon); a click shows only that step's panel
+        on the left.  It sits under the bar, across the whole window, and is only there while a model is open."""
+        self.ribbon = ui_kit.StepRibbon()
+        for i, (key, text, tip) in enumerate(self.STEPS, 1):
+            self.ribbon.add(key, text, vis_icons.icon(key), tip, i)
+        self.ribbon.picked.connect(self.steps.show_key)
+        tb = QToolBar("Steps", self)
+        tb.setObjectName("stepbar")
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        tb.toggleViewAction().setEnabled(False)
+        tb.setStyleSheet("QToolBar#stepbar { border:0; padding:0; spacing:0; background:transparent; }")
+        self.ribbon.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        tb.addWidget(self.ribbon)
+        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
+        self.step_bar = tb
+        self.ribbon.select("scene")
+
+    def show_step(self, key):
+        """Opens the panel of a step (as a click on the ribbon does)."""
+        self.ribbon.select(key)
 
     def make_bottom(self):
         """No bottom area any more: the Stop button, the progress bar and the (folded) log live in the Render section of the panel;
@@ -1131,13 +1119,54 @@ class RenderStudio(QMainWindow):
         self.o_w.valueChanged.connect(lambda _=0: ch())
         self.o_h.valueChanged.connect(lambda _=0: ch())
         self.o_spp.valueChanged.connect(lambda _=0: ch())
-        self.o_bg.currentIndexChanged.connect(lambda _=0: ch())
+        self.o_bg.currentIndexChanged.connect(lambda _=0: (self.bg_changed(), ch()))
+        self.o_vfmt.currentIndexChanged.connect(lambda _=0: ch())
         self.o_prefix.editTextChanged.connect(lambda _="": ch())
         for btn, key in ((self.sp_col, "spot"), (self.fl_col, "floor"), (self.o_bgc, "bg")):
             btn.clicked.connect(lambda _=False, k=key: self.pick(k))
 
+    BG_HINTS = ("The sky is drawn behind the model.",
+                "A flat colour behind the model.",
+                "Nothing behind the model: a picture is a PNG with transparency, a video keeps it as ProRes 4444, WebM or a PNG sequence.")
+
+    def bg_changed(self, video=True):
+        """The background box changed: its colour swatch is there only for a solid colour, a line says what the choice gives, and the video files that
+        fit it are offered."""
+        i = max(0, self.o_bg.currentIndex())
+        self.o_bgc.setVisible(i == 1)
+        self.bg_note.setText(self.BG_HINTS[i])
+        if video:
+            self.refresh_video_formats()
+
+    def ffmpeg_exe(self):
+        """The ffmpeg that comes with the Renderer add-on (imageio-ffmpeg), or None."""
+        try:
+            import imageio_ffmpeg
+            return imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            return None
+
+    def video_choices(self, background):
+        """[(key, text)] of the video files that can be written with this background and with this ffmpeg."""
+        exe = self.ffmpeg_exe()
+        have = rc.video_support(exe) if exe else {"png": True}
+        return [(k, rc.VIDEO_FORMATS[k][0]) for k in rc.video_formats(background) if have.get(k, False)]
+
+    def refresh_video_formats(self, wanted=None):
+        """The Video file box offers the formats that fit the background (a transparent one cannot be an MP4); the one in use stays when it still fits."""
+        bg = ["sky", "color", "transparent"][max(0, self.o_bg.currentIndex())]
+        keep = wanted or (self.o_vfmt.currentData() if self.o_vfmt.count() else None)
+        opts = self.video_choices(bg)
+        self.o_vfmt.blockSignals(True)
+        self.o_vfmt.clear()
+        for k, t in opts:
+            self.o_vfmt.addItem(t, k)
+        i = next((i for i, (k, _t) in enumerate(opts) if k == keep), 0)
+        self.o_vfmt.setCurrentIndex(i)
+        self.o_vfmt.blockSignals(False)
+
     def setEnabled_props(self, on):
-        for s in (self.s_app, self.s_sun, self.s_spot, self.s_floor, self.s_cam, self.s_prev, self.s_out, self.up_combo, self.b_previs, self.b_preview):
+        for s in (self.s_app, self.s_sun, self.s_spot, self.s_floor, self.s_cam, self.s_prev, self.s_out, self.up_combo, self.b_previs, self.b_preview, self.ribbon):
             s.setEnabled(on)
         for b in self.run_btns + self.run_btns_extra:
             b.setEnabled(on and not self.busy)
@@ -1228,6 +1257,8 @@ class RenderStudio(QMainWindow):
             self.o_exp.setValue(r["exposure"])
             self.o_bg.setCurrentIndex({"sky": 0, "color": 1, "transparent": 2}.get(r["background"], 0))
             set_button_color(self.o_bgc, r["bg_color"])
+            self.refresh_video_formats(r.get("video_format"))
+            self.bg_changed(video=False)
             self.o_fire.setChecked(r.get("fireflies", True))
             self.o_den.setChecked(r.get("denoise", False))
             a = p["anim"]
@@ -1262,6 +1293,8 @@ class RenderStudio(QMainWindow):
         r = p["render"]
         r["width"], r["height"], r["spp"], r["exposure"] = self.o_w.value(), self.o_h.value(), self.o_spp.value(), self.o_exp.value()
         r["background"] = ["sky", "color", "transparent"][self.o_bg.currentIndex()]
+        if self.o_vfmt.count():
+            r["video_format"] = self.o_vfmt.currentData()
         r["fireflies"] = self.o_fire.isChecked()
         r["denoise"] = self.o_den.isChecked()
         a = p["anim"]
@@ -1449,8 +1482,7 @@ class RenderStudio(QMainWindow):
         b_ok = bb.addButton("Import", QDialogButtonBox.ButtonRole.AcceptRole)
         bb.addButton(QDialogButtonBox.StandardButton.Cancel)
         b_ok.setDefault(True)
-        if ui_kit is not None:
-            ui_kit.primary(b_ok)
+        ui_kit.primary(b_ok)
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
         lay.addWidget(bb)
@@ -1527,7 +1559,7 @@ class RenderStudio(QMainWindow):
             for k in KEPT_ON_IMPORT:
                 if k in old:
                     self.proj[k] = old[k]
-            self.proj["appearance"].update({n: a for n, a in old.get("appearance", {}).items() if n in self.proj["appearance"]})
+            rs.carry_looks(self.proj, old, self.bodies)
             self.repack = True
         self.finish_open()
         if lose:
@@ -1765,42 +1797,72 @@ class RenderStudio(QMainWindow):
             title = QLabel(f"<b>{name}</b>  <span style='color:#667'>({mat or 'no material'})</span>")
             g.addRow(title)
             cb = color_button(ap["color"])
-            rough = slider(round(ap["roughness"] * 100))
-            met = slider(round(ap["metallic"] * 100))
-            rv, mv = QLabel(f"{ap['roughness']:.2f}"), QLabel(f"{ap['metallic']:.2f}")
+            cb.setToolTip("Colour of this body (right-click: back to the part's colour)")
+            cb.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            cb.customContextMenuRequested.connect(lambda _p, n=name: self.reset_body(n, "color"))
             cb.clicked.connect(lambda _=False, n=name, b=cb: self.pick_body_color(n, b))
-            rough.valueChanged.connect(lambda v, n=name, lab=rv: self.set_body(n, "roughness", v / 100.0, lab))
-            met.valueChanged.connect(lambda v, n=name, lab=mv: self.set_body(n, "metallic", v / 100.0, lab))
-            reset = QPushButton("Material default")
-            reset.setToolTip("Back to the look that goes with the material.")
-            reset.clicked.connect(lambda _=False, n=name, m=mat: self.reset_body(n, m))
-            g.addRow("Colour", row(cb, reset))
-            g.addRow("Roughness", row(rough, rv))
-            g.addRow("Metallic", row(met, mv))
+            rough = self.look_box(name, "roughness", ap["roughness"], "0 = a mirror, 1 = completely matt.")
+            met = self.look_box(name, "metallic", ap["metallic"], "0 = paint or plastic, 1 = bare metal.")
+            reset = QPushButton("Back to the part's look")
+            reset.setToolTip("Takes away what was set here for this body: it looks as the part (or the assembly) says again - its Display tab, "
+                             "else its material.")
+            reset.clicked.connect(lambda _=False, n=name: self.reset_body(n))
+            where = note_label("")
+            g.addRow("Colour", cb)
+            g.addRow("Metallic", met)
+            g.addRow("Roughness", rough)
+            g.addRow(where)
+            g.addRow(reset)
             self.app_lay.addWidget(box)
-            self.app_ctrl[name] = (cb, rough, met, rv, mv)
+            self.app_ctrl[name] = {"color": cb, "roughness": rough, "metallic": met, "where": where, "reset": reset}
+            self.show_source_note(name)
+
+    def look_box(self, name, key, value, tip):
+        """A typed number 0 to 1 (not a slider) for Metallic or Roughness; right-click: back to the part's value."""
+        sp = dspin(0.0, 1.0, value, 0.05, 2, 72)
+        sp.setToolTip(tip + "  Typed here, it wins over the part's Display tab and its material (right-click: back to the part's value).")
+        sp.valueChanged.connect(lambda v, n=name, k=key: self.set_body(n, k, v))
+        sp.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        sp.customContextMenuRequested.connect(lambda _p, n=name, k=key: self.reset_body(n, k))
+        return sp
+
+    def show_source_note(self, name):
+        """Under a body's boxes: where its look comes from."""
+        c = self.app_ctrl.get(name)
+        if c is None:
+            return
+        over = rs.overridden(self.proj, name)
+        names = {"color": "colour", "metallic": "metallic", "roughness": "roughness"}
+        c["where"].setText("Set here: " + ", ".join(names[k] for k in over) + ". The rest comes from the part." if over else
+                           "All from the part: its Display tab, else its material.")
+        c["reset"].setEnabled(bool(over))
 
     def pick_body_color(self, name, btn):
         c = pick_color(self, self.proj["appearance"][name]["color"])
         if c is not None:
-            self.proj["appearance"][name]["color"] = c
+            rs.set_override(self.proj, name, "color", c)
             set_button_color(btn, c)
+            self.show_source_note(name)
             self.mark()
 
-    def set_body(self, name, key, v, lab):
+    def set_body(self, name, key, v):
         if getattr(self, "loading", False):
             return
-        self.proj["appearance"][name][key] = v
-        lab.setText(f"{v:.2f}")
-        self.mark()
+        if rs.set_override(self.proj, name, key, v):
+            self.show_source_note(name)
+            self.mark()
 
-    def reset_body(self, name, mat):
-        ap = rs.default_appearance(mat)
-        self.proj["appearance"][name] = ap
-        cb, rough, met, rv, mv = self.app_ctrl[name]
-        set_button_color(cb, ap["color"])
-        rough.setValue(round(ap["roughness"] * 100))
-        met.setValue(round(ap["metallic"] * 100))
+    def reset_body(self, name, key=None):
+        """Back to the part's look (one key, or all of the body's)."""
+        rs.clear_override(self.proj, name, key)
+        ap = self.proj["appearance"][name]
+        c = self.app_ctrl[name]
+        set_button_color(c["color"], ap["color"])
+        for k in ("roughness", "metallic"):
+            c[k].blockSignals(True)
+            c[k].setValue(ap[k])
+            c[k].blockSignals(False)
+        self.show_source_note(name)
         self.mark()
 
     # ================================================================ floor / up axis
@@ -1960,11 +2022,6 @@ class RenderStudio(QMainWindow):
 
     # ================================================================ Previs / Preview, the camera view and the video track
     WHATMODE = dict(WHAT)
-
-    def sum_sun(self):
-        if not self.sun_on.isChecked():
-            return "Sun off"
-        return f"Sun on - {self.sun_date.date().toString('d MMM')} {self.sun_time.time().toString('HH:mm')}"
 
     def set_mode(self, mode):
         """Previs <-> Preview: each button is the way back for the other."""
@@ -2380,7 +2437,8 @@ class RenderStudio(QMainWindow):
         names, over, prefix = None, None, p["output"].get("name", "")
         p_use = p
         if video:
-            if importlib.util.find_spec("imageio_ffmpeg") is None:
+            fmt = "mp4" if mode == "video_preview" else (self.o_vfmt.currentData() or "png")
+            if fmt != "png" and importlib.util.find_spec("imageio_ffmpeg") is None:
                 QMessageBox.warning(self, "Render", "Videos need the imageio-ffmpeg package, which was not found." + (
                                     "\n\nIt comes with the Renderer add-on: open File > Add-ons, uninstall Renderer and install it again." if self.embedded else
                                     f"\n\nInstall it with:\n    {sys.executable} -m pip install imageio-ffmpeg"))
@@ -2403,8 +2461,8 @@ class RenderStudio(QMainWindow):
                 folder = self.out_folder()
                 if not folder:
                     return
-            if p["render"]["background"] == "transparent":
-                over["background"] = "color"                       # a video has no transparency
+            if fmt == "mp4" and p["render"]["background"] == "transparent":
+                over["background"] = "color"                       # the quick preview is an MP4, and an MP4 has no transparency
             n = max(2, int(round(secs * fps)))
             frames = rs.path_cameras(ac, n, a["curved"], a["ease"])
             p_use = dict(p)
@@ -2429,8 +2487,8 @@ class RenderStudio(QMainWindow):
         sc = rs.scene_for_render(p_use, self.bodies, self.meshes, sc_dir, over)
         sc["prefix"] = (prefix + "_") if prefix and not prefix.endswith("_") else prefix
         if video:
-            vname = (p["output"].get("name") or "render") + ("_preview" if mode == "video_preview" else "_video") + ".mp4"
-            sc["video"] = {"frames": sc["cameras"], "fps": fps, "file": vname}
+            vname = rc.video_name((p["output"].get("name") or "render") + ("_preview" if mode == "video_preview" else "_video"), fmt)
+            sc["video"] = {"frames": sc["cameras"], "fps": fps, "file": vname, "format": fmt}
             sc["cameras"] = []
         self.stop_file = os.path.join(self.tmp, "stop.flag")
         if os.path.exists(self.stop_file):
@@ -2483,7 +2541,7 @@ class RenderStudio(QMainWindow):
                 self.n_done += 1
                 self.results_new.append(path)
                 self.add_result(path)
-            elif line.startswith("saved ") and line.strip().lower().endswith(".mp4"):
+            elif line.startswith("saved "):                  # a video, or a folder of pictures (the pictures say "[k/n] saved")
                 path = line[len("saved "):].strip()
                 self.n_done += 1
                 self.bar.setValue(100)
@@ -2549,14 +2607,14 @@ class RenderStudio(QMainWindow):
         """The last picture (or video) in the Render section: a small copy of a picture, its name, and Open."""
         self.last_result = path
         preview = os.path.normcase(os.path.abspath(path)).startswith(os.path.normcase(os.path.abspath(self.tmp)))
-        pm = QPixmap(path) if not path.lower().endswith(".mp4") else QPixmap()
+        pm = QPixmap(path) if os.path.isfile(path) and path.lower().endswith((".png", ".jpg", ".jpeg", ".bmp")) else QPixmap()
         if not pm.isNull():
             w = max(200, min(380, self.props_host.width() - 40))
             pm = pm.scaled(QSize(w, int(w * 0.75)), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             self.res_pic.setIcon(QIcon(pm))
             self.res_pic.setIconSize(pm.size())
         self.res_pic.setVisible(not pm.isNull())
-        self.res_lbl.setText(("Preview (not saved)" if preview else f"<b>{os.path.basename(path)}</b>") + ("" if not pm.isNull() or preview else "<br>video"))
+        self.res_lbl.setText(("Preview (not saved)" if preview else f"<b>{os.path.basename(path)}</b>") + ("" if not pm.isNull() or preview else ("<br>pictures in a folder" if os.path.isdir(path) else "<br>video")))
         self.res_box.show()
 
     def open_result(self):

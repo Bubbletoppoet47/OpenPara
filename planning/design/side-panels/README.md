@@ -18,6 +18,22 @@ Now:
 
 Where: `sketch_rel.py` (the rules, no Qt), `sketch_rel_ui.py` (the panel's widgets), `sketch_rel_icons.py` (18 drawings, `sr_<type>`, registered by the icon kit), `SketchEditor.panel_*` (state), `pm_app.py` (`relation_panel`, `show_props`). Tests: `test_sketch_panel.py`.
 
-## Stage 2: Visualize (`VIS-2`) and Stage 3: the FEA / CFD windows (`SIM-1`)
+## Stage 2: Visualize (`VIS-2`)
 
-Added to this note as they are built.
+Asked for by Ian, Fri 2026-12-11 23:39-23:43.
+
+**The ribbon.** Visualize had one long panel of eight folding sections. It now has a ribbon across the top (under the bar, `ui_kit.StepRibbon`: the look of the Part window's ribbon - icon over name, lit when chosen, a small arrow between steps for "then", a small number), the steps in the order the work is done: **1 Scene, 2 Appearance, 3 Sun and sky, 4 Spot light, 5 Floor, 6 Cameras, 7 Preview, 8 Render**. A click shows only that step's panel on the left (`ui_kit.StepStack` + `StepPage`: a heading, a line on what the step is for, then its controls); the 3D view stays. The panel is as tall as the step shown and as wide as the widest step, so it does not jump. The ribbon and the panel are there only while a model is open. The eight drawings (`vz_*`, `addons_src/render/vis_icons.py`) are in the program's icon look. `StepRibbon` also has the small marks (check / lightning / question) that stage 3 puts on the steps of the simulation windows.
+
+**Colour, Metallic, Roughness come from the part.** The Display tab of a Part and of an Assembly has two new columns, **Metallic** and **Roughness**: typed numbers from 0 to 1, not sliders. Grey = not set here (the box shows the value Visualize would use: the material's, in an assembly the part's own setting over the material's); typing a number sets it; right-click puts it back. Per part, per component, not per face. Visualize reads them through the link (`asm_sub.looks_of`, `render_scene.bodies_from_widget` / `load_bodies`): **the material's look (`material_look.py`, the table that used to live in Visualize), then the part's Display tab, then the assembly component's, then what is set in Visualize.** A sub-assembly component's own setting reaches everything inside it. The project keeps the layers apart (`source_look`: from the part; `look_over`: set in Visualize; `appearance`: both together, what is drawn), so **Update from original** brings a changed part colour in and keeps what was set in Visualize ("the copy is kept, the update is yours"); a project made before this takes what differs from the material as set in Visualize. In Visualize the Appearance step shows each body's Colour, **Metallic** and **Roughness** (typed numbers, 0 to 1), says under them what is set there and what comes from the part, and **Back to the part's look** (or a right-click on one box) takes the setting back.
+
+**A picture is the model alone.** New projects start with a **transparent background** (a PNG with an alpha channel; the sky stays as invisible light, `hide_emitters`) and the **floor off**. A project that already exists keeps its settings. The Background line says what the choice gives; the colour swatch is there only for a solid colour.
+
+**A video keeps the transparency.** The Render step has a **Video file** box: **ProRes 4444 (.mov)** for editing (the first for a transparent background), **WebM VP9 (.webm)**, **Pictures in a folder (PNG sequence)**, and **MP4** only for a sky or a solid colour (H.264 has no alpha). Only the kinds the computer's ffmpeg can write are listed (`render_core.video_support` asks it which encoders it has); the PNG sequence needs none and always works. A finished sequence goes in its own folder; one already there is never replaced (`name (2)`). The quick video preview is still an MP4 on white.
+
+Where: `ui_kit.py` (`StepRibbon`, `StepButton`, `StepPage`, `StepStack`), `material_look.py`, `config_panels.DisplayPanel`, `asm_sub.looks_of`, `addons_src/render/` (`render_studio.py`, `render_scene.py`, `render_core.py`, `vis_icons.py`, `vis_guide.py`). Tests: `test_visualize_look.py` (new, with real ffmpeg for the alpha of ProRes and WebM), `test_visualize_studio.py`, `test_visualize_import.py`.
+
+Not done / limits: no picture or video was rendered (Mitsuba is not installed in the build sandbox); the 3D view shows the colour but not metallic or roughness; whether the ffmpeg that comes with the Renderer add-on on Windows has the ProRes and WebM encoders is not known from here - if it has not, the box lists the PNG sequence only and says nothing is wrong.
+
+## Stage 3: the FEA / CFD windows (`SIM-1`)
+
+Added to this note as it is built.

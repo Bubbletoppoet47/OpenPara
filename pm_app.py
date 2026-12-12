@@ -27,6 +27,7 @@ import suggest
 import sketch_tables
 import evaluate
 import config_panels
+import material_look
 import sketch_edit
 import sketch_rel_ui
 import icons
@@ -1751,7 +1752,7 @@ class MainWindow(QMainWindow):
         self.update_all(keep_props=True)
 
     def display_items(self):
-        return [(self.title().rsplit(".", 1)[0], self.doc.display, None, view3d.part_rgb())]
+        return [(self.title().rsplit(".", 1)[0], self.doc.display, None, view3d.part_rgb(), material_look.look_of((self.doc.material or {}).get("name", "")))]
 
     def display_changed(self):
         self.draw()

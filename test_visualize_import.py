@@ -182,7 +182,7 @@ QTimer.singleShot(300, read_guide); k.show_guide()
 assert got["title"] == "Visualize - guide" and "The three stages" in got["text"] and "was not found" not in got["text"]
 
 # ---------------------------------------------------------------- 11. the Render section: quiet until a render runs, then the picture is there
-k.show(); settle()
+k.show(); settle(); k.show_step("render")
 assert not k.run_row.isVisibleTo(k) and not k.res_box.isVisibleTo(k)
 k.set_busy(True); assert k.run_row.isVisibleTo(k) and k.b_stop.isEnabled() and not k.b_render.isEnabled()
 k.set_busy(False); assert not k.run_row.isVisibleTo(k) and k.b_render.isEnabled()

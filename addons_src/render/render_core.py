@@ -289,6 +289,77 @@ def render_cameras(sc, out_dir, names=None, say=print, tmp=None):
     return files
 
 
+# ---------------------------------------------------------------------------------------------- video files
+# key -> (what the user reads, file extension, can keep transparency, ffmpeg encoder that is needed ("" = none))
+VIDEO_FORMATS = {
+    "prores": ("ProRes 4444 (.mov): for editing, keeps transparency", ".mov", True, "prores_ks"),
+    "webm": ("WebM VP9 (.webm): for web pages, keeps transparency", ".webm", True, "libvpx_vp9"),
+    "mp4": ("MP4 H.264 (.mp4): plays anywhere, solid background only", ".mp4", False, "libx264"),
+    "png": ("Pictures in a folder (PNG sequence): keeps transparency", "", True, ""),
+}
+
+
+def video_formats(background):
+    """The video formats offered for a background ("transparent" / "color" / "sky"), the one to start with first: a transparent picture cannot be
+    an MP4 (H.264 has no transparency), so there the list holds only formats that keep it."""
+    keys = ["prores", "webm", "png"] if background == "transparent" else ["mp4", "prores", "webm", "png"]
+    return keys
+
+
+def pick_video_format(background, wanted=None):
+    """`wanted` when it can be used with this background, else the first format of the list."""
+    keys = video_formats(background)
+    return wanted if wanted in keys else keys[0]
+
+
+def video_name(base, fmt):
+    """The file (or, for a PNG sequence, folder) name of a video called `base`."""
+    return base + VIDEO_FORMATS[fmt][1]
+
+
+def video_command(exe, fmt, fps, pattern, out, alpha):
+    """The ffmpeg command line that joins the numbered pictures `pattern` (frame_%05d.png) into the video `out`.  alpha: the pictures have a
+    transparency channel (and the format keeps it).  The pictures are 8 bit sRGB; ProRes 4444 is written 10 bit, WebM 4:2:0 with alpha."""
+    base = [exe, "-y", "-framerate", str(fps), "-i", pattern]
+    even = "pad=ceil(iw/2)*2:ceil(ih/2)*2"                 # 4:2:0 needs even sides
+    if fmt == "mp4":
+        return base + ["-vf", even, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "14", "-preset", "slow", out]
+    if fmt == "prores":
+        return base + ["-c:v", "prores_ks", "-profile:v", "4444", "-vendor", "apl0", "-pix_fmt", "yuva444p10le" if alpha else "yuv444p10le", out]
+    if fmt == "webm":
+        a = ["-pix_fmt", "yuva420p", "-auto-alt-ref", "0"] if alpha else ["-pix_fmt", "yuv420p"]
+        return base + ["-vf", even, "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "22", "-row-mt", "1"] + a + [out]
+    raise ValueError(f"not a video format that ffmpeg writes: {fmt}")
+
+
+_support = {}
+
+
+def video_support(exe):
+    """{format key: True when this ffmpeg can write it}: it is asked which encoders it has (once).  A PNG sequence needs none, so it always works."""
+    if exe in _support:
+        return _support[exe]
+    import subprocess
+    try:
+        txt = subprocess.run([exe, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=30).stdout
+    except Exception:
+        txt = ""
+    have = {ln.split()[1] for ln in txt.splitlines() if len(ln.split()) > 1 and ln.lstrip().startswith("V")}
+    out = {k: (not v[3]) or v[3].replace("_", "-") in have or v[3] in have for k, v in VIDEO_FORMATS.items()}
+    _support[exe] = out
+    return out
+
+
+def unused_folder(parent, name):
+    """parent/name, or parent/name (2), (3) ... the first that does not exist yet: a finished picture sequence never replaces an earlier one."""
+    p = os.path.join(parent, name)
+    k = 2
+    while os.path.exists(p):
+        p = os.path.join(parent, f"{name} ({k})")
+        k += 1
+    return p
+
+
 def frame_hash(sc):
     """Identifies the look of a video (everything but file locations), so frames left from a different setting are never reused."""
     import hashlib
@@ -303,7 +374,7 @@ def frame_hash(sc):
 
 
 def render_video(sc, out_dir, say=print, tmp=None):
-    """Renders the frames of sc['video'] (a list of camera dicts, fps, file name) and joins them into an MP4 with ffmpeg.
+    """Renders the frames of sc['video'] (a list of camera dicts, fps, file name, format) and joins them into a video with ffmpeg (MP4, ProRes 4444, WebM) or keeps them as a PNG sequence.
     Frames already rendered with the SAME settings are kept (an interrupted video continues where it stopped); they are deleted when the
     MP4 is done."""
     import shutil
@@ -341,18 +412,28 @@ def render_video(sc, out_dir, say=print, tmp=None):
         if done < passes:
             say("Stopped: the frames done so far are kept; render the video again to continue.")
             return None
-        _write_png(path, finish_image(sc, img, mi, say)[..., :3])
+        _write_png(path, finish_image(sc, img, mi, say))          # 3 channels, or 4 with transparency (kept for ProRes, WebM and the PNG sequence)
         rendered += 1
         say(f"frame {i + 1}/{n} saved")
         if stop():
             say("Stopped: the frames done so far are kept; render the video again to continue.")
             return None
+    fmt = v.get("format", "mp4")
+    if fmt == "png":                                      # the pictures themselves are the result: the working folder becomes the sequence
+        final = unused_folder(out_dir, os.path.splitext(v["file"])[0])
+        try:
+            os.remove(hf)
+        except OSError:
+            pass
+        os.replace(fdir, final)
+        say(f"saved {final}")
+        return final
     import imageio_ffmpeg
     exe = imageio_ffmpeg.get_ffmpeg_exe()
     out = os.path.join(out_dir, v["file"])
     say("Joining the frames into the video ...")
-    cmd = [exe, "-y", "-framerate", str(v["fps"]), "-i", os.path.join(fdir, "frame_%05d.png"), "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-           "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "14", "-preset", "slow", out]
+    alpha = VIDEO_FORMATS[fmt][2] and sc["render"].get("background") == "transparent"
+    cmd = video_command(exe, fmt, v["fps"], os.path.join(fdir, "frame_%05d.png"), out, alpha)
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         say("ffmpeg failed:\n" + res.stderr[-1500:])
