@@ -167,6 +167,125 @@ def row(*widgets):
     return w
 
 
+# ---- the helpers of the Previs 3D view: cameras, sun and spot light.  Small, solid and simple: each says what it is and where it points.
+# Each builder returns a list of (mesh, options for add_mesh); the view adds them (never pickable).  Sizes are fractions of the model's diagonal.
+SUN_COL, SPOT_COL, CAM_COL, CAM_SEL_COL = "#f2b800", "#e08a00", "#3b6fb6", "#e8590c"
+CAM_SIZE = 0.11                  # a camera: body length about this, its view pyramid 3.2 times as long
+SUN_RADIUS, SUN_ARROW = 0.06, 0.25
+SPOT_LAMP, SPOT_BEAM = (0.11, 0.028), 0.30            # lamp length and radius; the drawn length of its light cone
+
+
+def _unit(v):
+    v = np.asarray(v, float)
+    return v / np.linalg.norm(v)
+
+
+def _placed(mesh, o, fw, rt, upv):
+    """A mesh made along +x (forward), +y (right), +z (up), put on a position and a frame."""
+    m = np.eye(4)
+    m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = fw, rt, upv, o
+    return mesh.transform(m, inplace=False)
+
+
+def _ring(c, e1, e2, r, n=48):
+    a = [c + r * (math.cos(2 * math.pi * k / n) * e1 + math.sin(2 * math.pi * k / n) * e2) for k in range(n + 1)]
+    pts = np.array(a)
+    pd = pv.PolyData(pts)
+    pd.lines = np.hstack([[len(pts)], np.arange(len(pts))])
+    return pd
+
+
+def _segments(pairs):
+    pts, lines = [], []
+    for p, q in pairs:
+        lines += [2, len(pts), len(pts) + 1]
+        pts += [p, q]
+    pd = pv.PolyData(np.array(pts, float))
+    pd.lines = np.array(lines)
+    return pd
+
+
+def marker_camera(c, aspect, diag, selected):
+    """A small camera body with its view pyramid: a faint solid pyramid from the lens to the picture frame."""
+    o, t = np.array(c["origin"], float), np.array(c["target"], float)
+    L = float(np.linalg.norm(t - o))
+    if L < 1e-9:
+        return []
+    fw = (t - o) / L
+    rt = np.cross(fw, np.array(c.get("up", [0, 0, 1]), float))
+    if np.linalg.norm(rt) < 1e-9:
+        return []
+    rt = _unit(rt)
+    upv = np.cross(rt, fw)
+    s = CAM_SIZE * diag
+    col = CAM_SEL_COL if selected else CAM_COL
+    depth = min(3.2 * s, 0.85 * L)
+    h = depth * math.tan(math.radians(c["fov"]) / 2)
+    cor = [o + fw * depth + sx * rt * h * aspect + sy * upv * h for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    pyramid = pv.PolyData(np.array([o] + cor), np.array([3, 0, 1, 2, 3, 0, 2, 3, 3, 0, 3, 4, 3, 0, 4, 1, 4, 1, 2, 3, 4]))
+    edges = _segments([(o, k) for k in cor] + [(cor[i], cor[(i + 1) % 4]) for i in range(4)])
+    body = _placed(pv.Box(bounds=(-1.0 * s, 0.0, -0.30 * s, 0.30 * s, -0.24 * s, 0.24 * s)), o, fw, rt, upv)
+    lens = _placed(pv.Cylinder(center=(0.06 * s, 0, 0), direction=(1, 0, 0), radius=0.19 * s, height=0.2 * s, resolution=28), o, fw, rt, upv)
+    glass = _placed(pv.Disc(center=(0.17 * s, 0, 0), inner=0, outer=0.12 * s, normal=(1, 0, 0), r_res=1, c_res=28), o, fw, rt, upv)
+    return [(pyramid, dict(color=col, opacity=0.16, lighting=False)),
+            (edges, dict(color=col, line_width=2 if selected else 1, lighting=False)),
+            (body, dict(color=col, ambient=0.5, diffuse=0.6)),
+            (lens, dict(color=ui_kit.INK, ambient=0.5, diffuse=0.6)),
+            (glass, dict(color="white", lighting=False))]
+
+
+def marker_camera_label(c, diag):
+    o, t = np.array(c["origin"], float), np.array(c["target"], float)
+    fw = _unit(t - o)
+    rt = np.cross(fw, np.array(c.get("up", [0, 0, 1]), float))
+    upv = np.cross(_unit(rt), fw) if np.linalg.norm(rt) > 1e-9 else np.array([0.0, 0.0, 1.0])
+    s = CAM_SIZE * diag
+    return o - fw * 0.5 * s + upv * 0.75 * s
+
+
+def marker_sun(cen, v, diag):
+    """The sun: a disc with a soft glow, and one arrow from it in the direction the light travels."""
+    n = -_unit(v)
+    S = cen + _unit(v) * 1.3 * diag
+    R = SUN_RADIUS * diag
+    start = S + n * 1.5 * R
+    return [(pv.Sphere(radius=R, center=S, theta_resolution=32, phi_resolution=32), dict(color=SUN_COL, lighting=False)),
+            (pv.Sphere(radius=R * 1.55, center=S, theta_resolution=24, phi_resolution=24), dict(color=SUN_COL, opacity=0.16, lighting=False)),
+            (pv.Arrow(start=start, direction=n, scale=SUN_ARROW * diag, tip_length=0.32, tip_radius=0.13, shaft_radius=0.045), dict(color=SUN_COL, lighting=False))]
+
+
+def spot_beam_length(cone, diag, dist):
+    """How long the light cone is drawn: a fixed length, shorter for a wide angle (so it stays small) and never past the target.  The angle is always right."""
+    tc = math.tan(math.radians(min(max(float(cone), 1.0), 85.0)))
+    return min(max(0.05 * diag, min(SPOT_BEAM * diag, 0.20 * diag / tc)), 0.9 * dist), tc
+
+
+def marker_spot(pos, tgt, cone, diag):
+    """The spot light: a small lamp, its light cone (drawn short) and a thin line on to what it aims at."""
+    pos, tgt = np.array(pos, float), np.array(tgt, float)
+    L = float(np.linalg.norm(tgt - pos))
+    if L < 1e-9:
+        return []
+    aim = (tgt - pos) / L
+    rt = np.cross(aim, np.array([0.0, 0.0, 1.0]))
+    if np.linalg.norm(rt) < 1e-9:
+        rt = np.cross(aim, np.array([0.0, 1.0, 0.0]))
+    rt = _unit(rt)
+    upv = np.cross(rt, aim)
+    hl, r = SPOT_LAMP[0] * diag, SPOT_LAMP[1] * diag
+    clen, tc = spot_beam_length(cone, diag, L)
+    RL = clen * tc
+    e = pos + aim * clen
+    out = [(_placed(pv.Cylinder(center=(-hl * 0.5, 0, 0), direction=(1, 0, 0), radius=r, height=hl, resolution=28), pos, aim, rt, upv), dict(color=SPOT_COL, ambient=0.8, diffuse=0.4, smooth_shading=True)),
+           (_placed(pv.Cone(center=(-0.02 * hl, 0, 0), direction=(-1, 0, 0), height=0.30 * hl, radius=1.55 * r, resolution=28, capping=True), pos, aim, rt, upv),
+            dict(color=SPOT_COL, ambient=0.8, diffuse=0.4, smooth_shading=True)),
+           (_placed(pv.Disc(center=(0.008 * hl, 0, 0), inner=0, outer=1.3 * r, normal=(1, 0, 0), r_res=1, c_res=28), pos, aim, rt, upv), dict(color="white", lighting=False)),
+           (pv.Cone(center=pos + aim * clen / 2, direction=-aim, height=clen, radius=RL, resolution=48, capping=False), dict(color=SPOT_COL, opacity=0.16, lighting=False)),
+           (_ring(e, rt, upv, RL), dict(color=SPOT_COL, line_width=1, lighting=False))]
+    out.append((_segments([(e, tgt)]), dict(color=SPOT_COL, line_width=1, lighting=False)))      # on to what it aims at (the cone never reaches past the target)
+    return out
+
+
 class KeyframeSlider(QSlider):
     """The scrub slider with a diamond for every keyframe (a ticked camera); clicking near a diamond jumps to it."""
     jumped = None
@@ -2262,35 +2381,20 @@ class RenderStudio(QMainWindow):
             elif p["sun"]["on"]:
                 el, az = rc.sun_position(p["sun"]["lat"], p["sun"]["lon"], p["sun"]["date"], p["sun"]["time"], p["sun"]["tz"])
                 v = R.T @ rc.sun_vector(max(el, 1.0), az, p["sun"]["north"])
-                pl.add_mesh(pv.Arrow(start=cen + v * 1.3 * diag, direction=-v, scale=0.5 * diag), color="#f2b800", reset_camera=False, pickable=False, lighting=False)
+                for m, kw in marker_sun(cen, v, diag):
+                    pl.add_mesh(m, reset_camera=False, pickable=False, **kw)
             if p["spot"]["on"] and not prev:
-                pos, tgt = np.array(p["spot"]["pos"], float), np.array(p["spot"]["target"], float)
-                pl.add_mesh(pv.Line(pos, tgt), color="#e08a00", line_width=2, reset_camera=False, pickable=False)
-                pl.add_mesh(pv.Sphere(radius=0.03 * diag, center=pos), color="#e08a00", reset_camera=False, pickable=False, lighting=False)
+                for m, kw in marker_spot(p["spot"]["pos"], p["spot"]["target"], p["spot"]["cone"], diag):
+                    pl.add_mesh(m, reset_camera=False, pickable=False, **kw)
             aspect = p["render"]["width"] / max(1, p["render"]["height"])
             for i, c in enumerate(p["cameras"] if not prev else []):
-                o, t = np.array(c["origin"], float), np.array(c["target"], float)
-                fw = t - o
-                L = np.linalg.norm(fw)
-                if L < 1e-9:
-                    continue
-                fw /= L
-                u0 = np.array(c.get("up", [0, 0, 1]), float)
-                rt = np.cross(fw, u0)
-                if np.linalg.norm(rt) < 1e-9:
-                    continue
-                rt /= np.linalg.norm(rt)
-                upv = np.cross(rt, fw)
-                s = 0.10 * diag
-                h = s * math.tan(math.radians(c["fov"]) / 2)
-                cor = [o + fw * s + sx * rt * h * aspect + sy * upv * h for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
-                col = "#e8590c" if i == self.cur_cam else "#3b6fb6"
-                pts = [o, cor[0], cor[1], cor[2], cor[3]]
-                lines = [2, 0, 1, 2, 0, 2, 2, 0, 3, 2, 0, 4, 2, 1, 2, 2, 2, 3, 2, 3, 4, 2, 4, 1]
-                pd = pv.PolyData(np.array(pts))
-                pd.lines = np.array(lines)
-                pl.add_mesh(pd, color=col, line_width=3 if i == self.cur_cam else 2, reset_camera=False, pickable=False, lighting=False)
-                pl.add_point_labels([o], [c["name"]], font_size=11, text_color=col, shape=None, show_points=False, always_visible=True, reset_camera=False)
+                ms = marker_camera(c, aspect, diag, i == self.cur_cam)
+                if not ms:
+                    continue                                 # a camera with no direction (its position is its target) has nothing to draw
+                col = CAM_SEL_COL if i == self.cur_cam else CAM_COL
+                for m, kw in ms:
+                    pl.add_mesh(m, reset_camera=False, pickable=False, **kw)
+                pl.add_point_labels([marker_camera_label(c, diag)], [c["name"]], font_size=11, text_color=col, shape=None, show_points=False, always_visible=True, reset_camera=False)
             ac = [c for c in p["cameras"] if c.get("anim")]
             if len(ac) >= 2 and self.an_show.isChecked() and not prev:
                 pts = rs.path_polyline(ac, p["anim"]["curved"])

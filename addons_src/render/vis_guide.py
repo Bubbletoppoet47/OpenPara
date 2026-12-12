@@ -21,7 +21,7 @@ stay; the cameras, looks, floor and spot light start again, because they depend 
 6 Cameras, 7 Preview, 8 Render</b>. A click on a step shows only that step's settings on the left; the 3D view stays where it is. The three stages are the views you look at:</p>
 <table cellspacing="0" cellpadding="4">
 <tr><td><b>Previs</b></td><td>The simple, fast view. Set up looks, lights and cameras here. It shows the cameras (the selected one in orange),
-the sun arrow (yellow) and the spot light.</td></tr>
+the sun (yellow, with an arrow for the way its light travels) and the spot light (a lamp with its light cone).</td></tr>
 <tr><td><b>Preview</b></td><td>A live lit view of the same scene: sky light, sun, shadows. Orbit freely or look through a camera.</td></tr>
 <tr><td><b>Render</b></td><td>The finished picture or video, ray traced. This is the slow, accurate one, written to a file.</td></tr>
 </table>
