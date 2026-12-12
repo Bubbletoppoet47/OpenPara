@@ -39,6 +39,23 @@ The numbers and the picture on the boards are examples.
 3. **Two tabs** (*View* and *Export*), with the rotation settings on *View*. Or a third tab for *Rotation*?
 4. **Estimates** on the Export tab (size about 9 MB, about 25 s to write) are examples. They would be worked out from the frames and the format; say if you would rather not see them.
 
+## The 3D view's cameras, sun and spot light (`VIS-3`)
+
+**Status:** approved by Ian 2026-12-12 13:51 (option D) and built (`8940ffe`). Mock-ups, drawn with scratch code before it was built:
+
+| Picture | What it shows |
+|---|---|
+| `6-markers-compare.png` | Close-ups of a camera, the sun and a spot light: what the program drew until now, option C (line symbols) and option D (solid shapes). |
+| `7-markers-option-d.png` | The Cameras step of the window with option D, the one that was built. |
+
+Ian's words (12:23): the cameras were "just like little polygons" and the sun "just an arrow"; they should say what they are and what they point at, "for functionality, they would do exactly the same thing". Then (13:19): about half the size of anything shown so far, and very simple.
+
+- **Camera:** a small body with a lens and a faint solid pyramid from the lens to the picture frame (3.2 body lengths deep, the body is 0.11 of the model's diagonal long). The selected camera is orange, the others blue; the name is next to it. A camera whose position is its target has no direction and is not drawn (as before).
+- **Sun:** a disc with a soft glow, 0.06 of the diagonal in radius, and one arrow 0.25 of the diagonal long in the direction the light travels (the old arrow was 0.5).
+- **Spot light:** a small lamp, a faint light cone with its ring, and a thin line from the cone on to the target. The cone has the real half-angle; it is drawn up to 0.3 of the diagonal long, shorter for a wide angle (so the ring stays within 0.2 of the diagonal up to 45 degrees) and never past the target.
+- **As before:** positions, aim, field of view, the selection colours, the green video path, never pickable, hidden in Preview. Nothing is drawn for a light or a camera that is switched off.
+- Option C (the same things as thin line symbols, with the sun as a disc with ray stubs) was not chosen; its builders were scratch code and are not in the repository.
+
 ## Where the build is
 
 Not started. When approved it is built in steps, each with its own item (VIS-1 *Fixed when*). CPL-5 (remove the auto-turn) does not wait for this.
