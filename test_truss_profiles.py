@@ -189,7 +189,7 @@ t.prof.name.setText("Chord")
 t.prof.name.editingFinished.emit()
 ok(t.p["profiles"][0]["name"] == "Chord" and t.strip_buttons["p1"].text() == "Chord" and t.mtable.cellWidget(0, 1).currentText() == "Chord", "renaming a profile renames its button and the drop-downs")
 len0 = t.built.members["m1"].length
-t.prof.kind.setCurrentIndex(t.prof.kind.findData("round_tube"))
+t.prof.pick_shape("round_tube")                                   # the Round tube card
 ok(t.p["profiles"][0]["kind"] == "round_tube" and "d" in t.prof.fields, "a new shape")
 t.prof.fields["d"].setText("60")
 t.prof.fields["d"].editingFinished.emit()

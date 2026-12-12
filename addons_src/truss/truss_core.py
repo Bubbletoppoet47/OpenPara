@@ -28,6 +28,8 @@ import json
 import math
 import re
 
+import profile_lib as pl
+
 SKETCH_FILE = "sketch.gpd"
 FORMAT = "openpara-truss"
 SEP = "_"
@@ -67,7 +69,13 @@ PROFILES = {
     "round_bar": ("Solid round", {"d": 25.4}, lambda p: (p["d"], p["d"])),
     "angle": ("Angle (L)", {"a": 50.8, "b": 50.8, "t": 4.8}, lambda p: (p["a"], p["b"])),
     "flat_bar": ("Flat bar", {"w": 50.8, "t": 6.35}, lambda p: (p["w"], p["t"])),
+    # the shapes of the profile library (profile_lib.py): drawn from its section drawing, in the same plane as the others
+    "channel": ("Channel (C)", {"h": 152.4, "b": 48.768, "tw": 5.08, "tf": 8.712}, lambda p: (p["h"], p["b"])),
+    "ibeam": ("I-beam / wide flange", {"h": 203.2, "b": 203.073, "tw": 7.239, "tf": 11.049}, lambda p: (p["h"], p["b"])),
+    "tee": ("Tee", {"h": 101.6, "b": 203.073, "tw": 7.239, "tf": 11.049}, lambda p: (p["h"], p["b"])),
+    "tslot": ("T-slot extrusion", pl.tslot_params("20", 1, 1), lambda p: (p["w"], p["h"])),
 }
+_LIB_KINDS = ("channel", "ibeam", "tee", "tslot")                # built from profile_lib.ops / outline
 
 
 def default_profile():
@@ -130,6 +138,8 @@ def _face(prof, names, filled=False):
     from build123d import BuildSketch, Circle, Mode, Plane, Polygon, Rectangle, fillet
     kind = prof["kind"]
     p = {k: num(v, names) for k, v in {**PROFILES[kind][1], **prof.get("params", {})}.items()}
+    if kind in _LIB_KINDS:
+        return _face_from_ops(pl.outline(kind, p) if filled else pl.ops(kind, p))
     if kind == "rounded_tube":
         r = min(max(p["r"], 0.0), min(p["w"], p["h"]) / 2 - 0.05)
         with BuildSketch(Plane.YZ) as so:
@@ -165,6 +175,29 @@ def _face(prof, names, filled=False):
             Polygon([(x0, z0), (x0 + a, z0), (x0 + a, z0 + t), (x0 + t, z0 + t), (x0 + t, z0 + b), (x0, z0 + b)], align=None)
         else:
             raise TrussError(f"unknown profile {kind}")
+    return s.sketch
+
+
+def _face_from_ops(ops):
+    """A face in the YZ plane from a drawing of profile_lib (adds first, then the subtractions)."""
+    from build123d import BuildSketch, Circle, Locations, Mode, Plane, Polygon, Rectangle, RectangleRounded
+    with BuildSketch(Plane.YZ) as s:
+        for mode in ("add", "sub"):
+            m = Mode.ADD if mode == "add" else Mode.SUBTRACT
+            for o in ops:
+                if o[0] != mode:
+                    continue
+                if o[1] == "rect":
+                    with Locations((o[2], o[3])):
+                        Rectangle(o[4], o[5], mode=m)
+                elif o[1] == "rrect":
+                    with Locations((o[2], o[3])):
+                        RectangleRounded(o[4], o[5], o[6], mode=m)
+                elif o[1] == "circle":
+                    with Locations((o[2], o[3])):
+                        Circle(o[4] / 2, mode=m)
+                elif o[1] == "poly":
+                    Polygon(*o[2], align=None, mode=m)
     return s.sketch
 
 

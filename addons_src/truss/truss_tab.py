@@ -5,9 +5,10 @@ import os
 import numpy as np
 from PyQt6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QKeySequence, QPainter, QPen, QShortcut
-from PyQt6.QtWidgets import (QCheckBox, QFrame, QScrollArea, QStackedWidget, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit,
+from PyQt6.QtWidgets import (QCheckBox, QFrame, QGridLayout, QScrollArea, QStackedWidget, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit,
                              QMessageBox, QPushButton, QToolButton, QMenu, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+import profile_lib as plib
 import truss_core as tc
 import ui_kit
 import unitctl
@@ -430,64 +431,364 @@ class SketchCanvas(QWidget):
             self.fit()
 
 
+def _num_text(v):
+    """A library number as the text a profile keeps (mm)."""
+    return f"{round(float(v), 4):g}"
+
+
+_THUMBS = {}
+_ICON_TURN = {"ibeam": (0, 1, 1, 0), "tee": (0, -1, 1, 0)}      # QTransform(m11, m12, m21, m22): a quarter turn (and, for the tee, the flange on top)
+
+
+def section_path(kind, params, flip=True):
+    """The drawing of a section (profile_lib.ops) as a Qt path, y up on the screen like the truss plane."""
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtGui import QPainterPath
+    out = None
+    subs = []
+    for o in plib.ops(kind, params):
+        q = QPainterPath()
+        k = o[1]
+        if k == "rect":
+            q.addRect(QRectF(o[2] - o[4] / 2, o[3] - o[5] / 2, o[4], o[5]))
+        elif k == "rrect":
+            q.addRoundedRect(QRectF(o[2] - o[4] / 2, o[3] - o[5] / 2, o[4], o[5]), o[6], o[6])
+        elif k == "circle":
+            q.addEllipse(QRectF(o[2] - o[4] / 2, o[3] - o[4] / 2, o[4], o[4]))
+        else:
+            q.moveTo(*o[2][0])
+            for pt in o[2][1:]:
+                q.lineTo(*pt)
+            q.closeSubpath()
+        if o[0] == "add":
+            out = q if out is None else out.united(q)
+        else:
+            subs.append(q)
+    for q in subs:
+        out = out.subtracted(q)
+    if flip:
+        from PyQt6.QtGui import QTransform
+        out = QTransform().scale(1, -1).map(out)
+    return out
+
+
+def section_pixmap(shape, w, h, selected=False):
+    """The picture on a shape card: the shape in its usual size, drawn to fit."""
+    key = (shape, w, h, selected)
+    if key in _THUMBS:
+        return _THUMBS[key]
+    from PyQt6.QtGui import QPixmap, QTransform
+    dpr = 2
+    pm_ = QPixmap(w * dpr, h * dpr)
+    pm_.setDevicePixelRatio(dpr)
+    pm_.fill(Qt.GlobalColor.transparent)
+    kind = plib.SHAPES[shape]["kind"]
+    path = section_path(kind, plib.default_params(shape))
+    if kind in _ICON_TURN:                                        # drawn upright the way the section is known: an I, a T (in the truss the web lies in the plane)
+        path = QTransform(*_ICON_TURN[kind], 0, 0).map(path)
+    br = path.boundingRect()
+    s = min(w * 0.76 / max(br.width(), 1e-6), h * 0.80 / max(br.height(), 1e-6))
+    t = QTransform()
+    t.translate(w / 2, h / 2)
+    t.scale(s, s)
+    t.translate(-br.center().x(), -br.center().y())
+    q = QPainter(pm_)
+    q.setRenderHint(QPainter.RenderHint.Antialiasing)
+    q.setPen(QPen(QColor(ui_kit.ACCENT_DARK if selected else ui_kit.INK), 1.1))
+    q.setBrush(QColor(ui_kit.ACCENT if selected else ui_kit.LINE))
+    q.drawPath(t.map(path))
+    q.end()
+    _THUMBS[key] = pm_
+    return pm_
+
+
+class ShapeCard(QFrame):
+    """One shape of the library: its section and its name; a click picks it."""
+    clicked = pyqtSignal(str)
+    W, H = 100, 84
+
+    def __init__(self, shape):
+        super().__init__()
+        self.shape = shape
+        self.setObjectName("shapecard")
+        self.setFixedSize(self.W, self.H)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(plib.SHAPES[shape]["tip"])
+        v = QVBoxLayout(self)
+        v.setContentsMargins(4, 4, 4, 4)
+        v.setSpacing(0)
+        self.pic = QLabel()
+        self.pic.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.pic.setFixedSize(self.W - 12, self.H - 36)
+        v.addWidget(self.pic, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.text = QLabel(plib.SHAPES[shape]["label"])
+        self.text.setWordWrap(True)
+        self.text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        v.addWidget(self.text)
+        self.set_selected(False)
+
+    def set_selected(self, on):
+        self.on = on
+        self.setStyleSheet(f"QFrame#shapecard{{background:white;border:{'2px solid ' + ui_kit.ACCENT if on else '1px solid ' + ui_kit.LINE};border-radius:7px;}}"
+                           f"QFrame#shapecard QLabel{{border:none;background:transparent;color:{ui_kit.ACCENT_DARK if on else ui_kit.INK};font-size:10px;}}")
+        self.pic.setPixmap(section_pixmap(self.shape, self.W - 12, self.H - 36, on))
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.shape)
+
+
+CUSTOM_SIZE = "Custom size..."
+
+
 class ProfileEditor(QWidget):
-    """One profile: its name, its shape and the sizes of that shape."""
+    """One profile: its name; a family (Tube & pipe, Solid, Structural, Extrusions); a shape card of that family; a size from the list of that shape (type to search) or a custom one;
+    and the numbers of the size in boxes, which can be edited by hand.  value() is {"name", "kind", "params", "lib"}: the kind and the params are what the truss is built from; lib
+    is what the picker needs to show the profile again (the shape it came from and the size's name, "" for a size that was typed)."""
     changed = pyqtSignal()
 
     def __init__(self):
         super().__init__()
-        self.lay = QFormLayout(self)
-        self.lay.setContentsMargins(0, 0, 0, 0)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(6)
+        nrow = QHBoxLayout()
+        nrow.addWidget(QLabel("Name"))
         self.name = QLineEdit()
         self.name.editingFinished.connect(self._name)
-        self.lay.addRow("Name", self.name)
-        self.kind = QComboBox()
-        for k, (label, _d, _e) in tc.PROFILES.items():
-            self.kind.addItem(label, k)
-        self.lay.addRow("Shape", self.kind)
+        nrow.addWidget(self.name, 1)
+        v.addLayout(nrow)
+        self.fam_box = QWidget()
+        fl = FlowLayout(self.fam_box, 5, 4)
+        fl.setContentsMargins(0, 0, 0, 0)
+        self.fam_btns = {}
+        for fam in plib.FAMILIES:
+            b = QPushButton(fam.replace("&", "&&"))
+            b.setCheckable(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setStyleSheet(f"QPushButton{{background:white;color:{ui_kit.INK};border:1px solid {ui_kit.LINE};border-radius:11px;padding:3px 11px;font-size:11px;}}"
+                            f"QPushButton:checked{{color:{ui_kit.ACCENT_DARK};border:1px solid {ui_kit.ACCENT};}}")
+            b.clicked.connect(lambda _c=False, f=fam: self.show_family(f))
+            fl.addWidget(b)
+            self.fam_btns[fam] = b
+        v.addWidget(self.fam_box)
+        self.cards_box = QWidget()
+        cl = FlowLayout(self.cards_box, 6, 6)
+        cl.setContentsMargins(0, 0, 0, 0)
+        self.cards = {}
+        for key in plib.SHAPES:
+            c = ShapeCard(key)
+            c.clicked.connect(self.pick_shape)
+            cl.addWidget(c)
+            self.cards[key] = c
+            c.hide()
+        v.addWidget(self.cards_box)
+        srow = QHBoxLayout()
+        srow.addWidget(QLabel("Size"))
+        self.size = QComboBox()
+        self.size.setEditable(True)
+        self.size.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.size.setMinimumWidth(190)
+        self.size.setToolTip("Pick a size of this shape, or type to search the list.  Custom size keeps the numbers below as they are.")
+        self.size.activated.connect(self._size_activated)
+        self.size.lineEdit().editingFinished.connect(self._size_typed)
+        srow.addWidget(self.size, 1)
+        v.addLayout(srow)
         self.fields = {}
-        self.box = QWidget()
-        self.form = QFormLayout(self.box)
-        self.form.setContentsMargins(0, 0, 0, 0)
-        self.lay.addRow(self.box)
+        self.labels = {}
+        self.grid_box = QWidget()
+        self.grid = QGridLayout(self.grid_box)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setHorizontalSpacing(8)
+        self.grid.setVerticalSpacing(5)
+        v.addWidget(self.grid_box)
+        self.more = QToolButton()
+        self.more.setCheckable(True)
+        self.more.setStyleSheet(f"QToolButton{{border:none;color:{ui_kit.MUTED};font-size:11px;}}")
+        self.more.toggled.connect(self._more)
+        v.addWidget(self.more, 0, Qt.AlignmentFlag.AlignLeft)
+        self.note = QLabel("")
+        self.note.setWordWrap(True)
+        self.note.setStyleSheet(f"color:{ui_kit.MUTED};font-size:11px;")
+        v.addWidget(self.note)
         self.busy = False
         self._last_name = ""
-        self.kind.currentIndexChanged.connect(self._kind)
+        self._cur_size = ""
+        self.shape = None
+        self.family = None
+        self.kind_ = None
+        self.show_family(plib.FAMILIES[0])
 
+    # ------------------------------------------------------------------ the pieces
     def _name(self):
         if not self.busy and self.name.text().strip() != self._last_name:
             self._last_name = self.name.text().strip()
             self.changed.emit()
 
-    def _clear(self):
-        while self.form.rowCount():
-            self.form.removeRow(0)
-        self.fields = {}
+    def show_family(self, fam):
+        """Show the shapes of a family (the profile stays as it is until a card is clicked)."""
+        self.family = fam
+        for f, b in self.fam_btns.items():
+            b.setChecked(f == fam)
+        for k, c in self.cards.items():
+            c.setVisible(plib.SHAPES[k]["family"] == fam)
+        self.cards_box.updateGeometry()
 
-    def _kind(self):
+    def _mark_cards(self):
+        for k, c in self.cards.items():
+            c.set_selected(k == self.shape)
+
+    def pick_shape(self, shape):
+        """A card was clicked: the profile takes this shape in its usual size."""
+        if shape not in plib.SHAPES:
+            return
+        self._set_shape(shape, plib.SHAPES[shape]["default"], plib.default_params(shape))
+        if not self.busy:
+            self.changed.emit()
+
+    def _set_shape(self, shape, size, params):
+        was = self.busy
+        self.busy = True
+        try:
+            self.shape = shape
+            self.kind_ = plib.SHAPES[shape]["kind"]
+            self.show_family(plib.SHAPES[shape]["family"])
+            self._mark_cards()
+            self.size.clear()
+            for lb, _p in plib.SHAPES[shape]["sizes"]:
+                self.size.addItem(lb)
+            self.size.addItem(CUSTOM_SIZE)
+            from PyQt6.QtWidgets import QCompleter
+            comp = QCompleter([lb for lb, _p in plib.SHAPES[shape]["sizes"]], self.size)
+            comp.setFilterMode(Qt.MatchFlag.MatchContains)
+            comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+            self.size.setCompleter(comp)                 # the combo itself reports a pick from the completer's list like one from its own list
+            self._fields(params)
+            self._show_size(size)
+        finally:
+            self.busy = was
+
+    def _show_size(self, label):
+        self._cur_size = label
+        i = self.size.findText(label) if label else -1
+        if i >= 0:
+            self.size.setCurrentIndex(i)
+        else:
+            self.size.setCurrentIndex(-1)
+            self.size.setEditText("Custom size")
+        self._note()
+
+    def _note(self):
+        s = plib.SHAPES.get(self.shape) or {}
+        self.note.setText(s.get("note", ""))
+        self.note.setVisible(bool(s.get("note")))
+
+    def _fields(self, params):
+        while self.grid.count():
+            it = self.grid.takeAt(0)
+            if it.widget():
+                it.widget().setParent(None)
+                it.widget().deleteLater()
+        self.fields, self.labels = {}, {}
+        labels = plib.LABELS.get(self.kind_, {})
+        adv = plib.ADVANCED.get(self.kind_, ())
+        dflt = tc.PROFILES[self.kind_][1]
+        n = 0
+        for k in dflt:
+            if k in adv:
+                continue
+            self._add_field(k, labels, params, dflt, n)
+            n += 1
+        self._adv_fields = []
+        for k in adv:
+            self._add_field(k, labels, params, dflt, n)
+            self._adv_fields.append(k)
+            n += 1
+        self.more.setVisible(bool(adv))
+        self.more.setChecked(False)
+        self._more(False)
+
+    def _add_field(self, k, labels, params, dflt, n):
+        text, tip = labels.get(k, (k, ""))
+        lab = QLabel(text)
+        lab.setToolTip(tip)
+        e = QLineEdit(disp(params.get(k, dflt[k])))
+        e.setFixedWidth(70)
+        e.setToolTip((tip + "  " if tip else "") + f"{unitctl.length_unit()}, or a formula of the sketch variables")
+        e.editingFinished.connect(self._typed)
+        r, c = divmod(n, 2)
+        self.grid.addWidget(lab, r, c * 2)
+        self.grid.addWidget(e, r, c * 2 + 1)
+        self.fields[k] = e
+        self.labels[k] = lab
+
+    def _more(self, on):
+        for k in getattr(self, "_adv_fields", []):
+            self.fields[k].setVisible(on)
+            self.labels[k].setVisible(on)
+        self.more.setText(("Hide the section detail" if on else "Section detail...") if getattr(self, "_adv_fields", None) else "")
+
+    # ------------------------------------------------------------------ size
+    def _size_activated(self, i):
+        self._size_text(self.size.itemText(i))
+
+    def _size_typed(self):
         if self.busy:
             return
-        self.load({"name": self.name.text(), "kind": self.kind.currentData(), "params": dict(tc.PROFILES[self.kind.currentData()][1])})
+        t = self.size.currentText().strip()
+        if t and t != "Custom size" and self.size.findText(t, Qt.MatchFlag.MatchFixedString) >= 0:    # a size typed out in full is picked like one from the list
+            self._size_text(self.size.itemText(self.size.findText(t, Qt.MatchFlag.MatchFixedString)))
+
+    def _size_text(self, label):
+        if self.busy or self.shape is None:
+            return
+        if label != CUSTOM_SIZE and label == self._cur_size:
+            return
+        if label == CUSTOM_SIZE:
+            self._show_size("")
+            if self.fields:
+                next(iter(self.fields.values())).setFocus()
+            self.changed.emit()
+            return
+        p = plib.size_params(self.shape, label)
+        if p is None:
+            return
+        self.busy = True
+        try:
+            for k, e in self.fields.items():
+                if k in p:
+                    e.setText(disp(_num_text(p[k])))
+            self._show_size(label)
+        finally:
+            self.busy = False
         self.changed.emit()
 
+    def _typed(self):
+        """A number was typed: the size name follows (a preset's name when the numbers are one, else a custom size)."""
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self._show_size(plib.size_of(self.shape, {k: store(e.text()) for k, e in self.fields.items()}) or "")
+        finally:
+            self.busy = False
+        self.changed.emit()
+
+    # ------------------------------------------------------------------ the profile
     def load(self, prof):
         self.busy = True
         try:
             self.name.setText(prof.get("name", ""))
             self._last_name = self.name.text().strip()
-            self.kind.setCurrentIndex(self.kind.findData(prof["kind"]))
-            self._clear()
-            for k, dflt in tc.PROFILES[prof["kind"]][1].items():
-                e = QLineEdit(disp(prof["params"].get(k, dflt)))
-                e.setToolTip(f"{unitctl.length_unit()}, or a formula of the sketch variables")
-                e.editingFinished.connect(self.changed.emit)
-                self.form.addRow(k, e)
-                self.fields[k] = e
+            shape = plib.shape_of(prof) or plib.DEFAULT_SHAPE["rect_tube"]
+            params = prof.get("params", {})
+            self._set_shape(shape, plib.size_of(shape, params) or "", params)
         finally:
             self.busy = False
 
     def value(self):
-        return {"name": self.name.text().strip(), "kind": self.kind.currentData(), "params": {k: store(e.text()) for k, e in self.fields.items()}}
+        params = {k: store(e.text()) for k, e in self.fields.items()}
+        return {"name": self.name.text().strip(), "kind": self.kind_, "params": params, "lib": {"shape": self.shape, "size": plib.size_of(self.shape, params) or ""}}
 
 
 JOINTS = [("auto", "Automatic"), ("free", "No Cut"), ("butt", "Butt Connect"), ("miter", "Miter Connect"), ("conform", "Conform Connect")]
@@ -828,6 +1129,8 @@ class FlowLayout(QLayout):
         right = rect.right() - m.right()
         lh = 0
         for it in self._items:
+            if it.isEmpty():                                    # a hidden widget takes no room
+                continue
             sz = it.sizeHint()
             if x + sz.width() > right + 1 and lh > 0:
                 x, y, lh = rect.x() + m.left(), y + lh + self.vs, 0
@@ -1883,7 +2186,7 @@ class TrussTab(QWidget):
             return
         v = self.prof.value()
         pr["name"] = v["name"] or pr["name"]
-        pr["kind"], pr["params"] = v["kind"], v["params"]
+        pr["kind"], pr["params"], pr["lib"] = v["kind"], v["params"], v["lib"]
         self.touch()
         self.prof_head.setText(f"<b style='font-size:14px;'>{pr['name']}</b>")
         self.sync_strip()
