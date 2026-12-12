@@ -8,7 +8,12 @@ the core still opens and saves the files that use it (the data stays in the file
 
     build(doc, feature, solid) -> solid          rebuilds the feature (raise pm_model.ModelError for a problem)
     panel(window, form, feature)                  fills the property panel of the feature
-    edit(window, feature_or_None)                 opens the add-on's window to make (None) or change the feature
+    edit(window, feature_or_None)                 opens the add-on's panel (or window) to make (None) or change the feature
+  and, when the feature is more than a solid added to the part (the Part Generator's wire mesh):
+    tool(doc, feature) -> shape or None           the body the feature adds, drawn faded while its panel is open (None: it draws itself)
+    pick(window, x, y) -> bool                    a click in the view while one of its boxes waits for a pick; True when it was used
+    pick_tree(window, kind, key) -> bool          a click on a plane / reference plane in the small tree while one of its boxes waits for a pick
+    draw(window, plotter, pyvista)                what it adds to the view besides the solid (its data is kept in doc.ext_out[feature id])
 
 What else an add-on can plug into (all from its  register(ext)):
     ext.add_command(place, text, fn)              a command in the program window's File / Add / View / Help menu (and the start page)

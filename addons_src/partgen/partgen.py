@@ -45,12 +45,28 @@ RING_ADVANCED = [
     ("phase", "Turn the teeth by (deg)", "0", "angle", "Rotates the tooth pattern about the axis (used to line a planetary ring up with its planets)."),
 ]
 
+# a wire mesh (chicken wire, welded mesh, chain link) is not a solid: it is laid over an area picked in the view (wiremesh.py, wiremesh_feature.py)
+MESH_PARAMS = [
+    ("src", "Boundary from", "outline", "choice:outline|centre", "Outline: the edges or flat faces you pick are the edge of the mesh.  Tube centre: pick the tubes - a flat face of each, the round face of a round tube, or the top of a welded frame; the mesh spans their middle lines."),
+    ("offset", "Offset", "0", "length", "Moves the edge of the mesh from the boundary.  0 puts it right on the boundary."),
+    ("side", "Offset goes", "in", "choice:in|out", "In: the mesh is smaller than the boundary.  Out: the mesh is larger than the boundary (to reach past the tubes, for instance)."),
+    ("pattern", "Pattern", "chicken", "choice:chicken|welded|chain", "Chicken wire: twisted hexagons.  Welded mesh: wires crossing at right angles.  Chain link: a diamond weave."),
+    ("mesh", "Mesh size", "25", "length", "The opening of the mesh: across the flats of a hexagon, or the spacing of the wires."),
+    ("wire", "Wire diameter", "1.2", "length", "The thickness of the wire."),
+    ("angle", "Turn the pattern by (deg)", "0", "angle", "Turns the pattern about the plane's normal.  0 lines up with the plane's X direction."),
+]
+MESH_ADVANCED = [
+    ("twists", "Twists per hex side", "1.5", "float", "Chicken wire only: how many turns the two wires make round each other on a twisted side."),
+    ("detail", "Show the twists", "no", "choice:no|yes", "Draws the twisted wires as two strands.  Slower on a large area; the numbers do not change."),
+]
+
 PART_TYPES = {
     "Spur gear": {"group": "Gears", "params": GEAR_PARAMS, "advanced": ADVANCED},
     "Helical gear": {"group": "Gears", "params": GEAR_PARAMS + HELIX_PARAMS, "advanced": ADVANCED},
     "Herringbone gear": {"group": "Gears", "params": GEAR_PARAMS + HELIX_PARAMS + GROOVE, "advanced": ADVANCED},
     "Ring gear": {"group": "Gears", "params": RING_PARAMS + [("helix", "Helix angle (deg)", "0", "angle", HELIX_PARAMS[0][4])] + HELIX_PARAMS[1:],
                   "advanced": RING_ADVANCED},
+    "Wire mesh": {"group": "Mesh and fencing", "params": MESH_PARAMS, "advanced": MESH_ADVANCED, "solid": False},
 }
 PLACEMENT = [("plane", "Axis along", "Top"), ("ox", "Offset X (mm)", "0"), ("oy", "Offset Y (mm)", "0"), ("oz", "Offset along axis (mm)", "0")]
 
@@ -104,6 +120,11 @@ def gear_inputs(kind, v):
          "ded": v["ded"], "backlash": v["backlash"], "helix": 0.0 if kind == "Spur gear" else v["helix"], "hand": v.get("hand", "right"),
          "groove": v.get("groove", 0.0)}
     return p
+
+
+def is_solid(kind):
+    """True for the part types that make a solid (gears); a wire mesh is data drawn in the view."""
+    return PART_TYPES[kind].get("solid", True)
 
 
 def build(kind, v):

@@ -44,7 +44,7 @@ NOT_RELEASED = ("render", "motor", "remote", "gimble_link", "autotune", "slicer"
 # what the dialog and the "install it?" questions show before anything is downloaded (tests keep it equal to addons_src/*/addon.json)
 CATALOG = {
     "partgen": {"name": "Part Generator",
-                "description": "Gears (spur, helical, herringbone), gear systems and other parts made from a few parameters. Parts made with it "
+                "description": "Gears (spur, helical, herringbone), gear systems, wire mesh (chicken wire, welded mesh, chain link) and other parts made from a few parameters. Parts made with it "
                                "need it to be rebuilt."},
     "truss": {"project_marker": {"marker": "project.json", "format": "openpara-truss"},
               "name": "Truss Generator",

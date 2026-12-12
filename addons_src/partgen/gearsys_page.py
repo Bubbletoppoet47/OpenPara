@@ -337,6 +337,7 @@ class GearSystemsPage(QWidget):
             w.created_new = f["id"]
             w.sel = f["id"]
             w.tab_name = name
+            w.left.setCurrentIndex(1)                       # the part opens with its Part Generator panel: OK keeps it, Cancel drops it
             w.update_all(fit=True)
             self.opened.append(w)
         try:

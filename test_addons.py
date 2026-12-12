@@ -125,10 +125,10 @@ assert not ext.present("partgen") and ext.feature("partgen") is None
 assert not any("Truss" in a.text() for a in sh.menuBar().actions()[0].menu().actions())      # its File > New entry is gone
 w0 = sh.cur()
 ANSWER[0] = QMessageBox.StandardButton.No
-w0.partgen_dialog(None)                                                    # asks, the answer is No
+w0.partgen_open(None)                                                    # asks, the answer is No
 assert not addons.is_installed("partgen")
 ANSWER[0] = QMessageBox.StandardButton.Yes
-w0.partgen_dialog_asked = None
+w0.partgen_open_asked = None
 assert sh.need_addon("partgen", "The Part Generator") and addons.is_active("partgen")      # asks, installs
 assert ext.present("partgen") and ext.feature("partgen") is not None
 assert sh.need_addon("truss", "A truss") and any("Truss" in a.text() for a in sh.menuBar().actions()[0].menu().actions())

@@ -16,12 +16,12 @@ import viewpick
 CUT_COL = (0.90, 0.20, 0.20)
 ADD_COL = (0.20, 0.45, 0.95)
 FADE = 0.42
-KINDS = ("extrude", "cut", "revolve", "revolve_cut", "sweep", "sweep_cut", "loft", "loft_cut", "fillet", "chamfer", "pattern", "mirror")
+KINDS = ("extrude", "cut", "revolve", "revolve_cut", "sweep", "sweep_cut", "loft", "loft_cut", "fillet", "chamfer", "pattern", "mirror", "partgen")
 DIFF_KINDS = ("fillet", "chamfer", "pattern", "mirror")        # shown as (before - after) in red and (after - before) in blue
 # Features that change no shape, or whose own dialog is the preview, and so draw nothing over the part.  EVERY feature kind is in KINDS or here
 # (tests/test_preview.py checks it): a new kind must get a preview or be listed here with the reason.
 NO_PREVIEW = {"sketch": "a sketch is drawn in its own editor", "refplane": "reference geometry is drawn in the view", "refaxis": "reference geometry is drawn in the view",
-              "refpoint": "reference geometry is drawn in the view", "partgen": "the Part Generator window previews the part", "imported": "the whole imported body is the result"}
+              "refpoint": "reference geometry is drawn in the view", "imported": "the whole imported body is the result"}
 REVOLVES = ("revolve", "revolve_cut")
 AXIS_COL = (0.85, 0.10, 0.55)
 
@@ -74,6 +74,13 @@ def preview_info(self):
             if before is not None and d.status.get(f["id"]) == "ok" and after is not None:
                 red, blue = _diff(before, after, "-"), _diff(after, before, "-")
                 parts = [(s, c_) for s, c_ in ((red, CUT_COL), (blue, ADD_COL)) if s is not None]
+        elif f["kind"] == "partgen":                                    # the Part Generator add-on gives the body (a gear); a wire mesh has none: it draws itself
+            import ext
+            spec = ext.feature("partgen") or {}
+            tool = spec["tool"](d, f) if spec.get("tool") else None
+            if tool is not None:
+                blue = _diff(tool, before, "-") if before is not None else tool
+                parts = [(blue if blue is not None else tool, ADD_COL)]
         else:
             tool, mode = d.feature_tool(f, before)
             if mode == "cut":

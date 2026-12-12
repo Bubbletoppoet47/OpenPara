@@ -1,4 +1,4 @@
-"""Gear systems tab: the real program window, live read-outs, and 'Open the parts' makes separate unsaved part documents."""
+"""Gear systems window: the real program window, live read-outs, and 'Open the parts' makes separate unsaved part documents."""
 import os as _o, sys as _s
 _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.abspath(__file__)), "addons_src", "partgen"))
 import faulthandler; faulthandler.dump_traceback_later(600, exit=True)
@@ -27,9 +27,9 @@ def setc(field, data):
 sh = gpd_app.AppShell([])
 n0 = sh.tabs.count()
 base = sh.new_part()
-dlg = partgen_dialog.PartGenDialog(base.doc, None, base)
+dlg = partgen_dialog.GearSystemsDialog(base.doc, base)
 pg = dlg.systems
-ok(dlg.tabs.count() == 2 and dlg.tabs.tabText(1) == "Gear systems", "the dialog has a Gear systems tab")
+ok(dlg.windowTitle() == "Gear systems" and pg.dialog is dlg and dlg.doc is base.doc, "the Gear systems window holds the page")
 ok(pg.shell() is sh, "the page finds the program window")
 
 # ---- train: two gears by centre distance
@@ -67,18 +67,19 @@ ok(hands == ["right", "left", "right"], f"hands alternate {hands}")
 ok(all(w.doc.solid is not None and w.doc.solid.is_valid for w in tabs), "each part built a valid solid")
 ok(all(w.is_dirty() for w in tabs), "the new parts are not saved (marked as changed)")
 ok(all(not getattr(w, "path", None) for w in tabs), "no files written")
-# the part reopens in the generator with the same numbers, independent of the others
+# the part opens with its Part Generator panel on the numbers it was made from, independent of the others
 f0 = feats[1][0]
-dlg2 = partgen_dialog.PartGenDialog(tabs[1].doc, f0, tabs[1])
-dlg2.refresh()
-ok(dlg2.solid is not None and dlg2.tabs.tabBar().isHidden(), "reopened for editing, no systems tab")
-ok(abs(dlg2.solid.volume - tabs[1].doc.solid.volume) < 1e-6, "reopened part gives the same solid")
-dlg2.done(0)
+t1 = tabs[1]
+ok(t1.left.currentIndex() == 1 and t1.sel == f0["id"], "each new part opens with its Part Generator panel")
+t1.partgen_open(f0)
+ok(t1.left.currentIndex() == 1 and t1.sel == f0["id"] and t1.props_title.text().startswith(f0["name"]), "opened for editing in the panel")
+ok(abs(t1.preview_info()["parts"][0][0].volume - t1.doc.solid.volume) < 1e-6, "the panel's faded gear is the same solid as the part")
+t1.pm_ok()
 ok(sh.tabs.count() == before + 3, "tab count unchanged by editing")
 
 # ---- planetary
 base2 = sh.new_part()
-dlg = partgen_dialog.PartGenDialog(base2.doc, None, base2)
+dlg = partgen_dialog.GearSystemsDialog(base2.doc, base2)
 pg = dlg.systems
 pg.system.setCurrentIndex(1)
 pg.stack.setCurrentIndex(1)
@@ -113,7 +114,7 @@ for i in range(3):
         worst = max(worst, 0 if v is None else v.volume)
 ok(worst < 0.5, f"parts as opened in the documents mesh: largest overlap {worst:.4f} mm3")
 # preview builds
-dlg = partgen_dialog.PartGenDialog(base2.doc, None, base2)
+dlg = partgen_dialog.GearSystemsDialog(base2.doc, base2)
 dlg.systems.preview()
 ok(dlg.systems.plotter is None or len(dlg.systems.plotter.renderer.actors) > 4, "layout preview draws")
 dlg.done(0)

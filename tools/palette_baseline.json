@@ -168,12 +168,6 @@
    "#cfd9ea": 1,
    "#f7f9fc": 1
   },
-  "addons_src/partgen/partgen_dialog.py": {
-   "#a05a00": 1,
-   "#c00000": 1,
-   "#cfd9ea": 1,
-   "#f7f9fc": 1
-  },
   "addons_src/render/render_studio.py": {
    "#0e7f86": 5,
    "#12949c": 1,

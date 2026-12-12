@@ -65,7 +65,7 @@ ext.installer = lambda aid, parent: asked.append(aid)
 w2.doc = d2
 form = QFormLayout()
 w2.partgen_panel(form, d2.feature(fid))
-w2.partgen_dialog(None)
+w2.partgen_open(None)
 assert asked == ["partgen"], asked
 w2.update_all()
 print("OK addon_ext: core runs without add-ons and keeps their data")

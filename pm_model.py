@@ -61,6 +61,7 @@ class Document:
         self.status = {}                # feature id -> "ok" | "error: ..." | "not built" | "suppressed"
         self.planes = {}                # sketch id -> build123d Plane (where it ended up)
         self.refgeo = {}                # reference plane / axis feature id -> entity (see refgeo.py)
+        self.ext_out = {}               # add-on feature id -> what that add-on's build left besides the solid (the Part Generator's wire mesh)
         self.after = {}                 # feature id -> the solid after that feature (for rollback and picking)
         self.models = {}                # sketch id -> its solved sketcher_core.Model (live: the sketch editor works on it)
         self.reports = {}               # sketch id -> the solver report (degrees of freedom, conflicts)
@@ -205,6 +206,7 @@ class Document:
         """Run the features in order.  Fills self.solid, self.status, self.planes."""
         self.status, self.planes, self.after, self.models, self.reports = {}, {}, {}, {}, {}
         self.refgeo = {}
+        self.ext_out = {}
         try:
             self.prune_cfg()
         except Exception:

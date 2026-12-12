@@ -384,6 +384,7 @@ class MainWindow(QMainWindow):
         self.destroyed.connect(lambda *_: unitctl.off_change(self.show_units_label))
         self.statusBar().showMessage("Select a plane, then press Sketch.")
         self.created_new = None          # feature id made by the command now open in the PropertyManager
+        self.pg = None                   # the Part Generator's wire mesh: which pick box is waiting for a click ({"fid", "slot"}) and the types' own boxes
         from PyQt6.QtGui import QShortcut
         QShortcut(QKeySequence(Qt.Key.Key_F2), self.tree, activated=lambda: self.rename_feature(), context=Qt.ShortcutContext.WidgetShortcut)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=lambda: self.ed.cancel() if self.ed is not None and self.ed.active else None)
@@ -484,6 +485,7 @@ class MainWindow(QMainWindow):
         self.axis_pick = False
         self.face_pick = None
         self.rp_pick = None
+        self.pg = None
         self.created_new = None
         self.rg_edit = None
         self.left.setCurrentIndex(0)
@@ -492,10 +494,15 @@ class MainWindow(QMainWindow):
         self.axis_pick = False
         self.face_pick = None
         self.rp_pick = None
-        if self.created_new and self.doc.feature(self.created_new) is not None:
+        self.pg = None
+        fid = self.created_new
+        if fid and self.doc.feature(fid) is not None:
             self.do_undo()
+            while self.undo and self.doc.feature(fid) is not None:       # what was changed in its panel took a step each: Cancel goes back to before the feature
+                self.do_undo()
         self.created_new = None
         self.rg_edit = None
+        self.pg = None                                   # (taking the feature back redrew a panel: nothing waits for a click now)
         self.left.setCurrentIndex(0)
 
     def enter_sketch(self, fid):
@@ -717,7 +724,7 @@ class MainWindow(QMainWindow):
             self.rg_start(key)
             return
         if key == "partgen":
-            self.partgen_dialog(None)
+            self.partgen_open(None)
             return
         if key == "sketch":
             plane = None
@@ -836,14 +843,39 @@ class MainWindow(QMainWindow):
             self.say(("Your selection is used. " if f["edges"] else "")
                      + "Click edges (or a face for all its edges) to add or remove them, set the size, then press OK. The faded colour shows the change.")
 
-    def partgen_dialog(self, f):
-        """Make a new generated part (f is None) or change feature f: the Part Generator add-on's window; asks to install it when it is missing."""
+    def partgen_open(self, f):
+        """Make a new generated part (f is None) or change feature f: the Part Generator add-on's panel (the left column); asks to install it when it is missing."""
         import ext
         spec = ext.feature("partgen")
         if spec is None:
             ext.ask_install("partgen", self)
             return
         spec["edit"](self, f)
+
+    def partgen_pick(self, x, y):
+        """A click in the view while a Part Generator box (the plane or the boundary of a wire mesh) is waiting for it: the add-on takes it.  True when it did."""
+        import ext
+        spec = ext.feature("partgen")
+        fn = spec.get("pick") if spec else None
+        return bool(fn and fn(self, x, y))
+
+    def partgen_pick_tree(self, kind, key):
+        """A click on a plane or a reference plane in the small tree while the Part Generator's plane box waits for one.  True when it was used."""
+        import ext
+        spec = ext.feature("partgen")
+        fn = spec.get("pick_tree") if spec else None
+        return bool(fn and fn(self, kind, key))
+
+    def draw_partgen(self, pl, pv):
+        """What the Part Generator add-on shows in the view besides the solid (the wires of a wire mesh, what is picked)."""
+        import ext
+        spec = ext.feature("partgen")
+        fn = spec.get("draw") if spec else None
+        if fn:
+            try:
+                fn(self, pl, pv)
+            except Exception:
+                pass
 
     def make_sketch(self, plane):
         self.snapshot()
@@ -902,7 +934,7 @@ class MainWindow(QMainWindow):
             self.left.setCurrentIndex(1)
             self.rg_begin(f)
         elif f is not None and f["kind"] == "partgen":
-            self.partgen_dialog(f)
+            self.partgen_open(f)
         else:
             self.left.setCurrentIndex(1)
 
@@ -1164,23 +1196,24 @@ class MainWindow(QMainWindow):
 
         def live_apply():
             """The panel of the last feature is open, so the view shows what the feature does: it follows what is typed."""
-            if store is not None or self.preview_feature() is not feat or (e.text() == cur["shown"] and not live["snap"]):
+            if self.preview_feature() is not feat or (e.text() == cur["shown"] and not live["snap"]):
                 return
+            tgt = feat if store is None else store
             try:
                 new = value_of_text()
                 self.doc.num(new)                               # half-typed text ('1+', 'Wid') waits for the rest
             except Exception:
                 return
-            if str(feat[key]) == new:
+            if str(tgt[key]) == new:
                 return
             if not live["snap"]:
                 self.snapshot()
-                live["snap"], live["start"] = True, str(feat[key])
-            feat[key] = new
+                live["snap"], live["start"] = True, str(tgt[key])
+            tgt[key] = new
             self.update_all(keep_props=True)
 
         def typed(_t=None):
-            if store is None and self.preview_feature() is feat:
+            if self.preview_feature() is feat:
                 timer.start()
 
         def done():
@@ -1344,9 +1377,9 @@ class MainWindow(QMainWindow):
     def partgen_panel(self, form, f):
         """A generated part: the add-on's summary, or a note that the add-on is needed (the data stays in the file)."""
         import ext
-        form.addRow("Type", QLabel(f.get("gen", "?")))
         spec = ext.feature("partgen")
         if spec is None:
+            form.addRow("Type", QLabel(f.get("gen", "?")))
             form.addRow(QLabel("This part " + ext.need_text("partgen") + ".\nIts parameters are kept in the file."))
             b = QPushButton("Get the Part Generator...")
             b.clicked.connect(lambda: ext.ask_install("partgen", self))
@@ -2266,6 +2299,7 @@ class MainWindow(QMainWindow):
                 self.actor_plane_edges[nm] = e_
         self.draw_refgeo(pl, pv, solid, size)
         self.draw_preview(pl, pv)
+        self.draw_partgen(pl, pv)
         self.draw_section(pl, pv)
         if self.vis["origin"] and self.show_origin_item:
             L = 0.45 * size
@@ -2806,6 +2840,8 @@ class MainWindow(QMainWindow):
         """A click on the part: an edge when the cursor is close to one, else the face (or a plane).  Works in a sketch too."""
         pl = self.plotter
         sketching = self.ed is not None and self.ed.active
+        if not sketching and self.partgen_pick(x, y):
+            return
         if not sketching and self.rg_feature() is not None:
             self.rg_pick(x, y)
             return
