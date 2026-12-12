@@ -3,7 +3,7 @@ vis_icons.py - the icons of the eight steps of the Visualize ribbon (Scene, Appe
 program's icon look (icon_kit.py, "2000 bevel": grid of 24, body / paper / accent / ink line roles).
 
     icon(step) -> QIcon (None when the program has no icon_kit)      STEPS  [(key, drawing name)]
-Keys are vz_<step>.  Each picture says what the step is about in a few strokes: the model, a shiny ball (its material), the sun, a spot light, the ground
+Keys are vz_<step>.  Each picture says what the step is about in a few strokes: the model and its up direction, a shiny ball (its material), the sun, a spot light, the ground
 plane, a camera, an eye (the live view), a finished picture.
 """
 try:
@@ -12,9 +12,9 @@ except ImportError:                                         # a program older th
     icon_kit = None
 
 ICONS = {
-    # the model: a cube seen from a corner
-    "vz_scene": ('<path class="a" d="M12 2.500L20.500 7.200L12 12L3.500 7.200Z"/><path class="b" d="M3.500 7.200L12 12V21.500L3.500 16.800Z"/>'
-                 '<path class="b" d="M12 12L20.500 7.200V16.800L12 21.500Z"/>', "ana"),
+    # the model (a cube seen from a corner) and which way is up (the arrow at its side)
+    "vz_scene": ('<path class="a" d="M14.500 3.500L21.800 7.800L14.500 12L7.200 7.800Z"/><path class="b" d="M7.200 7.800L14.500 12V20.500L7.200 16.300Z"/>'
+                 '<path class="b" d="M14.500 12L21.800 7.800V16.300L14.500 20.500Z"/><path class="n" stroke-width="2" d="M3.500 21V5M1 8l2.500-3L6 8"/>', "ana"),
     # a shiny ball: its colour and its highlight
     "vz_appearance": ('<circle class="a" cx="12" cy="12" r="9.500"/><ellipse class="p" cx="8.800" cy="8.400" rx="2.800" ry="1.900"/>'
                       '<path class="n" stroke-width="1.400" d="M17.800 15.200A7 7 0 0 1 15.200 18.400"/>', "ana"),

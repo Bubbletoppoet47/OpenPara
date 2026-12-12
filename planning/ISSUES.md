@@ -16,7 +16,7 @@ every chat and every build sees the same list.
 - Design choices and mock-ups are in `planning/design/` (start with its `README.md`), and an item can point to them.
 - Dates are the day it was reported or done (Phoenix time).
 
-Areas: ANN Annotator, TRN Trainer, WB Workbench, DRW Drawings, ASM2D 2D Assembly, TRS Truss Generator, DOC Documents, VIS Visualize, SIM Simulation windows, CPL Coupled Physics, VW 3D view (look and selection), PRT Part window (sketch and features), NAM persistent names for faces, edges and points, SLC Slicer, PA printed-part analysis, SCN Scan map and Mesh surface, GEN whole program and tests.
+Areas: ANN Annotator, TRN Trainer, WB Workbench, DRW Drawings, ASM2D 2D Assembly, TRS Truss Generator, DOC Documents, VIS Visualize, SIM Simulation windows, ICN Icons, CPL Coupled Physics, VW 3D view (look and selection), PRT Part window (sketch and features), NAM persistent names for faces, edges and points, SLC Slicer, PA printed-part analysis, SCN Scan map and Mesh surface, GEN whole program and tests.
 
 ---
 
@@ -288,6 +288,20 @@ Design: `planning/design/side-panels/`. Asked for by Ian, 2026-12-11.
 ### Done
 
 - 2026-12-12 `HASH` **SIM-1** (asked for by Ian, Fri 23:46 as stage 3 of "go for stage 1 through 4") **The analysis windows work from a ribbon of their steps, left to right in the order of the work.** The Outline (a tree of the steps with the Details of the chosen one below it) is gone from 1D, 2D and 3D FEA, 2D and 3D thermal, 2D and 3D CFD, the Study tab and the Coupled Physics window (its Coupled and Viz tabs, and every analysis shown inside it). (1) **Ribbon** along the top of each window (`ui_kit.StepRibbon`; Geometry, Material, Joints, Ties, Mesh, Supports, Loads, Solver, Results, ... only the steps the window has; long names are short on the button, whole in the tool tip and over the page); one new picture per step (`sim_step_icons.py`, 23 drawings in the icon look). (2) **Column:** the name of the step, then **the rows of what it holds at the top** (supports, loads, conditions with their lettered colour tags, handed-over rows of a Coupled window; up to six rows, then it scrolls), then the page; a click on a row shows that item alone, a click on the lit button of the step shows all of them again. (3) **Marks** (check, bolt, question mark) are on the buttons, as before on the tree. (4) **The view** follows the step as before (only the supports for Supports, only the mesh for Mesh, ...). (5) The squeezing of the Outline for the long Mesh page with the advanced options is gone (a ribbon needs none): the column scrolls the page. (6) **Coupled Physics:** the ribbon of the tab shown (Coupling, Options, Solve, Results, Self-check, Diagnostics; Layers, Tracers, Animation; or the analysis's own) is above the column and the view; a hosted analysis takes its ribbon with its panel and its view. (7) **Voxel FEA tab** has a ribbon too (Geometry, Voxels, Material, Supports + loads, Solve, Results, Verify, with marks; `vx_icons.py`). *Code:* `sim_outline.StepColumn` (the old name `Outline` stays for what imports it), `sim_ui.outlinize` / `add_ribbon`. *Test:* `test_sim_steps.py` (new: every window has its ribbon above its view, rows, marks, Coupled hosting, Voxel tab), `test_sim_outline.py`, `test_sim_panels.py`, `test_mesh_page_layout.py`, `test_regions_2d.py`, `test_study_soft.py`. *Design:* `planning/design/side-panels/README.md`. *Seen only headless on Linux (SIM-2).*
+
+---
+
+## ICN: Icons (one drawing for one idea)
+
+Design: `planning/design/icons/`. Asked for by Ian, 2026-12-11.
+
+### Open
+
+- **ICN-2** The new and shared icons have only been looked at as contact sheets drawn by the program's own icon kit on Linux (64, 24 and 16 px). Not looked at: on his Windows laptop at 100 %, 125 % and 150 % scaling, in the ribbons of Drawings, 2D Assembly, Sheets, Documents and the Workbench. *Fixed when:* Ian has opened those and said which families he likes; a family he does not like is put back as it was (`git show HASH_ICN1^:<file>` has the old drawings).
+
+### Done
+
+- 2026-12-12 `HASH` **ICN-1** (asked for by Ian, Fri 23:49-23:53 as stage 4 of "go for stage 1 through 4") **The icons follow the usual pictures, and one idea has one drawing.** Every icon family was checked against the picture the industry's programs use for the idea (the pictures are drawn from scratch; nothing was copied). Most already matched (kept: mates, selection filters, sketch relations and dimensions, sketch tools, simulation steps, loads and supports, the Workbench blocks and marks, 47 of 56 Drawings, 54 of 56 Sheets). What was wrong was drawing the same idea several ways, and a few unclear pictures. (1) **`icon_common.py` (new, core):** one drawing each of New, Open, Save, Save as, Undo, Redo, Delete, Fit, Refresh, Cut, Copy, Paste, the pointer, the six standard views, the three axonometric views (blue, not purple) and the five display styles; Drawings, 2D Assembly, Sheets and Documents use it under their own keys (Documents' open / save / undo / redo / clipboard were hand-painted flat shapes before). (2) **2D Assembly relations are the sketch's relations in assembly teal**, its Relation button is the mate picture of the 3D assembly. (3) **Redrawn:** Drawings Dimension (no longer the same as Horizontal), Radius, Orientation; Wrap (looked like a database); the Equations tab (a sigma, like the tree); Visualize Scene (the model and its up arrow). (4) **Tab strip and Workbench share a drawing** for the Motor (an M in a circle), the Trainer (a network), the Study (sliders), Truss, Annotator and Mesh. Not touched: the Part and Assembly feature-tree icons, the logo and the installer icon. Tests: `test_icon_kit.py` (the shared drawings are one drawing under every key; the Workbench and tab strip twins match; Documents draws every key). Open: ICN-2.
 
 ---
 

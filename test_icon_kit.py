@@ -147,4 +147,45 @@ src = "".join(open(os.path.join(HERE, "dev_addons", "sheets", f), encoding="utf-
 for ch in "▢▤▣▧⎘✂⧉▩⊕⊖⤓⤒⌫↶↷⇩⟳▥▦☰⊞⊟⇉◔✎⇪✕ƒ☷⋯":
     assert ch not in src.replace("✕ puts", ""), ("a text glyph is left in the Sheets code", ch)
 
+# ---- one drawing for one idea: what families share is drawn once (icon_common.py), under every key it has
+import icon_common
+sys.path[:0] = [os.path.join(HERE, "dev_addons", d) for d in ("drawings", "assembly2d", "documents", "workbench")]
+import a2d_icons
+import dc_icons
+import dr_icons
+import sketch_rel_icons
+import wb_kit
+assert len(icon_common.NAMES) == len(set(icon_common.NAMES)) >= 27
+for n in icon_common.NAMES:
+    assert icon_kit._SHAPES["c_" + n] == icon_common.COMMON[n], n
+    assert icon_kit.has("c_" + n) and not icon_kit.pixmap("c_" + n, 24, 1).isNull(), n
+for fam, names in (("dr_", dr_icons.SHARED), ("a2_", a2d_icons.SHARED)):
+    for n in names:
+        assert icon_kit._SHAPES[fam + n] == icon_common.COMMON[n], (fam, n)
+for n in ("new", "open", "save", "save_as", "paste", "cut", "copy", "undo", "redo"):
+    assert icon_kit._SHAPES["s_" + n] == icon_common.COMMON[n], ("s_", n)
+assert icon_kit._SHAPES["a2_rebuild"] == icon_kit._SHAPES["s_study_refresh"] == icon_common.COMMON["refresh"]
+assert icon_kit._SHAPES["s_remove"] == icon_common.COMMON["delete"] == icon_kit._SHAPES["dr_delete"]
+assert icon_kit._SHAPES["select"] == icon_kit._SHAPES["sel_general"] == icon_common.COMMON["select"] == icon_kit._SHAPES["dr_select"]
+for v in icon_common.VIEWS:                                              # the six views and the three axonometric ones are blue, the colour of the model
+    assert icon_common.COMMON[v][1] == "feat", v
+# a relation of 2D Assembly is the sketch's relation in the colour of assembly
+for k, v in (("coincident", "coincident"), ("concentric", "concentric"), ("parallel", "parallel"), ("horizontal", "horizontal"), ("distance", "dim_len"), ("angle", "dim_ang")):
+    assert icon_kit._SHAPES["a2_" + k][0] == sketch_rel_icons.ICONS["sr_" + v][0] and icon_kit._SHAPES["a2_" + k][1] == "asm", k
+assert icon_kit._SHAPES["a2_relation"] == icon_set.PICKS["mate"]
+# a kind of block has the picture of the tab of its kind
+assert wb_kit.ready()
+for w, tb in wb_kit.TWIN.items():
+    assert icon_kit._SHAPES[w] == icon_set.PICKS[tb], w
+for kind in ("motor", "trainer", "study", "truss", "annotator", "mesh"):
+    assert icon_kit._SHAPES[wb_kit.KIND[kind]] == icon_set.PICKS["tab_" + kind if kind != "study" else "tab_study"], kind
+assert icon_kit._SHAPES["panel_equations"] == icon_set.PICKS["equations"]
+# Documents draws its shared pictures with the kit, the rest with QPainter; every one of them gives a picture
+for k in dc_icons.keys():
+    assert not dc_icons.pixmap(k, 24, 1).isNull() and not dc_icons.icon(k, 16).isNull(), k
+assert all(k in dc_icons.keys() for k in dc_icons.SHARED)
+# every key that existed before is still there
+for k in ("dr_dim", "dr_dim_rad", "dr_orient", "dr_iso", "dr_front", "a2_pin", "a2_front", "wrap", "tab_motor"):
+    assert icon_kit.has(k), k
+
 print("OK test_icon_kit")

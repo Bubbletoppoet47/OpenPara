@@ -35,23 +35,16 @@ SHAPES = {
                     '<path class="l" d="M18 15v4.500H6V15"/>', "ana"),
     "wb_circuits": ('<path class="n" stroke-width="2" d="M2 12h4l2-5 3.500 10 3-10 2 5h5.500"/><circle class="d" cx="3" cy="12" r="1.600"/><circle class="d" cx="21" cy="12" r="1.600"/>', "asm"),
     "wb_visualize": ('<path class="p" d="M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7z"/><circle class="a" cx="12" cy="12" r="3.600"/><circle class="k" cx="12" cy="12" r="1.300"/>', "ana"),
-    "wb_motor": ('<circle class="b" cx="12" cy="12" r="8"/><path class="l" d="M8.500 15.500v-7l3.500 4.500 3.500-4.500v7"/><path class="l" d="M2 12h2M20 12h2"/>', "cfg"),
-    "wb_trainer": ('<path class="l" d="M5 6l7 6-7 6M12 12h8"/><circle class="a" cx="5" cy="6" r="2.300"/><circle class="a" cx="5" cy="18" r="2.300"/><circle class="a" cx="12" cy="12" r="2.300"/>'
-                   '<circle class="a" cx="20" cy="12" r="2.300"/>', "ai"),
     "wb_trained_models": ('<rect class="p" x="3" y="3.500" width="18" height="5"/><rect class="p" x="3" y="9.500" width="18" height="5"/><rect class="p" x="3" y="15.500" width="18" height="5"/>'
                           '<circle class="a" cx="6.200" cy="6" r="1.400"/><circle class="a" cx="6.200" cy="12" r="1.400"/><circle class="a" cx="6.200" cy="18" r="1.400"/><path class="l" d="M10 6h8M10 12h8M10 18h8"/>', "ai"),
     "wb_model_test": ('<rect class="p" x="3" y="5" width="18" height="14" rx="1"/><path class="l" d="M3 15h18M7 15v2M11 15v2M15 15v2M19 15v2"/><circle class="a" cx="9" cy="10" r="2.200"/>'
                       '<path class="n" stroke-width="2" d="M13 10.500l2 2 3.500-4"/>', "ai"),
-    "wb_annotator": ('<rect class="p" x="3" y="4" width="18" height="16"/><rect class="a" x="7" y="8" width="10" height="8" style="opacity:.6"/><path class="l" d="M3 8V4h4M21 8V4h-4M3 16v4h4M21 16v4h-4"/>', "ai"),
-    "wb_truss": ('<path class="b" d="M2 18L12 6l10 12z"/><path class="l" d="M7 12l5 6 5-6M12 6v12"/>', "feat"),
     "wb_scan_map": ('<path class="b" d="M3 4v16h18"/><path class="l" d="M9 15L3 7M9 15l4-11M9 15l11-5"/><circle class="d" cx="9" cy="15" r="2"/>', "ref"),
-    "wb_mesh": ('<path class="p" d="M3 16l6-10 6 5 6-7v13l-6 3-6-4z"/><path class="l" d="M9 6v10M15 11v8M9 16l6-5"/>', "feat"),
     "wb_slicer": ('<path class="l" d="M3 4.500h18"/><path class="a" d="M12 4.500v3"/><rect class="p" x="5" y="8.500" width="14" height="3" rx="1"/><rect class="p" x="5" y="12.500" width="14" height="3" rx="1"/><rect class="a" x="5" y="16.500" width="14" height="3" rx="1"/>', "ref"),
     "wb_assembly2d": ('<path class="p" d="M3 5h10v7H3z"/><path class="a" d="M13 12h8v7h-8z"/><path class="n" stroke-width="2" d="M13 12l-2-2"/><circle class="d" cx="13" cy="12" r="1.600"/>', "asm"),
     "wb_drawing": ('<path class="p" d="M4 3h16v18H4z"/><path class="l" d="M7 6h10v6H7z"/><path class="a" d="M7 14.500h10v4H7z"/>', "ref"),
     "wb_document": ('<path class="p" d="M5 3h10l4 4v14H5z"/><path class="l" d="M15 3v4h4M8 13h8M8 16h8M8 19h4"/><path class="a" d="M8 9.500h4.500"/>', "dat"),
     "wb_models": ('<path class="p" d="M3 8h11v11H3z"/><path class="a" d="M3 8l4-4h11l-4 4z"/><path class="b" d="M14 8l4-4v11l-4 4z"/>', "feat"),
-    "wb_params": ('<path class="l" d="M3 7h18M3 12h18M3 17h18"/><rect class="a" x="7" y="4.500" width="4" height="5"/><rect class="a" x="14" y="9.500" width="4" height="5"/><rect class="a" x="5" y="14.500" width="4" height="5"/>', "ana"),
     "wb_solve": ('<rect class="b" x="3" y="4" width="18" height="16" rx="1.500"/><path class="a" d="M10 8.500l6 3.500-6 3.500z"/>', "ana"),
     "wb_results": ('<path class="l" d="M3 20h18"/><rect class="a" x="4.500" y="12" width="4" height="8"/><rect class="b" x="10" y="6" width="4" height="14"/><rect class="a" x="15.500" y="9" width="4" height="11"/>', "ana"),
     "wb_profile": ('<path class="b" d="M5 4h14v4h-5v8h5v4H5v-4h5V8H5z"/>', "feat"),
@@ -61,6 +54,13 @@ SHAPES = {
     "wb_refresh": ('<circle class="p" cx="12" cy="12" r="9"/><path class="n" stroke-width="2.400" d="M16.800 12a4.800 4.800 0 1 1-1.500-3.500M16.800 6.500v3.500h-3.500"/>', "asm"),
     "wb_failed": ('<circle class="p" cx="12" cy="12" r="9"/><path class="n" stroke-width="2.800" d="M8.500 8.500l7 7M15.500 8.500l-7 7"/>', "cut"),
 }
+# a kind of block has the picture of the tab of its kind (icon_set.py): the Trainer, the Motor, the Study ... look the same on the workbench and in the tab strip
+TWIN = {"wb_motor": "tab_motor", "wb_trainer": "tab_trainer", "wb_truss": "tab_truss", "wb_annotator": "tab_annotator", "wb_mesh": "tab_mesh", "wb_params": "tab_study"}
+try:
+    import icon_set
+    SHAPES.update({k: icon_set.PICKS[v] for k, v in TWIN.items()})
+except Exception:                                            # noqa: BLE001  (a core without them: the callers draw the old pictures, wb_icons.py)
+    pass
 
 KIND = {"part": "tab_part", "assembly": "assembly", "assembly2d": "wb_assembly2d", "solid": "tab_solid", "thermal3d": "wb_thermal3d", "fluid3d": "wb_fluid3d", "coupled": "wb_coupled", "fea": "tab_fea", "thermal": "wb_thermal2d", "cfd": "tab_cfd",
         "beam": "tab_beam", "sheets": "wb_sheets", "pdf": "wb_pdf", "controls": "wb_controls", "circuits": "wb_circuits", "visualize": "wb_visualize", "motor": "wb_motor",

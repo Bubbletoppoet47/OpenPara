@@ -51,8 +51,8 @@ PICKS.update({
                  '<path class="n" stroke-width="2.200" d="M3 11h18"/>', 'ana'),
     'tab_fea': ('<path class="b" d="M3 5h18v14H3z"/><path class="n" d="M3 12h18M12 5v14M3 12l9-7M12 19l9-7"/>', 'ana'),
     'tab_cfd': ('<circle class="b" cx="9" cy="12" r="3.200"/><path class="n" d="M2 6h8c5 0 6 2 12 2M2 18h8c5 0 6-2 12-2M15 12h7"/>', 'ana'),
-    'tab_study': ('<rect class="b" x="3" y="4" width="18" height="16" rx="1.500"/><path class="l" d="M3 9.300h18M3 14.600h18M9 4v16M15 4v16"/>'
-                  '<rect class="a" x="9" y="9.300" width="6" height="5.300" style="opacity:.6"/>', 'ana'),
+    'tab_study': ('<path class="l" d="M3 7h18M3 12h18M3 17h18"/><rect class="a" x="7" y="4.500" width="4" height="5"/><rect class="a" x="14" y="9.500" width="4" height="5"/>'
+                  '<rect class="a" x="5" y="14.500" width="4" height="5"/>', 'ana'),
     'tab_tet': ('<path class="b" d="M11 3L2.500 17l10.500 4 8.500-6.500z"/><path class="n" d="M11 3l2 18"/>', 'ana'),
     'tab_voxel': ('<rect class="b" x="4" y="4" width="16" height="16" rx="1"/><path class="n" d="M4 12h16M12 4v16"/>', 'ana'),
     'tab_solid': ('<path class="b" d="M12 3l8 4.500v9L12 21l-8-4.500v-9z"/><path class="n" d="M4 7.500l8 4.500 8-4.500M12 12v9M4 16.500l8-4.500 8 4.500"/>', 'ana'),
@@ -60,10 +60,9 @@ PICKS.update({
     'tab_annotator': ('<rect class="b" x="2.500" y="4" width="19" height="16" rx="1.500"/><rect class="n" x="7" y="8.500" width="10" height="7.500"/>'
                       '<circle class="a" cx="7" cy="8.500" r="1.300"/><circle class="a" cx="17" cy="8.500" r="1.300"/><circle class="a" cx="7" cy="16" r="1.300"/>'
                       '<circle class="a" cx="17" cy="16" r="1.300"/>', 'ai'),
-    'tab_trainer': ('<path class="l" d="M4 4v16h16"/><path class="n" stroke-width="2" d="M6.500 7c2.500 7 6 9.500 12.500 10"/>'
-                    '<circle class="a" cx="6.500" cy="7" r="1.400"/><circle class="a" cx="19" cy="17" r="1.400"/>', 'ai'),
-    'tab_motor': ('<circle class="b" cx="12" cy="12" r="8.500"/><circle class="a" cx="12" cy="12" r="2.200"/>'
-                  '<path class="n" d="M12 3.500v4M12 16.500v4M3.500 12h4M16.500 12h4"/>', 'cfg'),
+    'tab_trainer': ('<path class="l" d="M5 6l7 6-7 6M12 12h8"/><circle class="a" cx="5" cy="6" r="2.300"/><circle class="a" cx="5" cy="18" r="2.300"/><circle class="a" cx="12" cy="12" r="2.300"/>'
+                    '<circle class="a" cx="20" cy="12" r="2.300"/>', 'ai'),
+    'tab_motor': ('<circle class="b" cx="12" cy="12" r="8"/><path class="l" d="M8.500 15.500v-7l3.500 4.500 3.500-4.500v7"/><path class="l" d="M2 12h2M20 12h2"/>', 'cfg'),
     'tab_autotune': ('<path class="l" d="M3 19h5v-5h5V9h8"/><path class="n" d="M3 11c1.500-4 3-4 4.500 0s3 4 4.500 0"/>'
                      '<circle class="a" cx="13" cy="9" r="1.700"/>', 'cfg'),
     'tab_remote': ('<rect class="b" x="2.500" y="4" width="19" height="13" rx="1.500"/><path class="l" d="M8 20.500h8M12 17v3.500"/>'

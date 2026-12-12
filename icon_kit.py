@@ -53,12 +53,14 @@ def _ensure():
     global _loaded
     if not _loaded:
         _loaded = True
+        import icon_common       # the pictures the whole program shares (file, undo, the standard views ...)
         import icon_set          # the tree / tab drawings
         import icon_shapes       # the rest of the program's drawings
         import sketch_rel_icons  # the Add Relation / Dimension panel of a sketch
         register(icon_shapes.CORE)
         icon_set.register_shapes()
         sketch_rel_icons.register()
+        icon_common.register()
 
 
 def has(key):

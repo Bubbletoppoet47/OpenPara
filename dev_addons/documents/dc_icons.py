@@ -9,6 +9,7 @@ The colours are the program's (ui_kit): ink for the strokes, blue for the part t
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 
+import icon_kit
 import ui_kit
 
 
@@ -132,19 +133,6 @@ def _pdf(p, s):
     _letter(p, s, "PDF", bold=True, size=0.24, dy=s * 0.13, colour=ui_kit.BAD)
 
 
-def _open(p, s):
-    _pen(p, ui_kit.INK, s * 0.06)
-    p.drawPolyline([QPointF(s * 0.12, s * 0.3), QPointF(s * 0.12, s * 0.8), QPointF(s * 0.76, s * 0.8), QPointF(s * 0.88, s * 0.46), QPointF(s * 0.3, s * 0.46), QPointF(s * 0.12, s * 0.8)])
-    p.drawPolyline([QPointF(s * 0.12, s * 0.3), QPointF(s * 0.4, s * 0.3), QPointF(s * 0.46, s * 0.4), QPointF(s * 0.76, s * 0.4), QPointF(s * 0.76, s * 0.46)])
-
-
-def _save(p, s):
-    _pen(p, ui_kit.INK, s * 0.06)
-    p.drawRect(QRectF(s * 0.16, s * 0.16, s * 0.68, s * 0.68))
-    p.drawRect(QRectF(s * 0.3, s * 0.16, s * 0.34, s * 0.22))
-    p.drawRect(QRectF(s * 0.3, s * 0.52, s * 0.4, s * 0.32))
-
-
 def _import(p, s):
     _page(p, s)
     _pen(p, ui_kit.ACCENT, s * 0.08)
@@ -162,27 +150,6 @@ def _undo(flip):
         p.drawArc(QRectF(s * 0.26, s * 0.3, s * 0.52, s * 0.44), (30 if not flip else 150) * 16, (-250 if not flip else 250) * 16)
         _pen(p, ui_kit.ACCENT, s * 0.08)
         p.drawPolyline([QPointF(X(0.34), s * 0.2), QPointF(X(0.26), s * 0.36), QPointF(X(0.42), s * 0.4)])
-    return draw
-
-
-def _clip(kind):
-    def draw(p, s):
-        _pen(p, ui_kit.INK, s * 0.06)
-        if kind == "paste":
-            p.drawRect(QRectF(s * 0.2, s * 0.22, s * 0.6, s * 0.66))
-            p.fillRect(QRectF(s * 0.36, s * 0.14, s * 0.28, s * 0.14), QColor(ui_kit.ACCENT))
-            _pen(p, ui_kit.INK, s * 0.05)
-            _lines(p, s, 3, 0.3, 0.7, y0=0.46, y1=0.74)
-        elif kind == "copy":
-            p.drawRect(QRectF(s * 0.14, s * 0.14, s * 0.46, s * 0.54))
-            p.fillRect(QRectF(s * 0.4, s * 0.34, s * 0.46, s * 0.54), QColor("white"))
-            p.drawRect(QRectF(s * 0.4, s * 0.34, s * 0.46, s * 0.54))
-        else:
-            _pen(p, ui_kit.ACCENT, s * 0.07)
-            p.drawLine(QPointF(s * 0.3, s * 0.14), QPointF(s * 0.66, s * 0.62))
-            p.drawLine(QPointF(s * 0.7, s * 0.14), QPointF(s * 0.34, s * 0.62))
-            p.drawEllipse(QPointF(s * 0.3, s * 0.76), s * 0.1, s * 0.1)
-            p.drawEllipse(QPointF(s * 0.7, s * 0.76), s * 0.1, s * 0.1)
     return draw
 
 
@@ -263,13 +230,21 @@ DRAWERS = {
     "col_left": _table(lambda p, s, r: _plus(p, s, r.left() - s * 0.02, s * 0.5)), "col_right": _table(lambda p, s, r: _plus(p, s, r.right() + s * 0.02, s * 0.5)),
     "row_delete": _table(lambda p, s, r: _minus(p, s, s * 0.5, s * 0.5)), "col_delete": _table(lambda p, s, r: _minus(p, s, r.center().x(), r.bottom() + s * 0.02)),
     "merge": _table(lambda p, s, r: p.fillRect(QRectF(r.left() + 2, r.top() + r.height() / 3 + 2, r.width() - 4, r.height() / 3 - 4), QColor(ui_kit.ACCENT).lighter(190))),
-    "split": _table(), "picture": _picture, "pagebreak": _pagebreak, "pdf": _pdf, "open": _open, "save": _save, "saveas": _save, "import": _import,
-    "undo": _undo(False), "redo": _undo(True), "paste": _clip("paste"), "copy": _clip("copy"), "cut": _clip("cut"), "find": _find, "nav": _nav, "check": _check,
+    "split": _table(), "picture": _picture, "pagebreak": _pagebreak, "pdf": _pdf, "import": _import,
+    "find": _find, "nav": _nav, "check": _check,
     "sheet_table": _linked(_table()), "sheet_chart": _linked(_picture), "links": _linked(_undo(True)),
 }
+# what Documents shares with the rest of the program is drawn once, in icon_common.py (the icon kit draws it): its key -> the shared name
+SHARED = {"open": "open", "save": "save", "saveas": "save_as", "undo": "undo", "redo": "redo", "paste": "paste", "copy": "copy", "cut": "cut"}
+
+
+def keys():
+    return list(DRAWERS) + list(SHARED)
 
 
 def pixmap(key, px=24, ratio=2, enabled=True):
+    if key in SHARED:
+        return icon_kit.pixmap("c_" + SHARED[key], px, ratio, enabled)
     pm = QPixmap(int(px * ratio), int(px * ratio))
     pm.setDevicePixelRatio(ratio)
     pm.fill(Qt.GlobalColor.transparent)
