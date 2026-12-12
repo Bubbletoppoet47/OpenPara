@@ -58,10 +58,11 @@ def _pack_assembly(text, orig_dir, dest, done, missing, stack=()):
     return json.dumps(d, indent=1)
 
 
-def pack_source(folder, text, orig_path, name=None):
-    """Replaces <folder>/source with a copy of the model whose JSON is `text` (the live state of the open file, or the file read from disk).
+def pack_source(folder, text, orig_path, name=None, ext=None):
+    """Replaces <folder>/source with a copy of the model whose JSON is `text` (the live state of the open file, or the file read from disk).  `ext` (".gpd" / ".gpa") says what
+    the model is when there is no file to tell by (a Workbench block gives its model as text).
     -> (path of the main file relative to the folder, [files that could not be found])."""
-    ext = os.path.splitext(orig_path or "")[1].lower() or (".gpa" if '"components"' in text[:400] else ".gpd")
+    ext = ext or os.path.splitext(orig_path or "")[1].lower() or (".gpa" if '"components"' in text[:400] else ".gpd")
     name = name or (os.path.splitext(os.path.basename(orig_path))[0] if orig_path else "model")
     dest = os.path.join(folder, SOURCE_DIR)
     tmp = dest + ".new"

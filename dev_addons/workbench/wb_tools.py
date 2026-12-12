@@ -6,6 +6,9 @@ tab (a new, empty one is made and saved there first); what is done in the tab is
 Saved on its own, the block is the ordinary file (or folder), which opens in the program like any other.  The cell is ready once the document has something in it (it was changed
 in the tab).
 
+Motor Control is a block with no wires, its document a FOLDER (motor.json and the last test's recording).  Visualize takes ONE Part or Assembly wired into its Model cell and keeps its own copy
+of it in its project (a .gpv FOLDER: visualize.json, the copy in source/); the pictures and videos it renders (output/) are NOT packed into the project file (see VisualizeAdapter).
+
 Two blocks have no wires in or out yet: the PDF Editor and the Annotator.  The PDF Editor's document is a FOLDER of the PDFs and page projects that are open in its tab (a file opened
 from anywhere else is copied into it, so the project never depends on a file somewhere else).  The Annotator's dataset is too big to be packed into a project file: the block keeps a
 LINK to the project folder (a folder with manifest.json) that the annotator window works in; the window of a new block starts a project in a temporary folder, and the block takes the
@@ -23,7 +26,8 @@ import wb_project as wp
 
 # (block kind, tab kind of the add-on, extension, add-on, the document is a folder)
 TOOLS = (("sheets", "sheets", ".opsheet", "Sheets", False), ("document", "documents", ".opdoc", "Documents", False), ("drawing", "drawing", ".opdraw", "Drawings", False), ("controls", "controls", ".opctl", "Systems and Controls", False), ("circuits", "circuits", ".opcirc", "Circuits", False),
-         ("truss", "truss", ".truss", "Truss Generator", True), ("assembly2d", "assembly2d", ".op2da", "2D Assembly", False))
+         ("truss", "truss", ".truss", "Truss Generator", True), ("assembly2d", "assembly2d", ".op2da", "2D Assembly", False),
+         ("motor", "motor", ".motor", "Motor Control", True))
 
 
 def fingerprint(path):
@@ -803,6 +807,201 @@ class PdfEditorAdapter(FileToolAdapter):
         return w
 
 
+class VisualizeAdapter(FileToolAdapter):
+    """Visualize: the Part or Assembly wired into the Model cell is the model (the block keeps its own copy of it in its project, a .gpv folder: visualize.json, source/ and output/).  Opening
+    the block the first time takes the copy from the wire (a block with no wire says so); after that the project is the block's own.  A change in the wired block is NOT taken by itself (the
+    cameras, looks and floor of the project depend on the model and would start again): opening says so, and Refresh of the Model cell takes it (an open tab changes in place and is saved; a
+    closed project takes it when it is opened next).  The pictures and videos in output/ are never packed into the project file (a video is far too big): they stay in the working folder of
+    the project (kept when the tab is closed and opened again, copied out by Export, gone when the Workbench is closed unless Render > Folder points somewhere else)."""
+    first_cell = "document"
+
+    def __init__(self):
+        super().__init__("visualize", "visualize", ".gpv", "Renderer", True)
+        self._wired = None                                       # the wired model while a tab is being made (make_editor has no tab to ask)
+        self._why = ""                                           # why the tab could not be made
+
+    # ---- the wired model
+    @staticmethod
+    def hash_of(data):
+        return hashlib.sha1(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
+
+    def model_item(self, tab, node):
+        """{"src": block id, "name", "kind": "part" | "assembly", "data", "hash"} of the Part or Assembly wired into the Model cell that has something in it (the open editors are read back first),
+        else None."""
+        tab.sync_editors()
+        k = tab.project.incoming(node.id, "model")
+        n = tab.project.nodes.get(k.a) if k is not None else None
+        if n is None or (n.kind != "part" and not nodes.is_assembly(n.kind)):
+            return None
+        data = n.data.get("doc" if n.kind == "part" else "asm")
+        if not data:
+            return None
+        return {"src": n.id, "name": n.title, "kind": "part" if n.kind == "part" else "assembly", "data": data, "hash": self.hash_of(data)}
+
+    @staticmethod
+    def record(item, pending=False):
+        out = {"src": item["src"], "name": item["name"], "kind": item["kind"], "hash": item["hash"]}
+        if pending:
+            out["pending"] = True
+        return out
+
+    # ---- the project folder without the renders
+    @staticmethod
+    def renders(rel):
+        return rel == "output" or rel.startswith("output/")
+
+    def pack(self, f):
+        return wp.pack_folder(f, skip=self.renders)
+
+    def fingerprint(self, path):
+        h = hashlib.sha1()
+        for root, dirs, files in os.walk(path):
+            dirs.sort()
+            for fn in sorted(files):
+                full = os.path.join(root, fn)
+                rel = os.path.relpath(full, path).replace(os.sep, "/")
+                if self.renders(rel):
+                    continue
+                h.update(rel.encode("utf-8") + b"\0")
+                with open(full, "rb") as fh:
+                    h.update(fh.read())
+                h.update(b"\1")
+        return h.hexdigest()
+
+    # ---- opening
+    def open_cell(self, tab, node, key):
+        had_tab = tab.editor_of(node.id) is not None
+        item = self.model_item(tab, node)
+        if not had_tab and not node.data.get(self.slot) and item is None:
+            tab.say(f"'{node.title}' shows a part or an assembly: wire one that has something in it into its Model cell first.")
+            return None
+        old, f = self.state(tab, node).get("file"), self.file_of(tab, node)
+        if not had_tab and old and old != f and os.path.isdir(os.path.join(old, "output")):      # the block was renamed: its pictures follow the name
+            try:
+                os.makedirs(f, exist_ok=True)
+                os.replace(os.path.join(old, "output"), os.path.join(f, "output"))
+            except OSError:
+                pass
+        self._wired, self._why = item, ""
+        try:
+            w = super().open_cell(tab, node, key)
+        finally:
+            self._wired = None
+        if w is None:
+            if self._why:
+                tab.say(self._why)
+            return None
+        if not had_tab:
+            m = node.data.get("model") or {}
+            if item is not None and m.get("pending") and m.get("hash") != item["hash"] and hasattr(w, "replace_block_model"):
+                self.take(tab, node, w, item)                    # a Refresh was asked for while the project was closed
+            elif item is not None and m.get("hash") not in (None, item["hash"]):
+                tab.note(f"{node.label} {node.title}: the {item['kind']} wired into it ({item['name']}) changed since this project took its model. Refresh its Model cell to take the new one "
+                         "(the cameras, looks and floor start again).")
+            if not node.data.get(self.slot):
+                self.state(tab, node)["base"] = ""               # the project was just made from the wire: the next read-back packs it into the block
+                tab.sync_editors()
+        return w
+
+    def make_editor(self, h, node, f):
+        item = self._wired
+        keep = self.keep_renders(f)
+        self.remove(f)
+        if node.data.get(self.slot):
+            self.write(node, f)
+            self.restore_renders(keep, f)
+            w = h.new_addon_tab(self.tab_kind, f)
+            if w is not None and hasattr(w, "set_block"):
+                w.set_block()
+            return w
+        if item is None:
+            return None
+        w = h.new_addon_tab(self.tab_kind, None)
+        if w is None:
+            return None
+        try:
+            w.start_block_project(f, json.dumps(item["data"]), item["kind"], item["name"])
+        except Exception as ex:                                  # noqa: BLE001
+            self._why = f"'{node.title}' could not show {item['name']}: {ex}"
+            try:
+                i = h.tabs.indexOf(w)
+                if i >= 0:
+                    w.dirty = False
+                    h.close_tab(i)
+            except Exception:                                    # noqa: BLE001
+                pass
+            return None
+        self.restore_renders(keep, f)
+        node.data["model"] = self.record(item)
+        return w
+
+    @staticmethod
+    def keep_renders(f):
+        """The renders in the working folder of the project are put aside while the folder is written again (the tab was closed and is opened again), and put back after."""
+        src = os.path.join(f, "output")
+        if not os.path.isdir(src):
+            return None
+        side = f + ".renders"
+        shutil.rmtree(side, ignore_errors=True)
+        try:
+            os.replace(src, side)
+        except OSError:
+            return None
+        return side
+
+    @staticmethod
+    def restore_renders(side, f):
+        if side and os.path.isdir(side):
+            try:
+                os.makedirs(f, exist_ok=True)
+                dst = os.path.join(f, "output")
+                shutil.rmtree(dst, ignore_errors=True)
+                os.replace(side, dst)
+            except OSError:
+                pass
+
+    # ---- the Model cell
+    def take(self, tab, node, w, item):
+        """The open tab takes the wired model in place (one save follows).  -> True when it was taken."""
+        if not w.replace_block_model(json.dumps(item["data"]), item["kind"], item["name"]):
+            return False
+        node.data["model"] = self.record(item)
+        tab.note(f"{node.label} {node.title}: took the new {item['kind']} {item['name']} (the cameras, looks and floor start again).")
+        return True
+
+    def refresh(self, tab, node, key):
+        if key != "model":
+            return None
+        item = self.model_item(tab, node)
+        if item is None:
+            return "there is no part or assembly with something in it wired into the Model cell"
+        w = tab.editor_of(node.id)
+        if w is not None and hasattr(w, "replace_block_model"):
+            if (node.data.get("model") or {}).get("hash") == item["hash"]:
+                return None                                      # nothing changed
+            return None if self.take(tab, node, w, item) else f"{item['name']} could not be shown in the Visualize tab (it says why)"
+        if not node.data.get(self.slot):
+            return None                                          # never opened: the model is taken when it is
+        m = node.data.setdefault("model", {})
+        if m.get("hash") != item["hash"]:
+            m["pending"] = True                                  # taken when the project is opened next
+            tab.project.touch(node.id, self.first_cell)
+        return None
+
+    def export(self, tab, node, folder):
+        tab.sync_editors()
+        if not node.data.get(self.slot):
+            raise ValueError(f"'{node.title}' has nothing in it yet: wire a part or an assembly into its Model cell and open it.")
+        p = wb_parts.unique_path(folder, nodes.safe_stem(node.title), self.ext)
+        os.makedirs(folder, exist_ok=True)
+        live = self.state(tab, node).get("file")
+        if live and os.path.isdir(live):                         # what is in the working folder, pictures and videos too
+            shutil.copytree(live, p)
+        else:
+            self.write(node, p)
+        return p
+
+
 class AnnotatorAdapter(nodes.Adapter):
     """Annotator (no wires): the block keeps a LINK to the annotator project folder (a folder with its dataset inside; node.data["link"] = {"abs", "rel"}), never a copy: a dataset
     is photos and video frames, far too big for a project file.  A new block opens the annotator on a new project in a temporary folder, as the annotator does on its own; the
@@ -1014,4 +1213,5 @@ for _k, _t, _e, _a, _f in TOOLS:
     nodes.register(SheetsAdapter(_k, _t, _e, _a, _f) if _k == "sheets" else DrawingAdapter(_k, _t, _e, _a, _f) if _k == "drawing" else TrussAdapter(_k, _t, _e, _a, _f) if _k == "truss"
                    else Assembly2DAdapter(_k, _t, _e, _a, _f) if _k == "assembly2d" else DocumentAdapter(_k, _t, _e, _a, _f) if _k == "document" else FileToolAdapter(_k, _t, _e, _a, _f))
 nodes.register(PdfEditorAdapter())
+nodes.register(VisualizeAdapter())
 nodes.register(AnnotatorAdapter())

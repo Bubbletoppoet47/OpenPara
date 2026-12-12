@@ -21,6 +21,7 @@ import importlib.util
 import json
 import math
 import os
+import shutil
 import sys
 import tempfile
 
@@ -296,6 +297,9 @@ class RenderStudio(QMainWindow):
         self.src_name = ""                                   # what the model is called on screen ("bracket.gpd", or the tab's name when unsaved)
         self.snapshot = None                                 # JSON of a model that was never saved, kept so the project can still be saved
         self.repack = False                                  # the model was read again: the project's copy is renewed at the next save
+        self.snapshot_ext = None                             # ".gpd" / ".gpa": what the snapshot is (there is no file name to tell by)
+        self.block_model = False                             # a Workbench block: the model is the part / assembly wired into the block, not chosen here
+        self._block_loading = False                          # the block itself is putting a model in (its Refresh)
         self.dirty = False
         self.busy = False
         self.proc = None
@@ -653,6 +657,7 @@ class RenderStudio(QMainWindow):
         if b is not None:
             b.setEnabled(how is not None)
             b.setToolTip("Reads the part / assembly again as it is now; the looks, lights and cameras stay." if how else
+                         "The model of this block comes from the part or assembly wired into its Model cell: press Refresh on that cell in the Workbench." if self.block_model else
                          "The original is not open and its file was not found. The project works on its own copy; Import source... takes another model.")
         self.refresh_bar()
 
@@ -1406,11 +1411,23 @@ class RenderStudio(QMainWindow):
         return p
 
     def open_model_dialog(self):
+        if self.block_locked():
+            return False
         p = self.browse_model()
         return self.import_file(p) if p else False
 
+    def block_locked(self):
+        """In a Workbench block the model is the part or assembly wired into the block: it is changed there (Refresh of the Model cell), not here.  -> True (and says so) when this tab is one."""
+        if not self.block_model or self._block_loading:
+            return False
+        QMessageBox.information(self, "Import source", "The model of this block is the part or assembly wired into its Model cell.\n\n"
+                                "To show another one, change the wire in the Workbench and press Refresh on the Model cell.")
+        return True
+
     def import_source(self):
         """Choose the model: a part / assembly that is open in the program (as it is on screen, saved or not), or a file."""
+        if self.block_locked():
+            return False
         tabs = self.open_tabs()
         if not tabs:
             return self.open_model_dialog()
@@ -1488,8 +1505,10 @@ class RenderStudio(QMainWindow):
     def import_model(self, load, name, tab=None):
         """Puts another model in this tab.  A first model simply appears; one that replaces another keeps the general settings (and the
         looks of bodies with the same name).  Nothing changes when it cannot be read."""
+        if self.block_locked():
+            return False
         had = self.proj is not None
-        if had and not self.confirm_replace():
+        if had and not self._block_loading and not self.confirm_replace():
             return False
         lose = had and bool(self.dirty or self.proj_path)     # there is work in this tab: the change must be saved
         if had:
@@ -1592,6 +1611,52 @@ class RenderStudio(QMainWindow):
         self.set_bodies(rs.load_bodies(path), path)
         self.snapshot = None
 
+    def load_text_model(self, text, kind, name):
+        """The model whose JSON is `text` ("part" or "assembly", every part of an assembly inside it, as a Workbench block keeps it): it has no file and no original, so the project keeps
+        the text as the model to copy."""
+        ext = ".gpa" if kind == "assembly" else ".gpd"
+        tmp = tempfile.mkdtemp(prefix="opara_vis_")
+        try:
+            p = os.path.join(tmp, "model" + ext)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            self.statusBar().showMessage(f"Reading {name}...")
+            QApplication.processEvents()
+            bodies = rs.load_bodies(p)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.set_bodies(bodies, "", name)
+        self.orig_path = None
+        self.proj["orig"] = ""
+        self.snapshot, self.snapshot_ext = text, ext
+
+    def set_block(self):
+        """This tab is the document of a Workbench block (see wb_tools.VisualizeAdapter): the model comes from the block's wire."""
+        self.block_model = True
+        self.update_output_label()
+        self.show_state()
+
+    def start_block_project(self, folder, text, kind, name):
+        """A new tab of a Workbench block becomes the project in `folder`, with its own copy of the model (see load_text_model).  Raises when the model has no solid or the folder cannot be written."""
+        self.load_text_model(text, kind, name)
+        self.proj_path = folder
+        self.repack = True
+        self.finish_open()
+        self.block_model = True
+        if not self.save_project():
+            raise ValueError(f"the project could not be written to {folder}")
+        self.update_output_label()
+        self.show_state()
+
+    def replace_block_model(self, text, kind, name):
+        """The block's Refresh: another version of the part / assembly wired into it.  The sun, the picture and video settings and the output folder stay; the cameras, the looks, the floor
+        and the spot light start again (they depend on the size and the bodies of the model); the project's copy is renewed at the next save.  -> True when it was taken."""
+        self._block_loading = True
+        try:
+            return self.import_model(lambda: self.load_text_model(text, kind, name), name)
+        finally:
+            self._block_loading = False
+
     def set_bodies(self, bodies, path, name=None):
         """The model to show: a new project (default looks, lights and cameras) around these bodies.  Nothing changes when there is no solid."""
         if not bodies:
@@ -1640,7 +1705,7 @@ class RenderStudio(QMainWindow):
             os.makedirs(folder, exist_ok=True)
             if fresh or self.repack or not os.path.isdir(os.path.join(folder, vp.SOURCE_DIR)):
                 text, orig = self.source_text()
-                main, missing = vp.pack_source(folder, text, orig, None if orig else (os.path.splitext(self.src_name)[0] or None))
+                main, missing = vp.pack_source(folder, text, orig, None if orig else (os.path.splitext(self.src_name)[0] or None), None if orig else self.snapshot_ext)
                 if missing:
                     self.statusBar().showMessage("Not found, left out of the copy: " + ", ".join(missing))
                 self.proj["source"] = os.path.join(folder, main)
@@ -2282,6 +2347,9 @@ class RenderStudio(QMainWindow):
         f = self.proj["output"].get("folder")
         if f:
             self.o_folder.setText(f)
+        elif self.proj_path and self.block_model:
+            self.o_folder.setText(os.path.join(self.proj_path, vp.OUTPUT_DIR) + "  (the Workbench's working folder: pictures and videos are NOT kept in the project file and go when the "
+                                  "Workbench closes - press Folder... to choose where to keep them, or export the block)")
         elif self.proj_path:
             self.o_folder.setText(os.path.join(self.proj_path, vp.OUTPUT_DIR) + "  (inside the project)")
         else:

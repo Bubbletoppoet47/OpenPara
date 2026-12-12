@@ -37,6 +37,8 @@ import wb_icons as ic
 import wb_nodes as nodes
 import wb_project as wp
 import wb_tab as wt
+UNWIRED = "motor"                                                              # every kind has an editor now: this one stands in for a kind that has none, until the report is checked
+_UNWIRED_ADAPTER = nodes.ADAPTERS.pop(UNWIRED)
 
 FAILS = []
 
@@ -87,8 +89,8 @@ tb = tab.toolbox
 groups = [tb.topLevelItem(i).text(0) for i in range(tb.topLevelItemCount())]
 ok(groups == list(wp.GROUPS), f"the toolbox has the four groups in order ({groups})")
 ok(tb.item_of("solid") is not None and tb.item_of("part") is not None and tb.item_of("study") is not None, "every kind is in the toolbox")
-ok(not (tb.item_of("visualize").flags() & Qt.ItemFlag.ItemIsEnabled) == False, "a kind with no editor is still listed")
-ok("Not wired" in tb.item_of("visualize").toolTip(0), "a kind with no editor says so in its tooltip")
+ok(not (tb.item_of(UNWIRED).flags() & Qt.ItemFlag.ItemIsEnabled) == False, "a kind with no editor is still listed")
+ok("Not wired" in tb.item_of(UNWIRED).toolTip(0), "a kind with no editor says so in its tooltip")
 ok("needs the add-on" in tb.item_of("solid").toolTip(0), f"an analysis whose add-on is not loaded says which add-on it needs ({tb.item_of('solid').toolTip(0)[:90]})")
 ok(not tb.item_of("part").icon(0).isNull() and not tb.item_of("study").icon(0).isNull(), "every kind has a picture")
 ok(all(not ic.kind_icon(k).isNull() for k in wp.KINDS), "all pictures draw")
@@ -425,7 +427,7 @@ ok(CALLS == [("open", "A", "geometry")], "a double-click on a cell asks the bloc
 tab.on_activated(A.id, "name")
 ok(CALLS[-1] == ("open", "A", "geometry"), "a double-click on the name row opens the first cell")
 # a kind with no adapter
-tab.add_block("visualize", 900, 100)
+tab.add_block(UNWIRED, 900, 100)
 S = list(prj.nodes.values())[-1]
 tab.on_activated(S.id, "document")
 ok("not wired" in tab.line.text(), "a block with no editor says so")
@@ -467,6 +469,7 @@ except wp.ProjectError as ex:
 # ----------------------------------------------------------------------------------------------------------------------------------- the report
 txt = tab.report_text()
 ok("Project 'Plate'" in txt and "link A2" in txt and "Update Project would do" in txt and "Kinds with no editor wired in yet" in txt, "the report names the project, the links, the plan and the kinds not wired")
+nodes.ADAPTERS[UNWIRED] = _UNWIRED_ADAPTER                               # (its editor is back)
 SHOWN.clear()
 tab.show_report()
 ok(SHOWN and "Project Report" in SHOWN[0].windowTitle(), "the report window opens")

@@ -137,8 +137,13 @@ register("coupled", "Coupled Physics", "Analysis Systems",
 for _k, _l, _tip, _st in (
         ("sheets", "Sheets", "A spreadsheet", ".opsheet"), ("pdf", "PDF Editor", "Read, mark up and arrange PDF files; the PDFs opened in it are kept in the project", "folder"),
         ("controls", "Controls", "Control systems: blocks, step responses", ".opctl"), ("circuits", "Circuits", "Circuit diagrams with a simulator", ".opcirc"),
-        ("visualize", "Visualize", "Pictures and videos of a part or assembly", "folder"), ("motor", "Motor Control", "A motor drive", "folder")):
+        ("motor", "Motor Control", "Set up, calibrate and test a motor board (ODESC / ODrive); the project is kept in the block", "folder")):
     register(_k, _l, "Component Tools", [("document", _l, "data")], _tip, _st)
+# Visualize shows ONE Part or Assembly wired into its Model cell (without a wire there is nothing to show: the cell says incomplete).  The block keeps its own copy of the model in its project
+# (a .gpv folder: the looks, lights, floor and cameras and the copy; the pictures and videos it renders are NOT in the project file), and a change in the wired block is a Refresh of the cell.
+register("visualize", "Visualize", "Component Tools",
+         [CellSpec("model", "Model", "import", (), ("geometry",), True, False), ("document", "Visualize", "data")],
+         "Ray-traced pictures and videos of the part or assembly wired into it, with sun, lights, floor and cameras; the block keeps its own copy of the model", "folder")
 # The Truss Generator takes ONE Part (its sketch, the lines that become the members; the Sketch cell is optional: a sketch can still be imported in its own window) and gives ONE thing:
 # the truss as a sub-assembly (its members, every configuration of the sketch in it), which an assembly takes in its Parts cell like a part.  Exporting is the window's own: it asks
 # for a folder and writes there, never into the project.
