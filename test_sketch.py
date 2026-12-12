@@ -39,8 +39,12 @@ assert abs(v - (800 - math.pi * 25) * 10) < 1, v
 # --- reopen, dimension the width with a global, check it follows the global
 w.enter_sketch(sid)
 horiz = [i for i, (a, b) in m().lns.items() if abs(m().pts[a][1] - m().pts[b][1]) < 1e-6][0]
-se.ask_dim = lambda parent, title, text, syms, **k: "Length"
-w.relation_command("dim_h"); click(0, -10)          # bottom edge
+w.relation_command("dim_h"); click(0, -10)          # bottom edge: the Dimension panel opens with Horizontal chosen, the line goes into its box
+assert ed.panel is not None and ed.picks == [("ln", horiz)] or ed.picks, ed.picks
+ed.panel_set_value("Length"); ed.panel_ok()         # the value is typed in the panel (a name makes a global), OK makes the dimension
+assert ed.panel is not None and not ed.picks        # the panel stays open for the next one
+ed.panel_ok()                                       # OK with nothing picked closes it
+assert ed.panel is None
 print("dims:", [(c["type"], c.get("expr"), round(c["value"], 3)) for c in m().cons if c["type"] in se.DIMS])
 assert any(c.get("expr") == "Length" for c in m().cons)
 w.leave_sketch(); w.doc.params["Length"] = "60"; w.update_all()

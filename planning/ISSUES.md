@@ -16,7 +16,7 @@ every chat and every build sees the same list.
 - Design choices and mock-ups are in `planning/design/` (start with its `README.md`), and an item can point to them.
 - Dates are the day it was reported or done (Phoenix time).
 
-Areas: ANN Annotator, TRN Trainer, WB Workbench, DRW Drawings, ASM2D 2D Assembly, TRS Truss Generator, DOC Documents, VIS Visualize, CPL Coupled Physics, VW 3D view (look and selection), NAM persistent names for faces, edges and points, SLC Slicer, PA printed-part analysis, SCN Scan map and Mesh surface, GEN whole program and tests.
+Areas: ANN Annotator, TRN Trainer, WB Workbench, DRW Drawings, ASM2D 2D Assembly, TRS Truss Generator, DOC Documents, VIS Visualize, CPL Coupled Physics, VW 3D view (look and selection), PRT Part window (sketch and features), NAM persistent names for faces, edges and points, SLC Slicer, PA printed-part analysis, SCN Scan map and Mesh surface, GEN whole program and tests.
 
 ---
 
@@ -314,6 +314,20 @@ Design: `planning/design/viewport/README.md`. Asked for by Ian, 2026-11-27.
 - 2026-11-27 `93808e9` **VW-3** The Structural, Thermal 3D and CFD 3D windows have the General / Point / Edge / Face / Body bar beside Show. A click replaces the selection, Ctrl or Shift adds; Body picks a whole part (all its faces take the selected colour and its rows are selected in the material and element-size tables; a body cannot carry a support or a condition). CFD has General, Face and Body (Point and Edge greyed with the reason). Tested in `test_view3d_sim.py`.
 - 2026-11-27 `93808e9` **VW-2** A General / Point / Edge / Face / Body selector beside Show in the part and assembly windows. Each kind has its own pick distance (Settings: Point 14 px, Edge 10 px, General 4 px as before); Body picks a whole part or component and its hover outlines the whole body. The Faces / Edges / Points toggles of the Mate panel are replaced by the bar. Tools that pick several kinds take the bar back from Body to General. Tested in `test_view3d.py`, `test_mate_panel_ui.py`, `test_lab_highlight.py`.
 - 2026-11-27 `93808e9` **VW-1** One neutral 60 % grey (#999999) in place of the colours (an assembly's six in rotation), an orange (#ff7300) outline under the cursor in the part window and the assembly (the assembly's fill-on-hover is gone), a blue (#00b4ff) fill on the selected face, and a soft shadow on the floor under the part. All of it is in File > Settings > 3D View (hover and shadow on by default, three colours); a colour set on a part or component still wins. New file `view3d.py`; lighting a little brighter. The shadow is a picture (not drawn above about 900 000 triangles, and not in the simulation windows). The three colours are registered in `design/theme/palette.json`. Tested in `test_view3d.py`, `test_asm_baked_outlines.py`.
+
+---
+
+## PRT: Part window (sketch and features)
+
+Design: `planning/design/side-panels/README.md`. Asked for by Ian, 2026-12-11.
+
+### Open
+
+- **PRT-2** *(limit)* The Add Relation / Dimension panel (PRT-1) has been built and tested **only headless** (simulated clicks and the panel's own buttons, on a Linux machine, with screenshots of the panel); it has not been seen or clicked on Ian's Windows screen. Not tried: a real mouse in the sketch while the panel is open, the panel at his window size and display scale, the 3D view's lit picks on his graphics card. Not done on purpose: the **Equations**, **Configurations** and **Display** tabs are untouched; the assembly's 2D sketch and the other windows' sketch tools still use their own pop-ups. *Fixed when:* Ian uses Add Relation and Dimension on a real sketch (a rectangle with the usual relations and dimensions, an Equal on three lines, an angle between crossing lines) and says what is wrong or missing.
+
+### Done
+
+- 2026-12-12 `HASH` **PRT-1** (asked for by Ian, Fri 23:27; "no ribbon drop-downs ... by clicking top ribbon it should open the side panel", 23:36; "go for stage 1 through 4 ... run full tests ... then push to dev", 23:53) **Add Relation and Dimension in a Part sketch work in a side panel, the way an assembly's Mate panel does.** The two ribbon buttons are plain (no drop-down arrow); pressing one opens the left panel with no type chosen; the types are buttons with icons; one labelled box per item (two for most, one for Fix, Radius and Diameter, a line fills Horizontal / Vertical / Length's only box while a point asks for a second, **Equal takes as many as you like**); a prompt line and "n of m"; click a box to pick that one again, its cross drops it, clicking a picked item takes it back; OK adds and keeps the panel open (green "added" line), OK with nothing picked closes it; Cancel and Esc close it; a dimension's value, name, Driven and the acute / obtuse choice of an angle are in the panel instead of pop-ups. Items selected before pressing the button fill the boxes. The rules moved to `sketch_rel.py` (no Qt), the panel is drawn by `sketch_rel_ui.py` from `SketchEditor.panel_info()`, 18 new drawings (`sketch_rel_icons.py`, `sr_<type>`) are registered by the icon kit in the core. Pierce is now a type in the Add Relation panel. The old click-by-click path (`ed.reset_tool("horizontal")` and clicks) still works for code and tests. *Checked by* `test_sketch_panel.py` (new, 175 checks: the rules for all 18 types, box counts and labels, Equal growing, re-pick / drop / clear, type switching, selection fill, OK / Cancel / Esc, values, formulas, Driven, angle sectors, the panel surviving a rebuild, leaving the sketch; no drop-down on either button) and the existing sketch tests updated for the new flow (`test_sketch.py`, `test_sketch_ext_ui.py`). Not tried on Ian's screen: PRT-2.
 
 ---
 

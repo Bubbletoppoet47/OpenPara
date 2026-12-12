@@ -52,6 +52,8 @@ for order in (("path", "profile"), ("profile", "path")):
     ed.press(*ed.to_screen(np.array([[1.0, 1.0, 0.0]]))[0])
     assert ed.picks == [("pt", cp)], ed.picks
     ed.press(*p)
+    assert ed.panel is not None and len(ed.picks) == 2, ed.picks           # two picks are in the boxes: nothing is made until OK
+    assert ed.panel_ok()
     m = ed.m
     assert len(m.ext) == 1 and m.ext[0]["kind"] in ("pt", "pierce"), (m.ext, MSG[-4:])
     cs = [c for c in m.cons if c.get("pierce")]
@@ -67,7 +69,7 @@ for order in (("path", "profile"), ("profile", "path")):
     assert ln_key and ln_key[0] == "ln" and len(ed.m.ext) == 1 and ed.m.ext[0]["kind"] == "ln"
     cp = next(iter(ed.m.cis.values()))["c"]
     ed.reset_tool("pierce"); ed.picks = [("pt", cp), ln_key]
-    ed.try_apply()
+    ed.try_apply()                                                           # (the old click-by-click path still works without the panel)
     assert len(ed.m.ext) == 1 and ed.m.ext[0]["kind"] == "pierce", (ed.m.ext, MSG[-2:])
     assert math.dist(ed.m.pts[cp], (5, 0)) < 1e-6
     # a plain click with the Select tool on an unused other-sketch line brings it in and is removed again when something else is clicked
@@ -80,6 +82,7 @@ for order in (("path", "profile"), ("profile", "path")):
     q = ed.to_screen(np.array([[3.0, 1.0, 0.0]]))[0]
     ed.press(*q)                                                             # a circle of this sketch (not a point)
     ed.press(*p)
+    ed.panel_ok()
     assert any("line against a line" in t or "degrees of freedom" in t for t in MSG[-3:]), MSG[-3:]
     n_ext = len(ed.m.ext)
     ed.reset_tool("select"); ed.prune_ext()
@@ -99,6 +102,7 @@ end = next(i for i, q in m.pts.items() if abs(q[0] - 8) < 1e-9)
 w.relation_command("pierce")
 ed.press(*ed.to_screen(np.array([[8.0, 3.0, 0.0]]))[0])
 ed.press(*ed.to_screen(np.array([[10.0, 0.0, 0.0]]))[0] + np.array([0.0, 0.0]))          # the circle, seen end-on near the +x crossing
+ed.panel_ok()
 m = ed.m
 assert len(m.ext) == 1 and m.ext[0]["kind"] == "pierce", (m.ext, MSG[-3:])
 assert ed.choose is not None and len(ed.choose["hits"]) == 2, ed.choose

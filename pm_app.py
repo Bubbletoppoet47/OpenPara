@@ -28,6 +28,7 @@ import sketch_tables
 import evaluate
 import config_panels
 import sketch_edit
+import sketch_rel_ui
 import icons
 import icon_set
 import nav
@@ -191,13 +192,8 @@ class MainWindow(QMainWindow):
             (None, "┄", "Construction", "Make the selected lines / arcs / circles construction geometry (or normal again)", lambda: self.ed.command_construction()),
             (None, "⤓", "Convert\nEntities", "Copy the edges of the part that lie in this plane into the sketch", lambda: self.ed.command_convert()),
             "|",
-            ("menu_rel", "⟂", "Add\nRelation", "Select entities then pick a relation - or pick the relation then click entities", [
-                ("Horizontal", "horizontal"), ("Vertical", "vertical"), ("Parallel", "parallel"), ("Perpendicular", "perpendicular"),
-                ("Collinear", "collinear"), ("Coincident", "coincident"), ("Concentric", "concentric"), ("Tangent", "tangent"),
-                ("Equal", "equal"), ("Fix", "fixed"), ("Midpoint", "midpoint"), ("Pierce (other sketch)", "pierce")]),
-            ("menu_rel", "↔", "Dimension", "Click the entities, then type a value, a symbol or an equation (e.g. Width/2)", [
-                ("Horizontal", "dim_h"), ("Vertical", "dim_v"), ("Length / distance", "dim_len"), ("Radius", "dim_rad"),
-                ("Diameter", "dim_dia"), ("Angle", "dim_ang")]),
+            ("panel_rel", "⟂", "Add\nRelation", "Open the Add Relation panel: choose the relation, click what it applies to, press OK", lambda: self.relation_panel("rel")),
+            ("panel_dim", "↔", "Dimension", "Open the Dimension panel: choose the type, click the items, type the value, press OK", lambda: self.relation_panel("dim")),
         ]), "Sketch")
         self.ribbon.addTab(self.ribbon_page([
             ("mass", "⚖", "Mass\nProperties", "Mass, volume, center of mass and moments of inertia", lambda: self.mass_open()),
@@ -425,10 +421,13 @@ class MainWindow(QMainWindow):
             b.setMinimumWidth(66)
             b.setMinimumHeight(70)
             b.setStyleSheet("QToolButton{font-size:11px; padding:2px;} QToolButton:disabled{color:#a0a0a0;}")
-            if key in ("menu", "menu_cmd", "menu_rel"):
+            if key in ("menu", "menu_cmd"):
                 self.make_menu(b, key, glyph, text, fn)
                 lay.addWidget(b)
                 continue
+            if key in ("panel_rel", "panel_dim"):                # opens the side panel; lit while that panel is open (sync_tool)
+                b.setCheckable(True)
+                b.setStyleSheet(b.styleSheet() + " QToolButton:checked{background:#cfe3fb; border:1px solid #6aa0e0;}")
             if key and key.startswith("tool_"):
                 b.setCheckable(True)
                 b.setAutoExclusive(True)
@@ -465,10 +464,7 @@ class MainWindow(QMainWindow):
             if kind == "menu_cmd":
                 what()
                 return
-            if kind == "menu_rel":
-                self.relation_command(what)
-            else:
-                self.set_tool(what)
+            self.set_tool(what)
             state["last"] = (label, what)
             if b.icon().isNull():
                 b.setText(f"{glyph}\n{label.replace(' ', chr(10), 1) if len(label) > 11 else label}")
@@ -537,8 +533,19 @@ class MainWindow(QMainWindow):
         self.ed.say_prompt()
         self.ed.redraw()
 
+    def relation_panel(self, group):
+        """The Add Relation ("rel") / Dimension ("dim") ribbon button: the side panel opens, with no type chosen (items selected in the sketch fill its boxes).
+        Pressing the button of a panel that is open leaves it as it is."""
+        if self.ed is None or not self.ed.active:
+            return
+        if self.ed.panel is not None and self.ed.panel["group"] == group:
+            self.left.setCurrentIndex(1)
+        else:
+            self.ed.open_panel(group)
+        self.sync_tool()
+
     def relation_command(self, name):
-        """Add Relation / Dimension: with entities already selected the relation is made at once, else click the entities."""
+        """Open the Add Relation / Dimension panel with the type `name` already chosen (no click on the sketch has to be made first)."""
         if self.ed is None or not self.ed.active:
             return
         self.ed.start_relation(name)
@@ -559,6 +566,11 @@ class MainWindow(QMainWindow):
         for mb, names in self.menu_btns.items():
             if mb.isCheckable():
                 mb.setChecked(t in names)
+        open_group = self.ed.panel["group"] if self.ed is not None and self.ed.panel is not None else None
+        for key, g in (("panel_rel", "rel"), ("panel_dim", "dim")):                  # the Add Relation / Dimension buttons: lit while their panel is open
+            b = self.act.get(key)
+            if b is not None and b.isChecked() != (open_group == g):
+                b.setChecked(open_group == g)
 
     def undo_pop(self):
         if self.undo:
@@ -588,6 +600,9 @@ class MainWindow(QMainWindow):
         self.created_new = None
         if self.ed is not None and self.ed.active:
             self.ed.end()
+        self.b_ok.setVisible(True)                        # (the Add Relation / Dimension panel hides them)
+        self.b_cancel.setVisible(True)
+        self.sync_tool()
         self.mode_label.setText("Editing Part")
         self.left.setCurrentIndex(0)
         self.ribbon.setCurrentIndex(0)
@@ -1522,6 +1537,12 @@ class MainWindow(QMainWindow):
 
     def show_props(self):
         self.clear_props()
+        panel = self.ed is not None and self.ed.active and self.ed.panel is not None
+        self.b_ok.setVisible(not panel)                            # the Add Relation / Dimension panel has its own OK and Cancel
+        self.b_cancel.setVisible(not panel)
+        if panel:
+            self.panel_widgets = sketch_rel_ui.fill(self, self.ed)
+            return
         d = self.doc
         f = d.feature(self.sel) if self.sel else None
         box = QWidget()

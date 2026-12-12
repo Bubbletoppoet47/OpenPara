@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBo
 
 import sk_dimlines
 import sketch_ext
+import sketch_rel as sr
 import sk_tools as sk
 import suggest
 import settings
@@ -193,57 +194,8 @@ def ask_yes(parent, title, text):
     return QMessageBox.question(parent, title, text) == QMessageBox.StandardButton.Yes
 
 
-# ---------------------------------------------------------------------------------------------------- which picks complete a relation (as in the old sketcher)
-def make_constraint(tool, picks):
-    """Do the picked entities complete the tool?  -> refs, 'more' or None (invalid)."""
-    k = [p[0] for p in picks]
-    if tool in ("horizontal", "vertical", "dim_h", "dim_v", "dim_len"):
-        if k == ["ln"]:
-            return picks
-        if k == ["pt"]:
-            return "more"
-        if k == ["pt", "pt"] and picks[0] != picks[1]:
-            return picks
-        return None
-    if tool in ("parallel", "perpendicular", "collinear"):
-        if k == ["ln"]:
-            return "more"
-        return picks if k == ["ln", "ln"] and picks[0] != picks[1] else None
-    if tool == "equal":
-        if len(k) == 1:
-            return "more" if k[0] in ("ln", "ci", "ar") else None
-        lines = all(x == "ln" for x in k)
-        rounds = all(x in ("ci", "ar") for x in k)
-        return picks if (lines or rounds) and len(set(picks)) == len(picks) else None
-    if tool == "concentric":
-        if len(k) == 1:
-            return "more" if k[0] in ("ci", "ar") else None
-        return picks if k[1] in ("ci", "ar") and picks[0] != picks[1] else None
-    if tool == "tangent":
-        if len(k) == 1:
-            return "more" if k[0] in ("ln", "ci", "ar", "sp") else None
-        if "sp" in k:                                     # a spline end with a line, an arc or another spline
-            return picks if all(x in ("sp", "ln", "ar") for x in k) and picks[0] != picks[1] else None
-        return picks if sorted(["ln" if x == "ln" else "c" for x in k]) == ["c", "ln"] else None
-    if tool == "coincident":
-        if len(k) == 1:
-            return "more" if k[0] in ("pt", "ln", "ci", "ar") else None
-        if "pt" not in k or picks[0] == picks[1]:
-            return None
-        return picks
-    if tool == "fixed":
-        return picks if k == ["pt"] else None
-    if tool == "midpoint":
-        if len(k) == 1:
-            return "more" if k[0] in ("pt", "ln") else None
-        return picks if sorted(k) == ["ln", "pt"] else None
-    if tool in ("dim_rad", "dim_dia"):
-        return picks if k in (["ci"], ["ar"]) else None
-    if tool == "dim_ang":
-        if k == ["ln"]:
-            return "more"
-        return picks if k == ["ln", "ln"] and picks[0] != picks[1] else None
-    return None
+# ---------------------------------------------------------------------------------------------------- which picks complete a relation
+make_constraint = sr.make_constraint          # the rules are in sketch_rel.py (the side panel of Add Relation / Dimension uses them too)
 
 
 # ---------------------------------------------------------------------------------------------------- the drawing tools: clicks needed and the geometry builder
@@ -272,6 +224,7 @@ DRAW = {                                   # name: (clicks, builder(model, specs
 }
 CHAIN = {"line": False, "centerline": True}
 EDIT = ("trim", "fillet", "mirror", "convert")
+PANEL_TOOLS = ("relation", "dimension", "pierce") + CONSTRAINTS + DIMS      # the tools of the Add Relation / Dimension panel ("relation" / "dimension": no type chosen yet)
 ALL_TOOLS = ("select", "box_select") + tuple(CHAIN) + tuple(DRAW) + ("spline",) + EDIT + CONSTRAINTS + DIMS
 
 
@@ -290,6 +243,9 @@ class SketchEditor:
         self.snapped = None               # "pt" / "on" / None
         self.sel = []                     # selected keys: ("pt", id) ("ln", id) ("ci", id) ("ar", id) ("con", id)
         self.picks = []                   # picks of the relation / dimension tool in progress
+        self.panel = None                 # the Add Relation / Dimension side panel while it is open (see open_panel)
+        self.last_error = ""              # why the last apply() made nothing (the panel shows it)
+        self.last_note = ""               # a warning about what the last apply() made (conflicting, redundant)
         self.press_px = None
         self.box = None                   # selection box being dragged on empty space
         self.press_first = False
@@ -368,6 +324,8 @@ class SketchEditor:
         except Exception:
             pass
         self.choose = None
+        self.panel = None
+        self.angle_prev = None
         self.sk_id, self.pending, self.cursor, self.sel, self.picks = None, [], None, [], []
         self.box = None
         self.hide_band()
@@ -381,6 +339,8 @@ class SketchEditor:
     def reset_tool(self, name):
         self.tool, self.pending, self.picks, self.host, self.axis_wait = name, [], [], None, False
         self.arc_acc, self.arc_last = 0.0, None
+        if self.panel is not None and name not in PANEL_TOOLS:         # any other tool ends the Add Relation / Dimension panel
+            self.close_panel()
 
     # ------------------------------------------------------------------ camera maths
     def matrix(self):
@@ -655,6 +615,11 @@ class SketchEditor:
             self.commit(lambda m: sk.mirror(m, ents, key[1]))
             self.reset_tool("select")
             self.app.sync_tool()
+            return True
+        if self.panel is not None and t in PANEL_TOOLS:
+            key = self.pick_any(px, py, kinds=sr.pick_kinds(self.panel["type"]))
+            if key is not None:
+                self.panel_pick(key)
             return True
         if t in CONSTRAINTS or t in DIMS or t == "pierce":
             key = self.pick_any(px, py, kinds=("pt", "ln", "ci", "ar") + (("sp",) if t == "tangent" else ()))
@@ -989,6 +954,8 @@ class SketchEditor:
                          if self.pending else "Click the first point of the spline.")
         elif t == "arc_tangent":
             self.app.say(DRAW[t][2][min(len(self.pending), 1)])
+        elif self.panel is not None and t in PANEL_TOOLS:
+            self.app.say(sr.prompt(self.panel["type"], self.panel["group"], self.picks)[0] + ".")
         elif t == "pierce":
             self.app.say("Pierce: click a point of this sketch, then a line, arc, circle or point of another SHOWN sketch (it is held where it passes "
                          "through this plane).")
@@ -1041,37 +1008,48 @@ class SketchEditor:
         c["off"] = [round(pos[0] - base[0], 4), round(pos[1] - base[1], 4)]
         self.redraw_label(c["id"])
 
-    def choose_angle(self, refs):
-        """(s1, s2, eps, value) for a new angle dimension.  When the two lines cross, a dialog asks which angle is meant (acute / obtuse), with
-        the chosen sector lit on the sketch; the side under the cursor is the suggestion."""
+    def angle_options(self, refs, kind=None):
+        """The sectors an angle dimension of these two lines can measure.  -> (s1, s2, eps, value, info).
+        info is None when there is only one angle (the lines are parallel, or cross at 90 degrees); else {"acute", "obtuse", "kind", "pick_for"}: the two
+        values, the one that is meant ("acute" / "obtuse": `kind`, or the side under the cursor) and pick_for(kind) = the sector (s1, s2) of a kind."""
         m = self.m
         s1, s2, eps, val = m.angle_default(refs, hint=self.cursor)
         if m.line_intersection(refs) is None:
-            return s1, s2, eps, val
+            return s1, s2, eps, val, None
         combos = [(a, b) for a in (1, -1) for b in (1, -1)]
         vals = {c: m._sector(refs, *c)[0] for c in combos}
         acute = min(vals.values())
         obtuse = 180.0 - acute
         if abs(acute - 90.0) < 1e-6:
-            return s1, s2, eps, val
-        want = "acute" if val <= 90.0 + 1e-9 else "obtuse"
+            return s1, s2, eps, val, None
+        want = kind or ("acute" if val <= 90.0 + 1e-9 else "obtuse")
 
-        def pick_for(kind):
-            ok = [c for c in combos if (vals[c] <= 90.0 + 1e-9) == (kind == "acute")]
+        def pick_for(k):
+            ok = [c for c in combos if (vals[c] <= 90.0 + 1e-9) == (k == "acute")]
             return (s1, s2) if (s1, s2) in ok else ok[0]
+        a_, b_ = pick_for(want)
+        v, e = m._sector(refs, a_, b_)
+        return a_, b_, e, v, {"acute": acute, "obtuse": obtuse, "kind": want, "pick_for": pick_for}
+
+    def choose_angle(self, refs):
+        """(s1, s2, eps, value) for a new angle dimension.  When the two lines cross, a dialog asks which angle is meant (acute / obtuse), with
+        the chosen sector lit on the sketch; the side under the cursor is the suggestion.  (The side panel asks in the panel instead: see panel_info.)"""
+        s1, s2, eps, val, info = self.angle_options(refs)
+        if info is None:
+            return s1, s2, eps, val
 
         def preview(kind):
-            self.angle_prev = (pick_for(kind), refs)
+            self.angle_prev = (info["pick_for"](kind), refs)
             self.redraw()
         try:
-            kind = ask_angle(self.app, acute, obtuse, want, preview)
+            kind = ask_angle(self.app, info["acute"], info["obtuse"], info["kind"], preview)
         finally:
             self.angle_prev = None
             self.redraw()
         if kind is None:
             return None
-        a, b = pick_for(kind)
-        v, e = m._sector(refs, a, b)
+        a, b = info["pick_for"](kind)
+        v, e = self.m._sector(refs, a, b)
         return a, b, e, v
 
     def change_angle(self, cid):
@@ -1128,29 +1106,39 @@ class SketchEditor:
         self.picks = []
         self.prune_ext()
 
-    def apply(self, tool, refs):
+    def apply(self, tool, refs, dim=None):
+        """Make the relation / dimension.  A dimension asks for its value in a dialog, unless `dim` (what the side panel holds) answers it:
+        {"text": what was typed, "driven": bool, "angle": "acute" / "obtuse" / None}.  -> True when it was made; else False, and self.last_error says why."""
         m = self.m
         kw = {}
+        self.last_error, self.last_note = "", ""
         if tool == "fixed":
             kw["xy"] = tuple(m.pts[refs[0][1]])
         if tool in DIMS:
             if tool == "dim_ang":
-                ch = self.choose_angle(refs)
-                if ch is None:
-                    self.picks = []
-                    self.redraw()
-                    return
-                s1, s2, eps, cur = ch
+                if dim is None:
+                    ch = self.choose_angle(refs)
+                    if ch is None:
+                        self.picks = []
+                        self.redraw()
+                        return False
+                    s1, s2, eps, cur = ch
+                else:
+                    s1, s2, eps, cur, _info = self.angle_options(refs, dim.get("angle"))
                 kw.update(s1=s1, s2=s2, eps=eps)
             else:
                 cur = m.measure(tool, refs)
             nxt = m.next_dim_name(tool, list(self.app.doc.params))
             choice = {"driven": False}
-            txt = ask_dim(self.app, "Dimension " + nxt + ("" if tool == "dim_ang" else f"  ({unitctl.length_unit()})"),
-                          f"{disp(cur, tool):.8g}", list(m.params), names=self.suggest_names, driven=choice, default_name=nxt)
-            if txt is None:
-                return
-            if choice is not None and choice["driven"]:
+            if dim is None:
+                txt = ask_dim(self.app, "Dimension " + nxt + ("" if tool == "dim_ang" else f"  ({unitctl.length_unit()})"),
+                              f"{disp(cur, tool):.8g}", list(m.params), names=self.suggest_names, driven=choice, default_name=nxt)
+                if txt is None:
+                    return False
+            else:
+                txt = str(dim.get("text", "")).strip()
+                choice["driven"] = bool(dim.get("driven"))
+            if choice["driven"]:
                 # a driven dimension only measures: the box held its name; the value is what the geometry has now
                 used = set(m.params) | set(self.app.doc.params) | {c.get("name") for c in m.cons}
                 kw["value"] = cur
@@ -1160,8 +1148,9 @@ class SketchEditor:
                 try:
                     expr, val = self.dim_from_text(m, txt, cur, tool)
                 except ValueError as ex:
+                    self.last_error = str(ex)
                     self.app.say(str(ex))
-                    return
+                    return False
                 kw["value"] = val
                 kw["name"] = expr if expr and expr.isidentifier() else nxt
                 if expr:
@@ -1184,14 +1173,21 @@ class SketchEditor:
             if make_driven:
                 mm.set_driven(c["id"], True)
 
+        self.last_con = None
         self.commit(build, refresh=False)
+        if self.last_con is None:                                # the edit failed (commit said why and took it back)
+            self.last_error = "That could not be added."
+            return False
         rep = self.rep
         if rep is not None and self.last_con in rep.conflicts:
+            self.last_note = "That conflicts with the existing relations (shown red)."
             self.app.say("Warning: that conflicts with the existing relations (shown red).")
         elif rep is not None and self.last_con in rep.redundant:
+            self.last_note = "That is redundant: other relations already imply it."
             self.app.say("Note: that is redundant (already implied by other relations).")
         self.app.doc.store_sketch(self.sk_id)
         self.app.update_all(keep_props=False, light=True)
+        return True
 
     last_con = None
 
@@ -1289,7 +1285,9 @@ class SketchEditor:
 
     def cancel(self):
         """Esc: drop the shape / relation being made; else go back to the select tool; else leave the sketch."""
-        if self.tool == "spline" and len(self.pending) >= 2:
+        if self.panel is not None:
+            self.panel_escape()
+        elif self.tool == "spline" and len(self.pending) >= 2:
             self.finish_spline()                                  # Esc ends a spline that has points (like ending a line chain), it does not throw it away
         elif self.pending or self.picks or self.axis_wait:
             self.pending, self.picks, self.host, self.axis_wait = [], [], None, False
@@ -1301,26 +1299,271 @@ class SketchEditor:
             self.app.leave_sketch()
 
     def start_relation(self, name):
-        """Add Relation / Dimension from the ribbon: entities that are already selected are used at once."""
-        self.reset_tool(name)
-        self.picks = [k for k in self.sel if k[0] in ("pt", "ln", "ci", "ar") or (k[0] == "sp" and name == "tangent")]
-        if name == "pierce":
-            if len(self.picks) >= 2:
-                self.picks = self.picks[:2]
-                self.try_apply()
-                return
-            self.picks = []
-            self.say_prompt()
+        """Open the Add Relation / Dimension panel with this type already chosen (the ribbon buttons open it with no type chosen: open_panel)."""
+        self.open_panel(sr.group_of(name), name)
+
+    # ------------------------------------------------------------------ the Add Relation / Dimension side panel
+    # The ribbon buttons only open the panel.  The panel holds the type (buttons with icons), one box per pick, the value of a dimension and OK / Cancel /
+    # Clear picks, like the Mate panel of an assembly.  The editor keeps the state (self.panel and self.picks); pm_app.show_props draws it
+    # (sketch_rel_ui.py) from panel_info(); the rules of what a type takes are in sketch_rel.py.
+    def open_panel(self, group, type_=None):
+        """Add Relation (group "rel") or Dimension ("dim") from the ribbon.  Items already selected in the sketch (or picked in the panel that was open
+        for the other group) go into the boxes."""
+        carry = list(self.picks) if self.panel is not None else []
+        self.reset_tool(type_ or ("relation" if group == "rel" else "dimension"))
+        pre = []
+        for k in carry or [k for k in self.sel if k[0] in sr.pick_kinds(type_)]:
+            if k not in pre:
+                pre.append(k)
+        if type_ is None:
+            keep = []
+            for k in pre:
+                if sr.fits_any(group, keep + [k]):
+                    keep.append(k)
+        else:
+            keep, _ = sr.trim_for(type_, pre)
+        self.panel = {"group": group, "type": type_, "target": None, "value": None, "dname": None, "driven": False, "angle": None,
+                      "done": "", "error": "", "note": ""}
+        self.picks = keep
+        self.sel = [k for k in self.sel if k not in keep]
+        if len(pre) > len(keep):
+            self.panel["error"] = f"{len(pre) - len(keep)} of the selected items do not fit{' ' + sr.NAMES[type_] if type_ else ''} and were left out."
+        self.app.left.setCurrentIndex(1)
+        self.app.sync_tool()
+        self.panel_refresh()
+
+    def close_panel(self):
+        """End the panel: the picks are dropped (what was added stays) and the sketch's own table comes back."""
+        if self.panel is None:
             return
+        self.panel = None
+        self.picks, self.hl, self.angle_prev = [], set(), None
+        if self.tool in PANEL_TOOLS:
+            self.tool = "select"
+        self.prune_ext()
+        self.app.sync_tool()
+        self.app.show_props()
+        self.redraw()
+
+    def panel_refresh(self):
+        """Draw the panel again (and the lit picks, the angle sector, the prompt)."""
+        p = self.panel
+        if p is None:
+            return
+        self.angle_prev = None
+        if p["type"] == "dim_ang" and sr.ready("dim_ang", self.picks) and self.m is not None:
+            s1, s2, _e, _v, info = self.angle_options(self.picks, p["angle"])
+            if info is not None:
+                self.angle_prev = ((s1, s2), list(self.picks))
+        self.app.show_props()
+        self.redraw()
+        self.say_prompt()
+
+    def panel_set_type(self, t):
+        p = self.panel
+        if p is None or t == p["type"]:
+            return
+        if t not in sr.GROUPS[p["group"]]:
+            raise ValueError(f"{t} is not a {sr.TITLES[p['group']]} type")
+        self.picks, dropped = sr.trim_for(t, self.picks)
+        self.tool = t
+        p.update(type=t, target=None, done="", note="", value=None, dname=None, driven=False, angle=None,
+                 error=f"{dropped} pick{'s' if dropped > 1 else ''} did not fit {sr.NAMES[t]} and {'were' if dropped > 1 else 'was'} dropped." if dropped else "")
+        if dropped:
+            self.prune_ext()
+        self.app.sync_tool()
+        self.panel_refresh()
+
+    def panel_pick(self, key):
+        """A click on the sketch (or a pick made by a test): into the box that is waiting, or - after a click on a box - that box."""
+        p = self.panel
+        if p is None:
+            return
+        new, note = sr.add_pick(p["type"], p["group"], self.picks, key, p["target"])
+        if new is None:
+            p["error"] = note
+            self.app.say(note)
+            self.app.show_props()
+            return
+        self.picks = new
+        p.update(error=note, done="", note="", value=None, dname=None, angle=None, target=None)
+        self.prune_ext()
+        self.panel_refresh()
+
+    def panel_drop(self, k):
+        """The cross of box k: take that pick back."""
+        p = self.panel
+        if p is None or not (0 <= k < len(self.picks)):
+            return
+        del self.picks[k]
+        p.update(error="", done="", note="", value=None, dname=None, angle=None, target=None)
+        self.prune_ext()
+        self.panel_refresh()
+
+    def panel_repick(self, k):
+        """A click on box k: the next click on the sketch goes into that box."""
+        p = self.panel
+        if p is None:
+            return
+        p["target"] = k if k < len(self.picks) else None
+        p["error"] = ""
+        self.app.show_props()
+        self.app.say(f"Click the item for the {sr.slots(p['type'], self.picks)[k][0].lower()}." if k < len(self.picks) else "Click the next item.")
+
+    def panel_clear(self):
+        p = self.panel
+        if p is None:
+            return
+        self.picks, self.hl = [], set()
+        p.update(error="", done="", note="", value=None, dname=None, driven=False, angle=None, target=None)
+        self.prune_ext()
+        self.panel_refresh()
+
+    def panel_escape(self):
+        """Esc: drop the picks; with none, close the panel."""
         if self.picks:
-            res = make_constraint(name, self.picks)
-            if res is None:
-                self.picks = []
-                self.app.say("The selection does not fit; click the entities one at a time.")
-            elif res != "more":
-                self.try_apply()
-                return
-        self.app.say({"fixed": "Click a point to fix.", "midpoint": "Click a point, then a line."}.get(name, "Click the entities."))
+            self.panel_clear()
+        else:
+            self.close_panel()
+            self.app.say("Closed.")
+
+    def panel_cancel(self):
+        """The Cancel button: close the panel (relations and dimensions already added stay)."""
+        self.close_panel()
+        self.app.say("Closed. Relations and dimensions already added are kept.")
+
+    def panel_set_value(self, text):
+        p = self.panel
+        if p is not None:
+            p["dname" if p["driven"] else "value"] = text
+
+    def panel_set_driven(self, on):
+        p = self.panel
+        if p is not None:
+            p["driven"] = bool(on)
+            p["error"] = ""
+            self.app.show_props()
+
+    def panel_set_angle(self, kind):
+        p = self.panel
+        if p is not None and kind in ("acute", "obtuse"):
+            p.update(angle=kind, value=None, error="")
+            self.panel_refresh()
+
+    def panel_dim(self):
+        """What the dimension's boxes hold, for apply(): {"text", "driven", "angle"}; None when the type is not a dimension or is not ready."""
+        p = self.panel
+        if p is None or p["type"] not in DIMS or not sr.ready(p["type"], self.picks):
+            return None
+        d = self.dim_defaults()
+        txt = (p["dname"] if p["dname"] is not None else d["name"]) if p["driven"] else (p["value"] if p["value"] is not None else d["text"])
+        return {"text": txt, "driven": p["driven"], "angle": p["angle"] or (d["angle"]["kind"] if d["angle"] else None)}
+
+    def dim_defaults(self):
+        """The suggested value text, the new dimension's name and - for an angle of two crossing lines - the two sectors, for the picks now in the panel."""
+        p, m = self.panel, self.m
+        tool, refs = p["type"], list(self.picks)
+        info = None
+        if tool == "dim_ang":
+            _s1, _s2, _e, cur, info = self.angle_options(refs, p["angle"])
+        else:
+            cur = m.measure(tool, refs)
+        return {"cur": cur, "text": f"{disp(cur, tool):.8g}", "name": m.next_dim_name(tool, list(self.app.doc.params)), "angle": info}
+
+    def panel_ok(self):
+        """OK: add what is picked and stay in the panel for the next one (same type, empty boxes).  With nothing picked it closes the panel."""
+        p = self.panel
+        if p is None:
+            return False
+        if not self.picks:
+            self.close_panel()
+            self.app.say("Closed.")
+            return False
+        tool = p["type"]
+        word = "relation" if p["group"] == "rel" else "dimension"
+        if tool is None:
+            p["error"] = f"Choose a {word} type first."
+            self.app.say(p["error"])
+            self.app.show_props()
+            return False
+        res = make_constraint(tool, self.picks)
+        if res is None or res == "more":
+            p["error"] = sr.prompt(tool, p["group"], self.picks)[0] + "." if res == "more" else "These picks do not fit " + sr.NAMES[tool] + ": clear them and pick again."
+            self.app.say(p["error"])
+            self.app.show_props()
+            return False
+        if tool == "pierce":
+            msg = self.pierce_apply()
+            if isinstance(msg, str):
+                p["error"] = msg
+                self.app.say(msg)
+                self.app.show_props()
+                return False
+            self.last_note = ""
+            self.app.say("Pierce relation added: the point follows where the other sketch's geometry passes through this plane.")
+            self.app.update_all(keep_props=False, light=True)
+        elif not self.apply(tool, res, dim=self.panel_dim() if tool in DIMS else None):
+            p["error"] = self.last_error or "That could not be added."
+            self.app.show_props()
+            return False
+        title = (sr.NAMES[tool] + (" dimension" if tool in DIMS else " relation")) if tool != "pierce" else "Pierce relation"
+        self.picks, self.hl = [], set()
+        p.update(done=f"{title} added", error="", note=self.last_note, value=None, dname=None, driven=False, angle=None, target=None)
+        self.prune_ext()
+        self.panel_refresh()
+        self.app.say(f"{title} added. Pick the next items, or press OK with nothing picked to close.")
+        return True
+
+    def describe_key(self, key):
+        """What a picked item is, for its box."""
+        m = self.m
+        k, i = key
+        u = unitctl.length_unit()
+        try:
+            ext = " (other sketch)" if key in sketch_ext.ext_keys(m) else ""
+            if k == "pt":
+                x, y = m.pts[i]
+                return f"Point ({disp(x):.4g}, {disp(y):.4g}){ext}"
+            if k == "ln":
+                a, b = m.line_pts(i)
+                return f"Line, length {disp(math.hypot(b[0] - a[0], b[1] - a[1])):.4g} {u}{ext}"
+            if k == "ci":
+                return f"Circle, diameter {disp(2 * m.cis[i]['r']):.4g} {u}"
+            if k == "ar":
+                return f"Arc, radius {disp(sk.arc_span(m, i)[1]):.4g} {u}"
+            if k == "sp":
+                return "Spline"
+        except Exception:
+            pass
+        return f"{k} {i}"
+
+    def panel_info(self):
+        """Everything the panel draws, as plain data (None when the panel is closed)."""
+        p = self.panel
+        if p is None:
+            return None
+        tool, group, picks = p["type"], p["group"], list(self.picks)
+        boxes = []
+        for k, (label, hint, _ask) in enumerate(sr.slots(tool, picks)):
+            boxes.append({"k": k, "label": label, "hint": hint, "text": self.describe_key(picks[k]) if k < len(picks) else "",
+                          "active": (k == p["target"]) if p["target"] is not None else (k == len(picks))})
+        text, step = sr.prompt(tool, group, picks)
+        info = {"group": group, "title": sr.TITLES[group], "type": tool, "types": [(t, sr.NAMES[t], sr.HELP[t]) for t in sr.GROUPS[group]],
+                "boxes": boxes, "prompt": text, "step": step, "done": p["done"], "error": p["error"], "note": p["note"],
+                "ready": sr.ready(tool, picks), "picked": len(picks), "dim": None}
+        if tool in DIMS:
+            ang = tool == "dim_ang"
+            dim = {"ready": info["ready"], "driven": p["driven"], "angle": None, "text": "", "name": "",
+                   "label": "Name of the driven dimension" if p["driven"] else ("Angle (degrees)" if ang else unitctl.label("Value (mm)")),
+                   "measured": ""}
+            if info["ready"]:
+                d = self.dim_defaults()
+                dim["name"] = d["name"]
+                dim["measured"] = f"Now measures {d['text']}{'°' if ang else ' ' + unitctl.length_unit()}"
+                dim["angle"] = d["angle"]
+                dim["text"] = (p["dname"] if p["dname"] is not None else d["name"]) if p["driven"] else (p["value"] if p["value"] is not None else d["text"])
+            info["dim"] = dim
+        return info
 
     def command_construction(self):
         """Turn the selected lines / arcs / circles into construction geometry (or back, when they all are)."""
@@ -2029,7 +2272,7 @@ class SketchEditor:
             self._sink = None
 
     def _build_geo(self, m):
-        self._lit = set(self.hl)                 # what a selected dimension (or a selected table row) measures lights up
+        self._lit = set(self.hl) | set(self.picks)           # what a selected dimension (or a selected table row) measures, and what the panel has picked, lights up
         for k_, i_ in self.sel:
             if k_ == "con":
                 c_ = m.con_by_id(i_)

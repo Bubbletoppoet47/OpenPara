@@ -40,9 +40,14 @@ Ribbon > Sketch (drop-down groups: the button repeats the last choice, the arrow
   Slot: Straight, Centerpoint Straight, Centerpoint Arc, 3 Point Arc        Polygon (asks the number of sides)        Point
   Sketch Fillet (asks the radius, click the corner)    Trim Entities (click the piece to remove)
   Offset Entities / Mirror Entities / Sketch Pattern (Linear, Circular) / Move Entities / Convert Entities   (select first, then press)
-  Add Relation: Horizontal, Vertical, Parallel, Perpendicular, Collinear, Coincident, Concentric, Tangent, Equal, Fix, Midpoint
-  Dimension: Horizontal, Vertical, Length, Radius, Diameter, Angle -> click the entities, type a number, a symbol or an equation.
-  (Select entities first and then pick a relation/dimension and it is applied at once.)  Double-click a dimension label to edit it.
+  Add Relation and Dimension (two plain buttons, no drop-downs): each opens a side panel on the left, like the Mate panel of an assembly.
+    The panel lists the types as buttons with icons (Add Relation: Horizontal, Vertical, Parallel, Perpendicular, Collinear, Coincident,
+    Concentric, Tangent, Equal, Fix, Midpoint, Pierce.  Dimension: Horizontal, Vertical, Length / distance, Radius, Diameter, Angle), one
+    labelled box per item the type needs (Equal takes as many as you like) and a prompt line saying what to click next.  Click the items in the
+    sketch (items already selected when you press the button go into the boxes), click a box to pick that one again, press its cross to drop it.
+    OK adds the relation or dimension and keeps the panel open for the next one; OK with nothing picked (or Cancel, or Esc) closes it.
+    A dimension's value is typed in the panel: a number, a symbol name or an equation such as Length/2; tick Driven to measure instead.
+  Double-click a dimension label to edit it.
 Drawing snaps to existing points (shapes join) and onto lines/circles (a coincident relation is added).  Lines that are nearly horizontal or
 vertical get that relation.  Drag a point in Select mode and the solver moves the rest.  Colours: blue = has freedom, green = fully
 defined, red = conflicting relations, orange = selected, grey = construction.  Properties shows the degrees of freedom, a dimension

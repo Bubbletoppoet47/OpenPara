@@ -55,8 +55,10 @@ def _ensure():
         _loaded = True
         import icon_set          # the tree / tab drawings
         import icon_shapes       # the rest of the program's drawings
+        import sketch_rel_icons  # the Add Relation / Dimension panel of a sketch
         register(icon_shapes.CORE)
         icon_set.register_shapes()
+        sketch_rel_icons.register()
 
 
 def has(key):
