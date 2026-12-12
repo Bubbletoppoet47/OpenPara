@@ -39,7 +39,7 @@ for name, t in tabs.items():
     assert got == want[name], (name, got)
     assert [s.number for s in sorted(t.sections, key=lambda s: s.number)] == list(range(1, len(got) + 1))
     assert not hasattr(t, "handle_key"), name
-    # the outline: one node per section, the Details show the selected one only
+    # the steps: one ribbon button per section, the column shows the chosen one only
     ol = t.outline
     assert ol.keys() == [x.title for x in sorted(t.sections, key=sim_outline.rank)], (name, ol.keys())
     for k in ol.keys():
@@ -47,7 +47,7 @@ for name, t in tabs.items():
         app.processEvents()
         shown = [x.title for x in t.sections if x.isVisibleTo(t)]
         assert shown == [k], (name, k, shown)
-        assert ol.head.text() == f"Details of “{k}”"
+        assert ol.head.text() == f"{ol.nodes[k]['number']}   {k}" and ol.ribbon.current() == k
     s = t.sections[0]
     assert not s.toggle.isVisibleTo(t) and not s.sum_lbl.isVisibleTo(t), "no fold bar, no summary line in the Details"
 assert not hasattr(tabs["2D FEA"], "add_traction"), "Traction is gone"
@@ -105,8 +105,8 @@ for name, t in tabs.items():
     while pan is not None and not hasattr(pan, "default_w"):
         pan = pan.parent()
     assert pan is not None and pan.maximumWidth() >= 16000, "the side panel has no maximum width: drag the divider to widen it"
-    assert pan.outline is t.outline and t.outline.split.count() == 2
-    assert pan.layout().count() == 1, (name, "the Outline is all there is in the column: no strip under the Details")
+    assert pan.outline is t.outline and t.outline.ribbon.keys() == t.outline.keys(), "the ribbon has a button for each step"
+    assert pan.layout().count() == 1, (name, "the column is all there is in the panel: no strip under the page")
 mesh_sec = [x for x in fea.sections if x.title == "Mesh"][0]
 assert "Mesh" in texts(fea, "Mesh") and fea.e_h.parent() is not None
 assert mesh_sec.isAncestorOf(fea.e_h) and mesh_sec.isAncestorOf(fea.order_combo) and mesh_sec.isAncestorOf(fea.cb_auto)

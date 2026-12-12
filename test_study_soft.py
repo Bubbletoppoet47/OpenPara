@@ -75,9 +75,10 @@ assert ol is not None and ol.keys() == ["Inputs to vary", "Outputs to record", "
 lay_ = tab.panel.layout()
 assert lay_.indexOf(ol) == 0 and lay_.indexOf(tab.runbar) == lay_.count() - 1, "the Outline is on top and the Run bar stays pinned under everything"
 assert ol.current == ("Inputs to vary", None) and sections["Inputs to vary"].isVisibleTo(tab) and not sections["Outputs to record"].isVisibleTo(tab), "the Details show the selected step only"
-assert ol.head.text() == "Details of “Inputs to vary”"
+assert ol.head.text() == "1   Inputs to vary" and ol.ribbon.current() == "Inputs to vary"
+assert tab.layout().indexOf(ol.ribbon) == 1 and ol.ribbon.isVisibleTo(tab) and ol.ribbon.keys() == ol.keys(), "the ribbon of the steps is under the two bars on top"
 ol.select("Outputs to record"); flush()
-assert sections["Outputs to record"].isVisibleTo(tab) and not sections["Inputs to vary"].isVisibleTo(tab) and ol.head.text() == "Details of “Outputs to record”"
+assert sections["Outputs to record"].isVisibleTo(tab) and not sections["Inputs to vary"].isVisibleTo(tab) and ol.head.text() == "2   Outputs to record" and ol.ribbon.current() == "Outputs to record"
 ol.select("Inputs to vary"); flush()
 ol.sync()
 assert ol.marks.get("Inputs to vary") == "incomplete" and ol.marks.get("Outputs to record") == "ok", f"no input ticked yet: a question mark ({ol.marks})"

@@ -893,7 +893,7 @@ class CFDTab(sim_meshhost.Mesh2DHost, QWidget):
         lay0.addStretch(1)
 
         scroll = sim_ui.make_panel(left, [], 340)
-        sim_ui.outlinize(scroll, self, "cfd2d")
+        steps = sim_ui.outlinize(scroll, self, "cfd2d")    # the sections become the steps of a ribbon along the top, and the pages of the column
         self.canvas.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setChildrenCollapsible(False)
@@ -905,6 +905,7 @@ class CFDTab(sim_meshhost.Mesh2DHost, QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
+        sim_ui.add_ribbon(outer, steps)
         outer.addWidget(split, 1)
         row = QHBoxLayout()
         row.setContentsMargins(6, 2, 6, 2)

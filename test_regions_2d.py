@@ -146,7 +146,7 @@ ok(t.region_table.item(t.region_table.currentRow(), 0).data(Qt.ItemDataRole.User
 ok(t.regions.currentRow() == fr, "and of the list on the Geometry page")
 ok(t.outline.current is not None and t.outline.current[1] is not None and t.outline.current[1]["item"] is t.face_by_id(fr), "and its row is the selected row of the Outline")
 ok(t.props_lbl.text() == "<b>Properties of Region %d</b>" % (fr + 1) and abs(float(t.e_E.text()) - 68900.0) < 1, "the boxes show its numbers")
-ok(t.outline.head.text() == "Details of “Material and analysis”", f"the Details are those of the page: {t.outline.head.text()}")
+ok(t.outline.head.text() == "2   Material and analysis" and t.outline.ribbon.current() == "Material and analysis", f"the column shows the page of the step: {t.outline.head.text()}")
 # table -> view
 t.region_table.setCurrentCell(0, 0)
 settle()

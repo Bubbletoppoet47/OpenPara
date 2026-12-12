@@ -461,7 +461,7 @@ class BeamTab(QWidget):
             lay0.addWidget(s_)
         lay0.addStretch(1)
         scroll = sim_ui.make_panel(left, [], 340)
-        sim_ui.outlinize(scroll, self, "beam1d")
+        steps = sim_ui.outlinize(scroll, self, "beam1d")   # the sections become the steps of a ribbon along the top, and the pages of the column
 
         self.mem_table = QTableWidget(0, len(HEADERS))
         self.mem_table.setHorizontalHeaderLabels(HEADERS)
@@ -502,6 +502,7 @@ class BeamTab(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
+        sim_ui.add_ribbon(outer, steps)
         outer.addWidget(split, 1)
         row = QHBoxLayout()
         row.setContentsMargins(6, 2, 6, 2)

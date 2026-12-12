@@ -24,7 +24,7 @@ except Exception:                            # run on its own without the progra
     navview = None
 from PyQt6.QtCore import QEvent, QRect, QTimer, Qt
 from PyQt6.QtWidgets import (QCheckBox, QHBoxLayout, QFrame, QComboBox, QDockWidget, QFileDialog, QGroupBox, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
-                             QPlainTextEdit, QPushButton, QRubberBand, QScrollArea, QSlider, QVBoxLayout, QWidget)
+                             QPlainTextEdit, QPushButton, QRubberBand, QScrollArea, QSizePolicy, QSlider, QToolBar, QVBoxLayout, QWidget)
 
 import fem3d as F
 import lattice as LT
@@ -38,6 +38,7 @@ import voxel as VX
 from jobs import JobMixin
 from tasks import sub, tick
 import ui_kit
+import vx_icons
 from uiparts import button, narrow, row, spin, stack
 
 AXES = ["X", "Y", "Z"]
@@ -117,13 +118,17 @@ class VoxelTab(QMainWindow, JobMixin):
             except Exception:
                 self.nav = self.navview = None
         self.panel = QWidget()
-        self.lay = QVBoxLayout(self.panel)
-        self.lay.setContentsMargins(6, 2, 6, 6)
-        self.lay.setSpacing(2)
-        self.sections = []                  # the numbered, foldable steps of the panel (the look of the 1D / 2D FEA panels)
+        outer_lay = QVBoxLayout(self.panel)
+        outer_lay.setContentsMargins(6, 2, 6, 6)
+        outer_lay.setSpacing(2)
+        self.steps = ui_kit.StepStack()     # the pages of the steps, one shown at a time (the ribbon of the steps picks it)
+        self.ribbon = ui_kit.StepRibbon()
+        self.ribbon.picked.connect(self.steps.show_key)
+        outer_lay.addWidget(self.steps)
+        outer_lay.addStretch(1)
+        self.sections = []                  # the pages of the steps (ui_kit.StepPage), in the order of the ribbon
         self.last_box = None
         self.build_ui()
-        self.lay.addStretch(1)
         self.polish_panel()
         sc = QScrollArea()
         sc.setWidgetResizable(True)
@@ -137,6 +142,7 @@ class VoxelTab(QMainWindow, JobMixin):
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
         self.props_dock, self.panel_scroll = dock, sc
         self.make_bar()
+        self.make_ribbon()                  # (after the bar: it goes in a row of its own under it)
         ui_kit.fit_dock(self, dock, self.panel, lo=360, hi=560)
         self.init_jobs()
         self.refresh_timer = QTimer(self)
@@ -146,16 +152,61 @@ class VoxelTab(QMainWindow, JobMixin):
         self.statusBar().showMessage("Bring in a shape first: 'Import from tab', a file, or a test model.")
 
     # ------------------------------------------------------------------------------------------------------ small helpers
+    SHORT = {"supports and loads": "Supports + loads", "verification": "Verify"}          # the names on the ribbon buttons (the page keeps the whole name)
+
     def box(self, title):
-        """A step of the panel: "3. Material" becomes the numbered, foldable section 3 (its fold is remembered).  Returns the layout to fill."""
+        """A step of the panel: "3. Material" becomes the page of step 3 and a button of the ribbon.  Returns the layout to fill."""
         num, _, name = title.partition(". ")
         if not name or not num.isdigit():
             num, name = len(self.sections) + 1, title
-        sec = ui_kit.Section(self.KIND, int(num), name, True)
-        self.sections.append(sec)
-        self.lay.addWidget(sec)
-        self.last_box = sec.body
-        return sec.body
+        page = ui_kit.StepPage(name, int(num))
+        key = name.strip().lower()
+        self.steps.add_page(key, page)
+        self.ribbon.add(key, self.SHORT.get(key, name), vx_icons.icon(key), name, int(num))
+        self.sections.append(page)
+        self.last_box = page.lay
+        return page.lay
+
+    def make_ribbon(self):
+        """The ribbon of the steps, in the order the work is done, in a bar of its own under the one on top; marks say how each step stands."""
+        tb = QToolBar("Steps", self)
+        tb.setObjectName("stepbar")
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
+        tb.toggleViewAction().setEnabled(False)
+        tb.setStyleSheet("QToolBar#stepbar { border:0; padding:0; spacing:0; background:transparent; }")
+        self.ribbon.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        tb.addWidget(self.ribbon)
+        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
+        self.step_bar = tb
+        self.ribbon.select(self.ribbon.keys()[0])
+        self.mark_timer = QTimer(self)
+        self.mark_timer.setInterval(500)
+        self.mark_timer.timeout.connect(self.update_marks)
+        self.mark_timer.start()
+        self.update_marks()
+
+    def step_marks(self):
+        """{step key: "check" | "bolt" | "ask" | None}: a check when the step is done, a bolt when it can be done now, a question mark when something it needs is not there yet."""
+        have_src = self.src["kind"] is not None
+        have_vox = self.vox is not None
+        have_nodes = self.nodes is not None
+        have_cond = bool(self.groups)
+        return {"geometry": "check" if have_src else "ask",
+                "voxels": "check" if have_vox else ("bolt" if have_src else "ask"),
+                "material": "check" if have_vox else None,
+                "supports and loads": "check" if have_cond else ("bolt" if have_nodes else "ask"),
+                "solve": "check" if self.result is not None else ("bolt" if (have_nodes and have_cond) else "ask"),
+                "results": "check" if self.result is not None else "ask"}
+
+    def update_marks(self):
+        try:
+            for key, mark in self.step_marks().items():
+                self.ribbon.set_mark(key, mark)
+        except RuntimeError:                                  # the window is being closed
+            self.mark_timer.stop()
 
     PRIMARY = ("Voxelise and show", "Reduce, mesh and show", "Run")          # the buttons that move the work on: teal, like Solve in the FEA tabs
 

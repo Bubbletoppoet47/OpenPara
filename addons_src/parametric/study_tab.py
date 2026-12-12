@@ -637,8 +637,10 @@ class StudyTab(QWidget):
         sim_ui.soften_area(self.right, tabs=True)
         self.soft = True
         self.outline = None
-        if hasattr(sim_ui, "outlinize"):                        # the same column as the FEA windows: an Outline of the steps, the Details of the selected one below it,
-            self.outline = sim_ui.outlinize(self.panel, self, "study")           # and the Run buttons pinned under both (as Solve is)
+        if hasattr(sim_ui, "outlinize"):                        # the same as the FEA windows: the steps are a ribbon under the bars on top, the page of the chosen one is in the
+            self.outline = sim_ui.outlinize(self.panel, self, "study")           # column, and the Run buttons are pinned under it (as Solve is)
+            if hasattr(sim_ui, "add_ribbon"):
+                sim_ui.add_ribbon(self.layout(), self.outline, 1)
 
     def outline_marks(self):
         """The marks of the Outline: a check when the step is done, a question mark when the study needs something from it."""

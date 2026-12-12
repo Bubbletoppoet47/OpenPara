@@ -206,6 +206,7 @@ class Hosted:
         self.role, self.win = role, win
         self.panel, self.view = panes_of(win)
         self.outline = getattr(self.panel, "outline", None)
+        self.ribbon = getattr(self.outline, "ribbon", None)             # the ribbon of the steps goes with the panel
         self.relays = []
 
     def setup_mark(self):

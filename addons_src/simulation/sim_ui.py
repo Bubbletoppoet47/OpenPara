@@ -7,7 +7,8 @@ sim_ui.py - the shared building blocks of the left panels of 1D FEA, 2D FEA and 
   help_button  a small "?" that opens a pop-up with a long note, so the panel itself stays short
   make_panel   puts the scrolling sections and the pinned bar (Mesh / Solve ...) into one widget
   soften       gives a finished panel the soft bevel look of sim_style (make_panel does it; call it again when sections are added later)
-  outlinize    turns a finished panel into the ANSYS-style column: an Outline (tree) on top and the Details of the selected item below (sim_outline); the sections become its pages
+  outlinize    turns a finished panel into the step column: the sections become the steps of a ribbon (left to right in the order a model is built) and the pages of the column below it
+               (sim_outline); the window puts the ribbon along the top of its view with add_ribbon
 
 Whether a section is folded is remembered between runs (sim_panels.json in the user folder).
 """
@@ -354,9 +355,11 @@ def _holds_widgets(lay):
 
 
 def outlinize(panel, window=None, kind="sim", order=None):
-    """Makes the finished panel of a window (make_panel, with all its Sections in) the ANSYS-style column: the Sections move into an Outline (a tree of them, in the order a model is
-    built) with the Details of the selected one below it, and what else was in the panel stays under them, always in
-    view (the Solve button is not one of these: it is at the top of the Results page).  -> the sim_outline.Outline, or None when the panel has no sections.  `window` may offer outline_items / outline_marks / outline_selected (see sim_outline).  `order`: the titles of the sections in the order the rows are wanted (a window whose rows are not the usual ones of a model: the Coupled Physics window)."""
+    """Makes the finished panel of a window (make_panel, with all its Sections in) the step column: every Section becomes a step of a ribbon (in the order a model is built) and the page the
+    column shows for it, and what else was in the panel stays under the page, always in view (the Solve button is not one of these: it is at the top of the Results page).  The ribbon is
+    `.ribbon` of the result: the window puts it along the top of its view (add_ribbon).  -> the sim_outline.StepColumn, or None when the panel has no sections.  `window` may offer outline_items /
+    outline_marks / outline_selected (see sim_outline).  `order`: the titles of the sections in the order the steps are wanted (a window whose steps are not the usual ones of a model: the
+    Coupled Physics window)."""
     if _PLAIN[0]:
         return None
     scroll = getattr(panel, "scroll", None)
@@ -367,7 +370,7 @@ def outlinize(panel, window=None, kind="sim", order=None):
     if not secs:
         return None
     import sim_outline
-    ol = sim_outline.Outline(kind)
+    ol = sim_outline.StepColumn(kind)
     lay = content.layout()
     for s_ in sorted(secs, key=(lambda x: (order.index(x.title) if x.title in order else len(order), x.number)) if order else sim_outline.rank):
         if lay is not None:
@@ -380,10 +383,10 @@ def outlinize(panel, window=None, kind="sim", order=None):
     content.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
     pl.insertWidget(0, ol, 1)
     if _holds_widgets(lay):
-        pl.insertWidget(1, content, 0)                 # something else is in the panel (not the Solve button: that is on the Results page): it stays under the Outline
+        pl.insertWidget(1, content, 0)                 # something else is in the panel (not the Solve button: that is on the Results page): it stays under the page
         content.show()
     else:
-        content.setParent(panel)                       # nothing: no strip under the Details at all
+        content.setParent(panel)                       # nothing: no strip under the page at all
         content.hide()
     panel.default_w = SIDE_W
     panel.outline = ol
@@ -394,6 +397,14 @@ def outlinize(panel, window=None, kind="sim", order=None):
         window.outline = ol
         ol.attach(window)
     return ol
+
+
+def add_ribbon(layout, column, index=0):
+    """Puts the ribbon of a step column (what outlinize returned) into the layout of the window, `index` places from the top (0: the first thing in the window).  Does nothing for a window
+    without a column (a hidden scratch window of a study)."""
+    if column is not None and layout is not None:
+        layout.insertWidget(index, column.ribbon)
+    return column
 
 
 def soften_area(widget, tabs=False):

@@ -113,22 +113,22 @@ for name, w in (("2D FEA", fea), ("1D FEA", beam), ("2D CFD", cfd)):
     w.show()
     settle()
     ol = w.outline
-    ok(ol.keys() == WANT[name], f"{name}: the tree is {ol.keys()}")
-    ok(ol.tree.topLevelItemCount() == len(WANT[name]) and ol.tree.isHeaderHidden(), f"{name}: one tree item per node, no header")
+    ok(ol.keys() == WANT[name], f"{name}: the steps are {ol.keys()}")
+    rb = ol.ribbon
+    ok(rb.keys() == WANT[name] and rb.isVisible(), f"{name}: one ribbon button per step, in the order of the work, shown")
+    ok(all(rb.button(k).number == i for i, k in enumerate(WANT[name], 1)) and all(rb.button(k).text() == sim_outline.short_name(k) for k in WANT[name]),
+       f"{name}: numbered 1 to {len(WANT[name])}, named by the short names ({[rb.button(k).text() for k in WANT[name]]})")
+    ok(all(rb.button(k).toolTip().startswith(k) for k in WANT[name]), f"{name}: the tool tip of a button is the whole name of the step")
+    split_ = next(s_ for s_ in w.findChildren(QSplitter) if s_.orientation() == Qt.Orientation.Horizontal and s_.count() == 2)
+    ok(rb.mapTo(w, QPoint(0, 0)).y() + rb.height() <= split_.mapTo(w, QPoint(0, 0)).y() and rb.width() >= w.width() - 4, f"{name}: the ribbon runs along the top of the window, above the column and the view")
+    ok(not hasattr(ol, "tree") and not hasattr(ol, "split"), f"{name}: no tree of the steps and no divider between a tree and its page any more")
     for k in ol.keys():
         ol.select(k)
         settle()
         shown = [x.title for x in w.sections if x.isVisibleTo(w)]
-        ok(shown == [k] and ol.head.text() == f"Details of “{k}”", f"{name}: selecting {k} shows its page only ({shown})")
+        ok(shown == [k] and ol.head.text() == f"{ol.nodes[k]['number']}   {k}" and rb.current() == k and rb.button(k).isChecked(), f"{name}: choosing {k} shows its page only ({shown})")
+        ok([x for x in WANT[name] if rb.button(x).isChecked()] == [k], f"{name}: and lights its button only")
     no_hand_holding(w)
-    ok(ol.split.orientation() == Qt.Orientation.Vertical and ol.split.count() == 2, f"{name}: Outline above, Details below, one divider between them")
-    ol.split.setSizes([120, 400])
-    settle()
-    a = ol.split.sizes()
-    ol.split.setSizes([300, 220])
-    settle()
-    b = ol.split.sizes()
-    ok(a[0] < b[0] and a[1] > b[1], f"{name}: the divider between the Outline and the Details moves ({a} -> {b})")
     sp = w.findChildren(QSplitter)
     side = [s_ for s_ in sp if s_.orientation() == Qt.Orientation.Horizontal and s_.count() == 2]
     ok(bool(side), f"{name}: the divider between the column and the view is there")
@@ -142,15 +142,18 @@ for name, w in (("2D FEA", fea), ("1D FEA", beam), ("2D CFD", cfd)):
     ol.select("Results"); settle()
     ok(w.b_solve.isVisible() and not w.b_solve.visibleRegion().isEmpty(), f"{name}: Solve is in view at the top of the Results page")
     ol.select("Geometry"); settle()
-    ok(not w.b_solve.isVisible(), f"{name}: and only there: no Solve bar under the Details")
+    ok(not w.b_solve.isVisible(), f"{name}: and only there: no Solve bar under the page")
 
-# a real click on a node of the tree changes the Details
+# a real click on a button of the ribbon changes the page
 fea.outline.select("Geometry")
 settle()
-it = fea.outline.nodes["Loads"]["item"]
-QTest.mouseClick(fea.outline.tree.viewport(), Qt.MouseButton.LeftButton, pos=fea.outline.tree.visualItemRect(it).center())
+QTest.mouseClick(fea.outline.ribbon.button("Loads"), Qt.MouseButton.LeftButton)
 settle()
-ok(fea.outline.current[0] == "Loads" and [x.title for x in fea.sections if x.isVisibleTo(fea)] == ["Loads"] and fea.canvas.focus == "loads", "a click on 'Loads' in the tree shows the Loads page and the loads")
+ok(fea.outline.current[0] == "Loads" and [x.title for x in fea.sections if x.isVisibleTo(fea)] == ["Loads"] and fea.canvas.focus == "loads", "a click on 'Loads' in the ribbon shows the Loads page and the loads")
+ok(fea.outline.ribbon.button("Loads").isChecked() and not fea.outline.ribbon.button("Geometry").isChecked(), "and lights that button only")
+QTest.mouseClick(fea.outline.ribbon.button("Loads"), Qt.MouseButton.LeftButton)
+settle()
+ok(fea.outline.ribbon.button("Loads").isChecked() and fea.outline.current == ("Loads", None), "a second click on the lit button keeps it lit (a button of the ribbon is never switched off)")
 
 # =========================================================================================================== 2D FEA: rows, tags, marks, what the view shows
 m = sc.Model()

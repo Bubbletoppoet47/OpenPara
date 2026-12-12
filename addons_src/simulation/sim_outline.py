@@ -1,30 +1,34 @@
 """
-sim_outline.py - the left column of the FEA windows in the style of ANSYS Mechanical: an OUTLINE (a tree: geometry, material, mesh, supports, loads, solution) on top and the DETAILS
-of the item that is selected below it.  The divider between them can be dragged, and so can the divider between the column and the view.
+sim_outline.py - the left column of the analysis windows (FEA, CFD, thermal, Coupled Physics, Study) and the ribbon above their view.
 
-It replaces the long column of numbered fold-down sections (sim_ui.Section).  The sections are not rewritten: every section becomes a node of the tree and its body is what the Details
-show when the node is selected, so every button, table and field of a window works as before.  Nodes appear in the order a model is built: geometry, material, mesh, what acts on the
-model, then the solution.
+The steps of a model are the buttons of a RIBBON along the top of the window, left to right in the order a model is built (geometry, material, joints, mesh, supports, loads, ... solver,
+results); a mark on a button says how the step stands.  A click on a button opens that step in the column on the left: its name, the rows of what it holds (every support, load or condition
+with its lettered colour tag, at the top), and its page.  What the view shows follows the step: only the part for the pages about the part, only the supports for Supports.
 
-What a window gets without doing anything: the conditions of its table (cond_table: supports, loads, thermal conditions) become rows under their node, each with a lettered colour tag
-(sim_tags); the marks in front of the nodes follow what exists (geometry, mesh, conditions, result); and the view shows only what the selected node or row is about.
+It replaces the Outline (a tree of the steps with the Details of the chosen one below it), which replaced the long column of numbered fold-down sections (sim_ui.Section).  The sections are
+not rewritten: every section becomes a step and its body is the page the column shows for it, so every button, table and field of a window works as before.
+
+What a window gets without doing anything: the conditions of its table (cond_table: supports, loads, thermal conditions) become rows of their step, each with a lettered colour tag
+(sim_tags); the marks on the buttons follow what exists (geometry, mesh, conditions, result); and the view shows only what the chosen step or row is about.
 A window may offer (all optional, looked at a few times a second while it is shown):
-    outline_items()            -> {node key: [(text, tag)]}   instead of the conditions found in cond_table; tag is a dict:  {"kind", "colour", "letter", "item", "select": callable}
-    outline_marks()            -> {node key: "ok" | "update" | "incomplete"}   instead of the generic marks (ANSYS: check, lightning, question mark)
-    outline_selected(key, tag) the node (and the item, or None) that is selected now
+    outline_items()            -> {step key: [(text, tag)]}   instead of the conditions found in cond_table; tag is a dict:  {"kind", "colour", "letter", "item", "select": callable}
+    outline_marks()            -> {step key: "ok" | "update" | "incomplete"}   instead of the generic marks (a check, a lightning bolt, a question mark)
+    outline_selected(key, tag) the step (and the row, or None) that is chosen now
     condition_refs()           -> [(group, item)] in the order of the rows of cond_table, when the window keeps them somewhere unusual
     condition_anchor(item)     -> where the condition sits in the model's own coordinates (the tag is drawn there), or None
-    view_focus(focus, item, tags)   the view of a window that is not a plain canvas (the 3D windows): what to show (see FOCUS_OF), which item, which tags
+    view_focus(focus, item, tags)   the view of a window that is not a plain canvas (the 3D windows): what to show (see FOCUS_OF), which row, which tags
 A plain canvas (window.canvas) gets .focus, .focus_item and .tag_list and is repainted.
-There is no legend and no explaining text: the details are the same fields the window always had.
+There is no legend and no explaining text: the pages are the same fields the window always had.
 """
 import time
 
 from PyQt6.QtCore import QPointF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap, QPolygonF
-from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import QFrame, QLabel, QListWidget, QListWidgetItem, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
+import sim_step_icons
 import sim_tags
+import ui_kit
 
 ORDER = ("geometry", "material and analysis", "fluid and flow", "domain", "joints", "ties", "mesh", "supports", "loads", "conditions", "solver", "results", "test and diagnostics")
 MARK_COLOURS = {"ok": "#2e7d32", "update": "#c98a00", "incomplete": "#1c6fd1"}
@@ -242,78 +246,60 @@ def generic_marks(w, nodes):
     return marks
 
 
-class _ClickBar(QLabel):
-    """The bar above the Outline: a click on it is a request (squeeze / open the Outline)."""
-    clicked = pyqtSignal()
-
-    def __init__(self, text):
-        super().__init__(text)
-        self.setStyleSheet("background:#e4ebf2; color:#16324f; font-weight:bold; padding:4px 8px; border-top:1px solid #c9d3df; border-bottom:1px solid #c9d3df;")
-
-    def mousePressEvent(self, ev):
-        super().mousePressEvent(ev)
-        self.clicked.emit()
+SHORT = {"geometry": "Geometry", "material and analysis": "Material", "fluid and flow": "Fluid", "domain": "Domain", "joints": "Joints", "ties": "Ties", "mesh": "Mesh", "supports": "Supports",
+         "loads": "Loads", "conditions": "Conditions", "solver": "Solver", "results": "Results", "test and diagnostics": "Tests",
+         "inputs to vary": "Inputs", "outputs to record": "Outputs", "stop early when": "Stop early",
+         "coupling": "Coupling", "options": "Options", "solve": "Solve", "self-check": "Self-check", "diagnostics report": "Diagnostics",
+         "layers": "Layers", "tracers": "Tracers", "animation and export": "Animation"}
+MARK_STEP = {"ok": "check", "update": "bolt", "incomplete": "ask"}                       # the marks of a window -> the marks of ui_kit.StepRibbon
+MARK_TIP = {"ok": "as it should be", "update": "can be done now", "incomplete": "needs something that is not there yet"}
+ROWS_MAX = 6                                                                             # the rows of a step that show before the list scrolls
 
 
-class Outline(QWidget):
-    """Outline on top, Details below, a draggable divider between them."""
-    selected = pyqtSignal(str, object)               # (node key, the tag of the item or None)
+def short_name(title):
+    """The name on the ribbon button (the page keeps the whole name): 'Material and analysis' is 'Material' there."""
+    return SHORT.get((title or "").strip().lower(), title)
+
+
+class StepColumn(QWidget):
+    """The left column of an analysis window: the name of the chosen step, the rows of what it holds (supports, loads, conditions, regions: each with its lettered colour tag), and the
+    page of the step.  The steps themselves are the buttons of `.ribbon` (a ui_kit.StepRibbon the window puts along the top of its view); the marks of the steps are on them."""
+    selected = pyqtSignal(str, object)               # (step key, the tag of the row or None)
 
     def __init__(self, kind="sim", parent=None):
         super().__init__(parent)
         self.kind = kind
-        self.nodes = {}                              # key -> {"section", "item"}
-        self.items = {}                              # parent key -> [(text, tag)] shown now
+        self.nodes = {}                              # key -> {"section", "button", "number"}
+        self.items = {}                              # step key -> [(text, tag)] shown now
         self.marks = {}
         self.window = None
         self.current = None                          # (key, tag)
         self.tags = []                               # the lettered tags of the conditions now (see sim_tags)
-        self.expect = None                           # (node key, time): a node to show as soon as it is ready (the Solve / Mesh button was pressed)
-        self._auto = False                           # True while the outline selects a node itself
-        self.touched = False                         # True once somebody selected a node (until then a result that turns up is shown at once)
+        self.expect = None                           # (step key, time): a step to show as soon as it is ready (the Solve / Mesh button was pressed)
+        self._auto = False                           # True while the column chooses a step itself
+        self.touched = False                         # True once somebody chose a step (until then a result that turns up is shown at once)
         self._busy = False
-        self.compact = False                         # True while the Outline is squeezed to its selected row so that a long page (the Mesh page with the advanced options) shows whole
-        self.user_open = False                       # True when the person opened the squeezed Outline themselves (it stays open until the page or the tick box changes)
-        self._sizes_before = None
-        self.split = None
+        self._rows_for = None                        # (step key, signature of its rows) the list shows now
+        self.ribbon = ui_kit.StepRibbon()
+        self.ribbon.setObjectName("simribbon")
+        self.ribbon.picked.connect(self.select)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        self.split = QSplitter(Qt.Orientation.Vertical)
-        self.split.setChildrenCollapsible(False)
-        self.split.setHandleWidth(6)
-        lay.addWidget(self.split, 1)
-
-        top = QWidget()
-        tl = QVBoxLayout(top)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.setSpacing(0)
-        self.bar = _ClickBar("Outline")
-        self.bar.clicked.connect(self._bar_clicked)
-        tl.addWidget(self.bar)
-        self.top = top
-        self.tree = QTreeWidget()
-        self.tree.setObjectName("simoutline")
-        self.tree.setHeaderHidden(True)
-        self.tree.setColumnCount(1)
-        self.tree.setIndentation(16)
-        self.tree.setIconSize(QSize(14, 14))
-        self.tree.setUniformRowHeights(True)
-        self.tree.setExpandsOnDoubleClick(False)
-        self.tree.setFrameShape(QFrame.Shape.NoFrame)
-        self.tree.setStyleSheet("QTreeWidget#simoutline { background:#ffffff; border:none; outline:0; } QTreeWidget#simoutline::item { height:%dpx; padding-left:2px; } "
-                                "QTreeWidget#simoutline::item:selected { background:#cfe8ea; color:#12323a; } QTreeWidget#simoutline::item:hover { background:#e8f3f4; }" % ROW_H)
-        self.tree.setMinimumHeight(ROW_H)                 # (so the column can be squeezed to one row: see set_compact)
-        self.tree.currentItemChanged.connect(self._clicked)
-        tl.addWidget(self.tree, 1)
-        self.split.addWidget(top)
-
-        bottom = QWidget()
-        bl = QVBoxLayout(bottom)
-        bl.setContentsMargins(0, 0, 0, 0)
-        bl.setSpacing(0)
-        self.head = self._bar("Details")
-        bl.addWidget(self.head)
+        self.head = QLabel("")
+        self.head.setStyleSheet("background:#e4ebf2; color:#16324f; font-weight:bold; padding:4px 8px; border-top:1px solid #c9d3df; border-bottom:1px solid #c9d3df;")
+        lay.addWidget(self.head)
+        self.rows = QListWidget()
+        self.rows.setObjectName("simrows")
+        self.rows.setIconSize(QSize(14, 14))
+        self.rows.setUniformItemSizes(True)
+        self.rows.setFrameShape(QFrame.Shape.NoFrame)
+        self.rows.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.rows.setStyleSheet("QListWidget#simrows { background:#ffffff; border:none; border-bottom:1px solid #c9d3df; outline:0; } QListWidget#simrows::item { height:%dpx; padding-left:6px; } "
+                                "QListWidget#simrows::item:selected { background:#cfe8ea; color:#12323a; } QListWidget#simrows::item:hover { background:#e8f3f4; }" % ROW_H)
+        self.rows.currentItemChanged.connect(self._row_changed)
+        self.rows.hide()
+        lay.addWidget(self.rows)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -324,85 +310,76 @@ class Outline(QWidget):
         self.hl.setContentsMargins(6, 6, 6, 6)
         self.hl.setSpacing(0)
         self.holder.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        self.hl.addStretch(1)                         # a page takes the height it needs and starts at the top of the Details; the rest of the height is empty space below it
-        self.note = QLabel("")                        # the Details of a row that is handed over by a Coupled Physics window: a locked row has no page to edit, only this text
+        self.hl.addStretch(1)                         # a page takes the height it needs and starts at the top; the rest of the height is empty space below it
+        self.note = QLabel("")                        # the page of a row that is handed over by a Coupled Physics window: a locked row has no page to edit, only this text
         self.note.setWordWrap(True)
         self.note.setTextFormat(Qt.TextFormat.PlainText)
         self.note.setStyleSheet("color:#1d5e3a; padding:6px 4px;")
         self.note.hide()
         self.hl.insertWidget(0, self.note)
         self.scroll.setWidget(self.holder)
-        bl.addWidget(self.scroll, 1)
-        self.split.addWidget(bottom)
-        self.split.setStretchFactor(0, 0)
-        self.split.setStretchFactor(1, 1)
-        self.split.setSizes([260, 520])
+        lay.addWidget(self.scroll, 1)
         self.timer = QTimer(self)
         self.timer.setInterval(350)
         self.timer.timeout.connect(self.sync)
 
-    @staticmethod
-    def _bar(text):
-        lb = QLabel(text)
-        lb.setStyleSheet("background:#e4ebf2; color:#16324f; font-weight:bold; padding:4px 8px; border-top:1px solid #c9d3df; border-bottom:1px solid #c9d3df;")
-        return lb
-
-    # ------------------------------------------------------------------ the nodes
+    # ------------------------------------------------------------------ the steps
     def add_section(self, section):
-        """The section becomes a node of the outline; its body is what the Details show for it."""
+        """The section becomes a step of the ribbon; its body is the page the column shows for it."""
         key = section.title
         section.embed(lambda k=key: self.select(k))
-        it = QTreeWidgetItem(self.tree, [key])
-        f = it.font(0)
-        f.setBold(True)
-        it.setFont(0, f)
-        it.setData(0, Qt.ItemDataRole.UserRole, (key, None))
-        self.nodes[key] = {"section": section, "item": it}
+        number = len(self.nodes) + 1
+        b = self.ribbon.add(key, short_name(key), sim_step_icons.icon(key), key, number)
+        self.nodes[key] = {"section": section, "button": b, "number": number}
         section.hide()
         self.hl.insertWidget(max(0, self.hl.count() - 1), section)        # (before the stretch that keeps the page at the top)
-        it.setExpanded(True)
-        return it
+        return b
 
     def keys(self):
         return list(self.nodes)
 
     def select(self, key, tag=None):
-        """Selects a node (or one of its items, by tag): the Details show its page."""
+        """Chooses a step (or one of its rows, by tag): the column shows its page.  -> False when there is no such step."""
         n = self.nodes.get(key)
         if n is None:
             return False
-        it = n["item"]
-        if tag is not None:
-            for i in range(it.childCount()):
-                ch = it.child(i)
-                if ch.data(0, Qt.ItemDataRole.UserRole)[1] is tag:
-                    it = ch
-                    break
-        self.tree.setCurrentItem(it)
+        if tag is not None and not any(tg is tag for _t, tg in self.items.get(key, [])):
+            tag = None                                                     # (a row that is not there: the step itself)
+        if self.current is not None and self.current[0] == key and self.current[1] is tag:
+            self.ribbon.select(key, emit=False)
+            return True
+        self._show(key, tag)
         return True
 
-    def _clicked(self, cur, _prev):
-        if cur is None or self._busy:
+    def _row_changed(self, cur, _prev):
+        if cur is None or self._busy or self.current is None:
             return
-        key, tag = cur.data(0, Qt.ItemDataRole.UserRole)
+        rows = self.items.get(self.current[0], [])
+        i = self.rows.row(cur)
+        if 0 <= i < len(rows):
+            self._show(self.current[0], rows[i][1])
+
+    def _show(self, key, tag):
+        if self._busy:
+            return
         if not self._auto:
             self.expect = None
             self.touched = True
         self.current = (key, tag)
+        self.ribbon.select(key, emit=False)
         handed = tag is not None and tag.get("kind") == "handover"
         for k, n in self.nodes.items():
             n["section"].setVisible(k == key and not handed)
         self.note.setVisible(handed)
         if handed:
             self.note.setText(tag.get("note") or "")
-        self.head.setText(f"Details of “{(tag.get('details_title') or cur.text(0))}”" if tag is not None else f"Details of “{key}”")
+        self.head.setText(f"{self.nodes[key]['number']}   {key}")
+        self._fill_rows(tag)
         self.holder.adjustSize()
-        self.user_open = False
-        self.make_room()
         if tag is not None and callable(tag.get("select")):
             try:
                 tag["select"]()
-            except Exception:                         # noqa: BLE001 - an item that cannot be selected must not break the panel
+            except Exception:                         # noqa: BLE001 - a row that cannot be selected must not break the panel
                 pass
         self._push_view()
         self.selected.emit(key, tag)
@@ -414,69 +391,44 @@ class Outline(QWidget):
             except Exception:                         # noqa: BLE001
                 pass
 
-    # ------------------------------------------------------------------ room for a long page
-    # The Mesh page with "Advanced mesh options" ticked is as long as the Details.  Instead of a scroll bar, the Outline is squeezed to the row of the page (its bar says so, and a
-    # click on the bar opens it again) and the divider is pulled up; unticking, or going to another page, puts the divider back.
-    def room_page(self):
-        """The key of the node whose page holds the advanced mesh options, or None."""
-        adv = getattr(self.window, "cb_adv", None) if self.window is not None else None
-        if adv is None:
-            return None
-        for k, n in self.nodes.items():
-            if n["section"].isAncestorOf(adv):
-                return k
-        return None
+    # ------------------------------------------------------------------ the rows of the chosen step
+    @staticmethod
+    def _rows_sig(rows):
+        return tuple((t, tg.get("kind"), tg.get("letter", ""), tg.get("value", ""), tg.get("colour")) for t, tg in rows)
 
-    def make_room(self):
-        """Squeezes the Outline while the page with the ticked advanced options is shown, and opens it again otherwise (unless the person opened it themselves)."""
-        k = self.room_page()
-        want = bool(k is not None and self.current is not None and self.current[0] == k and self.window.cb_adv.isChecked())
-        if want and self.user_open:
+    def _fill_rows(self, tag=None):
+        """Shows the rows of the chosen step at the top of its page (none: the list is hidden), with the row of `tag` chosen.  The list is made again only when its rows changed."""
+        if self.current is None:
             return
-        self.set_compact(want)
-
-    def _advanced_toggled(self, _on):
-        self.user_open = False
-        self.make_room()
-
-    def _bar_clicked(self):
-        if self.compact:
-            self.user_open = True
-            self.set_compact(False)
-        elif self.room_page() is not None and self.current is not None and self.current[0] == self.room_page() and self.window.cb_adv.isChecked():
-            self.user_open = False
-            self.set_compact(True)
-
-    def compact_height(self):
-        return self.bar.sizeHint().height() + ROW_H + 2
-
-    def set_compact(self, on):
-        """The Outline shows only the selected row (on), or its own height again (off)."""
-        on = bool(on)
-        if on == self.compact:
-            return
-        sizes = self.split.sizes()
-        total = sum(sizes) or self.split.height()
-        if on:
-            self._sizes_before = list(sizes)
-            top = self.compact_height()
-            self.tree.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            self.compact = True
-            self.bar.setText("▸ Outline")
-            self.bar.setToolTip("Click to show the whole Outline again")
-            self.split.setSizes([top, max(total - top, 1)])
-            it = self.tree.currentItem()
-            if it is not None:
-                self.tree.scrollToItem(it, QTreeWidget.ScrollHint.PositionAtTop)
-        else:
-            before = self._sizes_before or [260, max(total - 260, 1)]
-            top = min(before[0], max(total - 120, self.compact_height()))
-            self.compact = False
-            self.tree.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-            self.bar.setText("Outline")
-            self.bar.setToolTip("")
-            self.split.setSizes([top, max(total - top, 1)])
-            self.tree.scrollToTop()
+        key = self.current[0]
+        rows = self.items.get(key, [])
+        sig = (key, self._rows_sig(rows))
+        self._busy = True
+        try:
+            if self._rows_for != sig:
+                self.rows.clear()
+                for text, tg in rows:
+                    it = QListWidgetItem(swatch_icon(tg.get("colour") or KIND_COLOURS.get(tg.get("kind"), "#8b95a8"), tg.get("letter", "")), text)
+                    if tg.get("tip"):
+                        it.setToolTip(tg["tip"])
+                    self.rows.addItem(it)
+                self._rows_for = sig
+            at = -1
+            if tag is not None:
+                for i, (_t, tg) in enumerate(rows):
+                    if tg is tag or tg.get("item") is tag.get("item"):
+                        at = i
+                        break
+            if at >= 0:
+                self.rows.setCurrentRow(at)
+            else:
+                self.rows.setCurrentRow(-1)
+                self.rows.clearSelection()
+        finally:
+            self._busy = False
+        self.rows.setVisible(bool(rows))
+        if rows:
+            self.rows.setFixedHeight(min(len(rows), ROWS_MAX) * ROW_H + 3)
 
     # ------------------------------------------------------------------ what the window says
     def attach(self, window):
@@ -486,9 +438,6 @@ class Outline(QWidget):
             b = getattr(window, attr, None)
             if b is not None and node in self.nodes:
                 b.clicked.connect(lambda _=False, n=node: self.expect_node(n))
-        adv = getattr(window, "cb_adv", None)
-        if adv is not None:
-            adv.toggled.connect(self._advanced_toggled)
         t = getattr(window, "cond_table", None)
         if t is not None:
             m = t.model()
@@ -501,7 +450,7 @@ class Outline(QWidget):
         QTimer.singleShot(0, self.sync)
 
     def expect_node(self, key):
-        """The Solve / Mesh button was pressed: the node that shows its outcome is selected as soon as it is ready."""
+        """The Solve / Mesh button was pressed: the step that shows its outcome is chosen as soon as it is ready."""
         if key in self.nodes:
             self.expect = (key, time.monotonic())
 
@@ -555,7 +504,7 @@ class Outline(QWidget):
 
     # ------------------------------------------------------------------ the view
     def focus(self):
-        """What the view shows now: a word of FOCUS_OF, and the item (the dict of the condition) when a row is selected, else None."""
+        """What the view shows now: a word of FOCUS_OF, and the item (the dict of the condition) when a row is chosen, else None."""
         if self.current is None:
             return None, None
         key, tag = self.current
@@ -564,7 +513,7 @@ class Outline(QWidget):
         return focus_of(key), (tag.get("item") if tag else None)
 
     def visible_tags(self):
-        """The tags the view draws now: those of the selected node (all of its conditions) or just the selected row; none for the nodes that are not about conditions."""
+        """The tags the view draws now: those of the chosen step (all of its conditions) or just the chosen row; none for the steps that are not about conditions."""
         f, item = self.focus()
         if f == "handover":
             return [t for t in self.tags if t["item"] is item]
@@ -610,54 +559,35 @@ class Outline(QWidget):
             return
         self.marks = dict(marks)
         for k, n in self.nodes.items():
-            n["item"].setIcon(0, mark_icon(self.marks.get(k, "")))
+            m = self.marks.get(k, "")
+            self.ribbon.set_mark(k, MARK_STEP.get(m))
+            n["button"].setToolTip(k + (f" ({MARK_TIP[m]})" if m in MARK_TIP else ""))
 
     def set_items(self, items):
-        """The items inserted under the nodes: {node key: [(text, tag)]}.  Only a change of the list rebuilds the tree, and the selection is kept."""
+        """The rows of the steps: {step key: [(text, tag)]}.  Only a change of the rows remakes the list, and the chosen row is kept."""
         def sig_of(d):
-            return {k: [(t, tg.get("kind"), tg.get("letter", ""), tg.get("value", "")) for t, tg in v] for k, v in d.items() if k in self.nodes}
+            return {k: self._rows_sig(v) for k, v in d.items() if k in self.nodes}
         new_tags = [tg for v in items.values() for _t, tg in v if "letter" in tg and tg.get("kind") != "region"]      # (a region's row has a number, but is not a tag drawn on the model)
         new_tags.sort(key=lambda t: t.get("row", 0))
         sig, old = sig_of(items), sig_of(self.items)
         self.tags = new_tags
-        if sig == old:
-            for k, v in items.items():                 # (the callables and the items may have changed even when the texts did not)
-                self.items[k] = list(v)
-                n = self.nodes.get(k)
-                if n is not None:
-                    for i in range(min(n["item"].childCount(), len(v))):
-                        n["item"].child(i).setData(0, Qt.ItemDataRole.UserRole, (k, v[i][1]))
-            if self.current is not None and self.current[1] is not None:
-                for _t, tg in self.items.get(self.current[0], []):
-                    if tg.get("item") is self.current[1].get("item"):
-                        self.current = (self.current[0], tg)
-            return
         keep = self.current
-        keep_idx = None
+        self.items = {k: list(v) for k, v in items.items() if k in self.nodes}       # (the callables and the items may have changed even when the texts did not)
         if keep is not None and keep[1] is not None:
-            for i, (t, tg) in enumerate(items.get(keep[0], [])):
-                if tg.get("item") is keep[1].get("item"):
-                    keep_idx = i
-        self._busy = True
-        try:
-            for k, n in self.nodes.items():
-                it = n["item"]
-                it.takeChildren()
-                for text, tag in items.get(k, []):
-                    ch = QTreeWidgetItem(it, [text])
-                    ch.setData(0, Qt.ItemDataRole.UserRole, (k, tag))
-                    ch.setIcon(0, swatch_icon(tag.get("colour") or KIND_COLOURS.get(tag.get("kind"), "#8b95a8"), tag.get("letter", "")))
-                    if tag.get("tip"):
-                        ch.setToolTip(0, tag["tip"])
-                it.setExpanded(True)
-            self.items = {k: list(v) for k, v in items.items() if k in self.nodes}
-        finally:
-            self._busy = False
-        if keep_idx is not None and keep_idx < self.nodes[keep[0]]["item"].childCount():
-            self.tree.setCurrentItem(self.nodes[keep[0]]["item"].child(keep_idx))
-        elif keep is not None and keep[1] is not None:
-            self.tree.setCurrentItem(self.nodes[keep[0]]["item"])                 # the item is gone: its folder is selected
+            now = next((tg for _t, tg in self.items.get(keep[0], []) if tg.get("item") is keep[1].get("item")), None)
+            if now is not None:
+                self.current = (keep[0], now)
+        if sig == old:
+            return
+        if keep is None:
+            return
+        if keep[1] is not None and self.current[1] is keep[1] and not any(tg.get("item") is keep[1].get("item") for _t, tg in self.items.get(keep[0], [])):
+            self._show(keep[0], None)                                        # the row is gone: its step is chosen
+        else:
+            self._fill_rows(self.current[1])
 
     def item_texts(self, key):
-        n = self.nodes.get(key)
-        return [n["item"].child(i).text(0) for i in range(n["item"].childCount())] if n else []
+        return [t for t, _tg in self.items.get(key, [])] if key in self.nodes else []
+
+
+Outline = StepColumn                                  # (the name the column had when it was a tree: windows and tests still use it)

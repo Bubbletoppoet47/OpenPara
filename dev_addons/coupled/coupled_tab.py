@@ -115,6 +115,9 @@ class CoupledWindow(QWidget):
         self.info_lbl.setStyleSheet(f"color:{ui_kit.MUTED};")
         top.addWidget(self.info_lbl, 1)
         root.addLayout(top)
+        self.ribbons = QStackedWidget()                               # the ribbon of the steps of the tab shown (each analysis, the Coupled tab and the Viz tab have their own)
+        self.ribbons.hide()
+        root.addWidget(self.ribbons)
         self.split = QSplitter(Qt.Orientation.Horizontal)
         self.split.setChildrenCollapsible(False)
         col = QWidget()
@@ -139,6 +142,7 @@ class CoupledWindow(QWidget):
         self.build_member_pages()
         self.build_coupled_page()
         self.viz = coupled_viz.VizPage(self)
+        self.ribbons.addWidget(self.viz.outline.ribbon)
         self.left.addWidget(self.viz.panel)
         self.right.addWidget(self.viz.canvas)
         self.strip.picked.connect(self.show_role)
@@ -281,6 +285,7 @@ class CoupledWindow(QWidget):
         self.outline.attach(_Marks(self.ORDER))
         self.outline.select("Solve")
         self.outline.touched = True
+        self.ribbons.addWidget(self.outline.ribbon)
         self.panel = panel
         self.view = QTextBrowser()
         self.view.setOpenLinks(False)
@@ -509,6 +514,15 @@ class CoupledWindow(QWidget):
             return self.viz.panel, self.viz.canvas
         return self.panel, self.view
 
+    def ribbon_of(self, role):
+        """The ribbon of the steps of a role's tab (None: an analysis that is not hosted has none here)."""
+        h = self.hosted.get(role)
+        if h is not None:
+            return h.ribbon
+        if role in self.placeholders:
+            return None
+        return (self.viz if role == "viz" else self).outline.ribbon
+
     def show_role(self, role):
         """Shows a tab of the strip.  -> False when there is no such tab now (the analysis is not wired in)."""
         if role not in self.strip.roles():
@@ -516,6 +530,10 @@ class CoupledWindow(QWidget):
         left, right = self.page_of(role)
         self.left.setCurrentWidget(left)
         self.right.setCurrentWidget(right)
+        rb = self.ribbon_of(role)
+        if rb is not None:
+            self.ribbons.setCurrentWidget(rb)
+        self.ribbons.setVisible(rb is not None)
         self.strip.select(role)
         self.role = role
         if role == "viz":
@@ -549,6 +567,8 @@ class CoupledWindow(QWidget):
         win.hide()
         self.left.addWidget(h.panel)
         self.right.addWidget(h.view)
+        if h.ribbon is not None:
+            self.ribbons.addWidget(h.ribbon)                                              # (its ribbon leaves the window it was made in, with the panel and the view)
         h.relays = coupled_host.route_status(win, lambda text, r=role: self.member_said(r, text))
         coupled_host.rebind_solve(h)
         coupled_host.fix_fitter(h)
@@ -570,7 +590,9 @@ class CoupledWindow(QWidget):
         self.refresh_handover()
         if self.role == role:
             self.show_role("coupled")
-        for wdg, stack in ((h.panel, self.left), (h.view, self.right)):
+        for wdg, stack in ((h.panel, self.left), (h.view, self.right), (h.ribbon, self.ribbons)):
+            if wdg is None:
+                continue
             try:
                 stack.removeWidget(wdg)
                 wdg.hide()

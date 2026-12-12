@@ -1,5 +1,6 @@
-"""The Playground's mesh tabs (Mesh FEA, Voxel FEA, Mesh fixing) belong to the analysis family: numbered foldable sections, the bar on top,
-their main action in teal, a panel that shows its contents whole, and the icon of their kind on the tab."""
+"""The Playground's mesh tabs (Mesh FEA, Voxel FEA, Mesh fixing) belong to the analysis family: the bar on top, their main action in teal, a panel that
+shows its contents whole, and the icon of their kind on the tab.  Mesh FEA and Voxel FEA work from a ribbon of numbered steps (one page at a time);
+Mesh fixing has numbered foldable sections."""
 import os, sys, tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 UD = tempfile.mkdtemp(prefix="opara_ud_"); os.environ["OPARA_USER_DIR"] = UD
@@ -41,24 +42,21 @@ for kind, titles, primary in (("tet", ["Geometry", "Mesh", "Material", "Supports
     w = sh.new_addon_tab(kind); settle()
     assert w is not None, kind
     assert [s.title for s in w.sections] == titles and [s.number for s in w.sections] == list(range(1, 8)), [(s.number, s.title) for s in w.sections]
-    assert all(isinstance(s, ui_kit.Section) for s in w.sections)
+    assert all(isinstance(s, ui_kit.StepPage) for s in w.sections), "the steps are pages of a ribbon"
+    assert isinstance(w.ribbon, ui_kit.StepRibbon) and w.ribbon.keys() == [s.title.lower() for s in w.sections], w.ribbon.keys()
     assert not [g for g in w.panel.findChildren(QGroupBox) if g.title()[:2] in ("1.", "2.", "3.", "4.", "5.", "6.")], "no grey group boxes for the steps"
     assert fits(w), (kind, w.panel_scroll.viewport().width(), w.panel.minimumSizeHint().width())
     assert w.top_bar.isVisible() and w.menuBar().isHidden() and w.bar_lbl.text() == "Nothing loaded yet"
     styled = {b.text() for b in w.panel.findChildren(QPushButton) if "font-weight:600" in b.styleSheet()}
     assert primary <= styled, (kind, styled)
     assert not sh.tabs.tabIcon(sh.tabs.indexOf(w)).isNull()
-    w.sections[2].toggle.setChecked(False); assert not w.sections[2].frame.isVisible() or w.sections[2].frame.isHidden()
-    w.sections[2].toggle.setChecked(True)
+    for k in w.ribbon.keys():                                 # one page at a time: the one of the lit step
+        w.ribbon.button(k).click(); settle()
+        assert w.ribbon.current() == k and [s.title.lower() for s in w.sections if s.isVisibleTo(w)] == [k], (kind, k)
+    w.ribbon.button(w.ribbon.keys()[0]).click(); settle()
     w.load_test_model(); settle()
     assert "test" in w.bar_lbl.text().lower(), w.bar_lbl.text()
     assert fits(w), "still whole after a shape is loaded"
-# a fold is remembered for the next tab of that kind
-if "tet" in addons.tab_kinds():
-    a = sh.new_addon_tab("tet"); a.sections[6].toggle.setChecked(False)
-    b = sh.new_addon_tab("tet"); assert not b.sections[6].is_open(), "the fold of a section is remembered"
-    a.sections[6].toggle.setChecked(True)
-
 m = sh.new_addon_tab("mesh"); settle()
 assert m is not None and [s.number for s in m.sections] == list(range(1, len(m.sections) + 1)) and m.sections[0].title == "Mesh"
 assert "Repair" in {b.text() for b in m.panel.findChildren(QPushButton) if "font-weight:600" in b.styleSheet()}

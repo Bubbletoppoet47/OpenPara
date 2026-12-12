@@ -216,7 +216,8 @@ class SolidBase(QWidget):
         self.build_mesh_section()
         self.build_results_section()
         self.finish_panel()
-        sim_ui.outlinize(self.panel, self, self.kind)        # the sections become an Outline with the Details of the selected one below it
+        steps = sim_ui.outlinize(self.panel, self, self.kind)        # the sections become the steps of a ribbon along the top, and the pages of the column
+        sim_ui.add_ribbon(self.layout(), steps, 1)                   # (under the bar with the source and Save, over the panel and the view)
 
     def build_geometry_section(self):
         # --- 1 geometry
