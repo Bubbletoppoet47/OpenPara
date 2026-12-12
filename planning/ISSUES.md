@@ -16,7 +16,7 @@ every chat and every build sees the same list.
 - Design choices and mock-ups are in `planning/design/` (start with its `README.md`), and an item can point to them.
 - Dates are the day it was reported or done (Phoenix time).
 
-Areas: ANN Annotator, TRN Trainer, WB Workbench, DRW Drawings, ASM2D 2D Assembly, TRS Truss Generator, DOC Documents, VIS Visualize, CPL Coupled Physics, VW 3D view (look and selection), SLC Slicer, PA printed-part analysis, SCN Scan map and Mesh surface, GEN whole program and tests.
+Areas: ANN Annotator, TRN Trainer, WB Workbench, DRW Drawings, ASM2D 2D Assembly, TRS Truss Generator, DOC Documents, VIS Visualize, CPL Coupled Physics, VW 3D view (look and selection), NAM persistent names for faces, edges and points, SLC Slicer, PA printed-part analysis, SCN Scan map and Mesh surface, GEN whole program and tests.
 
 ---
 
@@ -309,6 +309,25 @@ Design: `planning/design/viewport/README.md`. Asked for by Ian, 2026-11-27.
 - 2026-11-27 `93808e9` **VW-3** The Structural, Thermal 3D and CFD 3D windows have the General / Point / Edge / Face / Body bar beside Show. A click replaces the selection, Ctrl or Shift adds; Body picks a whole part (all its faces take the selected colour and its rows are selected in the material and element-size tables; a body cannot carry a support or a condition). CFD has General, Face and Body (Point and Edge greyed with the reason). Tested in `test_view3d_sim.py`.
 - 2026-11-27 `93808e9` **VW-2** A General / Point / Edge / Face / Body selector beside Show in the part and assembly windows. Each kind has its own pick distance (Settings: Point 14 px, Edge 10 px, General 4 px as before); Body picks a whole part or component and its hover outlines the whole body. The Faces / Edges / Points toggles of the Mate panel are replaced by the bar. Tools that pick several kinds take the bar back from Body to General. Tested in `test_view3d.py`, `test_mate_panel_ui.py`, `test_lab_highlight.py`.
 - 2026-11-27 `93808e9` **VW-1** One neutral 60 % grey (#999999) in place of the colours (an assembly's six in rotation), an orange (#ff7300) outline under the cursor in the part window and the assembly (the assembly's fill-on-hover is gone), a blue (#00b4ff) fill on the selected face, and a soft shadow on the floor under the part. All of it is in File > Settings > 3D View (hover and shadow on by default, three colours); a colour set on a part or component still wins. New file `view3d.py`; lighting a little brighter. The shadow is a picture (not drawn above about 900 000 triangles, and not in the simulation windows). The three colours are registered in `design/theme/palette.json`. Tested in `test_view3d.py`, `test_asm_baked_outlines.py`.
+
+---
+
+## NAM: Persistent names for faces, edges and points
+
+Design: `planning/design/naming/README.md` (Draft 1, 2026-12-11). Asked for by Ian, 2026-12-11 (14:46: Rebuild does not move mated parts after a change of shape; 18:43: wants a permanent fix, not a patch; 19:02: permanent = robust, survives most later edits to the program; 19:06: "go for it ... push to dev" for the plan).
+
+### Open
+
+- **NAM-1** *(stage 0: contract and harness; not started)* A mate keeps its relationship but finds its face, edge or point by **position** (within 2 mm, 1 mm for a point, from a spot that is never updated), so a part changed by a few mm loses the mate and Rebuild does not say so. 41 places in 11 files point at geometry this way. Stage 0 builds `naming.py` (ref format, `Resolution`, the shape matcher shared by both mate engines), history wrappers for fuse, cut, common and unify, the saved fixtures and the guards G1 to G7 of the design, with **no change a user can see**. *Fixed when:* the guard tests pass (a ban on new position lookups with a baseline that only shrinks, a contract test over every feature kind, stable names after reordering, saving and reloading, wrappers that give the same shapes as today's operations on every fixture, files read both ways), and the cost on the fixtures is measured and no more than 15 %.
+- **NAM-2** *(stage 1: extrude, cut, revolve and mates)* Names for extrude, cut and revolve (thin wall, midplane, two directions, up to a face, taper), mate refs by name with stored direction vectors and re-anchoring after a Rebuild, a Rebuild message that counts the mates that followed and the ones that could not, Re-pick, and the upgrade of old refs. *Fixed when:* a plate with a block on three mates follows a change of thickness, width and depth from 0.1 to 100 mm and three 1 mm steps in a row (the table of the design, section 2.2, as a test, on the model and on the real Rebuild button); a stepped part and a part with holes work; Undo works; an old file opens and keeps its mates; and Ian resizes a real part of his with his own mates and they follow.
+- **NAM-3** *(stage 2: fillet and chamfer)* The edge lists of fillets and chamfers (and their picks) by name. *Fixed when:* a filleted part that is resized keeps its fillet and a mate to a filleted face follows.
+- **NAM-4** *(stage 3: patterns, mirrors, sweeps, lofts, imported and generated parts)* Names for copies, sweeps and lofts; `face/<n>` names for imported bodies and for features that give none. *Fixed when:* a mate to a face of the third copy of a pattern follows a change of spacing, and the same for a sweep and a loft.
+- **NAM-5** *(stage 4: the other places)* Sketch on a face, "extrude up to a face", the mirror plane, reference geometry from faces and edges, the section view, drawings, 3D FEA selections and the Constraint Lab use the same names. *Fixed when:* the baseline of the ban test is empty.
+- **NAM-6** *(Limit)* **Lock mates** hold the pose between the two components' origins and do not look at faces, so a Lock does not follow a change of shape. Left as it is until Ian says whether it should (the design's question 3). *Fixed when:* Ian decides, and either Lock follows the shape or its tooltip says it does not.
+
+### Done
+
+- 2026-12-11 **Design** (asked for by Ian; "go for it, test locally, push to dev" at 19:06) `planning/design/naming/README.md`: what is wrong (measured on a plate and a block: a face that moves more than 2 mm loses its mate, three 1 mm steps lose it at the third, Rebuild does not say so; the solver itself moves the block correctly when the face is found), what was tested (the kernel reports which face became which through a prism, a fuse, a merge of coplanar faces and a fillet; sketch and feature ids are permanent), the options and why option 1 (names from the kernel's history) was chosen, the design, the eight guardrails that keep it working when the program changes, the five stages and a test plan. Nothing in the program was changed.
 
 ---
 
