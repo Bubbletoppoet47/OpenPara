@@ -327,7 +327,7 @@ Design: `planning/design/naming/README.md` (Draft 1, 2026-12-11). Asked for by I
 
 ### Done
 
-- 2026-12-11 **Design** (asked for by Ian; "go for it, test locally, push to dev" at 19:06) `planning/design/naming/README.md`: what is wrong (measured on a plate and a block: a face that moves more than 2 mm loses its mate, three 1 mm steps lose it at the third, Rebuild does not say so; the solver itself moves the block correctly when the face is found), what was tested (the kernel reports which face became which through a prism, a fuse, a merge of coplanar faces and a fillet; sketch and feature ids are permanent), the options and why option 1 (names from the kernel's history) was chosen, the design, the eight guardrails that keep it working when the program changes, the five stages and a test plan. Nothing in the program was changed.
+- 2026-12-11 `6a25cc9` **Design** (asked for by Ian; "go for it, test locally, push to dev" at 19:06) `planning/design/naming/README.md`: what is wrong (measured on a plate and a block: a face that moves more than 2 mm loses its mate, three 1 mm steps lose it at the third, Rebuild does not say so; the solver itself moves the block correctly when the face is found), what was tested (the kernel reports which face became which through a prism, a fuse, a merge of coplanar faces and a fillet; sketch and feature ids are permanent), the options and why option 1 (names from the kernel's history) was chosen, the design, the eight guardrails that keep it working when the program changes, the five stages and a test plan. Nothing in the program was changed.
 
 ---
 
