@@ -13,7 +13,7 @@ The core is **Sketch/Part and Assembly** (with STEP / STL exchange, units, setti
 
 - **Part Generator**: spur, helical, herringbone and internal ring gears with true involute teeth; a Gear systems tab sizes a train of up to three gears from centre distances or ratios, or a planetary sun / planet / ring set, and opens each gear as its own part.
 - **Truss Generator**: builds the members of a truss from the lines of a sketch (profile, longest length, angled end cuts) and writes a cut list.
-- **Fencing**: wire mesh fences (chicken wire, welded mesh, chain link) laid over the parts of an assembly (a part, an assembly or a truss): pick the plane and the boundary in the 3D view, and it gives back an assembly with the frame and the fence together, the wires as solids.
+- **Fencing Generator**: wire mesh fences (chicken wire, welded mesh, chain link) laid over the parts of an assembly (a part, an assembly or a truss): pick the plane and the boundary in the 3D view, and it gives back an assembly with the frame and the fence together, the wires as solids.
 - **Simulation**: 1D FEA of frames and trusses (member profiles from basic shapes or from your own sketches of the cross-section), 2D FEA of flat parts (plane stress / strain, linear and nonlinear; every closed region of the sketch is tinted and named in the view and has its own material, fully bonded to the regions it touches; Supports and Loads have a page and a table each) and 2D CFD of the flow around a profile (with the temperature of the fluid, forced convection), on a sketch or a slice of a part or assembly; results can be saved as animations.
 - **Parametric Studies**: varies the inputs of a simulation project over a table of design points and records the outputs (CSV export).
 

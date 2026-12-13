@@ -1,14 +1,14 @@
 {
  "id": "fence",
- "name": "Fencing",
+ "name": "Fencing Generator",
  "version": "0.8.6",
  "description": "Wire mesh fencing (chicken wire, welded mesh, chain link) laid over the parts of an assembly: it takes an assembly (a part, an assembly or a truss) and gives back an assembly with the frame and the fence together. Opens .fence project folders.",
  "requires": [],
  "tabs": [
   {
    "kind": "fence",
-   "label": "Fencing",
-   "short": "Fence",
+   "label": "Fencing Generator",
+   "short": "Fencing",
    "module": "fence_tab",
    "factory": "make_tab",
    "args": [

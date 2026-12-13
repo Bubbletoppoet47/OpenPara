@@ -27,7 +27,7 @@ OPTIONAL = {
     "simulation": ("Simulation", "1D / 2D FEA and 2D CFD of a sketch or a slice of a part or assembly"),
     "render": ("Renderer", "photorealistic pictures and videos of a part or assembly"),
     "truss": ("Truss Generator", "the members of a truss built from the lines of a sketch"),
-    "fence": ("Fencing", "wire mesh panels (chicken wire, welded mesh, chain link) laid over the parts of an assembly"),
+    "fence": ("Fencing Generator", "wire mesh panels (chicken wire, welded mesh, chain link) laid over the parts of an assembly"),
 }
 KIND_ADDON = {"partgen": "partgen", "fencemesh": "fence"}      # a feature kind an add-on brings -> the add-on (a part file that uses one keeps its data without the add-on)
 _present = set()

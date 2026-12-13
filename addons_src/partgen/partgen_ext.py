@@ -1,7 +1,7 @@
 """partgen_ext.py - plugs the Part Generator into the core Part window (see core/ext.py).
 
 The Part Generator is a panel in the left column of the Part window (partgen_panel.py).  A part type makes a solid that is added to the part (the gears); the solid
-it adds is also what the view shows, faded, while the panel is open.  (The wire mesh the Part Generator used to have is now the Fencing add-on: a part file that still
+it adds is also what the view shows, faded, while the panel is open.  (The wire mesh the Part Generator used to have is now the Fencing Generator add-on: a part file that still
 holds one builds without it, as it always did - the mesh was only drawn, the part is unchanged - and the panel says where it went.)"""
 import json
 

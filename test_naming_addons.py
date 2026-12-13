@@ -1,4 +1,4 @@
-"""Names in the add-ons that keep a face, edge or point of a part: Fencing (a pick of a face / edge of a body) and the Constraint Lab (its own mate engine).  The part is changed (every parameter of
+"""Names in the add-ons that keep a face, edge or point of a part: Fencing Generator (a pick of a face / edge of a body) and the Constraint Lab (its own mate engine).  The part is changed (every parameter of
 naming_cases.plate_holes and rounded_box, several at once), and a pick made on the first version must find the SAME face on every later one - the one the part's roles say - or say that it is gone
 (FenceError / MateError); with no names (a pick of an old file) it still finds what the position says.  No Qt."""
 import faulthandler; faulthandler.dump_traceback_later(200, exit=True)
@@ -29,40 +29,40 @@ def same_el(a, b):
     return a == b
 
 
-# ----------------------------------------------------------------------------------------------------------------------------- Fencing
+# ----------------------------------------------------------------------------------------------------------------------------- Fencing Generator
 EDITS = [{"T": 16.0}, {"T": 30.0}, {"OFF": 6.0}, {"OFF": 14.0}, {"D": 9.0}, {"W": 60.0}, {"W": 120.0, "H": 70.0}, {"CB": 5.0}, {"W": 100.0, "T": 20.0, "OFF": 12.0, "D": 4.0}]
 base = nc.build("plate_holes")
 body = body_of(base)
 roles = {"top": nc.role_top, "bottom": nc.role_bottom, "hole": lambda s: nc.role_holes(s)[-1], "hole0": lambda s: nc.role_holes(s)[0], "side": lambda s: nc.role_side(s, 0, 1)}
 picks = {k: fc.face_pick(body, r(base.solid)) for k, r in roles.items()}
-check(all(p["r"].get("name") for p in picks.values()), f"a Fencing pick of a face carries its names: {[p['r']['name'][0] for p in picks.values()]}")
+check(all(p["r"].get("name") for p in picks.values()), f"a Fencing Generator pick of a face carries its names: {[p['r']['name'][0] for p in picks.values()]}")
 n = 0
 for ed in EDITS + [{}]:
     d = nc.build("plate_holes", **ed)
     for k, role in roles.items():
         got = fc.find_face(d.solid, picks[k]["r"])
         n += 1
-        check(same_el(got, role(d.solid)), f"Fencing {k} {ed}: the same face as the part's roles say")
+        check(same_el(got, role(d.solid)), f"Fencing Generator {k} {ed}: the same face as the part's roles say")
 edge0 = [e for e in base.solid.edges() if e.geom_type.name == "CIRCLE"][-1]
 epick = fc.edge_pick(body, edge0)
 for ed in EDITS[:6]:
     d = nc.build("plate_holes", **ed)
     got = fc.find_edge(d.solid, epick["r"])
     check(got.geom_type.name == "CIRCLE" and abs(got.radius - [e for e in d.solid.edges() if e.geom_type.name == "CIRCLE" and abs(e.center().Z - got.center().Z) < 1e-6 and (abs(e.center().X - got.center().X) < 1e-6)][0].radius) < 1e-9,
-          f"Fencing edge {ed}: found, a circle of radius {got.radius:.2f}")
+          f"Fencing Generator edge {ed}: found, a circle of radius {got.radius:.2f}")
 flat = nc.build("plate", W=80.0, H=50.0, T=12.0)
 try:
     fc.find_face(flat.solid, picks["hole"]["r"])
     check(False, "a hole that is gone is reported")
 except fc.FenceError as ex:
-    check("no longer exists" in str(ex), f"Fencing: a hole that is gone says so ({ex})")
+    check("no longer exists" in str(ex), f"Fencing Generator: a hole that is gone says so ({ex})")
 # a pick of an old file (no names): found by where it was
 old = {k: {kk: vv for kk, vv in p["r"].items() if kk in ("c", "g", "n")} for k, p in picks.items()}
 for k, role in roles.items():
-    check(same_el(fc.find_face(base.solid, old[k]), role(base.solid)), f"Fencing {k}: a pick without names (an old file) finds its face by place")
+    check(same_el(fc.find_face(base.solid, old[k]), role(base.solid)), f"Fencing Generator {k}: a pick without names (an old file) finds its face by place")
 old_round = {"c": list(picks["hole"]["r"]["c"]), "g": "CYLINDER"}                       # (old picks of round faces had n = None, or no n at all)
-check(same_el(fc.find_face(base.solid, old_round), roles["hole"](base.solid)), "Fencing: an old pick of a round face (no n) is found")
-print(f"{n} Fencing lookups")
+check(same_el(fc.find_face(base.solid, old_round), roles["hole"](base.solid)), "Fencing Generator: an old pick of a round face (no n) is found")
+print(f"{n} Fencing Generator lookups")
 
 # ----------------------------------------------------------------------------------------------------------------------------- the Constraint Lab
 lab_roles = {"hole": lambda s: nc.role_holes(s)[-1], "top": nc.role_top, "side": lambda s: nc.role_side(s, 0, 1)}

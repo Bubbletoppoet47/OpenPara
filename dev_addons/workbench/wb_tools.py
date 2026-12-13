@@ -26,7 +26,7 @@ import wb_project as wp
 
 # (block kind, tab kind of the add-on, extension, add-on, the document is a folder)
 TOOLS = (("sheets", "sheets", ".opsheet", "Sheets", False), ("document", "documents", ".opdoc", "Documents", False), ("drawing", "drawing", ".opdraw", "Drawings", False), ("controls", "controls", ".opctl", "Systems and Controls", False), ("circuits", "circuits", ".opcirc", "Circuits", False),
-         ("truss", "truss", ".truss", "Truss Generator", True), ("fence", "fence", ".fence", "Fencing", True), ("assembly2d", "assembly2d", ".op2da", "2D Assembly", False),
+         ("truss", "truss", ".truss", "Truss Generator", True), ("fence", "fence", ".fence", "Fencing Generator", True), ("assembly2d", "assembly2d", ".op2da", "2D Assembly", False),
          ("motor", "motor", ".motor", "Motor Control", True))
 
 
@@ -439,13 +439,13 @@ class TrussAdapter(FileToolAdapter):
 
 
 class FenceHook:
-    """What the Fencing window of a block asks the Workbench: the assembly wired into its Source cell, and where to export the output."""
+    """What the Fencing Generator window of a block asks the Workbench: the assembly wired into its Source cell, and where to export the output."""
 
     def __init__(self, tab, node):
         self.tab, self.node = tab, node
 
     def source_block(self):
-        """The block wired into the Source cell that has something in it (a Part, an Assembly, a 2D Assembly, a Truss Generator or another Fencing block), or None."""
+        """The block wired into the Source cell that has something in it (a Part, an Assembly, a 2D Assembly, a Truss Generator or another Fencing Generator block), or None."""
         prj = self.tab.project
         for k in prj.incoming_all(self.node.id, "source"):
             n = prj.nodes.get(k.a)
@@ -469,7 +469,7 @@ class FenceHook:
 
 
 def fence_assembly(tab, node):
-    """The output of a Fencing block as ONE assembly (the frame and the fence together, the fence panels as parts): the JSON-able dict an assembly takes as a linked component.  Built
+    """The output of a Fencing Generator block as ONE assembly (the frame and the fence together, the fence panels as parts): the JSON-able dict an assembly takes as a linked component.  Built
     once for the same content (kept in the block's state).  None when the block has no input or no panel that could be built, or the add-on is missing."""
     files = node.data.get("files")
     if not files:
@@ -504,7 +504,7 @@ def fence_assembly(tab, node):
 
 
 class FenceAdapter(FileToolAdapter):
-    """Fencing: ONE optional input, the Source cell, that takes the assembly wired into it (Refresh reads it again: the panels stay and so do the picks that still find their faces), and ONE
+    """Fencing Generator: ONE optional input, the Source cell, that takes the assembly wired into it (Refresh reads it again: the panels stay and so do the picks that still find their faces), and ONE
     output, the frame and the fence as one assembly that another assembly takes in its Parts cell (linked: it follows the fence).  Exporting is the window's own."""
 
     def open_cell(self, tab, node, key):
@@ -535,7 +535,7 @@ class FenceAdapter(FileToolAdapter):
         try:
             import fence_core as fc
         except ImportError:
-            return "The Fencing add-on is not available here: the assembly was not taken."
+            return "The Fencing Generator add-on is not available here: the assembly was not taken."
         folder = os.path.join(nodes.workspace_of(tab, node), "refresh.fence")
         shutil.rmtree(folder, ignore_errors=True)
         try:

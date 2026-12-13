@@ -421,16 +421,152 @@ def offset_region(region, dist, outward):
     return out
 
 
+def segment_owners(region, polys, owners, tol=0.01):
+    """For every edge of every ring of a region, which of the picked outlines it lies on: [(outer owners (K,), [hole owners]), ...] with -1 where none is
+    near.  polys are the picked outlines in uv, owners the number each carries (the pick it came from).  When two lie on the same edge the later one wins."""
+    segs, own = [], []
+    for p, o in zip(polys, owners):
+        p = np.asarray(p, float).reshape(-1, 2)
+        for a, b in zip(p[:-1], p[1:]):
+            segs.append((a, b))
+            own.append(o)
+    if not segs:
+        return [(np.full(len(r), -1, int), [np.full(len(h), -1, int) for h in hs]) for r, hs in region]
+    S = np.array(segs)
+    own = np.array(own, int)
+    A, D = S[:, 0], S[:, 1] - S[:, 0]
+    L2 = np.maximum((D ** 2).sum(axis=1), 1e-18)
+
+    def of_ring(ring):
+        mid = 0.5 * (ring + np.roll(ring, -1, axis=0))
+        out = np.full(len(mid), -1, int)
+        for a in range(0, len(mid), 512):
+            q = mid[a:a + 512][:, None, :]
+            t = np.clip(((q - A[None]) * D[None]).sum(axis=2) / L2[None], 0.0, 1.0)
+            dist = np.linalg.norm(A[None] + D[None] * t[:, :, None] - q, axis=2)
+            best = dist.min(axis=1)
+            near = dist <= best[:, None] + 1e-6
+            pick = np.where(near, own[None, :], -1).max(axis=1)
+            out[a:a + 512] = np.where(best <= tol, pick, -1)
+        return out
+    return [(of_ring(r), [of_ring(h) for h in hs]) for r, hs in region]
+
+
+def _simple_ring(ring):
+    """False when two sides of the ring cross each other."""
+    n = len(ring)
+    if n < 4 or n > 3000:
+        return True
+    a, b = ring, np.roll(ring, -1, axis=0)
+    d = b - a
+    for i in range(n):
+        j = np.arange(i + 2, n)
+        j = j[~((i == 0) & (j == n - 1))]
+        if len(j) == 0:
+            continue
+        den = d[i, 0] * d[j, 1] - d[i, 1] * d[j, 0]
+        rx, ry = a[j, 0] - a[i, 0], a[j, 1] - a[i, 1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ti = (rx * d[j, 1] - ry * d[j, 0]) / den
+            tj = (rx * d[i, 1] - ry * d[i, 0]) / den
+        if np.any((np.abs(den) > 1e-12) & (ti > 1e-9) & (ti < 1 - 1e-9) & (tj > 1e-9) & (tj < 1 - 1e-9)):
+            return False
+    return True
+
+
+def offset_ring_each(ring, ins, into):
+    """The ring with every side moved by its own distance along its normal (ins (K,): positive moves it into the area, negative away), corners mitred;
+    sides that are in line but moved by different amounts get a step between them.  into is +1 for the outer ring (the area is on the left of a counter-
+    clockwise ring) and -1 for a hole.  Returns the new ring, or None when it has been eaten up."""
+    ring = np.asarray(ring, float)
+    ins = np.asarray(ins, float)
+    K = len(ring)
+    d = np.roll(ring, -1, axis=0) - ring
+    ln = np.maximum(np.linalg.norm(d, axis=1), 1e-12)
+    nrm = into * np.stack([-d[:, 1], d[:, 0]], axis=1) / ln[:, None]
+    big = float(np.abs(ins).max())
+    pts, side = [], []                              # side: the side of the ring the piece of the new ring that starts at the point runs along (-1: a step or a cut corner)
+    for j in range(K):
+        i = j - 1                                   # the side that ends at vertex j, and the one that starts there
+        n1, n2, s1, s2 = nrm[i], nrm[j], ins[i], ins[j]
+        det = n1[0] * n2[1] - n1[1] * n2[0]
+        if abs(det) < 1e-6:
+            if abs(s1 - s2) < 1e-9:
+                pts.append(ring[j] + n1 * s1)
+                side.append(j)
+            else:
+                pts += [ring[j] + n1 * s1, ring[j] + n2 * s2]
+                side += [-1, j]
+            continue
+        x = np.linalg.solve(np.array([n1, n2]), np.array([n1 @ ring[j] + s1, n2 @ ring[j] + s2]))
+        if np.linalg.norm(x - ring[j]) > 6.0 * max(big, 1e-9):
+            pts += [ring[j] + n1 * s1, ring[j] + n2 * s2]          # a very sharp corner is cut off, not run out to a spike
+            side += [-1, j]
+        else:
+            pts.append(x)
+            side.append(j)
+    out = np.array(pts)
+    side = np.array(side, int)
+    keep = [i for i in range(len(out)) if np.linalg.norm(out[i] - out[i - 1]) > 1e-9]
+    out, side = out[keep], side[keep]
+    if len(out) < 3:
+        return None
+    if area(out) * area(ring) <= 0 or abs(area(out)) < 1e-9:
+        return None
+    # every side must still run the way it did: a side moved further than its neighbours allow has turned round (all of them: nothing is left)
+    nd = np.roll(out, -1, axis=0) - out
+    own = side >= 0
+    turned = own & (np.einsum("ij,ij->i", nd, d[np.where(own, side, 0)]) < -1e-9)
+    if turned.sum() and turned.sum() >= len(ring) - 1:
+        return None
+    if turned.any():
+        raise MeshError("an edge is moved past the edges next to it: use smaller offsets there (or the same offset on all of them)")
+    if not _simple_ring(out):
+        raise MeshError("the offsets of neighbouring edges overlap: use smaller offsets (or the same offset) there")
+    return out
+
+
+def offset_region_each(region, ins):
+    """offset_region with a distance of its own for every edge: ins = [(outer ins (K,), [hole ins])] as segment_owners() lays them out (positive moves an
+    edge into the area, negative out of it).  A region that is eaten up raises MeshError."""
+    out = []
+    for (outer, holes), (io, ih) in zip(region, ins):
+        o = offset_ring_each(outer, io, +1)
+        if o is None:
+            continue
+        hs = [h for h in (offset_ring_each(h, i, -1) for h, i in zip(holes, ih)) if h is not None]
+        out.append((o, hs))
+    if not out:
+        raise MeshError("the offsets are larger than the area: nothing is left to cover")
+    return out
+
+
 # ------------------------------------------------------------------------------------------- the lattice
 def _rot(a):
     c, s = math.cos(a), math.sin(a)
     return np.array([[c, -s], [s, c]])
 
 
-def lattice(pattern, mesh, box, twisted_ok=True):
+def openings(pattern, mesh, opening=None):
+    """The size of one opening of a welded mesh or a chain link as (width, height) in mm.  Welded mesh: the spacing of the vertical wires and the spacing of
+    the horizontal wires.  Chain link: the corner-to-corner size of one diamond, across and up.  opening is (width, height) and either may be None - then
+    the mesh size stands in for it (a diamond whose flats are mesh apart for chain link, so the openings of older projects stay as they were)."""
+    ow, oh = (opening or (None, None))
+    base = float(mesh) if pattern == "welded" else float(mesh) * math.sqrt(2.0)
+    return (float(ow) if ow else base), (float(oh) if oh else base)
+
+
+def flat_width(pattern, wx, wy):
+    """The narrowest distance between two neighbouring wires of a family: what a wire must be thinner than."""
+    if pattern == "welded":
+        return min(wx, wy)
+    return wx * wy / math.hypot(wx, wy)
+
+
+def lattice(pattern, mesh, box, twisted_ok=True, opening=None):
     """Straight wires that cover box = (umin, vmin, umax, vmax): (A, B, tw, fam) with A, B (N, 2), tw (N,) true for a side that is twisted, fam (N,) the
     family of the wire (which side of the mesh it is on, for the pieces that cross).  The lattice starts a little inside the lower left corner, so that
-    no wire lies right along the edge of a box-shaped area."""
+    no wire lies right along the edge of a box-shaped area.  opening: see openings()."""
     u0, v0, u1, v1 = box
     w = float(mesh)
     if pattern == "chicken":
@@ -447,20 +583,32 @@ def lattice(pattern, mesh, box, twisted_ok=True):
         n = len(cx)
         tw = np.concatenate([np.ones(n, bool), np.zeros(n, bool), np.zeros(n, bool)]) & bool(twisted_ok)
         return A, B, tw, np.zeros(3 * n, int)
-    rot = 0.0 if pattern == "welded" else math.pi / 4
-    R = _rot(rot)
-    corners = np.array([[u0, v0], [u1, v0], [u1, v1], [u0, v1]]) @ R           # the box seen from the turned lattice
-    a0, b0 = corners.min(axis=0)
-    a1, b1 = corners.max(axis=0)
-    na, nb = int(math.ceil((a1 - a0) / w)) + 2, int(math.ceil((b1 - b0) / w)) + 2
+    wx, wy = openings(pattern, mesh, opening)
+    if pattern == "welded":
+        # two families, along v (spaced wx apart in u) and along u (spaced wy apart in v)
+        d0, n0, sp0 = np.array([0.0, 1.0]), np.array([1.0, 0.0]), wx
+        d1, n1, sp1 = np.array([1.0, 0.0]), np.array([0.0, 1.0]), wy
+    else:
+        # chain link: the two families of a diamond of corner-to-corner size wx by wy run at +-theta; theta = 45 deg for a square diamond
+        th = math.atan2(wy, wx)
+        sp0 = sp1 = flat_width(pattern, wx, wy)
+        d0, n0 = np.array([-math.cos(th), math.sin(th)]), np.array([math.sin(th), math.cos(th)])
+        d1, n1 = np.array([math.cos(th), math.sin(th)]), np.array([-math.sin(th), math.cos(th)])
+    corners = np.array([[u0, v0], [u1, v0], [u1, v1], [u0, v1]])
+    a = corners @ n0
+    b = corners @ n1
+    t0, t1 = corners @ d0, corners @ d1
+    a0, a1, b0, b1 = a.min(), a.max(), b.min(), b.max()
+    pad = max(sp0, sp1)
+    na, nb = int(math.ceil((a1 - a0) / sp0)) + 2, int(math.ceil((b1 - b0) / sp1)) + 2
     if (na + nb) > MAX_PIECES:
-        raise MeshError(f"{na + nb} wires: the mesh size is far too small for this area")
-    ka = a0 + w * 0.5 + w * np.arange(-1, na)
-    kb = b0 + w * 0.5 + w * np.arange(-1, nb)
-    A = np.concatenate([np.stack([ka, np.full(len(ka), b0 - w)], 1), np.stack([np.full(len(kb), a0 - w), kb], 1)])
-    B = np.concatenate([np.stack([ka, np.full(len(ka), b1 + w)], 1), np.stack([np.full(len(kb), a1 + w), kb], 1)])
+        raise MeshError(f"{na + nb} wires: the openings are far too small for this area")
+    ka = a0 + sp0 * 0.5 + sp0 * np.arange(-1, na)
+    kb = b0 + sp1 * 0.5 + sp1 * np.arange(-1, nb)
+    A = np.concatenate([ka[:, None] * n0 + (t0.min() - pad) * d0, kb[:, None] * n1 + (t1.min() - pad) * d1])
+    B = np.concatenate([ka[:, None] * n0 + (t0.max() + pad) * d0, kb[:, None] * n1 + (t1.max() + pad) * d1])
     fam = np.concatenate([np.zeros(len(ka), int), np.ones(len(kb), int)])
-    return A @ R.T, B @ R.T, np.zeros(len(A), bool), fam
+    return A, B, np.zeros(len(A), bool), fam
 
 
 def clip(A, B, rings):
@@ -497,20 +645,24 @@ def clip(A, B, rings):
 
 
 # ------------------------------------------------------------------------------------------- the whole mesh
-def make(frame, region, pattern, mesh, wire, angle_deg=0.0, twists=1.5, density=7850.0):
+def make(frame, region, pattern, mesh, wire, angle_deg=0.0, twists=1.5, density=7850.0, opening=None):
     """The wires of a mesh inside the region (uv, see Frame) -> a dict:
         "pieces"   straight pieces in the plane (K, 2, 2) in uv, "tw" (K,) twisted, "fam" (K,), "t" (K, 2) where on the lattice side the piece lies
         "rings"    the outline the lattice was cut at (list of uv rings: outers and holes)
         "stats"    area (mm2), length (mm of wire), ends (loose cut ends), solidity, open (fraction), mass (kg), pieces (count)
-    All lengths in mm."""
+    opening = (width, height) of one opening of a welded mesh or chain link, see openings() (None: from the mesh size).  All lengths in mm."""
     if pattern not in PATTERNS:
         raise MeshError(f"unknown pattern {pattern!r}")
     if mesh <= 0:
         raise MeshError("the mesh size must be positive")
     if wire <= 0:
         raise MeshError("the wire diameter must be positive")
-    if wire >= 0.9 * mesh and pattern != "chicken":
-        raise MeshError("the wire is as thick as the opening: use a smaller wire diameter or a larger mesh size")
+    if pattern != "chicken":
+        wx, wy = openings(pattern, mesh, opening)
+        if wx <= 0 or wy <= 0:
+            raise MeshError("the opening width and height must be positive")
+        if wire >= 0.9 * flat_width(pattern, wx, wy):
+            raise MeshError("the wire is as thick as the opening: use a smaller wire diameter or a larger opening")
     if pattern == "chicken" and wire >= 0.5 * mesh:
         raise MeshError("the wire is as thick as the opening: use a smaller wire diameter or a larger mesh size")
     ang = math.radians(angle_deg)
@@ -518,7 +670,7 @@ def make(frame, region, pattern, mesh, wire, angle_deg=0.0, twists=1.5, density=
     rings = [r @ R.T for outer, holes in region for r in [outer] + list(holes)]
     allp = np.concatenate(rings)
     box = (allp[:, 0].min(), allp[:, 1].min(), allp[:, 0].max(), allp[:, 1].max())
-    A, B, tw, fam = lattice(pattern, mesh, box)
+    A, B, tw, fam = lattice(pattern, mesh, box, opening=opening)
     seg, t0, t1 = clip(A, B, rings)
     P0 = A[seg] + (B[seg] - A[seg]) * t0[:, None]
     P1 = A[seg] + (B[seg] - A[seg]) * t1[:, None]
@@ -541,6 +693,7 @@ def make(frame, region, pattern, mesh, wire, angle_deg=0.0, twists=1.5, density=
     solid = min(1.0, total * wire / area_total) if area_total > 0 else 0.0
     out = {"pieces": np.stack([P0 @ Rb.T, P1 @ Rb.T], axis=1), "tw": twp, "fam": fam[seg], "t": np.stack([t0, t1], axis=1),
            "rings": [r @ Rb.T for r in rings], "pattern": pattern, "mesh": float(mesh), "wire": float(wire), "twists": float(twists),
+           "opening": None if pattern == "chicken" else openings(pattern, mesh, opening),
            "stats": {"area": area_total, "length": total, "ends": int(round(loose)), "solidity": solid, "open": 1.0 - solid,
                      "mass": total / 1000.0 * math.pi * (wire / 2000.0) ** 2 * density, "pieces": int(len(seg))}}
     if len(seg) == 0:
@@ -549,14 +702,15 @@ def make(frame, region, pattern, mesh, wire, angle_deg=0.0, twists=1.5, density=
 
 
 # ------------------------------------------------------------------------------------------- the picture
-def tube_mesh(P, r, n_ref, sides=4):
-    """Tubes along polylines P (M, K, 3) of radius r (a number or (M,)): (vertices, triangles).  n_ref: a direction no polyline runs along (the plane
-    normal).  Both ends are closed."""
+def tube_mesh(P, r, n_ref, sides=8):
+    """Tubes along polylines P (M, K, 3) of radius r (a number, (M,) or - changing along the tube - (M, K)): (vertices, triangles).  n_ref: a direction no
+    polyline runs along (the plane normal).  Both ends are closed."""
     P = np.asarray(P, float)
     M, K, _ = P.shape
     if M == 0:
         return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
-    r = np.broadcast_to(np.asarray(r, float), (M,))
+    r = np.asarray(r, float)
+    r = np.broadcast_to(r, (M, K)) if r.ndim != 1 else np.broadcast_to(r[:, None], (M, K))
     T = np.empty_like(P)
     T[:, 1:-1] = P[:, 2:] - P[:, :-2]
     T[:, 0] = P[:, 1] - P[:, 0]
@@ -566,7 +720,7 @@ def tube_mesh(P, r, n_ref, sides=4):
     e1 /= np.maximum(np.linalg.norm(e1, axis=2, keepdims=True), 1e-12)
     e2 = np.cross(T, e1)
     phi = 2 * math.pi * (np.arange(sides) + 0.5) / sides
-    ring = (np.cos(phi)[None, None, :, None] * e1[:, :, None, :] + np.sin(phi)[None, None, :, None] * e2[:, :, None, :]) * r[:, None, None, None]
+    ring = (np.cos(phi)[None, None, :, None] * e1[:, :, None, :] + np.sin(phi)[None, None, :, None] * e2[:, :, None, :]) * r[:, :, None, None]
     V = (P[:, :, None, :] + ring).reshape(-1, 3)
     m, k, s = np.meshgrid(np.arange(M), np.arange(K - 1), np.arange(sides), indexing="ij")
     def ix(m_, k_, s_):
@@ -581,9 +735,78 @@ def tube_mesh(P, r, n_ref, sides=4):
     return V, np.concatenate(tris).astype(np.int64)
 
 
-def picture(out, frame, full=False, helix_points=14):
+_SPHERES = {}
+
+
+def _unit_sphere(level):
+    """An icosphere of radius 1 (12 points at level 0, 42 at 1, 162 at 2): (vertices, triangles)."""
+    if level in _SPHERES:
+        return _SPHERES[level]
+    t = (1.0 + math.sqrt(5.0)) / 2.0
+    V = [(-1, t, 0), (1, t, 0), (-1, -t, 0), (1, -t, 0), (0, -1, t), (0, 1, t), (0, -1, -t), (0, 1, -t), (t, 0, -1), (t, 0, 1), (-t, 0, -1), (-t, 0, 1)]
+    F = [(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8), (3, 9, 4), (3, 4, 2), (3, 2, 6),
+         (3, 6, 8), (3, 8, 9), (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1)]
+    V = [np.array(v, float) / math.sqrt(1.0 + t * t) for v in V]
+    for _ in range(level):
+        cache, F2 = {}, []
+        def mid(i, j):
+            key = (min(i, j), max(i, j))
+            if key not in cache:
+                m = V[i] + V[j]
+                V.append(m / np.linalg.norm(m))
+                cache[key] = len(V) - 1
+            return cache[key]
+        for a, b, c in F:
+            ab, bc, ca = mid(a, b), mid(b, c), mid(c, a)
+            F2 += [(a, ab, ca), (b, bc, ab), (c, ca, bc), (ab, bc, ca)]
+        F = F2
+    _SPHERES[level] = (np.array(V), np.array(F, np.int64))
+    return _SPHERES[level]
+
+
+def sphere_mesh(centres, r, level=1):
+    """A ball of radius r at every centre (K, 3): (vertices, triangles) - the round joint where wires of chicken wire bend."""
+    centres = np.asarray(centres, float).reshape(-1, 3)
+    if len(centres) == 0:
+        return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
+    uv, uf = _unit_sphere(level)
+    V = (centres[:, None, :] + uv[None, :, :] * r).reshape(-1, 3)
+    F = (uf[None, :, :] + (np.arange(len(centres)) * len(uv))[:, None, None]).reshape(-1, 3)
+    return V, F
+
+
+def _smooth(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+RAMP = 0.2                  # the part of a twisted side (at each end) where the two wires come together into the wires that run on past it
+
+
+def twist_profile(t_parent):
+    """0 at the ends of a twisted side of chicken wire, 1 along the middle: the two strands leave the joint on the line of the side and spread to lie
+    round each other, so the wire runs on smoothly from the plain wire into the twist and out again."""
+    t = np.asarray(t_parent, float)
+    return _smooth(np.minimum(t, 1.0 - t) / RAMP)
+
+
+def joints(pc, tol):
+    """The points where two or more wires of a mesh end at the same place (K, 2) - the bends of chicken wire."""
+    ends = pc.reshape(-1, 2)
+    if len(ends) == 0:
+        return np.zeros((0, 2))
+    lab, k = _union_find_labels(ends, tol)
+    cnt = np.bincount(lab, minlength=k)
+    sums = np.zeros((k, 2))
+    np.add.at(sums, lab, ends)
+    keep = cnt >= 2
+    return sums[keep] / cnt[keep][:, None]
+
+
+def picture(out, frame, full=False, helix_points=None):
     """The wires as triangles for the view: (vertices, triangles).  Wires that cross lie one above the other (half a wire either side of the plane).
-    A twisted side is one thick tube, or - full - the two strands twisted round each other."""
+    Chicken wire is drawn as continuous wire: a ball at every bend rounds the corner, and a twisted side is two strands - or, not full, one thicker tube -
+    that leave the bend on the line of the side and spread out, so there is no step between the plain wire and the twist."""
     pc, tw, fam, tt = out["pieces"], out["tw"], out["fam"], out["t"]
     pat, r, twists = out["pattern"], out["wire"] / 2.0, out["twists"]
     n = frame.n
@@ -594,25 +817,35 @@ def picture(out, frame, full=False, helix_points=14):
             V.append(v)
             F.append(f + off)
             off += len(v)
+    lod = 2 if len(pc) <= 3000 else (1 if len(pc) <= 12000 else 0)      # how round to draw: a big panel is a few million triangles otherwise
+    sides = (4, 6, 8)[lod]
+    if helix_points is None:
+        helix_points = (8, 14, 24)[lod]
     plain = ~tw
     if plain.any():
         z = np.where(fam[plain] == 0, r, -r) if pat != "chicken" else np.zeros(int(plain.sum()))
         P = np.stack([frame.xyz(pc[plain][:, 0], z), frame.xyz(pc[plain][:, 1], z)], axis=1)
-        add(*tube_mesh(P, r, n, 4))
+        add(*tube_mesh(P, r, n, sides))
     if tw.any():
         a, b = frame.xyz(pc[tw][:, 0]), frame.xyz(pc[tw][:, 1])
+        ts = np.linspace(0.0, 1.0, helix_points if full else (5, 7, 9)[lod])
+        axis = a[:, None, :] + (b - a)[:, None, :] * ts[None, :, None]
+        t_parent = tt[tw][:, :1] + (tt[tw][:, 1:2] - tt[tw][:, :1]) * ts[None, :]
+        prof = twist_profile(t_parent)
         if not full:
-            add(*tube_mesh(np.stack([a, b], axis=1), r * 1.9, n, 4))
+            add(*tube_mesh(axis, r * (1.0 + 0.8 * prof), n, sides))
         else:
-            ts = np.linspace(0.0, 1.0, helix_points)
-            axis = a[:, None, :] + (b - a)[:, None, :] * ts[None, :, None]
             u = (b - a) / np.maximum(np.linalg.norm(b - a, axis=1, keepdims=True), 1e-12)
             side = np.cross(n, u)
-            t_parent = tt[tw][:, :1] + (tt[tw][:, 1:2] - tt[tw][:, :1]) * ts[None, :]
             th = 2 * math.pi * twists * t_parent
             for ph in (0.0, math.pi):
-                off_v = r * (np.cos(th + ph)[:, :, None] * side[:, None, :] + np.sin(th + ph)[:, :, None] * n[None, None, :])
-                add(*tube_mesh(axis + off_v, r, n, 4))
+                off_v = r * prof[:, :, None] * (np.cos(th + ph)[:, :, None] * side[:, None, :] + np.sin(th + ph)[:, :, None] * n[None, None, :])
+                add(*tube_mesh(axis + off_v, r, n, sides))
+    if pat == "chicken" and len(pc):
+        jp = joints(pc, max(1e-3, 1e-3 * out["mesh"]))
+        if len(jp):
+            if lod:
+                add(*sphere_mesh(frame.xyz(jp), r, lod - 1))
     if not V:
         return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
     return np.concatenate(V), np.concatenate(F)

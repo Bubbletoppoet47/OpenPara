@@ -1,4 +1,4 @@
-"""fence_core.py - the Fencing add-on's engine: a fence (wire mesh panels) laid over an ASSEMBLY.  No window in it.
+"""fence_core.py - the Fencing Generator add-on's engine: a fence (wire mesh panels) laid over an ASSEMBLY.  No window in it.
 
 The input is an assembly: a Part (one component), an Assembly, or a Truss (which is an assembly of its members).  The output is an assembly again: the input
 as it is, plus one component for each wire mesh panel (or the panels alone).  A panel is a Part whose only feature is a "fencemesh" feature: the recipe of the
@@ -8,7 +8,9 @@ So the fence can be put in a bigger assembly like any other part, and it moves w
   project dict      {"format": "openpara-fence", "version": 1, "name", "source": {"name", "origin", "asm": the input assembly's JSON text} or None,
                      "panels": [{"id", "name", "params": {...}, "pick": {"plane": spec or None, "bnd": [spec, ...]}}], "counter", "output": {"fence_only"}}
   a pick spec       {"k": "base", "n": "Front"|"Top"|"Right"}  a plane of the assembly's own frame
+                    {"k": "aref", "id": reference plane id}  a reference plane the input assembly was given
                     {"k": "face"|"edge", "c": component id, "r": ref}  a face / an edge of a component, as asm_model.face_ref / edge_ref (or, for a round face, {"c": [x, y, z], "g": "CYLINDER"})
+                    a boundary pick may also carry "off": its own offset (text or number), in place of the panel's, perpendicular to the edge in the plane
   Scene(text)       the input assembly loaded without a window: the placed bodies, in the assembly's frame
   build_panel       picks -> plane, boundary, region, wires (wiremesh.py)          make_output   the output assembly
 All lengths are mm.
@@ -35,6 +37,8 @@ PARAMS = [
     ("side", "Offset goes", "in", "choice:in|out", "In: the mesh is smaller than the boundary.  Out: the mesh is larger than the boundary (to reach past the tubes, for instance)."),
     ("pattern", "Pattern", "chicken", "choice:chicken|welded|chain", "Chicken wire: twisted hexagons.  Welded mesh: wires crossing at right angles.  Chain link: a diamond weave."),
     ("mesh", "Mesh size", "25", "length", "The opening of the mesh: across the flats of a hexagon, or the spacing of the wires."),
+    ("mesh_w", "Opening width", "", "length", "Welded mesh: the spacing of the vertical wires.  Chain link: the width of one diamond, corner to corner.  Empty: the mesh size (for chain link, a diamond whose flat sides are that far apart)."),
+    ("mesh_h", "Opening height", "", "length", "Welded mesh: the spacing of the horizontal wires.  Chain link: the height of one diamond, corner to corner.  Empty: the same as the width."),
     ("wire", "Wire diameter", "1.2", "length", "The thickness of the wire."),
     ("angle", "Turn the pattern by (deg)", "0", "angle", "Turns the pattern about the plane's normal.  0 lines up with the plane's X direction."),
 ]
@@ -71,13 +75,30 @@ def defaults():
     return {k: d for k, _l, d, _t, _tip in PARAMS + ADVANCED}
 
 
+OPTIONAL = ("mesh_w", "mesh_h")              # numbers that may be left empty (the value is then None: see opening())
+
+
 def numbers(raw):
-    """The parameters of a panel as numbers (and strings for the choices)."""
+    """The parameters of a panel as numbers (and strings for the choices; None for an optional number that is empty)."""
     out = {}
     for k, _label, d, t, _tip in PARAMS + ADVANCED:
         v = (raw or {}).get(k, d)
+        if k in OPTIONAL and (v is None or str(v).strip() in ("", "None")):
+            out[k] = None
+            continue
         out[k] = str(v) if t.startswith("choice") else num(v)
     return out
+
+
+def opening(v):
+    """(width, height) of one opening of a welded mesh or a chain link from the numbers of a panel, or None for chicken wire (see wiremesh.openings).
+    An empty height is the width."""
+    if v["pattern"] == "chicken":
+        return None
+    w, h = v.get("mesh_w"), v.get("mesh_h")
+    if w and not h:
+        h = w
+    return (w, h)
 
 
 # ------------------------------------------------------------------------------------------------------- the project
@@ -310,6 +331,14 @@ def plane_of(scene, spec):
     import asm_model as am
     if spec["k"] == "base":
         return W.Frame(np.zeros(3), am.BASE_N[spec["n"]], am.BASE_X[spec["n"]])
+    if spec["k"] == "aref":
+        try:
+            ent = scene.asm.ref_entity(spec["id"])
+        except Exception as ex:                                              # noqa: BLE001
+            raise FenceError(str(ex))
+        if ent.get("t") != "plane":
+            raise FenceError("a reference axis is not a plane")
+        return W.Frame(np.asarray(ent["p"], float), np.asarray(ent["n"], float), np.asarray(ent["x"], float) if ent.get("x") is not None else None)
     if spec["k"] != "face":
         raise FenceError("the plane is a flat face or a plane")
     b = scene.body(spec["c"])
@@ -347,22 +376,26 @@ def _centre_of_face(body, face, fr):
     raise FenceError("a tube is picked by a flat face or a round (cylindrical) face")
 
 
-def boundary_region(scene, panel, fr):
-    """The area the picks of a panel enclose (before the offset): a region in the uv of the plane."""
+def boundary_region(scene, panel, fr, detail=False):
+    """The area the picks of a panel enclose (before the offset): a region in the uv of the plane.  detail: (region, owners) where owners says, for every edge of
+    every ring of the region, which pick it lies on (W.segment_owners; None when the boundary is made of tubes)."""
     src = (panel.get("params") or {}).get("src", "outline")
-    polys, lines, loops = [], [], []
+    polys, owner, lines, loops = [], [], [], []
     try:
-        for spec in panel["pick"]["bnd"]:
+        for i, spec in enumerate(panel["pick"]["bnd"]):
             k = spec["k"]
             b = scene.body(spec["c"])
             if src == "outline":
                 if k == "edge":
                     polys.append(fr.uv(b.to_world(_edge_pts(find_edge(b.solid, spec["r"])))))
+                    owner.append(i)
                 elif k == "face":
                     face = find_face(b.solid, spec["r"])
                     if face.geom_type.name != "PLANE":
                         raise FenceError("an outline is taken from a flat face")
-                    polys += [fr.uv(b.to_world(p)) for p in _face_polylines(face)]
+                    ps = [fr.uv(b.to_world(p)) for p in _face_polylines(face)]
+                    polys += ps
+                    owner += [i] * len(ps)
                 else:
                     raise FenceError("the boundary is made of edges and flat faces")
             else:
@@ -371,9 +404,67 @@ def boundary_region(scene, panel, fr):
                 ln, lp = _centre_of_face(b, find_face(b.solid, spec["r"]), fr)
                 lines += ln
                 loops += lp
-        return W.region_from_polylines(polys) if src == "outline" else W.region_from_centrelines(lines, loops=loops)
+        region = W.region_from_polylines(polys) if src == "outline" else W.region_from_centrelines(lines, loops=loops)
+        if not detail:
+            return region
+        return region, (W.segment_owners(region, polys, owner) if src == "outline" else None)
     except W.MeshError as ex:
         raise FenceError(str(ex))
+
+
+def global_inset(v):
+    """How far the panel's own offset moves every edge into the area (negative: out of it) - the offset, turned by "Offset goes"."""
+    return float(v["offset"]) if v["side"] == "in" else -float(v["offset"])
+
+
+def own_offset(spec):
+    """The offset a boundary pick carries as its own, as typed (None when it has none)."""
+    o = spec.get("off")
+    return None if o is None or str(o).strip() == "" else o
+
+
+def edge_insets(panel, v, owners):
+    """The distance every edge of the boundary moves in (negative: out), as W.offset_region_each takes it - or None when no pick has an offset of its own
+    (then the panel's one offset is applied the usual way).  An own offset counts the same way as the panel's: positive goes the way "Offset goes" says."""
+    if not owners:
+        return None
+    g = global_inset(v)
+    mine = {}
+    for i, spec in enumerate(panel["pick"]["bnd"]):
+        o = own_offset(spec)
+        if o is not None:
+            d = num(o)
+            mine[i] = d if v["side"] == "in" else -d
+    if not any(abs(d - g) > 1e-9 for d in mine.values()):
+        return None
+    pick = lambda arr: np.array([mine.get(int(o), g) for o in arr], float)
+    return [(pick(oo), [pick(h) for h in hh]) for oo, hh in owners]
+
+
+def edge_note(scene, fr, spec):
+    """In words, how a picked edge lies in the plane and which way its own offset runs: ("vertical", "sideways") ... for the list in the window."""
+    try:
+        b = scene.body(spec["c"])
+        if spec["k"] == "edge":
+            pts = fr.uv(b.to_world(_edge_pts(find_edge(b.solid, spec["r"]))))
+        else:
+            return "a face: its whole outline moves by the same offset", ""
+    except Exception:                                                          # noqa: BLE001
+        return "", ""
+    chord = pts[-1] - pts[0]
+    ln = float(np.linalg.norm(chord))
+    if ln < 1e-9:
+        return "closed outline", "all round"
+    dev = float(np.abs((pts - pts[0]) @ np.array([-chord[1], chord[0]]) / ln).max())
+    if dev > 1e-3 * ln + 1e-6:
+        return "curved edge", "across it, all along"
+    ang = math.degrees(math.atan2(chord[1], chord[0])) % 180.0
+    up = abs(float(fr.ey[2])) > 0.9                                              # the plane stands up: its v direction is up
+    if min(ang, 180.0 - ang) < 3.0:
+        return ("horizontal edge" if up else "edge along the plane's X"), ("up and down" if up else "along the plane's Y")
+    if abs(ang - 90.0) < 3.0:
+        return ("vertical edge" if up else "edge along the plane's Y"), ("sideways" if up else "along the plane's X")
+    return f"slanted edge ({ang:.0f} deg)", "square to the edge"
 
 
 # ------------------------------------------------------------------------------------------------------- a panel
@@ -391,15 +482,19 @@ def _key(fr, bnd, v, density):
     return h.hexdigest()
 
 
-def make_mesh(fr, bnd, v, density=7850.0):
-    """The offset boundary and the wires: (region, mesh dict) for a frame, a boundary region and the numbers of a panel."""
+def make_mesh(fr, bnd, v, density=7850.0, per=None):
+    """The offset boundary and the wires: (region, mesh dict) for a frame, a boundary region and the numbers of a panel.  per: a distance for every edge of the
+    boundary (edge_insets), in place of the panel's one offset."""
     dist = abs(v["offset"])
     try:
-        region = W.offset_region(bnd, dist, (v["side"] == "out") != (v["offset"] < 0)) if dist > 0 else bnd
+        if per is not None:
+            region = W.offset_region_each(bnd, per)
+        else:
+            region = W.offset_region(bnd, dist, (v["side"] == "out") != (v["offset"] < 0)) if dist > 0 else bnd
         key = _key(fr, region, v, density)
         res = CACHE.get(key)
         if res is None:
-            res = W.make(fr, region, v["pattern"], v["mesh"], v["wire"], v["angle"], v["twists"], density)
+            res = W.make(fr, region, v["pattern"], v["mesh"], v["wire"], v["angle"], v["twists"], density, opening(v))
             CACHE[key] = res
             while len(CACHE) > 8:
                 CACHE.pop(next(iter(CACHE)))
@@ -419,8 +514,8 @@ def build_panel(scene, panel, density=7850.0):
         return None
     v = numbers(panel["params"])
     fr = plane_of(scene, panel["pick"]["plane"])
-    bnd = boundary_region(scene, panel, fr)
-    region, res = make_mesh(fr, bnd, v, density)
+    bnd, owners = boundary_region(scene, panel, fr, detail=True)
+    region, res = make_mesh(fr, bnd, v, density, edge_insets(panel, v, owners))
     return {"frame": fr, "bnd": bnd, "region": region, "mesh": res}
 
 
@@ -482,7 +577,7 @@ def mesh_solid(recipe):
     res = CACHE.get(key)
     if res is None:
         try:
-            res = W.make(fr, region, v["pattern"], v["mesh"], v["wire"], v["angle"], v["twists"], float(recipe.get("density", 7850.0)))
+            res = W.make(fr, region, v["pattern"], v["mesh"], v["wire"], v["angle"], v["twists"], float(recipe.get("density", 7850.0)), opening(v))
         except W.MeshError as ex:
             raise FenceError(str(ex))
         CACHE[key] = res
@@ -496,7 +591,7 @@ def recipe_of(built, panel, density=7850.0):
     fr = built["frame"]
     return {"frame": {"o": [round(float(x), 6) for x in fr.o], "n": [round(float(x), 9) for x in fr.n], "x": [round(float(x), 9) for x in fr.ex]},
             "region": [[np.round(o, 5).tolist(), [np.round(h, 5).tolist() for h in hs]] for o, hs in built["region"]],
-            "params": {k: str(v) for k, v in numbers(panel["params"]).items()}, "density": density}
+            "params": {k: ("" if v is None else str(v)) for k, v in numbers(panel["params"]).items()}, "density": density}
 
 
 def panel_part(built, panel, density=7850.0):

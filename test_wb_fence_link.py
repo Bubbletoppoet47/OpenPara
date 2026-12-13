@@ -1,4 +1,4 @@
-"""The Fencing add-on in the Workbench (wb_tools.py, wb_project.py, wb_parts.py, wb_import.py, fence_core.py, fence_tab.py): a Part block is wired into the Source cell of a Fencing block
+"""The Fencing Generator add-on in the Workbench (wb_tools.py, wb_project.py, wb_parts.py, wb_import.py, fence_core.py, fence_tab.py): a Part block is wired into the Source cell of a Fencing Generator block
 (one wire; the cell is optional, the window can still open a file), Refresh takes the assembly (and again when the part changed: the panels and picks stay), the fence is wired into an
 assembly's Parts cell and inserted as a LINKED sub-assembly that follows the fence, a fence can be the input of another fence, and exporting from the window asks for a file and writes
 there, never into the project.
@@ -77,7 +77,7 @@ def plate(length, width=1200):
 
 
 def panel_area(node):
-    """The area of the first panel of a Fencing block as its files hold it."""
+    """The area of the first panel of a Fencing Generator block as its files hold it."""
     f = os.path.join(T, "peek_" + node.id + ".fence")
     shutil.rmtree(f, ignore_errors=True)
     wp.unpack_folder(node.data["files"], f)
@@ -88,8 +88,8 @@ def panel_area(node):
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the cells and the wires
 sp = wp.spec_of("fence")
-ok(sp is not None and [c.key for c in sp.cells] == ["source", "document"], "a Fencing block has a Source cell and the Fencing cell")
-ok(sp.cell("source").role == "import" and sp.cell("source").optional and not sp.cell("source").many and sp.cell("document").provides == ("fence",), "the Source cell takes one wire and may stay empty; the Fencing cell gives one thing")
+ok(sp is not None and [c.key for c in sp.cells] == ["source", "document"], "a Fencing Generator block has a Source cell and the Fencing Generator cell")
+ok(sp.cell("source").role == "import" and sp.cell("source").optional and not sp.cell("source").many and sp.cell("document").provides == ("fence",), "the Source cell takes one wire and may stay empty; the Fencing Generator cell gives one thing")
 ok(sp.standalone == ".fence" and wb_nodes.adapter_for("fence").folder, "a fence is saved on its own as a .fence project folder")
 ok(wb_nodes.availability(W, "fence")[0], "the block is available (the add-on is installed)")
 nP = W.add_block("part", 60, 60, title="Plate", data={"doc": plate(2400)})
@@ -193,7 +193,7 @@ ok(abs(sw.solid_of(sw.asm.components[0]).bounding_box().size.X - 3400) < 5, "and
 sw.sel_comp = sw.asm.components[0]["id"]
 nm = len(sw.embed_edit)
 r = sw.edit_component()
-ok(r is not None and r is W.editor_of(nF.id) and len(sw.embed_edit) == nm, "Edit Component on the linked fence opens the Fencing block's own window")
+ok(r is not None and r is W.editor_of(nF.id) and len(sw.embed_edit) == nm, "Edit Component on the linked fence opens the Fencing Generator block's own window")
 fw = r
 
 # ------------------------------------------------------------------------------------------------------------------------------------ exporting: ask for a file, write there, add nothing to the project
@@ -242,7 +242,7 @@ ok(p3.status(nF.id, "source") == wp.OK and p3.status(next(n.id for n in p3.nodes
 # ------------------------------------------------------------------------------------------------------------------------------------ a .fence folder is imported as a block
 fdir = os.path.join(T, "Garden.fence")
 wp.unpack_folder(nF3.data["files"], fdir)
-ok(wb_import.what_is(fdir) == ("tool", "fence"), "a .fence folder is a Fencing block")
+ok(wb_import.what_is(fdir) == ("tool", "fence"), "a .fence folder is a Fencing Generator block")
 nn = wb_import.import_path(W3, fdir)
 ok(nn is not None and nn.kind == "fence" and nn.title == "Garden" and "project.json" in nn.data["files"], "and it is imported with its files")
 os.makedirs(os.path.join(T, "Empty.fence"))

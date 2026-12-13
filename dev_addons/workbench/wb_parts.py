@@ -310,7 +310,7 @@ def wired_into(tab, node):
 
 def block_object(tab, n):
     """(the JSON of what a block gives an assembly as it is now, "part" | "assembly") or (None, "") for a block with no content.  A part gives its part, an assembly its assembly, a
-    Truss Generator its truss as a sub-assembly (members inside it), a Fencing block its frame and fence as one assembly."""
+    Truss Generator its truss as a sub-assembly (members inside it), a Fencing Generator block its frame and fence as one assembly."""
     if n.kind == "part":
         return n.data.get("doc"), "part"
     if nodes.is_assembly(n.kind):                            # the 3D Assembly, and the 3D assembly a 2D Assembly stands for

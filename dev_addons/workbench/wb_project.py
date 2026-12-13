@@ -150,10 +150,10 @@ register("visualize", "Visualize", "Component Tools",
 register("truss", "Truss Generator", "Component Tools",
          [CellSpec("sketch", "Sketch", "import", (), ("sketch",), False, False, (), True), ("document", "Truss Generator", "data", ("truss",))],
          "The members of a truss from the sketch of a part; the truss can be wired into an assembly", ".truss")
-# Fencing takes ONE assembly (the Source cell: a Part, an Assembly, a 2D Assembly, a Truss Generator or another Fencing block wired into it; optional: the window can also open a file) and gives ONE
+# Fencing Generator takes ONE assembly (the Source cell: a Part, an Assembly, a 2D Assembly, a Truss Generator or another Fencing Generator block wired into it; optional: the window can also open a file) and gives ONE
 # thing: an assembly with the input and the wire mesh panels laid over it (each panel a part), which an assembly takes in its Parts cell like a truss.  Exporting is the window's own.
-register("fence", "Fencing", "Component Tools",
-         [CellSpec("source", "Assembly", "import", (), ("geometry", "truss", "fence"), False, False, (), True), ("document", "Fencing", "data", ("fence",))],
+register("fence", "Fencing Generator", "Component Tools",
+         [CellSpec("source", "Assembly", "import", (), ("geometry", "truss", "fence"), False, False, (), True), ("document", "Fencing Generator", "data", ("fence",))],
          "Wire mesh fences (chicken wire, welded mesh, chain link) laid over the parts of the assembly wired into it; it gives an assembly with the frame and the fence together", ".fence")
 # Annotator and Trainer.  The Annotator's project folder is kept as a link (a dataset is far too big for a project file); its Dataset cell (the annotated pictures with their boxes) and
 # its Distances cell (the LiDAR distance picked for each box) can be wired into a Trainer, ONE Annotator for each Trainer.  The Trainer's two import cells take them (Refresh copies the

@@ -2,7 +2,7 @@
 
 One panel for every generated part: the Part type at the top (changed while the part is new), then the boxes of that type.
   gears      Size, Advanced, Placement, and what is worked out from them (the part shows faded in the view while the panel is open)
-A part file made when the Part Generator still had a Wire mesh shows a note instead: the mesh is now made in the Fencing add-on.
+A part file made when the Part Generator still had a Wire mesh shows a note instead: the mesh is now made in the Fencing Generator add-on.
 The numbers are boxes of the Part window itself (win.expr_edit) so formulas, the Globals and File > Units work as everywhere else.
 """
 import re

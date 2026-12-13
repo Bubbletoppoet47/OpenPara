@@ -77,7 +77,7 @@ def feat():
 # ---- the catalogue
 names = list(partgen.PART_TYPES)
 ok(names == ["Spur gear", "Helical gear", "Herringbone gear", "Ring gear"], f"catalogue: {names}")
-ok("Wire mesh" in partgen.MOVED and "Wire mesh" not in partgen.PART_TYPES, "the wire mesh moved to the Fencing add-on")
+ok("Wire mesh" in partgen.MOVED and "Wire mesh" not in partgen.PART_TYPES, "the wire mesh moved to the Fencing Generator add-on")
 
 # ---- the Part Generator button opens a panel, not a window: a new Spur gear is added and its panel shown
 n0 = len(d.features)
@@ -210,11 +210,11 @@ old = d3.add(pm.new_feature("partgen", gen="Wire mesh", params={"pattern": "chic
 d3.rebuild()
 vol = d3.solid.volume
 ok(d3.status[old["id"]] == "ok" and abs(vol - gears.spur_gear({"module": 2, "teeth": 20, "pressure": 20, "width": 10, "bore": 8}).volume) < 1e-6, "an old Wire mesh feature builds and leaves the part as it was")
-ok(d3.ext_out[old["id"]]["moved"] == "Fencing" and "Wire mesh" in d3.to_json(), "it knows where it went and keeps its settings in the file")
+ok(d3.ext_out[old["id"]]["moved"] == "Fencing Generator" and "Wire mesh" in d3.to_json(), "it knows where it went and keeps its settings in the file")
 w.restore(d3.to_json(), None)
 w.sel = old["id"]
 w.left.setCurrentIndex(1)
 w.update_all()
 txt = " | ".join(lb.text() for lb in w.props.findChildren(QLabel) if lb.text())
-ok("Fencing" in txt and "not made in the Part Generator" in txt and not any(isinstance(c, QComboBox) for c in w.props.findChildren(QComboBox) if c.itemData(1) == "Helical gear"), f"its panel says the mesh moved: {txt[:90]}")
+ok("Fencing Generator" in txt and "not made in the Part Generator" in txt and not any(isinstance(c, QComboBox) for c in w.props.findChildren(QComboBox) if c.itemData(1) == "Helical gear"), f"its panel says the mesh moved: {txt[:90]}")
 print("\nOK")

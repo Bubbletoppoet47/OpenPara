@@ -4,7 +4,7 @@ Asked for by Ian, Sun 2026-12-13 09:04 ("right now ... I'm trying to move everyt
 
 ## 1. The project is what is saved (WB-8)
 
-A block's tab (Truss, Fencing, Visualize, Part, Assembly, Sheets, Documents, Motor Control, an analysis ...) is a view of data that lives in the `.opara` file. So:
+A block's tab (Truss, Fencing Generator, Visualize, Part, Assembly, Sheets, Documents, Motor Control, an analysis ...) is a view of data that lives in the `.opara` file. So:
 
 - **The switch and the status at the top always belong to the project**, also while a block's tab is on screen (`autosave.AutoSave.target`). The tab strip's tab of a block has no AutoSave of its own and never gets a remembered path (a path in the workspace would be gone after the session).
 - **Every save reads the blocks back first** (`gpd_app.read_back_projects`, `WorkbenchTab.sync_editors`): Ctrl+S on a block's tab saves the project; Ctrl+Shift+S stays the tool's own Save As. Save All and closing skip the tabs of a project (the project asks when it closes); exiting reads every project back before it asks.
@@ -20,12 +20,12 @@ In a block the tool's own "New project..." / "Import source..." / "Update from o
 | Block | Import reads | Notes |
 |---|---|---|
 | Truss Generator | the Part in the **Sketch** cell | auto-imported when the block is opened and the part has exactly one sketch; with several sketches it asks which; a truss that already has a sketch re-reads it (members stay) |
-| Fencing | the Part / Assembly / Truss in the **Source** cell | says "already the input: nothing changed" when it is the same |
+| Fencing Generator | the Part / Assembly / Truss in the **Source** cell | says "already the input: nothing changed" when it is the same |
 | Visualize | the Part or Assembly in the **Model** cell | asks once before it starts the cameras, looks, floor and spot light again (the sun, picture and video settings stay); same model = nothing changed; the Model cell reads ok afterwards |
 | Analyses (1D / 2D / 3D FEA, thermal, CFD, coupled) | already the wire: opening a block brings its Geometry cell up to date (`refresh_geometry_on_open`) and the Geometry cell's Refresh does the same | no second button: the page that has no geometry says which cell to wire; the warning that re-reading clears supports and loads stays in Refresh (and 2D keeps the ones that still fit) |
 | Parametric Study | all the wires it has (unchanged) | |
 
-"Save assembly...", "Export...", CSV and board-settings exports stay: they are explicit exports. Save As in a block is a **copy**: the block keeps its own folder (`save_copy` of Truss, Fencing, Visualize, Motor Control; Documents had it already).
+"Save assembly...", "Export...", CSV and board-settings exports stay: they are explicit exports. Save As in a block is a **copy**: the block keeps its own folder (`save_copy` of Truss, Fencing Generator, Visualize, Motor Control; Documents had it already).
 
 ## 3. Motor Control (no input cell)
 
@@ -34,4 +34,4 @@ Its tab saves into the block (`MotorTab.save` with `in_block`: no "Save Motor Co
 ## What is not done
 
 - The analysis windows have no second Import button (see the table): a button inside the window would have to close and reopen the window it is pressed in.
-- Save As (Ctrl+Shift+S) in the other block tabs (Part, Assembly, Sheets, Drawings ...) still sets the tool's own path; only Truss, Fencing, Visualize, Motor Control and Documents make a copy. See WB-10.
+- Save As (Ctrl+Shift+S) in the other block tabs (Part, Assembly, Sheets, Drawings ...) still sets the tool's own path; only Truss, Fencing Generator, Visualize, Motor Control and Documents make a copy. See WB-10.

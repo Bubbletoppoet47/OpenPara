@@ -1624,7 +1624,7 @@ class MainWindow(QMainWindow):
             self.revolve_panel(form, f)
         elif k == "partgen":
             self.partgen_panel(form, f)
-        elif k in ext.KIND_ADDON:                                  # a kind another add-on brought (the Fencing add-on's wire mesh panel)
+        elif k in ext.KIND_ADDON:                                  # a kind another add-on brought (the Fencing Generator add-on's wire mesh panel)
             self.addon_feature_panel(form, f)
         elif k == "imported":
             self.imported_panel(form, f)

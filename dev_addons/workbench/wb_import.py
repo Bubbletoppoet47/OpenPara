@@ -51,7 +51,7 @@ def what_is(path):
             return "tool", "truss"
         if ext == ".fence" and os.path.isfile(os.path.join(p, "project.json")):
             return "tool", "fence"
-        raise ImportProblem(f"'{os.path.basename(p)}' is a folder, but not an analysis project (simulation.json), a Truss Generator or a Fencing project (project.json).")
+        raise ImportProblem(f"'{os.path.basename(p)}' is a folder, but not an analysis project (simulation.json), a Truss Generator or a Fencing Generator project (project.json).")
     if ext == ".gpd":
         return "part", "part"
     if ext == ".gpa":

@@ -51,7 +51,7 @@ CATALOG = {
               "description": "Builds the members of a truss from the lines of a sketch: each member is a profile extruded to its longest length with "
                              "angled cuts. Exports a cut list. Opens .truss files and truss project folders."},
     "fence": {"project_marker": {"marker": "project.json", "format": "openpara-fence"},
-              "name": "Fencing",
+              "name": "Fencing Generator",
               "description": "Wire mesh fencing (chicken wire, welded mesh, chain link) laid over the parts of an assembly: it takes an assembly (a part, an assembly or a truss) and gives back an "
                              "assembly with the frame and the fence together. Opens .fence project folders."},
     "annotator": {"project_marker": {"marker": "manifest.json"},

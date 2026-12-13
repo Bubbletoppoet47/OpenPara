@@ -2,7 +2,7 @@
   * the AutoSave switch, Ctrl+S, Save All, closing a tab and exiting belong to the PROJECT while a block's tab is on screen: the block's work is read back first, the .opara holds it,
     a block's tab has no AutoSave of its own and no remembered path in the workspace, and no question about it of its own;
   * the recovery copy of a project holds what is open in its blocks (and a block's tab has no recovery copy of its own);
-  * Truss, Fencing, Visualize (and Motor Control) in a block: ONE Import that reads the wire, nothing to choose, no New project / Save as project of their own;
+  * Truss, Fencing Generator, Visualize (and Motor Control) in a block: ONE Import that reads the wire, nothing to choose, no New project / Save as project of their own;
   * the analysis windows say which cell to wire.
 Visualize and Motor Control are tried only when their add-ons load here (said in the output when not).
 python test_wb_project_save.py"""
@@ -123,7 +123,7 @@ def visible(w, text):
     return any(t == text and v for t, v in texts(w))
 
 
-# ------------------------------------------------------------------------------------------------------------------------------------ a project with a Part, a Truss and a Fencing block
+# ------------------------------------------------------------------------------------------------------------------------------------ a project with a Part, a Truss and a Fencing Generator block
 nP = W.add_block("part", 60, 60, title="Frame sketch", data={"doc": build_doc()})
 nT = W.add_block("truss", 360, 60, title="Roof truss")
 nPl = W.add_block("part", 60, 360, title="Plate", data={"doc": plate(2400)})
@@ -149,14 +149,14 @@ tw = W.open_cell(nT.id, "document")
 ok(tw is not None and len(tw.lines()) == 3, "a Truss block with a wired part reads its sketch by itself when it is opened (nothing to choose)")
 ok(visible(tw, "Import") and not visible(tw, "New project...") and not visible(tw, "Import source..."), "and the bar has Import, no New project / Import source")
 
-# ------------------------------------------------------------------------------------------------------------------------------------ Import in a Fencing block
+# ------------------------------------------------------------------------------------------------------------------------------------ Import in a Fencing Generator block
 fw0 = W.open_cell(nF0.id, "document")
-ok(fw0 is not None and visible(fw0, "Import") and not visible(fw0, "New project..."), f"an empty Fencing block shows Import, no New project ({texts(fw0) if fw0 else None})")
+ok(fw0 is not None and visible(fw0, "Import") and not visible(fw0, "New project..."), f"an empty Fencing Generator block shows Import, no New project ({texts(fw0) if fw0 else None})")
 DIALOGS.clear()
 fw0.import_linked()
 ok(not DIALOGS, "Import with nothing wired opens no file picker")
 fw = W.open_cell(nF.id, "document")
-ok(fw is not None and fw.scene is not None and len(fw.scene.bodies) == 1, "a Fencing block with a wired part has it as its input at once")
+ok(fw is not None and fw.scene is not None and len(fw.scene.bodies) == 1, "a Fencing Generator block with a wired part has it as its input at once")
 ok(visible(fw, "Import") and not visible(fw, "New project..."), "and has Import, no New project")
 fw.import_linked()
 ok(fw.scene is not None and len(fw.scene.bodies) == 1, "Import again with nothing changed keeps the input")

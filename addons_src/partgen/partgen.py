@@ -106,7 +106,7 @@ def gear_inputs(kind, v):
     return p
 
 
-MOVED = {"Wire mesh": "Fencing"}                     # part types an older file may still hold that now live in another add-on
+MOVED = {"Wire mesh": "Fencing Generator"}                     # part types an older file may still hold that now live in another add-on
 
 
 def build(kind, v):
