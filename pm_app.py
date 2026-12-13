@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QWidgetAction, QApplication, QFr
                              QInputDialog, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QToolBar,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+import ext
 import pm_model as pm
 import settings
 import unitctl
@@ -384,7 +385,7 @@ class MainWindow(QMainWindow):
         self.destroyed.connect(lambda *_: unitctl.off_change(self.show_units_label))
         self.statusBar().showMessage("Select a plane, then press Sketch.")
         self.created_new = None          # feature id made by the command now open in the PropertyManager
-        self.pg = None                   # the Part Generator's wire mesh: which pick box is waiting for a click ({"fid", "slot"}) and the types' own boxes
+        self.pg = None                   # the Part Generator's own state for the panel that is open (an add-on's feature may keep a pick box that waits for a click here, see ext.py)
         from PyQt6.QtGui import QShortcut
         QShortcut(QKeySequence(Qt.Key.Key_F2), self.tree, activated=lambda: self.rename_feature(), context=Qt.ShortcutContext.WidgetShortcut)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=lambda: self.ed.cancel() if self.ed is not None and self.ed.active else None)
@@ -853,7 +854,7 @@ class MainWindow(QMainWindow):
         spec["edit"](self, f)
 
     def partgen_pick(self, x, y):
-        """A click in the view while a Part Generator box (the plane or the boundary of a wire mesh) is waiting for it: the add-on takes it.  True when it did."""
+        """A click in the view while a box of the Part Generator's panel is waiting for it (an add-on's feature may have one): the add-on takes it.  True when it did."""
         import ext
         spec = ext.feature("partgen")
         fn = spec.get("pick") if spec else None
@@ -867,7 +868,7 @@ class MainWindow(QMainWindow):
         return bool(fn and fn(self, kind, key))
 
     def draw_partgen(self, pl, pv):
-        """What the Part Generator add-on shows in the view besides the solid (the wires of a wire mesh, what is picked)."""
+        """What the Part Generator add-on shows in the view besides the solid."""
         import ext
         spec = ext.feature("partgen")
         fn = spec.get("draw") if spec else None
@@ -1387,6 +1388,18 @@ class MainWindow(QMainWindow):
             return
         spec["panel"](self, form, f)
 
+    def addon_feature_panel(self, form, f):
+        """A feature an add-on made that has no window of its own: the add-on's summary, or a note that the add-on is needed (the data stays in the file)."""
+        aid = ext.KIND_ADDON[f["kind"]]
+        spec = ext.feature(f["kind"])
+        if spec is None:
+            form.addRow(QLabel("This part " + ext.need_text(aid) + ".\nIts data is kept in the file."))
+            b = QPushButton("Get the " + ext.label(aid) + "...")
+            b.clicked.connect(lambda: ext.ask_install(aid, self))
+            form.addRow(b)
+            return
+        spec["panel"](self, form, f)
+
     def sketch_pick(self, form, label, f, key, exclude=()):
         """A drop-down of the sketches that can be picked for f[key]."""
         d = self.doc
@@ -1611,6 +1624,8 @@ class MainWindow(QMainWindow):
             self.revolve_panel(form, f)
         elif k == "partgen":
             self.partgen_panel(form, f)
+        elif k in ext.KIND_ADDON:                                  # a kind another add-on brought (the Fencing add-on's wire mesh panel)
+            self.addon_feature_panel(form, f)
         elif k == "imported":
             self.imported_panel(form, f)
         elif k in ("sweep", "sweep_cut"):

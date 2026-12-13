@@ -9,7 +9,7 @@ the core still opens and saves the files that use it (the data stays in the file
     build(doc, feature, solid) -> solid          rebuilds the feature (raise pm_model.ModelError for a problem)
     panel(window, form, feature)                  fills the property panel of the feature
     edit(window, feature_or_None)                 opens the add-on's panel (or window) to make (None) or change the feature
-  and, when the feature is more than a solid added to the part (the Part Generator's wire mesh):
+  and, when the feature is more than a solid added to the part (a box of its panel that waits for a click in the view):
     tool(doc, feature) -> shape or None           the body the feature adds, drawn faded while its panel is open (None: it draws itself)
     pick(window, x, y) -> bool                    a click in the view while one of its boxes waits for a pick; True when it was used
     pick_tree(window, kind, key) -> bool          a click on a plane / reference plane in the small tree while one of its boxes waits for a pick
@@ -27,7 +27,9 @@ OPTIONAL = {
     "simulation": ("Simulation", "1D / 2D FEA and 2D CFD of a sketch or a slice of a part or assembly"),
     "render": ("Renderer", "photorealistic pictures and videos of a part or assembly"),
     "truss": ("Truss Generator", "the members of a truss built from the lines of a sketch"),
+    "fence": ("Fencing", "wire mesh panels (chicken wire, welded mesh, chain link) laid over the parts of an assembly"),
 }
+KIND_ADDON = {"partgen": "partgen", "fencemesh": "fence"}      # a feature kind an add-on brings -> the add-on (a part file that uses one keeps its data without the add-on)
 _present = set()
 FEATURES = {}
 MENU_ITEMS = {}              # {menu name: [(text, fn(window))]}: items an add-on puts in the menu of another add-on's window, e.g. "annotator.file"

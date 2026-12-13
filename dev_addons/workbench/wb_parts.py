@@ -310,7 +310,7 @@ def wired_into(tab, node):
 
 def block_object(tab, n):
     """(the JSON of what a block gives an assembly as it is now, "part" | "assembly") or (None, "") for a block with no content.  A part gives its part, an assembly its assembly, a
-    Truss Generator its truss as a sub-assembly (members inside it)."""
+    Truss Generator its truss as a sub-assembly (members inside it), a Fencing block its frame and fence as one assembly."""
     if n.kind == "part":
         return n.data.get("doc"), "part"
     if nodes.is_assembly(n.kind):                            # the 3D Assembly, and the 3D assembly a 2D Assembly stands for
@@ -318,11 +318,14 @@ def block_object(tab, n):
     if n.kind == "truss":
         import wb_tools
         return wb_tools.truss_assembly(tab, n), "assembly"
+    if n.kind == "fence":
+        import wb_tools
+        return wb_tools.fence_assembly(tab, n), "assembly"
     return None, ""
 
 
 def link_sources_of(tab, node):
-    """{block id: the JSON of its part / assembly / truss as the project has it now} of the blocks wired into the assembly's Parts cell (a block with no content is left out)."""
+    """{block id: the JSON of its part / assembly / truss / fence as the project has it now} of the blocks wired into the assembly's Parts cell (a block with no content is left out)."""
     out = {}
     for nid in wired_into(tab, node):
         n = tab.project.nodes.get(nid)
@@ -369,14 +372,14 @@ def project_sources(tab, exclude=None):
     wired = set(wired_into(tab, tab.project.nodes[exclude])) if exclude in tab.project.nodes else set()
     out = []
     for n in tab.project.nodes.values():
-        if n.id == exclude or (n.kind not in ("part", "truss") and not nodes.is_assembly(n.kind)):
+        if n.id == exclude or (n.kind not in ("part", "truss", "fence") and not nodes.is_assembly(n.kind)):
             continue
-        if n.kind == "truss" and n.id not in wired:             # a truss is built to be offered: only the ones wired into this assembly
+        if n.kind in ("truss", "fence") and n.id not in wired:  # a truss or a fence is built to be offered: only the ones wired into this assembly
             continue
         obj, kind = block_object(tab, n)
         if obj is None:
             continue
-        out.append({"name": nodes.safe_stem(n.title), "kind": kind, "text": json.dumps(obj), "node": n.id, "linked": n.id in wired, "what": "truss" if n.kind == "truss" else kind})
+        out.append({"name": nodes.safe_stem(n.title), "kind": kind, "text": json.dumps(obj), "node": n.id, "linked": n.id in wired, "what": n.kind if n.kind in ("truss", "fence") else kind})
     return sorted(out, key=lambda it: not it["linked"])
 
 
@@ -408,7 +411,7 @@ class InsertDialog:
         v.setSpacing(6)
         self.modes = [(label, pred) for label, pred in (("Linked", lambda it: it.get("linked", False)), ("Whole Project", lambda it: True),
                                                         ("Parts", lambda it: it.get("what", it["kind"]) == "part"), ("Assemblies", lambda it: it.get("what", it["kind"]) == "assembly"),
-                                                        ("Trusses", lambda it: it.get("what") == "truss")) if any(pred(it) for it in items)]
+                                                        ("Trusses", lambda it: it.get("what") == "truss"), ("Fences", lambda it: it.get("what") == "fence")) if any(pred(it) for it in items)]
         self.combo = QComboBox()
         for label, pred in self.modes:
             self.combo.addItem(f"{label}   ({sum(1 for it in items if pred(it))})", label)

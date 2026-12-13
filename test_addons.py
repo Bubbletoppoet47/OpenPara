@@ -16,7 +16,7 @@ def importable(m):
 
 # ---- what ships
 S = addons.shipped()
-assert set(S) == {"partgen", "truss", "annotator", "annotator_gimble", "trainer", "simulation", "parametric", "render", "motor", "remote", "gimble_link", "autotune", "slicer"}, set(S)
+assert set(S) == {"partgen", "truss", "fence", "annotator", "annotator_gimble", "trainer", "simulation", "parametric", "render", "motor", "remote", "gimble_link", "autotune", "slicer"}, set(S)
 # what is released: Visualize (render), Motor Control, Remote Computer and the Gimble connection are built for the Playground only, so a
 # normal OpenPara does not know them
 assert addons.NOT_RELEASED == ("render", "motor", "remote", "gimble_link", "autotune", "slicer") and not addons.offered("render") and addons.offered("simulation") and addons.offered("parametric")

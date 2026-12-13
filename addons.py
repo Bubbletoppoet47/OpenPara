@@ -44,12 +44,16 @@ NOT_RELEASED = ("render", "motor", "remote", "gimble_link", "autotune", "slicer"
 # what the dialog and the "install it?" questions show before anything is downloaded (tests keep it equal to addons_src/*/addon.json)
 CATALOG = {
     "partgen": {"name": "Part Generator",
-                "description": "Gears (spur, helical, herringbone), gear systems, wire mesh (chicken wire, welded mesh, chain link) and other parts made from a few parameters. Parts made with it "
+                "description": "Gears (spur, helical, herringbone), gear systems and other parts made from a few parameters. Parts made with it "
                                "need it to be rebuilt."},
     "truss": {"project_marker": {"marker": "project.json", "format": "openpara-truss"},
               "name": "Truss Generator",
               "description": "Builds the members of a truss from the lines of a sketch: each member is a profile extruded to its longest length with "
                              "angled cuts. Exports a cut list. Opens .truss files and truss project folders."},
+    "fence": {"project_marker": {"marker": "project.json", "format": "openpara-fence"},
+              "name": "Fencing",
+              "description": "Wire mesh fencing (chicken wire, welded mesh, chain link) laid over the parts of an assembly: it takes an assembly (a part, an assembly or a truss) and gives back an "
+                             "assembly with the frame and the fence together. Opens .fence project folders."},
     "annotator": {"project_marker": {"marker": "manifest.json"},
                   "name": "General Classification Annotator",
                   "description": "Draw boxes on photos and video frames, pick LiDAR distances, pre-label with YOLO models downloaded from GitHub, hand a "

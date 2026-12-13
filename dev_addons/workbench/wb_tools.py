@@ -26,7 +26,7 @@ import wb_project as wp
 
 # (block kind, tab kind of the add-on, extension, add-on, the document is a folder)
 TOOLS = (("sheets", "sheets", ".opsheet", "Sheets", False), ("document", "documents", ".opdoc", "Documents", False), ("drawing", "drawing", ".opdraw", "Drawings", False), ("controls", "controls", ".opctl", "Systems and Controls", False), ("circuits", "circuits", ".opcirc", "Circuits", False),
-         ("truss", "truss", ".truss", "Truss Generator", True), ("assembly2d", "assembly2d", ".op2da", "2D Assembly", False),
+         ("truss", "truss", ".truss", "Truss Generator", True), ("fence", "fence", ".fence", "Fencing", True), ("assembly2d", "assembly2d", ".op2da", "2D Assembly", False),
          ("motor", "motor", ".motor", "Motor Control", True))
 
 
@@ -435,6 +435,126 @@ class TrussAdapter(FileToolAdapter):
             tab.note(f"{node.label} {node.title}: sketch '{rep['name']}' taken from the wired part." + (f" It has more sketches ({', '.join(rep['others'])}): open the truss and use Import source... to pick another." if rep["others"] else ""))
         elif rep.get("missing_lines"):
             tab.note(f"{node.label} {node.title}: members whose sketch line is gone: " + ", ".join(rep["missing_lines"]) + ".")
+        return None
+
+
+class FenceHook:
+    """What the Fencing window of a block asks the Workbench: the assembly wired into its Source cell, and where to export the output."""
+
+    def __init__(self, tab, node):
+        self.tab, self.node = tab, node
+
+    def source_block(self):
+        """The block wired into the Source cell that has something in it (a Part, an Assembly, a 2D Assembly, a Truss Generator or another Fencing block), or None."""
+        prj = self.tab.project
+        for k in prj.incoming_all(self.node.id, "source"):
+            n = prj.nodes.get(k.a)
+            if n is not None and n.id != self.node.id and wb_parts.block_object(self.tab, n)[0] is not None:
+                return n
+        return None
+
+    def source(self):
+        """(JSON text of the wired block as it is now, its name, "part" | "assembly") - what is edited in the wired block's own tab is read back first - or None when nothing is wired."""
+        self.tab.sync_editors(skip={self.node.id})
+        n = self.source_block()
+        if n is None:
+            return None
+        obj, kind = wb_parts.block_object(self.tab, n)
+        return json.dumps(obj), nodes.safe_stem(n.title), kind
+
+    def export_file(self, start=""):
+        """The .gpa file the person picks to save the output assembly as ("" when cancelled).  It goes there and nowhere in the project."""
+        from PyQt6.QtWidgets import QFileDialog
+        return QFileDialog.getSaveFileName(self.tab, "Save the output assembly (nothing is added to the project)", start, "Assembly (*.gpa)")[0] or ""
+
+
+def fence_assembly(tab, node):
+    """The output of a Fencing block as ONE assembly (the frame and the fence together, the fence panels as parts): the JSON-able dict an assembly takes as a linked component.  Built
+    once for the same content (kept in the block's state).  None when the block has no input or no panel that could be built, or the add-on is missing."""
+    files = node.data.get("files")
+    if not files:
+        return None
+    sig = hashlib.md5(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
+    st = tab.node_state.setdefault(node.id, {})
+    c = st.get("asm_cache")
+    if c and c[0] == sig:
+        return c[1]
+    obj, why = None, ""
+    folder = os.path.join(nodes.workspace_of(tab, node), "build.fence")
+    shutil.rmtree(folder, ignore_errors=True)
+    try:
+        import fence_core as fc
+        wp.unpack_folder(files, folder)
+        p = fc.load(folder)
+        if p.get("source") and p["panels"]:
+            obj, errs = fc.make_output(p)
+            if errs:
+                why = "left out: " + "; ".join(f"{k}: {v}" for k, v in list(errs.items())[:3])
+                if len(errs) >= len(p["panels"]):                # no panel could be built: there is no fence to give
+                    obj = None
+        else:
+            why = "it has no input assembly or no panel yet"
+    except Exception as ex:                                      # noqa: BLE001
+        why = f"{type(ex).__name__}: {ex}"
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    st["asm_cache"] = (sig, obj)
+    st["asm_why"] = why
+    return obj
+
+
+class FenceAdapter(FileToolAdapter):
+    """Fencing: ONE optional input, the Source cell, that takes the assembly wired into it (Refresh reads it again: the panels stay and so do the picks that still find their faces), and ONE
+    output, the frame and the fence as one assembly that another assembly takes in its Parts cell (linked: it follows the fence).  Exporting is the window's own."""
+
+    def open_cell(self, tab, node, key):
+        w = super().open_cell(tab, node, key)
+        if w is not None and hasattr(w, "attach_workbench"):
+            w.attach_workbench(FenceHook(tab, node))
+        return w
+
+    def refresh(self, tab, node, key):
+        if key != "source":
+            return None
+        hook = FenceHook(tab, node)
+        got = hook.source()
+        if got is None:
+            return "Nothing is wired into this cell, or what is wired into it is empty: there is no assembly to take."
+        w = tab.editor_of(node.id)
+        if w is not None and hasattr(w, "refresh_from_wired"):
+            if getattr(w, "wb", None) is None:
+                w.attach_workbench(hook)
+            w.refresh_from_wired()
+            for k in self.sync(tab, node) or []:                 # the fence window saved what it holds: the block takes it now (what is wired to the fence follows)
+                tab.project.touch(node.id, k)
+            return None
+        return self.refresh_closed(tab, node, got)
+
+    def refresh_closed(self, tab, node, got):
+        """The input of a fence that is not open is taken from the wired block, and the block keeps the result."""
+        try:
+            import fence_core as fc
+        except ImportError:
+            return "The Fencing add-on is not available here: the assembly was not taken."
+        folder = os.path.join(nodes.workspace_of(tab, node), "refresh.fence")
+        shutil.rmtree(folder, ignore_errors=True)
+        try:
+            if node.data.get(self.slot):
+                wp.unpack_folder(node.data[self.slot], folder)
+                p = fc.load(folder)
+            else:
+                p = fc.new_project(nodes.safe_stem(node.title))
+            text, name, origin = got
+            p["source"] = fc.source_from_text(text, name, origin)
+            fc.save(p, folder)
+            node.data[self.slot] = self.pack(folder)
+        except Exception as ex:                                  # noqa: BLE001
+            return f"{type(ex).__name__}: {ex}"
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        tab.project.touch(node.id, self.first_cell)
+        tab.project.set_ready(node.id, self.first_cell, True)
+        tab.note(f"{node.label} {node.title}: the assembly '{name}' was taken from the wired block.")
         return None
 
 
@@ -1210,7 +1330,7 @@ class AnnotatorAdapter(nodes.Adapter):
 
 
 for _k, _t, _e, _a, _f in TOOLS:
-    nodes.register(SheetsAdapter(_k, _t, _e, _a, _f) if _k == "sheets" else DrawingAdapter(_k, _t, _e, _a, _f) if _k == "drawing" else TrussAdapter(_k, _t, _e, _a, _f) if _k == "truss"
+    nodes.register(SheetsAdapter(_k, _t, _e, _a, _f) if _k == "sheets" else DrawingAdapter(_k, _t, _e, _a, _f) if _k == "drawing" else TrussAdapter(_k, _t, _e, _a, _f) if _k == "truss" else FenceAdapter(_k, _t, _e, _a, _f) if _k == "fence"
                    else Assembly2DAdapter(_k, _t, _e, _a, _f) if _k == "assembly2d" else DocumentAdapter(_k, _t, _e, _a, _f) if _k == "document" else FileToolAdapter(_k, _t, _e, _a, _f))
 nodes.register(PdfEditorAdapter())
 nodes.register(VisualizeAdapter())

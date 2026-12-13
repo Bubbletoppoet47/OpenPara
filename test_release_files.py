@@ -18,7 +18,7 @@ import build_addons
 pg = open(os.path.join(HERE, ".github", "workflows", "playground.yml"), encoding="utf-8").read()
 assert build_addons.not_released() == addons.NOT_RELEASED == ("render", "motor", "remote", "gimble_link", "autotune", "slicer")
 released = sorted(a for a in os.listdir(os.path.join(HERE, "addons_src")) if a not in addons.NOT_RELEASED)
-assert released == ["annotator", "annotator_gimble", "parametric", "partgen", "simulation", "trainer", "truss"], released
+assert released == ["annotator", "annotator_gimble", "fence", "parametric", "partgen", "simulation", "trainer", "truss"], released
 out = tempfile.mkdtemp(prefix="opara_work_")
 try:
     idx = build_addons.build(os.path.join(out, "rel"), release=True)

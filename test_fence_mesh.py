@@ -1,7 +1,7 @@
-"""Wire mesh geometry (addons_src/partgen/wiremesh.py): an area from edges or tube centre lines, the offset, the three patterns laid over it and
+"""Wire mesh geometry (addons_src/fence/wiremesh.py): an area from edges or tube centre lines, the offset, the three patterns laid over it and
 CUT RAW at the boundary (no wire all round the edge: the cut ends are loose, as in a real roll of mesh cut to size)."""
 import os as _o, sys as _s
-_s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.abspath(__file__)), "addons_src", "partgen"))
+_s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.abspath(__file__)), "addons_src", "fence"))
 import faulthandler; faulthandler.dump_traceback_later(200, exit=True)
 import numpy as np
 import wiremesh as W

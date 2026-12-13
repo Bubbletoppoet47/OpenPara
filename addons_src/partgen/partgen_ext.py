@@ -1,12 +1,11 @@
 """partgen_ext.py - plugs the Part Generator into the core Part window (see core/ext.py).
 
-The Part Generator is a panel in the left column of the Part window (partgen_panel.py).  A part type either makes a solid that is added to the
-part (the gears) or only data that is drawn in the view (the wire mesh, wiremesh_feature.py); the solid a gear adds is also what the view shows,
-faded, while the panel is open."""
+The Part Generator is a panel in the left column of the Part window (partgen_panel.py).  A part type makes a solid that is added to the part (the gears); the solid
+it adds is also what the view shows, faded, while the panel is open.  (The wire mesh the Part Generator used to have is now the Fencing add-on: a part file that still
+holds one builds without it, as it always did - the mesh was only drawn, the part is unchanged - and the panel says where it went.)"""
 import json
 
 import partgen
-import wiremesh_feature as wf
 
 _TOOLS = {}                                         # the last bodies made: a rebuild and the faded preview ask for the same one
 
@@ -39,21 +38,18 @@ def _tool(doc, f):
 
 def build(doc, f, solid):
     """A part made by the Part Generator: ONE feature whose parameters are kept in the feature, so its panel can be opened again to change them.
-    A gear adds its solid to the part; a wire mesh leaves the solid as it is and keeps the mesh as data (doc.ext_out) that the view draws."""
-    from pm_model import ModelError
+    A gear adds its solid to the part.  An old wire mesh leaves the part as it is (see the top of this file)."""
     kind = f.get("gen")
-    if kind in partgen.PART_TYPES and not partgen.is_solid(kind):
-        try:
-            return wf.build(doc, f, solid)
-        except (ValueError, ZeroDivisionError) as ex:
-            raise ModelError(str(ex))
+    if kind in partgen.MOVED:
+        doc.ext_out[f["id"]] = {"kind": kind, "moved": partgen.MOVED[kind]}
+        return solid
     tool = _tool(doc, f)
     return doc.clean(tool if solid is None else solid + tool)
 
 
 def tool(doc, f):
-    """The body the feature adds (for the faded preview), or None for a part that is not a solid."""
-    if f.get("gen") in partgen.PART_TYPES and not partgen.is_solid(f["gen"]):
+    """The body the feature adds (for the faded preview), or None for an old wire mesh (it adds nothing)."""
+    if f.get("gen") in partgen.MOVED:
         return None
     return _tool(doc, f)
 
@@ -78,16 +74,7 @@ def panel(win, form, f):
     partgen_panel.panel(win, form, f)
 
 
-def pick(win, x, y):
-    return wf.pick(win, x, y)
-
-
-def pick_tree(win, kind, key):
-    return wf.pick_tree(win, kind, key)
-
-
 def draw(win, pl, pv):
-    wf.draw(win, pl, pv)
     up = getattr(win, "pg_upd", None)               # the numbers on the panel follow the rebuilt part
     if up is not None:
         try:
@@ -97,5 +84,5 @@ def draw(win, pl, pv):
 
 
 def register(ext):
-    ext.add_feature("partgen", build=build, edit=edit, panel=panel, tool=tool, pick=pick, pick_tree=pick_tree, draw=draw)
+    ext.add_feature("partgen", build=build, edit=edit, panel=panel, tool=tool, draw=draw)
     ext.mark_present("partgen")

@@ -74,7 +74,7 @@ def preview_info(self):
             if before is not None and d.status.get(f["id"]) == "ok" and after is not None:
                 red, blue = _diff(before, after, "-"), _diff(after, before, "-")
                 parts = [(s, c_) for s, c_ in ((red, CUT_COL), (blue, ADD_COL)) if s is not None]
-        elif f["kind"] == "partgen":                                    # the Part Generator add-on gives the body (a gear); a wire mesh has none: it draws itself
+        elif f["kind"] == "partgen":                                    # the Part Generator add-on gives the body (a gear); an old wire mesh feature has none
             import ext
             spec = ext.feature("partgen") or {}
             tool = spec["tool"](d, f) if spec.get("tool") else None

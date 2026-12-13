@@ -1,0 +1,28 @@
+{
+ "id": "fence",
+ "name": "Fencing",
+ "version": "0.8.6",
+ "description": "Wire mesh fencing (chicken wire, welded mesh, chain link) laid over the parts of an assembly: it takes an assembly (a part, an assembly or a truss) and gives back an assembly with the frame and the fence together. Opens .fence project folders.",
+ "requires": [],
+ "tabs": [
+  {
+   "kind": "fence",
+   "label": "Fencing",
+   "short": "Fence",
+   "module": "fence_tab",
+   "factory": "make_tab",
+   "args": [
+    "host",
+    "path"
+   ],
+   "file_types": [
+    ".fence"
+   ],
+   "project_folder": {
+    "marker": "project.json",
+    "format": "openpara-fence"
+   }
+  }
+ ],
+ "extension": "fence_ext"
+}

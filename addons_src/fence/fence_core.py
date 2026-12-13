@@ -1,0 +1,569 @@
+"""fence_core.py - the Fencing add-on's engine: a fence (wire mesh panels) laid over an ASSEMBLY.  No window in it.
+
+The input is an assembly: a Part (one component), an Assembly, or a Truss (which is an assembly of its members).  The output is an assembly again: the input
+as it is, plus one component for each wire mesh panel (or the panels alone).  A panel is a Part whose only feature is a "fencemesh" feature: the recipe of the
+mesh (where its plane is, the area it covers, the pattern) kept in the file, from which the wires are made as solids when the part is built (fence_ext.py).
+So the fence can be put in a bigger assembly like any other part, and it moves with the frame it was made for.
+
+  project dict      {"format": "openpara-fence", "version": 1, "name", "source": {"name", "origin", "asm": the input assembly's JSON text} or None,
+                     "panels": [{"id", "name", "params": {...}, "pick": {"plane": spec or None, "bnd": [spec, ...]}}], "counter", "output": {"fence_only"}}
+  a pick spec       {"k": "base", "n": "Front"|"Top"|"Right"}  a plane of the assembly's own frame
+                    {"k": "face"|"edge", "c": component id, "r": ref}  a face / an edge of a component, as asm_model.face_ref / edge_ref (or, for a round face, {"c": [x, y, z], "g": "CYLINDER"})
+  Scene(text)       the input assembly loaded without a window: the placed bodies, in the assembly's frame
+  build_panel       picks -> plane, boundary, region, wires (wiremesh.py)          make_output   the output assembly
+All lengths are mm.
+"""
+import hashlib
+import json
+import math
+import os
+
+import numpy as np
+
+import wiremesh as W
+
+FORMAT = "openpara-fence"
+KIND = "fencemesh"                       # the feature kind of the part a panel is made into
+SOURCE_FILE = "source.gpa"
+MAX_SOLIDS = 20000                       # a panel with more wires than this is not turned into solids (it would take minutes to show)
+S3 = math.sqrt(3.0)
+
+# a parameter is (key, label, default, kind, tip); kind: "length" | "float" | "angle" | "choice:a|b|..."
+PARAMS = [
+    ("src", "Boundary from", "outline", "choice:outline|centre", "Outline: the edges or flat faces you pick are the edge of the mesh.  Tube centre: pick the tubes - a flat face of each, the round face of a round tube, or the top of a welded frame; the mesh spans their middle lines."),
+    ("offset", "Offset", "0", "length", "Moves the edge of the mesh from the boundary.  0 puts it right on the boundary."),
+    ("side", "Offset goes", "in", "choice:in|out", "In: the mesh is smaller than the boundary.  Out: the mesh is larger than the boundary (to reach past the tubes, for instance)."),
+    ("pattern", "Pattern", "chicken", "choice:chicken|welded|chain", "Chicken wire: twisted hexagons.  Welded mesh: wires crossing at right angles.  Chain link: a diamond weave."),
+    ("mesh", "Mesh size", "25", "length", "The opening of the mesh: across the flats of a hexagon, or the spacing of the wires."),
+    ("wire", "Wire diameter", "1.2", "length", "The thickness of the wire."),
+    ("angle", "Turn the pattern by (deg)", "0", "angle", "Turns the pattern about the plane's normal.  0 lines up with the plane's X direction."),
+]
+ADVANCED = [
+    ("twists", "Twists per hex side", "1.5", "float", "Chicken wire only: how many turns the two wires make round each other on a twisted side."),
+    ("detail", "Show the twists", "no", "choice:no|yes", "Draws the twisted wires as two strands in the view.  Slower on a large area; the numbers and the solids do not change."),
+]
+CHOICE_TEXT = {"outline": "Outline", "centre": "Tube centre", "in": "Inward", "out": "Outward", "chicken": "Chicken wire", "welded": "Welded mesh",
+               "chain": "Chain link", "no": "No", "yes": "Yes"}
+
+
+class FenceError(ValueError):
+    """A problem with the fence, in words for the person who sees it."""
+
+
+_FUNCS = {"sin": lambda a: math.sin(math.radians(a)), "cos": lambda a: math.cos(math.radians(a)), "tan": lambda a: math.tan(math.radians(a)),
+          "sqrt": math.sqrt, "abs": abs, "min": min, "max": max, "pi": math.pi, "round": round}
+
+
+def num(text):
+    """A number or a simple formula -> float."""
+    if isinstance(text, (int, float)):
+        return float(text)
+    t = str(text).strip().replace("^", "**")
+    if not t:
+        raise FenceError("an empty field")
+    try:
+        return float(eval(t, {"__builtins__": {}}, dict(_FUNCS)))
+    except Exception as ex:                                                 # noqa: BLE001
+        raise FenceError(f"'{text}': {ex}")
+
+
+def defaults():
+    return {k: d for k, _l, d, _t, _tip in PARAMS + ADVANCED}
+
+
+def numbers(raw):
+    """The parameters of a panel as numbers (and strings for the choices)."""
+    out = {}
+    for k, _label, d, t, _tip in PARAMS + ADVANCED:
+        v = (raw or {}).get(k, d)
+        out[k] = str(v) if t.startswith("choice") else num(v)
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------- the project
+def new_project(name="Fence"):
+    return {"format": FORMAT, "version": 1, "name": name, "source": None, "panels": [], "counter": 0, "output": {"fence_only": False}}
+
+
+def to_json(p):
+    return json.dumps(p, indent=1)
+
+
+def from_json(text):
+    p = json.loads(text)
+    if p.get("format") != FORMAT:
+        raise FenceError("this is not a fence project")
+    base = new_project(p.get("name", "Fence"))
+    base.update(p)
+    base["output"] = {**new_project()["output"], **(p.get("output") or {})}
+    for pn in base["panels"]:
+        pn["params"] = {**defaults(), **(pn.get("params") or {})}
+        pk = pn.setdefault("pick", {})
+        pk.setdefault("plane", None)
+        pk.setdefault("bnd", [])
+    return base
+
+
+def save(p, folder):
+    """project.json and source.gpa (the one copy of the input assembly) in the project folder."""
+    os.makedirs(folder, exist_ok=True)
+    import fileio
+    slim = dict(p)
+    src = p.get("source")
+    if src and src.get("asm"):
+        fileio.write_text(os.path.join(folder, SOURCE_FILE), src["asm"])
+        slim["source"] = {"name": src["name"], "origin": src.get("origin", "assembly"), "file": SOURCE_FILE}
+    fileio.write_text(os.path.join(folder, "project.json"), to_json(slim))
+    return os.path.join(folder, "project.json")
+
+
+def load(folder):
+    if not os.path.isdir(folder):
+        folder = os.path.dirname(folder)
+    with open(os.path.join(folder, "project.json"), encoding="utf-8") as f:
+        p = from_json(f.read())
+    src = p.get("source")
+    if src and not src.get("asm"):
+        path = os.path.join(folder, src.get("file") or SOURCE_FILE)
+        try:
+            with open(path, encoding="utf-8") as f:
+                src["asm"] = f.read()
+        except OSError:
+            raise FenceError(f"the input file {os.path.basename(path)} is missing from the project folder")
+    return p
+
+
+def add_panel(p, params=None):
+    p["counter"] = int(p.get("counter", 0)) + 1
+    panel = {"id": f"F{p['counter']}", "name": f"Panel {p['counter']}", "params": {**defaults(), **(params or {})}, "pick": {"plane": None, "bnd": []}}
+    p["panels"].append(panel)
+    return panel
+
+
+def panel_by_id(p, pid):
+    return next((q for q in p["panels"] if q["id"] == pid), None)
+
+
+def remove_panel(p, pid):
+    p["panels"] = [q for q in p["panels"] if q["id"] != pid]
+
+
+# ------------------------------------------------------------------------------------------------------- the input
+def wrap_part(text, name):
+    """A part file's text as an assembly of one component (the part is kept inside it)."""
+    import asm_model as am
+    try:
+        obj = json.loads(text)
+    except ValueError as ex:
+        raise FenceError(f"{name} is not a part file: {ex}")
+    a = am.Assembly()
+    path = a.embed_part(name, "part", obj)
+    a.add_component(path, name, fixed=True)
+    return a.to_json()
+
+
+def source_from_text(text, name, origin):
+    """origin "part": a part's JSON text (wrapped into an assembly); "assembly" / "truss": an assembly's JSON text with its parts inside it."""
+    asm = wrap_part(text, name) if origin == "part" else text
+    try:
+        import asm_model as am
+        am.Assembly.from_json(asm)
+    except Exception as ex:                                                  # noqa: BLE001
+        raise FenceError(f"{name} could not be read as an assembly: {ex}")
+    return {"name": name, "origin": origin, "asm": asm}
+
+
+def source_from_file(path):
+    """A .gpd (part) or .gpa (assembly) file; an assembly that refers to part files gets them copied inside it."""
+    name = os.path.splitext(os.path.basename(path))[0]
+    low = path.lower()
+    try:
+        if low.endswith(".gpa"):
+            import asm_embed
+            text, _warns = asm_embed.self_contained_text(path)
+            return source_from_text(text, name, "assembly")
+        with open(path, encoding="utf-8") as f:
+            return source_from_text(f.read(), name, "part")
+    except FenceError:
+        raise
+    except Exception as ex:                                                  # noqa: BLE001
+        raise FenceError(f"{os.path.basename(path)} could not be read: {ex}")
+
+
+class Body:
+    """A component of the input: its part's solid in the part's own coordinates, and where the assembly puts it."""
+
+    def __init__(self, comp, doc, T):
+        self.id, self.name, self.comp, self.doc = comp["id"], comp["name"], comp, doc
+        self.solid = doc.solid
+        self.T = np.array(T, float)
+        self.R, self.t = self.T[:3, :3], self.T[:3, 3]
+        self._world = None
+
+    def world(self):
+        """The solid where the assembly puts it."""
+        if self._world is None:
+            import asm_sub
+            self._world = asm_sub.place(self.solid, self.T)
+        return self._world
+
+    def to_world(self, pts):
+        return np.asarray(pts, float).reshape(-1, 3) @ self.R.T + self.t
+
+
+class Scene:
+    """The input assembly loaded without a window: .bodies (visible components that have a solid), .errors (what could not be built)."""
+
+    def __init__(self, text):
+        import assembly                                                      # noqa: F401 - installs the loader's methods (part_doc, ...)
+        import asm_model as am
+        import asm_patterns
+        import asm_sub
+        L = asm_sub.Loader("fence-input", None, ())
+        try:
+            L.asm = am.Assembly.from_json(text)
+            L.wire(L.asm)
+            try:
+                asm_patterns.rebuild_derived(L)
+                L.asm.solve()
+                asm_patterns.rebuild_derived(L)
+            except am.MateError:
+                pass
+        except Exception as ex:                                              # noqa: BLE001
+            raise FenceError(f"the input assembly could not be loaded: {ex}")
+        self.L, self.asm = L, L.asm
+        self.bodies, self.errors = [], []
+        for c in self.asm.components:
+            if c.get("hidden") or c.get("suppressed"):
+                continue
+            src = (self.asm.root(c) or c) if c.get("derived") else c
+            try:
+                d = L.part_doc(src) if src is not None else None
+            except Exception as ex:                                          # noqa: BLE001
+                d = None
+                self.errors.append(f"{c['name']}: {ex}")
+            if d is None or d.solid is None:
+                if d is None:
+                    self.errors.append(f"{c['name']}: its part could not be loaded")
+                continue
+            self.bodies.append(Body(c, d, self.asm.T4(c)))
+
+    def body(self, cid):
+        b = next((b for b in self.bodies if b.id == cid), None)
+        if b is None:
+            raise FenceError(f"the component {cid} it refers to is no longer in the assembly")
+        return b
+
+    def size(self):
+        """The diagonal of the box round the input (mm)."""
+        lo, hi = np.full(3, 1e30), np.full(3, -1e30)
+        for b in self.bodies:
+            bb = b.world().bounding_box()
+            lo, hi = np.minimum(lo, [bb.min.X, bb.min.Y, bb.min.Z]), np.maximum(hi, [bb.max.X, bb.max.Y, bb.max.Z])
+        return float(np.linalg.norm(hi - lo)) if self.bodies else 0.0
+
+
+# ------------------------------------------------------------------------------------------------------- picks
+def _v(p):
+    return np.array([p.X, p.Y, p.Z], float)
+
+
+def find_face(solid, r):
+    """The face of a part a pick refers to: of the same kind, whose middle is nearest the middle that was picked (flat faces must also face the same way)."""
+    g = r.get("g", "PLANE")
+    c0 = np.array(r["c"], float)
+    n0 = r.get("n")
+    best, sc = None, 1e18
+    for f in solid.faces():
+        if f.geom_type.name != g:
+            continue
+        if n0 is not None and g == "PLANE" and float(_v(f.normal_at()) @ np.array(n0, float)) < 0.98:
+            continue
+        s = float(np.linalg.norm(_v(f.center()) - c0))
+        if s < sc:
+            best, sc = f, s
+    if best is None or sc > 2.0:
+        raise FenceError("a face it refers to no longer exists")
+    return best
+
+
+def find_edge(solid, r):
+    m0 = np.array(r["m"], float)
+    best, sc = None, 1e18
+    for e in solid.edges():
+        if e.geom_type.name != r["g"]:
+            continue
+        s = float(np.linalg.norm(_v(e.position_at(0.5)) - m0))
+        if s < sc:
+            best, sc = e, s
+    if best is None or sc > 2.0:
+        raise FenceError("an edge it refers to no longer exists")
+    return best
+
+
+def face_pick(body, face):
+    """The pick spec for a face of a body (flat faces by plane and place, round ones by kind and where their middle is)."""
+    import asm_model as am
+    if face.geom_type.name == "PLANE":
+        return {"k": "face", "c": body.id, "r": am.face_ref(face)}
+    c = face.center()
+    return {"k": "face", "c": body.id, "r": {"c": [c.X, c.Y, c.Z], "g": face.geom_type.name, "n": None}}
+
+
+def edge_pick(body, edge):
+    import asm_model as am
+    return {"k": "edge", "c": body.id, "r": am.edge_ref(edge)}
+
+
+def _edge_pts(e):
+    import settings
+    return np.array([tuple(p) for p in settings.edge_points(e)], float).reshape(-1, 3)
+
+
+def _face_polylines(face, outer_only=False):
+    wires = [face.outer_wire()] + ([] if outer_only else list(face.inner_wires()))
+    return [_edge_pts(e) for w in wires for e in w.edges()]
+
+
+def _wire_polylines(wire):
+    return [_edge_pts(e) for e in wire.edges()]
+
+
+def plane_of(scene, spec):
+    """The Frame a plane pick gives: a base plane of the assembly, or a flat face of a component."""
+    import asm_model as am
+    if spec["k"] == "base":
+        return W.Frame(np.zeros(3), am.BASE_N[spec["n"]], am.BASE_X[spec["n"]])
+    if spec["k"] != "face":
+        raise FenceError("the plane is a flat face or a plane")
+    b = scene.body(spec["c"])
+    face = find_face(b.solid, spec["r"])
+    if face.geom_type.name != "PLANE":
+        raise FenceError("the plane must be a flat face, or a plane")
+    return W.Frame(b.R @ _v(face.center()) + b.t, b.R @ _v(face.normal_at()), None)
+
+
+def _centre_of_face(body, face, fr):
+    """([(a, b, width)], [closed middle line]) in uv for a picked tube face (see the Part Generator's old wire mesh: a flat face lying along the plane, a round face, or a ring)."""
+    g = face.geom_type.name
+    if g == "PLANE":
+        n = body.R @ _v(face.normal_at())
+        if abs(float(n @ fr.n)) < 0.5:
+            raise FenceError("a tube is picked by its flat face that lies along the plane (or by its round face): this face stands across the plane")
+        holes = list(face.inner_wires())
+
+        def uv(poly):
+            return fr.uv(body.to_world(poly))
+        if holes:
+            outer = W.region_from_polylines([uv(p) for p in _wire_polylines(face.outer_wire())])[0][0]
+            return [], [W.ring_midline(outer, W.region_from_polylines([uv(p) for p in _wire_polylines(h)])[0][0]) for h in holes]
+        pts = np.concatenate([uv(p) for p in _wire_polylines(face.outer_wire())])
+        return [W.face_centreline(pts)], []
+    if g == "CYLINDER":
+        import asm_model as am
+        ent = am.face_entity(face)
+        p, d = body.R @ np.asarray(ent["p"], float) + body.t, body.R @ np.asarray(ent["d"], float)
+        if abs(float(d @ fr.n)) > 0.9:
+            raise FenceError("a tube that points straight at the plane has no middle line on it")
+        pts = body.to_world(np.concatenate(_face_polylines(face, True)))
+        s = (pts - p) @ d
+        return [(fr.uv(p + d * s.min())[0], fr.uv(p + d * s.max())[0], 2.0 * float(ent["r"]))], []
+    raise FenceError("a tube is picked by a flat face or a round (cylindrical) face")
+
+
+def boundary_region(scene, panel, fr):
+    """The area the picks of a panel enclose (before the offset): a region in the uv of the plane."""
+    src = (panel.get("params") or {}).get("src", "outline")
+    polys, lines, loops = [], [], []
+    try:
+        for spec in panel["pick"]["bnd"]:
+            k = spec["k"]
+            b = scene.body(spec["c"])
+            if src == "outline":
+                if k == "edge":
+                    polys.append(fr.uv(b.to_world(_edge_pts(find_edge(b.solid, spec["r"])))))
+                elif k == "face":
+                    face = find_face(b.solid, spec["r"])
+                    if face.geom_type.name != "PLANE":
+                        raise FenceError("an outline is taken from a flat face")
+                    polys += [fr.uv(b.to_world(p)) for p in _face_polylines(face)]
+                else:
+                    raise FenceError("the boundary is made of edges and flat faces")
+            else:
+                if k != "face":
+                    raise FenceError("tubes are picked by a face of each")
+                ln, lp = _centre_of_face(b, find_face(b.solid, spec["r"]), fr)
+                lines += ln
+                loops += lp
+        return W.region_from_polylines(polys) if src == "outline" else W.region_from_centrelines(lines, loops=loops)
+    except W.MeshError as ex:
+        raise FenceError(str(ex))
+
+
+# ------------------------------------------------------------------------------------------------------- a panel
+CACHE = {}                                   # inputs -> the finished mesh (the same numbers are not made twice)
+
+
+def _key(fr, bnd, v, density):
+    h = hashlib.md5()
+    h.update(repr(fr.key()).encode())
+    for o, hs in bnd:
+        for r in [o] + list(hs):
+            h.update(np.round(np.ascontiguousarray(r), 5).tobytes())
+        h.update(b"|")
+    h.update(repr(sorted((k, v[k]) for k in v if k != "detail") + [density]).encode())
+    return h.hexdigest()
+
+
+def make_mesh(fr, bnd, v, density=7850.0):
+    """The offset boundary and the wires: (region, mesh dict) for a frame, a boundary region and the numbers of a panel."""
+    dist = abs(v["offset"])
+    try:
+        region = W.offset_region(bnd, dist, (v["side"] == "out") != (v["offset"] < 0)) if dist > 0 else bnd
+        key = _key(fr, region, v, density)
+        res = CACHE.get(key)
+        if res is None:
+            res = W.make(fr, region, v["pattern"], v["mesh"], v["wire"], v["angle"], v["twists"], density)
+            CACHE[key] = res
+            while len(CACHE) > 8:
+                CACHE.pop(next(iter(CACHE)))
+    except W.MeshError as ex:
+        raise FenceError(str(ex))
+    return region, res
+
+
+def waiting(panel):
+    pk = panel["pick"]
+    return not pk["plane"] or not pk["bnd"]
+
+
+def build_panel(scene, panel, density=7850.0):
+    """A panel's plane, boundary, area and wires: {"frame", "bnd", "region", "mesh"}; None while a pick is still missing.  Raises FenceError."""
+    if waiting(panel):
+        return None
+    v = numbers(panel["params"])
+    fr = plane_of(scene, panel["pick"]["plane"])
+    bnd = boundary_region(scene, panel, fr)
+    region, res = make_mesh(fr, bnd, v, density)
+    return {"frame": fr, "bnd": bnd, "region": region, "mesh": res}
+
+
+def picture(res, fr, full):
+    """The wires as triangles for the view (cached with the mesh)."""
+    key = (bool(full), fr.key())
+    pics = res.setdefault("_pic", {})
+    if key not in pics:
+        pics[key] = W.picture(res, fr, full)
+    return pics[key]
+
+
+# ------------------------------------------------------------------------------------------------------- wires as solids
+def _hex(R):
+    return [(R * math.cos(math.radians(30 + 60 * k)), R * math.sin(math.radians(30 + 60 * k))) for k in range(6)]
+
+
+def _prism(R, L):
+    from build123d import Face, Vector, Wire, extrude
+    return extrude(Face(Wire.make_polygon([Vector(x, y, 0.0) for x, y in _hex(R)], close=True)), amount=L)
+
+
+def wire_solids(res, fr):
+    """Every wire of a mesh as a six-sided prism with the same cross-section AREA as the round wire, so the mass is the mesh's mass (a round wire would be a hundred triangles each,
+    a prism twenty).  A twisted side of chicken wire is one prism with the area of both strands and of their turns.  The flat faces of a prism face the plane's normal, so the two
+    families of a welded mesh lie one on the other.  Prisms of the same length and size are one shape placed many times."""
+    from build123d import Location, Plane
+    pc, tw, fam = res["pieces"], res["tw"], res["fam"]
+    if len(pc) > MAX_SOLIDS:
+        raise FenceError(f"this panel has {len(pc):,} wires: as solids the most is {MAX_SOLIDS:,} - use a larger mesh size or make the panel in parts")
+    r = res["wire"] / 2.0
+    pat = res["pattern"]
+    z = np.where(fam == 0, r, -r) if pat != "chicken" else np.zeros(len(pc))
+    a, b = fr.xyz(pc[:, 0], z), fr.xyz(pc[:, 1], z)
+    d = b - a
+    L = np.linalg.norm(d, axis=1)
+    d = d / np.maximum(L, 1e-12)[:, None]
+    side = res["mesh"] / S3 if pat == "chicken" else 1.0
+    helix = np.where(tw, np.sqrt(1.0 + (2 * math.pi * r * res["twists"] / side) ** 2), 1.0)
+    R = np.where(tw, r * np.sqrt(4 * math.pi * helix / (3 * S3)), r * math.sqrt(2 * math.pi / (3 * S3)))
+    cache, out = {}, []
+    n = tuple(fr.n)
+    for i in range(len(pc)):
+        key = (round(float(L[i]), 2), round(float(R[i]), 3))
+        t = cache.get(key)
+        if t is None:
+            t = cache[key] = _prism(key[1], max(key[0], 1e-3))
+        out.append(t.moved(Location(Plane(origin=tuple(a[i]), x_dir=n, z_dir=tuple(d[i])))))
+    return out
+
+
+def mesh_solid(recipe):
+    """The solid of a panel's part, from the recipe kept in its fencemesh feature: (compound of the wires, the mesh dict, the frame)."""
+    from build123d import Compound
+    fr = W.Frame(recipe["frame"]["o"], recipe["frame"]["n"], recipe["frame"].get("x"))
+    v = numbers(recipe["params"])
+    region = [(np.array(o, float), [np.array(h, float) for h in hs]) for o, hs in recipe["region"]]
+    key = _key(fr, region, v, float(recipe.get("density", 7850.0)))
+    res = CACHE.get(key)
+    if res is None:
+        try:
+            res = W.make(fr, region, v["pattern"], v["mesh"], v["wire"], v["angle"], v["twists"], float(recipe.get("density", 7850.0)))
+        except W.MeshError as ex:
+            raise FenceError(str(ex))
+        CACHE[key] = res
+        while len(CACHE) > 8:
+            CACHE.pop(next(iter(CACHE)))
+    return Compound(wire_solids(res, fr)), res, fr
+
+
+def recipe_of(built, panel, density=7850.0):
+    """What a part keeps of a panel so that it can make the wires again: the plane, the area it covers (after the offset), the pattern and sizes."""
+    fr = built["frame"]
+    return {"frame": {"o": [round(float(x), 6) for x in fr.o], "n": [round(float(x), 9) for x in fr.n], "x": [round(float(x), 9) for x in fr.ex]},
+            "region": [[np.round(o, 5).tolist(), [np.round(h, 5).tolist() for h in hs]] for o, hs in built["region"]],
+            "params": {k: str(v) for k, v in numbers(panel["params"]).items()}, "density": density}
+
+
+def panel_part(built, panel, density=7850.0):
+    """The part file (JSON object) of a panel: one fencemesh feature."""
+    import pm_model as pm
+    doc = pm.Document()
+    doc.material = {**doc.material, "density": density}
+    f = pm.new_feature(KIND, recipe=recipe_of(built, panel, density))
+    f["name"], f["id"] = panel["name"].replace(" ", "-"), "F1"
+    doc.features.append(f)
+    doc.counter[KIND] = 1
+    return json.loads(doc.to_json())
+
+
+# ------------------------------------------------------------------------------------------------------- the output
+def make_output(project, scene=None):
+    """The output assembly (a JSON-able dict) and {panel name: why it is not in it}.  The input as it is (unless the project asks for the fence only) plus one component for each
+    panel that is ready.  Returns (None, errors) when there is nothing to give."""
+    import asm_model as am
+    src = project.get("source")
+    if not src or not src.get("asm"):
+        return None, {"input": "no input assembly yet"}
+    scene = scene or Scene(src["asm"])
+    errors = {}
+    asm = am.Assembly() if project["output"].get("fence_only") else am.Assembly.from_json(src["asm"])
+    n = 0
+    for panel in project["panels"]:
+        try:
+            built = build_panel(scene, panel)
+            if built is None:
+                errors[panel["name"]] = "its plane or its boundary has not been picked"
+                continue
+            if built["mesh"]["stats"]["pieces"] > MAX_SOLIDS:
+                raise FenceError(f"this panel has {built['mesh']['stats']['pieces']:,} wires: as solids the most is {MAX_SOLIDS:,} - use a larger mesh size or make the panel in parts")
+            path = asm.embed_part(panel["name"], "part", panel_part(built, panel))
+            asm.add_component(path, panel["name"], fixed=True)
+            n += 1
+        except FenceError as ex:
+            errors[panel["name"]] = str(ex)
+    if not n and project["output"].get("fence_only"):
+        return None, errors
+    return json.loads(asm.to_json()), errors
+
+
+def output_name(project):
+    return (project.get("name") or "Fence").strip() or "Fence"

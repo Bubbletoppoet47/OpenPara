@@ -4,7 +4,7 @@
     .gpa                  an Assembly block; the parts it refers to by file name are read and kept INSIDE the assembly as copies (a part that cannot be found stays a reference, and is said)
     .gpv .gpt .gpf ...    an analysis project FOLDER (3D / 2D / 1D): the block keeps its files without meshes and results (Update works them out again);
                           the path of the original part on this computer is not kept
-    .opsheet .opdoc .opctl .opcirc, a .truss folder     the tool block of that kind
+    .opsheet .opdoc .opctl .opcirc, a .truss or .fence folder     the tool block of that kind
     .opara                another project: its blocks and wires are added next to the ones that are here (new letters, the wires between them kept)
     .step .stp            a STEP file: one Part block; a file with several solids asks each time: one Assembly block, one Part block per solid, or one Part with all the solids
     .stl                  an STL file: a Part block that is a mesh body (a closed surface: a solid with one flat face per triangle, however many; the triangles are kept as well)
@@ -49,7 +49,9 @@ def what_is(path):
             return "analysis", ""
         if ext == ".truss" and os.path.isfile(os.path.join(p, "project.json")):
             return "tool", "truss"
-        raise ImportProblem(f"'{os.path.basename(p)}' is a folder, but not an analysis project (simulation.json) or a Truss Generator project (project.json).")
+        if ext == ".fence" and os.path.isfile(os.path.join(p, "project.json")):
+            return "tool", "fence"
+        raise ImportProblem(f"'{os.path.basename(p)}' is a folder, but not an analysis project (simulation.json), a Truss Generator or a Fencing project (project.json).")
     if ext == ".gpd":
         return "part", "part"
     if ext == ".gpa":

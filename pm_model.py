@@ -61,7 +61,7 @@ class Document:
         self.status = {}                # feature id -> "ok" | "error: ..." | "not built" | "suppressed"
         self.planes = {}                # sketch id -> build123d Plane (where it ended up)
         self.refgeo = {}                # reference plane / axis feature id -> entity (see refgeo.py)
-        self.ext_out = {}               # add-on feature id -> what that add-on's build left besides the solid (the Part Generator's wire mesh)
+        self.ext_out = {}               # add-on feature id -> what that add-on's build left besides the solid (the Fencing add-on's mesh, for its read-outs)
         self.after = {}                 # feature id -> the solid after that feature (for rollback and picking)
         self.models = {}                # sketch id -> its solved sketcher_core.Model (live: the sketch editor works on it)
         self.reports = {}               # sketch id -> the solver report (degrees of freedom, conflicts)
@@ -294,6 +294,12 @@ class Document:
                 raise ModelError("an edge it refers to no longer exists")
             out = done[0] if len(done) == 1 else Compound(done)
             return self.clean(out)
+        import ext
+        if k in ext.KIND_ADDON:                                  # a kind an add-on brought (the Fencing add-on's wire mesh panel): the add-on builds it
+            spec = ext.feature(k)
+            if spec is None:
+                raise ModelError(f"this feature was made by the {ext.label(ext.KIND_ADDON[k])} add-on, which is not installed (File > Add-ons)")
+            return spec["build"](self, f, solid)
         raise ModelError(f"unknown feature kind {k}")
 
     @staticmethod

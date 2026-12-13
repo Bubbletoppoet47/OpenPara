@@ -56,6 +56,7 @@ PICKS.update({
     'tab_tet': ('<path class="b" d="M11 3L2.500 17l10.500 4 8.500-6.500z"/><path class="n" d="M11 3l2 18"/>', 'ana'),
     'tab_voxel': ('<rect class="b" x="4" y="4" width="16" height="16" rx="1"/><path class="n" d="M4 12h16M12 4v16"/>', 'ana'),
     'tab_solid': ('<path class="b" d="M12 3l8 4.500v9L12 21l-8-4.500v-9z"/><path class="n" d="M4 7.500l8 4.500 8-4.500M12 12v9M4 16.500l8-4.500 8 4.500"/>', 'ana'),
+    'tab_fence': ('<path class="b" d="M3 5h18v14H3z"/><path class="n" d="M12 5l9 7-9 7-9-7z"/><path class="l" d="M3 5l9 7 9-7M3 19l9-7 9 7"/>', 'feat'),
     'tab_mesh': ('<path class="b" d="M3 19L8 6l8 3 5 10z"/><path class="n" d="M8 6l4 13M16 9l-4 10M3 19l13-10"/>', 'cfg'),
     'tab_annotator': ('<rect class="b" x="2.500" y="4" width="19" height="16" rx="1.500"/><rect class="n" x="7" y="8.500" width="10" height="7.500"/>'
                       '<circle class="a" cx="7" cy="8.500" r="1.300"/><circle class="a" cx="17" cy="8.500" r="1.300"/><circle class="a" cx="7" cy="16" r="1.300"/>'
@@ -69,7 +70,7 @@ PICKS.update({
                    '<path class="a" d="M10 7.500l5.500 3.800-2.500.500-1.100 2.400z"/>', 'cfg'),
 })
 # the kind of a document tab (its manifest "kind"; "part" / "assembly" for the program's own) -> icon key.  A manifest may name another with "icon".
-TAB_KIND = {"part": "tab_part", "assembly": "assembly", "truss": "tab_truss", "visualize": "render", "render": "render", "beam": "tab_beam", "fea": "tab_fea",
+TAB_KIND = {"part": "tab_part", "assembly": "assembly", "truss": "tab_truss", "fence": "tab_fence", "visualize": "render", "render": "render", "beam": "tab_beam", "fea": "tab_fea",
             "cfd": "tab_cfd", "study": "tab_study", "tet": "tab_tet", "voxel": "tab_voxel", "solid": "tab_solid", "mesh": "tab_mesh",
             "annotator": "tab_annotator", "trainer": "tab_trainer", "motor": "tab_motor", "remote": "tab_remote", "autotune": "tab_autotune"}
 

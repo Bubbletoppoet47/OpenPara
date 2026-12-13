@@ -55,7 +55,7 @@ SHAPES = {
     "wb_failed": ('<circle class="p" cx="12" cy="12" r="9"/><path class="n" stroke-width="2.800" d="M8.500 8.500l7 7M15.500 8.500l-7 7"/>', "cut"),
 }
 # a kind of block has the picture of the tab of its kind (icon_set.py): the Trainer, the Motor, the Study ... look the same on the workbench and in the tab strip
-TWIN = {"wb_motor": "tab_motor", "wb_trainer": "tab_trainer", "wb_truss": "tab_truss", "wb_annotator": "tab_annotator", "wb_mesh": "tab_mesh", "wb_params": "tab_study"}
+TWIN = {"wb_motor": "tab_motor", "wb_trainer": "tab_trainer", "wb_truss": "tab_truss", "wb_fence": "tab_fence", "wb_annotator": "tab_annotator", "wb_mesh": "tab_mesh", "wb_params": "tab_study"}
 try:
     import icon_set
     SHAPES.update({k: icon_set.PICKS[v] for k, v in TWIN.items()})
@@ -64,7 +64,7 @@ except Exception:                                            # noqa: BLE001  (a 
 
 KIND = {"part": "tab_part", "assembly": "assembly", "assembly2d": "wb_assembly2d", "solid": "tab_solid", "thermal3d": "wb_thermal3d", "fluid3d": "wb_fluid3d", "coupled": "wb_coupled", "fea": "tab_fea", "thermal": "wb_thermal2d", "cfd": "tab_cfd",
         "beam": "tab_beam", "sheets": "wb_sheets", "pdf": "wb_pdf", "controls": "wb_controls", "circuits": "wb_circuits", "visualize": "wb_visualize", "motor": "wb_motor",
-        "trainer": "wb_trainer", "trained_models": "wb_trained_models", "model_test": "wb_model_test", "annotator": "wb_annotator", "truss": "wb_truss", "study": "wb_params", "drawing": "wb_drawing", "slicer": "wb_slicer", "document": "wb_document", "scan_map": "wb_scan_map", "mesh": "wb_mesh"}
+        "trainer": "wb_trainer", "trained_models": "wb_trained_models", "model_test": "wb_model_test", "annotator": "wb_annotator", "truss": "wb_truss", "fence": "wb_fence", "study": "wb_params", "drawing": "wb_drawing", "slicer": "wb_slicer", "document": "wb_document", "scan_map": "wb_scan_map", "mesh": "wb_mesh"}
 STATUS = {"ok": "wb_ok", "incomplete": "wb_incomplete", "update": "wb_update", "refresh": "wb_refresh", "failed": "wb_failed"}
 CELL = {"profile": "wb_profile", "setup": "wb_params", "solution": "wb_solve", "results": "wb_results", "models": "wb_models"}
 SOLID_KINDS = ("solid", "thermal3d", "fluid3d")                         # their Geometry cell holds a solid (a part or an assembly); the other analyses hold a sketch
