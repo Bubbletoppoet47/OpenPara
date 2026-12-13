@@ -1,6 +1,6 @@
 # Persistent names for faces, edges and points
 
-**Status:** Plan, **Draft 1**, written 2026-12-11 (Fri) after Ian asked for a permanent fix. Not built. Nothing in the program has changed yet. Stage 0 starts when Ian says so, after he has read this. Items: **NAM-1 to NAM-6** in `../../ISSUES.md`.
+**Status:** **Built 2026-12-13** (NAM-1 to NAM-5, commit `8a87ef0`; Ian asked for all five stages at once, Sun 11:06). Section 11 says what was built and where it differs from the plan; sections 1 to 10 are the plan as it was written on 2026-12-11 (Draft 1). Open: NAM-6 (Lock), NAM-7 (the Drawings add-on and the 3D FEA selections), NAM-8 (Ian's own check). Items: **NAM-1 to NAM-8** in `../../ISSUES.md`.
 
 ## 1. What Ian asked for
 
@@ -203,6 +203,24 @@ Stage 1 is the one that fixes Ian's case. Stages 2 to 4 are listed so that the d
 3. **Lock mates** (NAM-6) hold the origin-to-origin pose. Make Lock follow a change of shape, or leave it as it is and say so in its tooltip? *Default: leave it, note it.*
 4. **Constraint Lab.** The naming layer is the same for the lab's engine and the real engine; it lands in the real assembly after stage 1 passes `test_lab_engine.py` and the Mate Matrix. *Default: yes.*
 5. **Imported and generated parts** are named by build order and marked weak: a mate to one survives everything except importing the body again or changing the generator's own settings. *Default: accept.*
+
+## 11. What was built (2026-12-13) and where it differs from the plan
+
+**Built:** `naming.py` (the one door: `face_ref`, `edge_ref`, `vertex_ref`, `resolve*`, `reanchor`, `Resolution`), `naming_tool.py` (names for what the cutting and extruding tools made), the `NAMING` table in `pm_model.py` (one row per feature kind; `test_naming_contract.py` fails when a kind has none), and every consumer: the part window (sketch on a face, up to a face, mirror plane, reference geometry, section, fillet and chamfer edge picks), both mate engines (the assembly and the Constraint Lab), sub-assemblies (one level per name: `C1/C1/F4/side/ci8`), Fencing's face and edge picks, the Rebuild message ("Rebuilt. N mates followed, M could not find ...: pick them again.", one undo step) and Re-pick. Names exist for extrude, cut, revolve, fillet, chamfer, patterns, mirror, sweep, loft, imported and generated parts. The tests are listed in `../../ISSUES.md` under NAM-1 to NAM-5.
+
+**Where it differs from the plan:**
+
+1. **The shape tier is strict for a named reference.** A reference that has names and finds none of them takes a face, edge or point of the same kind only when it lies within the old tolerance (2 mm, 2 mm, 1 mm); farther away it is `lost`. The plan said "never guess"; the torture test showed a suppressed feature's face being replaced by a face 6.65 mm away, so the rule is now in the code.
+2. **Points are found by any name of a merged face.** A corner on a face that merged with another (a stepped part whose boss wall becomes flush at W = 60) is registered under every combination of the faces' names (up to 16, names capped at 6), so either name finds it.
+3. **`resolve` hands out the part's own face.** The face kept in `Names` can be the cutting tool's face with the opposite orientation (a counterbore floor then had its normal pointing the wrong way). `_canon_face` returns the shape's own face; the torture test checks the normal of every reference against it (100 flips found before the fix, none after).
+4. **The extrude, revolve, sweep, loft, move and mirror operations record no history in build123d**, so the faces of the tool they make (the solid a feature adds or removes) are named from the sketch pieces that made them (`naming_tool.py`: the face that contains the middle point of a sketch line, arc, circle or spline is `<feature>/side/<piece>`, the ends are `cap0` and `cap1`), and the names are then carried through the Boolean by its history. Fuse, cut, common, clean and fillet do give history and are asked.
+5. **Faces that did not change are not asked about** (`_SKIP_ASKING`): a face that is in the result is untouched, so the history queries are skipped. This is where most of the cost saving comes from (0 differences in names over 96 builds with it on and off). `_ancestors` and `face_neighbours` use an index instead of a cast per incidence (0 differences over 246 solids).
+6. **Two kernels.** The cloud runs build123d 0.13 on OCP 8 (the Playground's); the laptop run was on build123d 0.12 on OCP 7.9 (0.13 does not install on its Python 3.10). `naming.py` imports the collection classes from either place; the names are the same on both.
+7. **All five stages were pushed together**, not one at a time with a look between, because Ian asked for them together.
+
+**Measured** (three runs on the cloud, two on the laptop) on the 13 fixtures and 4 heavy generated parts: +9 to +12 % overall and +7 to +11 % on the heavy ones together, so the budget of 15 % holds; a single heavy part can be more (the pattern of many copies: +21 to +28 %, about 70 ms on a rebuild of 250 ms; a filleted part is 20 to 29 % *faster* with names, because the old program asked the kernel for the edges again). Volumes are equal in both programs.
+
+**Not covered:** the Drawings add-on's annotations on 2D views and the 3D FEA face selections still find their faces by their own matching (NAM-7); Lock mates (NAM-6); the acceptance "Ian resizes a real part of his with his own mates and they follow" is his to check on his machine (NAM-8). Limits of the solver seen while testing and **not** caused by names: point-to-point Coincident and Concentric do not solve, Coincident between two edges from far-apart poses may fail, a Tangent mate keeps the side it started on, and the stepped part does not build at some widths in the old program either.
 
 ## Appendix A. The measurements
 
