@@ -639,9 +639,18 @@ class AssemblyWindow(QMainWindow):
                 if warns:
                     self.say(" ".join(warns[:3]))
             self.solve_all()
+            self.stamp_names()
             self.saved_json = self.asm.to_json()
         except Exception as ex:
             QMessageBox.warning(self, "Open", str(ex))
+
+    def stamp_names(self):
+        """A file made before persistent names (naming.py): the faces, edges and points its mates point at get their names now (once its parts are built), so the first edit of a part
+        is already followed by name.  Silent: it is not an edit (the file is not "changed"; the names are written with the next save)."""
+        try:
+            self.asm.follow_refs(True)
+        except Exception:                                    # noqa: BLE001
+            pass
 
     def save(self, as_new=False):
         import sim_links
@@ -1856,7 +1865,9 @@ class AssemblyWindow(QMainWindow):
             self.link_hook.pulled(self)
         except Exception:                                        # noqa: BLE001
             pass
-        self.say("Rebuilt with the new version of " + ", ".join(str(parts[k].get("name") or k) for k in done) + "." + (" The copy that was open for editing was replaced." if replaced else ""))
+        self._link_note = "Rebuilt with the new version of " + ", ".join(str(parts[k].get("name") or k) for k in done) + "." + (" The copy that was open for editing was replaced." if replaced else "")
+        self.say(self._link_note)
+        self._link_snapshotted = True                                # (the mates that follow their parts are brought up to date inside this one undo step)
         return True
 
     def close_copy_edits(self, keys):
@@ -1911,14 +1922,45 @@ class AssemblyWindow(QMainWindow):
     def refresh_parts(self, manual=False):
         """Called when this tab is shown again (and by the Rebuild button, manual=True): pick up edited parts.  The linked parts that changed are renewed first: coming back to the tab
         asks, the Rebuild button does not."""
-        self.link_rebuild(ask=not manual)
+        self._link_note, self._link_snapshotted = "", False
+        renewed = self.link_rebuild(ask=not manual)
         self.sync_embedded()
         self.asm._cache.clear()
         self.doc_memo.clear()
         self.__dict__.pop("sub_cache", None)
+        note = self.follow_mates() if (manual or renewed) else ""
         self.solve_all()
         self.mesh_cache.clear()
         self.update_all()
+        if note:
+            self.say(((self._link_note + " ") if self._link_note else "Rebuilt. ") + note)
+
+    def follow_mates(self):
+        """After the parts were rebuilt: every mate looks its faces, edges and points up again by name, and is brought up to date (one undo step with the rebuild).  -> the summary
+        for the status line: how many mates followed and which ones could not find their face again (they are listed with their reason in Mate Report; pick them again)."""
+        before = None if self._link_snapshotted else self.asm.to_json()
+        try:
+            rep = self.asm.follow_refs(True)
+        except Exception:                                            # noqa: BLE001
+            return ""
+        self.follow_report = rep
+        if rep["changed"] and before is not None:
+            self.rec_ver += 1
+            self.undo.append((before, self.sel_comp))
+            del self.undo[:-60]
+            self.redo.clear()
+        if not rep["mates"]:
+            return ""
+        bad = rep["lost"] + rep["ambiguous"]
+        names = sorted({n for n, _ in bad})
+        n_ok = rep["followed"]
+        nouns = [w for w in ("face", "edge", "point") if any(f"the {w} it refers to" in r or f"more than one {w}" in r for _, r in bad)] or ["face"]
+        out = f"{n_ok} mate{'s' if n_ok != 1 else ''} followed"
+        if names:
+            out += f", {len(names)} could not find {'its' if len(names) == 1 else 'their'} {' or '.join(nouns)} again ({', '.join(names[:4])}{', ...' if len(names) > 4 else ''}): pick {'it' if len(names) == 1 else 'them'} again."
+        else:
+            out += "."
+        return out
 
     # ------------------------------------------------------------------ properties
     def clear_props(self):
@@ -2220,10 +2262,10 @@ class AssemblyWindow(QMainWindow):
                     best_e = (got[1], cid, got[0], solid)
         if best_v is not None:
             _d, cid, i, solid, P = best_v
-            return {"cid": cid, "kind": "vertex", "idx": i, "pt": list(P), "ref": {"c": cid, "k": "vertex", "r": am.vertex_ref(solid.vertices()[i])}, "label": "Point"}
+            return {"cid": cid, "kind": "vertex", "idx": i, "pt": list(P), "ref": {"c": cid, "k": "vertex", "r": am.vertex_ref(solid.vertices()[i], solid)}, "label": "Point"}
         if best_e is not None:
             _d, cid, k, solid = best_e
-            return {"cid": cid, "kind": "edge", "idx": k, "pt": None, "ref": {"c": cid, "k": "edge", "r": am.edge_ref(solid.edges()[k])}, "label": "Edge"}
+            return {"cid": cid, "kind": "edge", "idx": k, "pt": None, "ref": {"c": cid, "k": "edge", "r": am.edge_ref(solid.edges()[k], solid)}, "label": "Edge"}
         if face is None or not flt["face"]:
             return None
         i, fi = self.face_owner(face[0])
@@ -2232,7 +2274,7 @@ class AssemblyWindow(QMainWindow):
         if solid is None:
             return None
         f = solid.faces()[fi]
-        return {"cid": cid, "kind": "face", "idx": fi, "pt": None, "ref": {"c": cid, "k": "face", "r": am.face_ref(f)},
+        return {"cid": cid, "kind": "face", "idx": fi, "pt": None, "ref": {"c": cid, "k": "face", "r": am.face_ref(f, solid)},
                 "label": {"PLANE": "Face", "CYLINDER": "Cylindrical face", "SPHERE": "Spherical face"}.get(f.geom_type.name, "Face")}
 
     def pick_item(self, x, y):
@@ -2266,7 +2308,7 @@ class AssemblyWindow(QMainWindow):
             dpx[np.linalg.norm(W - hit, axis=1) > near] = 1e18
             i = int(np.argmin(dpx))
             if dpx[i] <= px:
-                return {"cid": cid, "kind": "vertex", "idx": i, "pt": list(P[i]), "ref": {"c": cid, "k": "vertex", "r": am.vertex_ref(verts[i])},
+                return {"cid": cid, "kind": "vertex", "idx": i, "pt": list(P[i]), "ref": {"c": cid, "k": "vertex", "r": am.vertex_ref(verts[i], solid)},
                         "label": "Point"}
         # an edge close to the cursor
         best, bd = None, 1e18
@@ -2287,13 +2329,13 @@ class AssemblyWindow(QMainWindow):
             if dd < bd:
                 best, bd = i, dd
         if best is not None and bd <= px:
-            return {"cid": cid, "kind": "edge", "idx": best, "pt": None, "ref": {"c": cid, "k": "edge", "r": am.edge_ref(solid.edges()[best])},
+            return {"cid": cid, "kind": "edge", "idx": best, "pt": None, "ref": {"c": cid, "k": "edge", "r": am.edge_ref(solid.edges()[best], solid)},
                     "label": "Edge"}
         if not flt["face"]:
             return None
         fi = int(e["mesh"].cell_data["face"][cell])
         face = solid.faces()[fi]
-        return {"cid": cid, "kind": "face", "idx": fi, "pt": None, "ref": {"c": cid, "k": "face", "r": am.face_ref(face)},
+        return {"cid": cid, "kind": "face", "idx": fi, "pt": None, "ref": {"c": cid, "k": "face", "r": am.face_ref(face, solid)},
                 "label": {"PLANE": "Face", "CYLINDER": "Cylindrical face", "SPHERE": "Spherical face"}.get(face.geom_type.name, "Face")}
 
     # ------------------------------------------------------------------ hover highlight and settings
@@ -2885,34 +2927,14 @@ class AssemblyWindow(QMainWindow):
         if solid is not None:
             r = ref["r"]
             if k == "face":
-                best, sc = -1, 1e18
-                for i, f in enumerate(solid.faces()):
-                    if f.geom_type.name != r["g"]:
-                        continue
-                    d = float(np.linalg.norm(np.array([f.center().X, f.center().Y, f.center().Z]) - np.array(r["c"])))
-                    if d < sc:
-                        best, sc = i, d
-                idx = best
-                label = {"PLANE": "Face", "CYLINDER": "Cylindrical face", "SPHERE": "Spherical face"}.get(r["g"], "Face")
-            elif k == "edge":
-                best, sc = -1, 1e18
-                for i, ed in enumerate(solid.edges()):
-                    if ed.geom_type.name != r["g"]:
-                        continue
-                    p = ed.position_at(0.5)
-                    d = float(np.linalg.norm(np.array([p.X, p.Y, p.Z]) - np.array(r["m"])))
-                    if d < sc:
-                        best, sc = i, d
-                idx = best
-            else:
-                best, sc = -1, 1e18
-                for i, v in enumerate(solid.vertices()):
-                    d = float(np.linalg.norm(np.array([v.center().X, v.center().Y, v.center().Z]) - np.array(r["p"])))
-                    if d < sc:
-                        best, sc = i, d
-                idx = best
-                if best >= 0:
-                    v = solid.vertices()[best].center()
+                label = {"PLANE": "Face", "CYLINDER": "Cylindrical face", "SPHERE": "Spherical face"}.get(r.get("g"), "Face")
+            res, _kind = am.resolve_ref(ref, solid)               # by its name (naming.py); a pick that cannot be found (or could be two things) leaves idx -1: its box stays empty
+            if res is not None and res.found:
+                el = res.require()
+                pool = solid.faces() if k == "face" else solid.edges() if k == "edge" else solid.vertices()
+                idx = next((i for i, x in enumerate(pool) if x == el), -1)
+                if k == "vertex" and idx >= 0:
+                    v = solid.vertices()[idx].center()
                     pt = [v.X, v.Y, v.Z]
         return {"cid": cid, "kind": k, "idx": idx, "pt": pt, "label": label, "ref": ref}
 

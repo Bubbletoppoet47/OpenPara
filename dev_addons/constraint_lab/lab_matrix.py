@@ -61,18 +61,18 @@ def pick(mod, solid, kind, which=0):
     fs, es, vs = solid.faces(), solid.edges(), solid.vertices()
     if kind == "plane":
         pl = [f for f in fs if f.geom_type.name == "PLANE"]
-        return "face", mod.face_ref(pl[which % len(pl)])
+        return "face", mod.face_ref(pl[which % len(pl)], solid)
     if kind == "axis":
-        return "face", mod.face_ref([f for f in fs if f.geom_type.name == "CYLINDER"][0])
+        return "face", mod.face_ref([f for f in fs if f.geom_type.name == "CYLINDER"][0], solid)
     if kind == "sphere":
-        return "face", mod.face_ref([f for f in fs if f.geom_type.name == "SPHERE"][0])
+        return "face", mod.face_ref([f for f in fs if f.geom_type.name == "SPHERE"][0], solid)
     if kind == "line":
         ln = [e for e in es if e.geom_type.name == "LINE"]
-        return "edge", mod.edge_ref(ln[which % len(ln)])
+        return "edge", mod.edge_ref(ln[which % len(ln)], solid)
     if kind == "circle":
         ci = [e for e in es if e.geom_type.name == "CIRCLE"]
-        return "edge", mod.edge_ref(ci[which % len(ci)])
-    return "vertex", mod.vertex_ref(vs[which % len(vs)])
+        return "edge", mod.edge_ref(ci[which % len(ci)], solid)
+    return "vertex", mod.vertex_ref(vs[which % len(vs)], solid)
 
 
 def one_case(mod, ka, kb, ty, pos, rv):
@@ -186,7 +186,7 @@ def one_scenario(mod, name, k):
     made, last_ok = [], True
     try:
         for ty, (ia, fa), (ib, fb), opts in mates:
-            refs = [{"c": comps[i]["id"], "k": "face", "r": mod.face_ref(_face(P[comps[i]["path"]], f))} for i, f in ((ia, fa), (ib, fb))]
+            refs = [{"c": comps[i]["id"], "k": "face", "r": mod.face_ref(_face(P[comps[i]["path"]], f), P[comps[i]["path"]])} for i, f in ((ia, fa), (ib, fb))]
             m = A.add_mate(ty, refs)
             A.prepare(m)
             m.update(opts)

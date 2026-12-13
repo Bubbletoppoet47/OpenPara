@@ -184,10 +184,10 @@ def rg_pick(self, x, y):
     solid = self.shown_solid()
     q = self.pick_vertex(x, y)
     if q is not None:
-        return rg_toggle(self, f, {"k": "vertex", "r": {"p": [float(v) for v in q]}})
+        return rg_toggle(self, f, {"k": "vertex", "r": self.doc.vertex_ref(q, self.pick_solid() or solid)})
     ei = self.pick_edge(x, y)
     if ei is not None and self.pick_solid() is not None:
-        return rg_toggle(self, f, {"k": "edge", "r": self.doc.edge_ref(self.pick_solid().edges()[ei])})
+        return rg_toggle(self, f, {"k": "edge", "r": self.doc.edge_ref(self.pick_solid().edges()[ei], self.pick_solid())})
     r = self.surface_at(x, y)
     if r is None:
         return
@@ -205,10 +205,11 @@ def rg_pick(self, x, y):
     face = solid.faces()[idx]
     g = face.geom_type.name
     if g == "PLANE":
-        spec = {"k": "face", "r": self.doc.face_ref(face)}
+        spec = {"k": "face", "r": self.doc.face_ref(face, solid)}
     else:
-        c = face.center()
-        spec = {"k": "face", "r": {"c": [c.X, c.Y, c.Z], "g": g}}
+        r = dict(self.doc.face_ref(face, solid))
+        r["g"], r["n"] = g, None
+        spec = {"k": "face", "r": r}
     rg_toggle(self, f, spec)
 
 
@@ -380,9 +381,8 @@ def draw_refgeo(self, pl, pv, solid, size):
             try:
                 if s["k"] == "face":
                     ent = d.spec_entity(s, solid)
-                    c0 = np.array(s["r"]["c"])
-                    best = min(range(len(faces)), key=lambda i: float(np.linalg.norm(np.array(tuple(faces[i].center())) - c0))
-                               if faces[i].geom_type.name == s["r"].get("g", "PLANE") else 1e18)
+                    face = d.resolve_face(s["r"], solid)
+                    best = next(i for i, g in enumerate(faces) if g == face)
                     cs = np.where(np.array(self.view_cells.cell_data["face"]) == best)[0]
                     if len(cs):
                                         add_face_highlight(pl, self.view_cells.extract_cells(cs), PICK_COL)

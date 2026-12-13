@@ -20,6 +20,8 @@ import numpy as np
 from build123d import Align, Axis, Box, Compound, Edge, Face, Location, Matrix, Plane, PositionMode, Transition, Vector, Wire, extrude, loft, revolve, sweep
 from OCP.gp import gp_Trsf
 
+import naming as nmg
+import naming_tool as nmt
 import refgeo
 import settings
 import sketch_ext
@@ -40,6 +42,25 @@ class ModelError(Exception):
 
 def new_feature(kind, **kw):
     return {"id": None, "name": None, "kind": kind, "suppressed": False, **kw}
+
+
+# How each kind of feature names the faces it makes (naming.py).  Every kind must be here (test_naming_contract.py): "none" = it makes no faces; "tool" = the faces of its tool are named
+# by the sketch pieces (naming_tool.py) and carried through the Boolean; "round" = a blend face is named by its edge; "copies" = the copy of a named face is <feature>/copyK/<name>;
+# "order" = the faces of a body brought in are numbered in the stored order; "weak" = the add-on builds the shape, faces it did not name get weak names (<feature>/~n).
+NAMING = {"sketch": "none", "refplane": "none", "refaxis": "none", "refpoint": "none",
+          "extrude": "tool", "cut": "tool", "revolve": "tool", "revolve_cut": "tool", "sweep": "tool", "sweep_cut": "tool", "loft": "tool", "loft_cut": "tool",
+          "fillet": "round", "chamfer": "round", "pattern": "copies", "mirror": "copies", "imported": "order",
+          "partgen": "weak", "fencemesh": "weak"}
+
+
+class _Both:
+    """A method that can be called on the class (old callers, no document) and on a document (which knows its own part)."""
+    def __init__(self, fn):
+        self.fn = fn
+
+    def __get__(self, obj, cls=None):
+        fn = self.fn
+        return lambda *a, **k: fn(obj, *a, **k)
 
 
 class Document:
@@ -63,6 +84,7 @@ class Document:
         self.refgeo = {}                # reference plane / axis feature id -> entity (see refgeo.py)
         self.ext_out = {}               # add-on feature id -> what that add-on's build left besides the solid (the Fencing add-on's mesh, for its read-outs)
         self.after = {}                 # feature id -> the solid after that feature (for rollback and picking)
+        self.names = {}                 # feature id -> the names of the faces of the solid after that feature (naming.py); derived on every rebuild, not saved
         self.models = {}                # sketch id -> its solved sketcher_core.Model (live: the sketch editor works on it)
         self.reports = {}               # sketch id -> the solver report (degrees of freedom, conflicts)
 
@@ -205,6 +227,7 @@ class Document:
     def rebuild(self):
         """Run the features in order.  Fills self.solid, self.status, self.planes."""
         self.status, self.planes, self.after, self.models, self.reports = {}, {}, {}, {}, {}
+        self.names = {}
         self.refgeo = {}
         self.ext_out = {}
         try:
@@ -232,14 +255,19 @@ class Document:
             if f["suppressed"]:
                 self.status[f["id"]] = "suppressed"
                 self.after[f["id"]] = solid
+                self.names[f["id"]] = nmg.names_of(solid)
                 continue
             try:
+                before = solid
                 solid = self.run(f, solid)
+                if solid is not None and solid is not before:
+                    nmg.finish(solid, [before], f["id"])             # every face has a name after every feature (those no feature kind named are named by what they look like)
                 self.status[f["id"]] = "ok"
             except Exception as ex:
                 self.status[f["id"]] = "error: " + (str(ex) or type(ex).__name__)
                 failed = True
             self.after[f["id"]] = solid
+            self.names[f["id"]] = nmg.names_of(solid)
         self.solid = solid
 
     def run(self, f, solid):
@@ -279,6 +307,7 @@ class Document:
                 raise ModelError("nothing to round yet")
             done, used = [], 0
             for b in bodies:                                   # each body gets the edges that belong to it
+                nmg.carry(solid, b)
                 es = []
                 for ref in f["edges"]:
                     try:
@@ -287,12 +316,14 @@ class Document:
                         pass
                 if es:
                     used += len(es)
-                    done.append(b.fillet(r, es) if k == "fillet" else b.chamfer(r, None, es))
+                    rounded = b.fillet(r, es) if k == "fillet" else b.chamfer(r, None, es)
+                    nmg.after_round(rounded, b, f["id"], es, "round" if k == "fillet" else "bevel")
+                    done.append(rounded)
                 else:
                     done.append(b)
             if not used:
                 raise ModelError("an edge it refers to no longer exists")
-            out = done[0] if len(done) == 1 else Compound(done)
+            out = done[0] if len(done) == 1 else nmg.union(done, Compound(done))
             return self.clean(out)
         import ext
         if k in ext.KIND_ADDON:                                  # a kind an add-on brought (the Fencing add-on's wire mesh panel): the add-on builds it
@@ -307,7 +338,7 @@ class Document:
         solids = shape.solids() if hasattr(shape, "solids") else []
         if not solids:
             raise ModelError("the result has no volume")
-        return solids[0] if len(solids) == 1 else shape
+        return nmg.carry(shape, solids[0]) if len(solids) == 1 else shape
 
     # ------------------------------------------------------------------ sketches
     # ------------------------------------------------------------------ the sketch model
@@ -578,6 +609,7 @@ class Document:
         if k == "cut" and solid is None:
             raise ModelError("nothing to cut yet")
         faces = self.profile(sk_, f.get("pts") or None)
+        regs = self.profile_regions(sk_, f.get("pts") or None, thin=bool(f.get("thin")))      # which sketch piece made which face (names, naming_tool.py)
         plane = self.planes[sk_["id"]]
         zdir = np.array(tuple(plane.z_dir))
         diag = 200.0
@@ -595,11 +627,16 @@ class Document:
         taper = self.num(f.get("draft", "0")) if f.get("draft_on") else 0.0
         if taper and f.get("draft_out"):
             taper = -taper
+        thin_offsets = None
         if f.get("thin"):
             t = self.num(f.get("thickness", "1"))
             if t <= 0:
                 raise ModelError("the wall thickness must be positive")
             faces = [self.thin_face(p, t, f.get("thin_side", "inside")) for p in faces]
+            thin_offsets = [("0", 0.0), ("+1", t), ("-1", -t), ("+h", t / 2.0), ("-h", -t / 2.0)]
+
+        def named(tool, direction):
+            return nmt.extrude(tool, f["id"], regs, np.array(tuple(plane.origin)), direction, thin_offsets)
 
         def prism(direction, amount, tp, only_to=None):
             tool = None
@@ -631,11 +668,10 @@ class Document:
 
         rev = -1.0 if f.get("reverse") else 1.0
         if k == "extrude":
-            tool = build(rev)
+            tool = named(build(rev), zdir * rev)
             if tool_only:
                 return tool
-            return self.clean(tool if solid is None else (solid + tool if f.get("merge", True)
-                                                          else Compound(solid.solids() + tool.solids())))
+            return self.clean(tool if solid is None else self.join_add(f, solid, tool))
         # cut: the first time, go the way that removes material; the choice is kept so that the cut does not jump around later
         if f.get("dir") not in (1, -1):
             best, bv = 1, -1.0
@@ -647,15 +683,93 @@ class Document:
                 if v > bv + 1e-9:
                     best, bv = sg, v
             f["dir"] = best
-        tool = build(float(f["dir"]) * rev)
+        tool = named(build(float(f["dir"]) * rev), zdir * float(f["dir"]) * rev)
         if tool_only:
             return tool
-        out = solid & tool if f.get("flip_side") else solid - tool
+        out = self.join_common(f, solid, tool) if f.get("flip_side") else self.join_cut(f, solid, tool)
         before = sum(x.volume for x in solid.solids())
         after = sum(x.volume for x in out.solids()) if out.solids() else 0.0
         if abs(before - after) < 1e-9 * max(1.0, before) and not f.get("flip_side"):
             raise ModelError("the cut does not touch the part (try Reverse direction, or check the sketch position)")
         return self.clean(out)
+
+    # ------------------------------------------------------------------ joining a tool to the part, with the names (naming.py) carried through
+    def join_add(self, f, solid, tool):
+        """The part with `tool` added (merged into one body, or kept as a second body when the feature says "merge" is off)."""
+        if f.get("merge", True):
+            out = solid + tool
+            nmg.after_op(out, [solid, tool], f["id"])
+            return out
+        out = Compound(solid.solids() + tool.solids())
+        return nmg.union([solid, tool], out)
+
+    def join_cut(self, f, solid, tool):
+        out = solid - tool
+        nmg.after_op(out, [solid, tool], f["id"])
+        return out
+
+    def join_common(self, f, solid, tool):
+        out = solid & tool
+        if out is not None:
+            nmg.after_op(out, [solid, tool], f["id"])
+        return out
+
+    # ------------------------------------------------------------------ which piece of a sketch made which face (the names of the faces of a tool, naming_tool.py)
+    def piece_mid(self, m, plane, kind, i):
+        """A point in the middle of a sketch piece, in space (a point the profile's face has an edge through)."""
+        o, xd, yd = self.sketch_frame(plane)
+        if kind == "ci":
+            c = m.pts[m.cis[i]["c"]]
+            r = m.cis[i]["r"]
+            ang = 2.356                                         # 135 degrees: away from where the circle starts, so the point is never on the seam
+            return o + c[0] * xd + c[1] * yd + r * (math.cos(ang) * xd + math.sin(ang) * yd)
+        p = self.piece_edge(m, plane, kind, i).position_at(0.5)
+        return np.array([p.X, p.Y, p.Z])
+
+    def profile_regions(self, sketch, pts=None, thin=False):
+        """[{"key": the name of the region, "pieces": [(token, middle point, outward normal in the sketch plane or None)]}] of the closed regions of a sketch, the same
+        regions and order as profile() gives faces.  A token is the kind and the permanent id of a piece ("ln7").  The region's key is its first piece."""
+        m = self.models.get(sketch["id"])
+        plane = self.planes.get(sketch["id"])
+        if m is None or plane is None:
+            return []
+        o, xd, yd = self.sketch_frame(plane)
+        zd = np.array(tuple(plane.z_dir))
+        polys = self.region_polys(sketch) if (pts or thin) else None
+        order = lambda t: (t[:2], int(t[2:]))
+        out = []
+        for n, reg in enumerate(sk.regions(m)):
+            if pts and not any(_inside(p, polys[n][0], polys[n][1]) for p in pts):
+                continue
+            pieces, outer_toks = [], []
+            for loop, is_outer in [(reg["outer"], True)] + [(h, False) for h in reg["holes"]]:
+                for it in loop:
+                    kind, i = it[0], it[1]
+                    tok = f"{kind}{i}"
+                    if is_outer:
+                        outer_toks.append(tok)
+                    mid = self.piece_mid(m, plane, kind, i)
+                    nrm = None
+                    if thin and is_outer:
+                        nrm = self.piece_normal(m, plane, kind, i, mid, zd, polys[n])
+                    pieces.append((tok, mid, nrm))
+            out.append({"key": min(outer_toks, key=order) if outer_toks else f"r{n}", "pieces": pieces})
+        return out
+
+    def piece_normal(self, m, plane, kind, i, mid, zd, poly):
+        """The unit normal of a piece in the sketch plane that points away from the region (outward)."""
+        o, xd, yd = self.sketch_frame(plane)
+        if kind == "ci":
+            c = m.pts[m.cis[i]["c"]]
+            v = mid - (o + c[0] * xd + c[1] * yd)
+            return v / max(np.linalg.norm(v), 1e-300)
+        t = self.piece_edge(m, plane, kind, i).tangent_at(0.5)
+        n = np.cross(zd, np.array([t.X, t.Y, t.Z]))
+        n = n / max(np.linalg.norm(n), 1e-300)
+        d = 1e-3
+        q = mid + n * d
+        uv = ((q - o) @ xd, (q - o) @ yd)
+        return -n if _inside(uv, poly[0], poly[1]) else n
 
     @staticmethod
     def stop_at_face(tool, face, direction):
@@ -750,7 +864,7 @@ class Document:
                 raise ModelError("the edge it revolves about does not exist yet")
             import asm_model as am
             try:
-                e = am.edge_entity(self.resolve_edge(spec["edge"], solid))
+                e = self.edge_entity_of(spec["edge"], solid)
             except am.MateError as ex:
                 raise ModelError(str(ex))
             if e["t"] != "line":
@@ -781,12 +895,14 @@ class Document:
             except Exception as ex:
                 raise ModelError(f"cannot revolve this profile ({ex}); it must not cross the axis")
             tool = t_ if tool is None else tool + t_
+        pl = self.planes[sk_["id"]]
+        tool = nmt.revolve(tool, f["id"], self.profile_regions(sk_, f.get("pts") or None), np.array(tuple(pl.origin)), np.array(tuple(pl.z_dir)),
+                           np.array([axis.position.X, axis.position.Y, axis.position.Z]), np.array([axis.direction.X, axis.direction.Y, axis.direction.Z]))
         if tool_only:
             return tool
         if k == "revolve":
-            return self.clean(tool if solid is None else (solid + tool if f.get("merge", True)
-                                                          else Compound(solid.solids() + tool.solids())))
-        out = solid - tool
+            return self.clean(tool if solid is None else self.join_add(f, solid, tool))
+        out = self.join_cut(f, solid, tool)
         before = sum(x.volume for x in solid.solids())
         after = sum(x.volume for x in out.solids()) if out.solids() else 0.0
         if abs(before - after) < 1e-9 * max(1.0, before):
@@ -799,9 +915,8 @@ class Document:
     def add_or_cut(self, f, solid, tool, cut):
         """Join `tool` to the part (boss) or remove it from the part (cut); the same rules as extrudes and revolves."""
         if not cut:
-            return self.clean(tool if solid is None else (solid + tool if f.get("merge", True)
-                                                          else Compound(solid.solids() + tool.solids())))
-        out = solid & tool if f.get("flip_side") else solid - tool
+            return self.clean(tool if solid is None else self.join_add(f, solid, tool))
+        out = self.join_common(f, solid, tool) if f.get("flip_side") else self.join_cut(f, solid, tool)
         before = sum(x.volume for x in solid.solids())
         after = sum(x.volume for x in out.solids()) if out.solids() else 0.0
         if abs(before - after) < 1e-9 * max(1.0, before) and not f.get("flip_side"):
@@ -876,7 +991,13 @@ class Document:
             memo[key] = tool
         if not tool.is_valid:
             raise ModelError("the imported shape is not a valid solid")
-        return tool if solid is None else self.clean(solid + tool)
+        if nmg.names_of(tool) is None:
+            nmt.by_order(tool, f["id"])
+        if solid is None:
+            return tool
+        out = solid + tool
+        nmg.after_op(out, [solid, tool], f["id"])
+        return self.clean(out)
 
     def run_partgen(self, f, solid):
         """A part made by the Part Generator add-on: the add-on builds it; without the add-on the feature keeps its data and reports it."""
@@ -918,6 +1039,9 @@ class Document:
             if not t_.solids() or t_.volume < 1e-9:
                 raise ModelError("the sweep has no volume - check that the profile is not flat against the path direction")
             tool = t_ if tool is None else tool + t_
+        pl = self.planes[sk_["id"]]
+        tool = nmt.strip(tool, f["id"], self.profile_regions(sk_, f.get("pts") or None), np.array(tuple(pl.origin)), np.array(tuple(pl.z_dir)),
+                         [float(p.area) for p in faces])
         if tool_only:
             return tool
         return self.add_or_cut(f, solid, tool, cut)
@@ -1000,6 +1124,9 @@ class Document:
             raise ModelError(f"cannot loft these sections ({ex or type(ex).__name__})")
         if not tool.solids() or tool.volume < 1e-9:
             raise ModelError("the loft has no volume")
+        p0, pn = self.planes[secs[0][0]["id"]], self.planes[secs[-1][0]["id"]]
+        tool = nmt.strip(tool, f["id"], self.profile_regions(secs[0][0], None), np.array(tuple(p0.origin)), np.array(tuple(p0.z_dir)), [],
+                         last=(np.array(tuple(pn.origin)), np.array(tuple(pn.z_dir))))
         if tool_only:
             return tool
         return self.add_or_cut(f, solid, tool, cut)
@@ -1056,10 +1183,19 @@ class Document:
     def global_dir(spec):
         return {"X": (1, 0, 0), "Y": (0, 1, 0), "Z": (0, 0, 1)}[spec]
 
+    def edge_entity_of(self, ref, solid):
+        """The geometry of the edge a reference points at, with its direction the way it pointed when the reference was made (the kernel may turn an edge round in a rebuild)."""
+        import asm_model as am
+        e = am.edge_entity(self.resolve_edge(ref, solid))
+        if "d" in e:
+            e["d"] = e["d"] * nmg.turn_to(e["d"], ref)
+        return e
+
     def edge_vec(self, ref, solid):
         e = self.resolve_edge(ref, solid)
         t = e.tangent_at(0.5)
-        return np.array([t.X, t.Y, t.Z])
+        v = np.array([t.X, t.Y, t.Z])
+        return v * nmg.turn_to(v, ref)
 
     def pattern_moves(self, f, solid):
         """[function(shape) -> moved copy] for every copy of a pattern (not the original)."""
@@ -1085,7 +1221,9 @@ class Document:
                     if i == 0 and j == 0:
                         continue
                     v = d1 * s1 * i + d2 * s2 * j
-                    moves.append(lambda sh, v=v: sh.moved(Location(tuple(v))))
+                    mv = lambda sh, v=v: sh.moved(Location(tuple(v)))
+                    mv.tag = f"{i}_{j}" if two else f"{i}"
+                    moves.append(mv)
             return moves
         n = int(round(self.num(f.get("count", "4"))))
         total = self.num(f.get("angle", "360"))
@@ -1098,33 +1236,45 @@ class Document:
             if e.geom_type.name == "CIRCLE":
                 c = e.arc_center
                 nrm = e.normal()
-                axis = Axis(Vector(c.X, c.Y, c.Z), Vector(nrm.X, nrm.Y, nrm.Z))
+                sg = nmg.turn_to([nrm.X, nrm.Y, nrm.Z], f["edge1"])
+                axis = Axis(Vector(c.X, c.Y, c.Z), Vector(nrm.X * sg, nrm.Y * sg, nrm.Z * sg))
             else:
                 p, t = e.position_at(0.5), e.tangent_at(0.5)
-                axis = Axis(Vector(p.X, p.Y, p.Z), Vector(t.X, t.Y, t.Z))
+                sg = nmg.turn_to([t.X, t.Y, t.Z], f["edge1"])
+                axis = Axis(Vector(p.X, p.Y, p.Z), Vector(t.X * sg, t.Y * sg, t.Z * sg))
         else:
             axis = Axis(Vector(0, 0, 0), Vector(*self.global_dir(f.get("axis", "Z"))))
         step = total / n if abs(total - 360.0) < 1e-9 else total / (n - 1)
         if f.get("reverse"):
             step = -step
         for i in range(1, n):
-            moves.append(lambda sh, a=step * i: sh.rotate(axis, a))
+            mv = lambda sh, a=step * i: sh.rotate(axis, a)
+            mv.tag = f"{i}"
+            moves.append(mv)
         return moves
 
     def apply_copies(self, f, solid, moves):
         """Add / cut the moved copies of the chosen features (or of the whole body)."""
         if solid is None:
             raise ModelError("nothing to repeat yet")
+        fid = f["id"]
+        tag = lambda mv, i: getattr(mv, "tag", None) or str(i)            # which copy: by its place in the pattern (copy2, copy1_3), not by a running number
+        pre = lambda mv, i: f"{fid}/mirror" if tag(mv, i) == "mirror" else f"{fid}/copy{tag(mv, i)}"
         if f.get("source") == "body":
             out = solid
-            for mv in moves:
-                out = out + mv(solid)
+            for i, mv in enumerate(moves, 1):
+                cp = nmg.moved(solid, mv(solid), pre(mv, i))
+                r = out + cp
+                nmg.after_op(r, [out, cp], fid)
+                out = r
             return self.clean(out)
         out = solid
         for tool, mode in self.source_tools(f, solid):
-            for mv in moves:
-                t = mv(tool)
-                out = out + t if mode == "add" else out - t
+            for i, mv in enumerate(moves, 1):
+                t = nmg.moved(tool, mv(tool), pre(mv, i))
+                r = out + t if mode == "add" else out - t
+                nmg.after_op(r, [out, t], fid)
+                out = r
         return self.clean(out)
 
     def run_pattern(self, f, solid):
@@ -1142,7 +1292,9 @@ class Document:
 
     def run_mirror(self, f, solid):
         pl = self.mirror_plane(f, solid)
-        return self.apply_copies(f, solid, [lambda sh: sh.mirror(pl)])
+        mv = lambda sh: sh.mirror(pl)
+        mv.tag = "mirror"
+        return self.apply_copies(f, solid, [mv])
 
     # ------------------------------------------------------------------ sketches -> faces
     def profile(self, sketch, pts=None):
@@ -1296,30 +1448,14 @@ class Document:
                     f = self.resolve_face(r, solid)
                     pl = Plane(f)
                     return {"t": "plane", "p": np.array(tuple(pl.origin)), "n": np.array(tuple(pl.z_dir)), "x": np.array(tuple(pl.x_dir))}
-                best, sc = None, 1e18
-                c0 = np.array(r["c"])
-                for f in solid.faces():
-                    if f.geom_type.name != r["g"]:
-                        continue
-                    c = f.center()
-                    s_ = float(np.linalg.norm(np.array([c.X, c.Y, c.Z]) - c0))
-                    if s_ < sc:
-                        best, sc = f, s_
-                if best is None:
-                    raise ModelError("the face it refers to no longer exists")
+                best = Document._resolved(r, solid, "face")
                 return am.face_entity(best)
             if k == "edge":
-                return am.edge_entity(self.resolve_edge(r, solid))
+                return self.edge_entity_of(r, solid)
             if k == "vertex":
-                q = np.array(r["p"])
-                best, sc = None, 1e18
-                for v in solid.vertices():
-                    c = v.center()
-                    s_ = float(np.linalg.norm(np.array([c.X, c.Y, c.Z]) - q))
-                    if s_ < sc:
-                        best, sc = np.array([c.X, c.Y, c.Z]), s_
-                if best is None or sc > 1.0:
-                    raise ModelError("the point it refers to no longer exists")
+                v = Document._resolved(r, solid, "vertex")
+                c = v.center()
+                best = np.array([c.X, c.Y, c.Z])
                 return {"t": "point", "p": best}
         except am.MateError as ex:
             raise ModelError(str(ex))
@@ -1357,52 +1493,61 @@ class Document:
         face = self.resolve_face(spec["face"], solid)
         return Plane(face)
 
-    # ------------------------------------------------------------------ references that survive a rebuild
+    # ------------------------------------------------------------------ references that survive a rebuild (the names of naming.py; the old position fields stay as the second tier)
     @staticmethod
-    def face_ref(face):
+    def _ref_solid(doc, solid):
+        return solid if solid is not None else (doc.solid if doc is not None else None)
+
+    @_Both
+    def face_ref(self, face, solid=None):
+        """A reference to a face of `solid` (this document's part when not given): its names, its direction and the old position fields."""
+        solid = Document._ref_solid(self, solid)
+        if solid is not None and nmg.has_names(solid):
+            return nmg.face_ref(solid, face)
         c, n = face.center(), face.normal_at()
         return {"c": [c.X, c.Y, c.Z], "n": [n.X, n.Y, n.Z]}
 
-    @staticmethod
-    def resolve_face(ref, solid):
-        c0, n0 = np.array(ref["c"]), np.array(ref["n"])
-        best, score = None, 1e18
-        for f in solid.faces():
-            if f.geom_type.name != "PLANE":
-                continue
-            n = f.normal_at()
-            n = np.array([n.X, n.Y, n.Z])
-            if float(n @ n0) < 0.98:
-                continue
-            c = f.center()
-            d = np.array([c.X, c.Y, c.Z]) - c0
-            s = 3.0 * abs(float(d @ n0)) + float(np.linalg.norm(d))      # the plane position counts most, then where on it
-            if s < score:
-                best, score = f, s
-        if best is None:
-            raise ModelError("the face it refers to no longer exists")
-        return best
-
-    @staticmethod
-    def edge_ref(edge):
+    @_Both
+    def edge_ref(self, edge, solid=None):
+        solid = Document._ref_solid(self, solid)
+        if solid is not None and nmg.has_names(solid):
+            return nmg.edge_ref(solid, edge)
         m, t = edge.position_at(0.5), edge.tangent_at(0.5)
         return {"m": [m.X, m.Y, m.Z], "d": [t.X, t.Y, t.Z]}
 
+    @_Both
+    def vertex_ref(self, q, solid=None):
+        """A reference to the point `q` (the vertex of `solid` nearest to it): its names and its position."""
+        solid = Document._ref_solid(self, solid)
+        q = [float(v) for v in q]
+        if solid is not None and nmg.has_names(solid):
+            near = min(solid.vertices(), key=lambda v: (v.center().X - q[0]) ** 2 + (v.center().Y - q[1]) ** 2 + (v.center().Z - q[2]) ** 2, default=None)
+            if near is not None and (near.center().X - q[0]) ** 2 + (near.center().Y - q[1]) ** 2 + (near.center().Z - q[2]) ** 2 < 0.25:
+                return nmg.vertex_ref(solid, near)
+        return {"p": q}
+
     @staticmethod
-    def resolve_edge(ref, solid):
-        m0, d0 = np.array(ref["m"]), np.array(ref["d"])
-        best, score = None, 1e18
-        for e in solid.edges():
-            t = e.tangent_at(0.5)
-            if abs(float(np.array([t.X, t.Y, t.Z]) @ d0)) < 0.9:
-                continue
-            m = e.position_at(0.5)
-            s = float(np.linalg.norm(np.array([m.X, m.Y, m.Z]) - m0))
-            if s < score:
-                best, score = e, s
-        if best is None or score > 0.5 * max(1.0, float(np.linalg.norm(m0)) + 50.0):
-            raise ModelError("an edge it refers to no longer exists")
-        return best
+    def _resolved(ref, solid, kind):
+        if solid is None:
+            raise ModelError(f"the {kind} it refers to has no part to be in")
+        eff = ref
+        if kind == "face" and not ref.get("g") and "name" not in ref:
+            eff = dict(ref, g="PLANE")                          # the old references were to flat faces only
+        el = nmg.resolve(eff, solid, kind).require(ModelError)
+        if nmg.has_names(solid):
+            try:
+                nmg.reanchor(ref, solid, el)                    # names it has gained, and where it is now (the next rebuild starts from here)
+            except Exception:                                   # noqa: BLE001
+                pass
+        return el
+
+    @_Both
+    def resolve_face(self, ref, solid):
+        return Document._resolved(ref, solid, "face")
+
+    @_Both
+    def resolve_edge(self, ref, solid):
+        return Document._resolved(ref, solid, "edge")
 
     # ------------------------------------------------------------------ geometry for the viewer
     def mesh(self, solid=None, tol=None):

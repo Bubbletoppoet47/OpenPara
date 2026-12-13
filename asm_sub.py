@@ -13,6 +13,7 @@ from build123d import Compound, Location, Plane
 
 import asm_model as am
 import evaluate
+import naming as nmg
 import pm_model as pm
 
 
@@ -231,7 +232,9 @@ def sub_doc(ctx, p, cfg=None, text=None):
         if d is None or d.solid is None:
             continue
         T = a.T4(c)
-        solids.append(place(d.solid, T))
+        placed = place(d.solid, T)
+        nmg.prefixed(d.solid, placed, c["id"])                       # a face of a part inside the sub-assembly is called <component>/<its name in the part>
+        solids.append(placed)
         pr = d.mass_pr() if getattr(d, "is_sub", False) else evaluate.mass_properties(d.solid, d.material["density"])
         if pr is not None:
             items.append((pr, T))
@@ -240,7 +243,7 @@ def sub_doc(ctx, p, cfg=None, text=None):
     doc.sub_path = p
     doc.cfg = {"active": a.cfg["active"], "names": list(a.cfg["names"]), "cols": [], "cells": {}}
     doc.leaf_names = names
-    doc.solid = Compound(solids) if solids else None
+    doc.solid = nmg.union(solids, Compound(solids)) if solids else None
     doc._mass = combine(items)
     doc.leaf_bodies = bodies_of(L, a)
     doc.leaf_looks = looks_of(L, a)

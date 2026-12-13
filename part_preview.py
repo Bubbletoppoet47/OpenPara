@@ -220,7 +220,7 @@ def rv_axis_pick(self, x, y):
         if ei is not None and ps is not None:
             e = ps.edges()[ei]
             if e.geom_type.name == "LINE":
-                best = (0.0, {"edge": d.edge_ref(e)}, "a straight edge of the part")
+                best = (0.0, {"edge": d.edge_ref(e, ps)}, "a straight edge of the part")
     if best is None:
         self.say("No line there: click a line of the sketch, a reference axis or a straight edge of the part.")
         return True
@@ -319,7 +319,7 @@ def edge_list_panel(self, form, f):
 
 def fc_toggle_face(self, f, face):
     """Fillet / chamfer: a click on a face adds all of its edges (or removes them when they are all in already)."""
-    refs = [self.doc.edge_ref(e) for e in face.edges() if e.geom_type.name in ("LINE", "CIRCLE", "ELLIPSE", "BSPLINE", "BEZIER")]
+    refs = [self.doc.edge_ref(e, self.pick_solid()) for e in face.edges() if e.geom_type.name in ("LINE", "CIRCLE", "ELLIPSE", "BSPLINE", "BEZIER")]
     have = [r for r in refs if any(self.same_edge(q, r) for q in f["edges"])]
     self.snapshot()
     if len(have) == len(refs):
@@ -393,7 +393,7 @@ def pick_to_face(self, x, y):
         self.say("That face is curved - pick a flat face.")
         return
     self.snapshot()
-    f["to_face"] = self.doc.face_ref(face)
+    f["to_face"] = self.doc.face_ref(face, solid)
     self.face_pick = None
     self.face_pick_off.add(f["id"])
     self.update_all()
@@ -410,10 +410,7 @@ def highlight_to_face(self, pl):
         return
     try:
         face = self.doc.resolve_face(f["to_face"], solid)
-        c0 = face.center()
-        c0 = np.array([c0.X, c0.Y, c0.Z])
-        faces = solid.faces()
-        best = min(range(len(faces)), key=lambda i: float(np.linalg.norm(np.array(tuple(faces[i].center())) - c0)) if faces[i].geom_type.name == "PLANE" else 1e18)
+        best = next(i for i, g in enumerate(solid.faces()) if g == face)
         cs = np.where(np.array(self.view_cells.cell_data["face"]) == best)[0]
         if len(cs):
             from part_refgeo import add_face_highlight, PICK_COL

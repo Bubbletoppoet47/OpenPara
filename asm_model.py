@@ -15,6 +15,7 @@ import os
 
 import numpy as np
 
+import naming as nmg
 import refgeo
 
 FUNCS = {k: getattr(math, k) for k in ("sin", "cos", "tan", "atan", "sqrt", "pi", "radians", "degrees", "floor", "ceil")}
@@ -122,18 +123,33 @@ def edge_entity(edge):
     raise MateError(f"a {g.lower()} edge cannot be mated yet (straight edges and circles can)")
 
 
-def face_ref(face):
+def face_ref(face, solid=None):
+    """A reference to a face of `solid`: its names (naming.py), then where it was (the second tier)."""
+    if solid is not None and nmg.has_names(solid):
+        return nmg.face_ref(solid, face)
     c = face.center()
     return {"c": [c.X, c.Y, c.Z], "g": face.geom_type.name, "n": list(_v(face.normal_at(c))) if face.geom_type.name == "PLANE" else None}
 
 
-def edge_ref(edge):
+def edge_ref(edge, solid=None):
+    if solid is not None and nmg.has_names(solid):
+        return nmg.edge_ref(solid, edge)
     m = edge.position_at(0.5)
     return {"m": [m.X, m.Y, m.Z], "g": edge.geom_type.name, "d": list(_v(edge.tangent_at(0.5)))}
 
 
-def vertex_ref(vertex):
+def vertex_ref(vertex, solid=None):
+    if solid is not None and nmg.has_names(solid):
+        return nmg.vertex_ref(solid, vertex)
     return {"p": list(_v(vertex.center()))}
+
+
+def resolve_ref(ref, solid):
+    """What a mate reference points at in `solid` -> (naming.Resolution, kind), or (None, None) for a reference that is no geometry of the part (origin, base plane)."""
+    k, r = ref["k"], ref.get("r")
+    if k not in ("vertex", "face", "edge") or r is None:
+        return None, None
+    return nmg.resolve(r, solid, k), k
 
 
 def local_entity(ref, solid):
@@ -146,42 +162,17 @@ def local_entity(ref, solid):
     if solid is None:
         raise MateError("its part has no solid")
     if k == "vertex":
-        pts = [_v(v.center()) for v in solid.vertices()]
-        if not pts:
-            raise MateError("the point it refers to no longer exists")
-        q = np.array(r["p"])
-        d = [float(np.linalg.norm(p - q)) for p in pts]
-        i = int(np.argmin(d))
-        if d[i] > 1.0:
-            raise MateError("the point it refers to has moved away")
-        return {"t": "point", "p": pts[i]}
+        v = nmg.resolve_vertex(r, solid).require(MateError)
+        return {"t": "point", "p": _v(v.center())}
     if k == "face":
-        best, sc = None, 1e18
-        c0 = np.array(r["c"])
-        for f in solid.faces():
-            if f.geom_type.name != r["g"]:
-                continue
-            if r.get("n") is not None and float(_v(f.normal_at()) @ np.array(r["n"])) < 0.98:
-                continue
-            s = float(np.linalg.norm(_v(f.center()) - c0))
-            if s < sc:
-                best, sc = f, s
-        if best is None or sc > 2.0:
-            raise MateError("the face it refers to no longer exists")
-        return face_entity(best)
-    if k == "edge":
-        best, sc = None, 1e18
-        m0 = np.array(r["m"])
-        for e in solid.edges():
-            if e.geom_type.name != r["g"]:
-                continue
-            s = float(np.linalg.norm(_v(e.position_at(0.5)) - m0))
-            if s < sc:
-                best, sc = e, s
-        if best is None or sc > 2.0:
-            raise MateError("the edge it refers to no longer exists")
-        return edge_entity(best)
-    raise MateError("unknown reference")
+        ent = face_entity(nmg.resolve_face(r, solid).require(MateError))
+    elif k == "edge":
+        ent = edge_entity(nmg.resolve_edge(r, solid).require(MateError))
+    else:
+        raise MateError("unknown reference")
+    if ent.get("t") in ("axis", "line", "circle") and "d" in ent:      # an axis, a line or a circle's normal keeps the way it pointed when the mate was made (the kernel may turn it)
+        ent["d"] = ent["d"] * nmg.turn_to(ent["d"], r)
+    return ent
 
 
 def to_world(ent, T):
@@ -777,6 +768,36 @@ class Assembly:
             self._cache[key] = hit
         T = self.pose_in(c, poses)
         return to_world(hit[1], T)
+
+    def follow_refs(self, reanchor=True):
+        """Look every face, edge and point that a mate (or an assembly reference plane / axis) points at up again in the parts as they are now, and bring each reference up to date
+        (where it is now, the names it has gained; its first name and the direction it was made with stay).  Call after parts were rebuilt.
+        -> {"mates": mates that point at geometry, "followed": of those, all found, "lost": [(mate label, why)], "ambiguous": [(mate label, why)], "changed": references brought up to date}"""
+        out = {"mates": 0, "followed": 0, "lost": [], "ambiguous": [], "changed": 0}
+        items = [(self.mate_label(m), m["refs"], True) for m in self.mates] + [(r.get("name") or r.get("id"), r["refs"], False) for r in self.refs]
+        for label, refs, is_mate in items:
+            seen, bad = False, False
+            for ref in refs:
+                if ref.get("c") == "@" or ref.get("k") not in ("vertex", "face", "edge"):
+                    continue
+                c = self.comp(ref["c"])
+                solid = self.solid_fn(c) if (c is not None and self.solid_fn) else None
+                if solid is None:
+                    continue
+                res, kind = resolve_ref(ref, solid)
+                if res is None:
+                    continue
+                seen = True
+                if res.status == "found":
+                    if reanchor and nmg.has_names(solid) and nmg.reanchor(ref["r"], solid, res.require()):
+                        out["changed"] += 1
+                else:
+                    bad = True
+                    out["lost" if res.status == "lost" else "ambiguous"].append((str(label), f"{c['name']}: {res.reason}"))
+            if is_mate and seen:
+                out["mates"] += 1
+                out["followed"] += 0 if bad else 1
+        return out
 
     def world_entities(self, mate, poses=None):
         return [self.entity(r, poses) for r in mate["refs"]]

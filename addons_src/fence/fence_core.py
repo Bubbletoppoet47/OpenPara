@@ -269,50 +269,26 @@ def _v(p):
 
 
 def find_face(solid, r):
-    """The face of a part a pick refers to: of the same kind, whose middle is nearest the middle that was picked (flat faces must also face the same way)."""
-    g = r.get("g", "PLANE")
-    c0 = np.array(r["c"], float)
-    n0 = r.get("n")
-    best, sc = None, 1e18
-    for f in solid.faces():
-        if f.geom_type.name != g:
-            continue
-        if n0 is not None and g == "PLANE" and float(_v(f.normal_at()) @ np.array(n0, float)) < 0.98:
-            continue
-        s = float(np.linalg.norm(_v(f.center()) - c0))
-        if s < sc:
-            best, sc = f, s
-    if best is None or sc > 2.0:
-        raise FenceError("a face it refers to no longer exists")
-    return best
+    """The face of a part a pick refers to: by its name (naming.py), else the one of the same kind whose middle is nearest the middle that was picked (flat faces must also face the same way)."""
+    import naming as nmg
+    eff = r if (r.get("g") or "name" in r) else dict(r, g="PLANE")
+    return nmg.resolve_face(eff, solid).require(FenceError)
 
 
 def find_edge(solid, r):
-    m0 = np.array(r["m"], float)
-    best, sc = None, 1e18
-    for e in solid.edges():
-        if e.geom_type.name != r["g"]:
-            continue
-        s = float(np.linalg.norm(_v(e.position_at(0.5)) - m0))
-        if s < sc:
-            best, sc = e, s
-    if best is None or sc > 2.0:
-        raise FenceError("an edge it refers to no longer exists")
-    return best
+    import naming as nmg
+    return nmg.resolve_edge(r, solid).require(FenceError)
 
 
 def face_pick(body, face):
-    """The pick spec for a face of a body (flat faces by plane and place, round ones by kind and where their middle is)."""
+    """The pick spec for a face of a body: its names, and where it was (flat faces by plane and place, round ones by kind and where their middle is)."""
     import asm_model as am
-    if face.geom_type.name == "PLANE":
-        return {"k": "face", "c": body.id, "r": am.face_ref(face)}
-    c = face.center()
-    return {"k": "face", "c": body.id, "r": {"c": [c.X, c.Y, c.Z], "g": face.geom_type.name, "n": None}}
+    return {"k": "face", "c": body.id, "r": am.face_ref(face, body.solid)}
 
 
 def edge_pick(body, edge):
     import asm_model as am
-    return {"k": "edge", "c": body.id, "r": am.edge_ref(edge)}
+    return {"k": "edge", "c": body.id, "r": am.edge_ref(edge, body.solid)}
 
 
 def _edge_pts(e):

@@ -832,7 +832,7 @@ class MainWindow(QMainWindow):
             edges = list(self.sel_edges)
             if not edges and self.sel_face is not None:
                 try:
-                    edges = [d.edge_ref(e) for e in d.solid.faces()[self.sel_face["index"]].edges()]
+                    edges = [d.edge_ref(e, d.solid) for e in d.solid.faces()[self.sel_face["index"]].edges()]
                 except Exception:
                     edges = []
             f = d.add(pm.new_feature(key, size="2", edges=edges))
@@ -2891,7 +2891,7 @@ class MainWindow(QMainWindow):
             self.draw()
             return
         if ei is not None and self.pick_solid() is not None:
-            ref = self.doc.edge_ref(self.pick_solid().edges()[ei])
+            ref = self.doc.edge_ref(self.pick_solid().edges()[ei], self.pick_solid())
             if f is not None and f["kind"] in ("fillet", "chamfer") and not sketching:
                 keep = [q for q in f["edges"] if not self.same_edge(q, ref)]
                 self.snapshot()
@@ -2947,7 +2947,7 @@ class MainWindow(QMainWindow):
             return
         flat = face.geom_type.name == "PLANE"
         self.sel_points, self.sel_body = [], False
-        self.sel_face = {"ref": self.doc.face_ref(face) if flat else None, "index": idx}
+        self.sel_face = {"ref": self.doc.face_ref(face, solid) if flat else None, "index": idx}
         self.sel_plane, self.sel_edges = None, ([] if not shift else self.sel_edges)
         if sketching:
             self.say("Face selected - press Convert Entities to copy its outline into the sketch.")

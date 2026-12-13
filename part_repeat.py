@@ -206,7 +206,7 @@ def rp_pick_click(self, x, y):
             self.say("That face is curved - pick a flat face.")
             return
         self.snapshot()
-        f["plane"] = {"face": self.doc.face_ref(face)}
+        f["plane"] = {"face": self.doc.face_ref(face, solid)}
         self.say("Face picked - the faded body shows the mirrored result.")
     else:
         ei = self.pick_edge(x, y)
@@ -220,7 +220,7 @@ def rp_pick_click(self, x, y):
             self.say("Pick a straight edge." if f.get("ptype") == "linear" else "Pick a straight edge or a circle.")
             return
         self.snapshot()
-        f["edge1"] = self.doc.edge_ref(e)
+        f["edge1"] = self.doc.edge_ref(e, s2)
         self.say("Edge picked - the faded body shows the pattern.")
     self.rp_pick = None
     self.__dict__.setdefault("rp_off", set()).add((f["id"], what))
@@ -240,10 +240,7 @@ def draw_repeat_selection(self, pl):
     try:
         if f["kind"] == "mirror" and "face" in (f.get("plane") or {}) and self.view_cells is not None:
             face = self.doc.resolve_face(f["plane"]["face"], solid)
-            c0 = face.center()
-            c0 = np.array([c0.X, c0.Y, c0.Z])
-            faces = solid.faces()
-            best = min(range(len(faces)), key=lambda i: float(np.linalg.norm(np.array(tuple(faces[i].center())) - c0)) if faces[i].geom_type.name == "PLANE" else 1e18)
+            best = next(i for i, g in enumerate(solid.faces()) if g == face)
             cs = np.where(np.array(self.view_cells.cell_data["face"]) == best)[0]
             if len(cs):
                 add_face_highlight(pl, self.view_cells.extract_cells(cs), PICK_COL)

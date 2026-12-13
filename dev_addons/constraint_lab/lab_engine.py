@@ -15,7 +15,7 @@ What differs from asm_model.py (each one measured with the Mate Matrix; test_lab
              same sequence every time).  Not while dragging.
   solve      puts every pose back if anything goes wrong inside (a Python error becomes a MateError), and refuses a pose that is not a number.
   prepare    an angle on a point or sphere is a MateError, not a crash.
-  local_entity / _nearest   a part edited after the mate was made is still found when the face / edge / point it meant is clearly the only candidate
+  local_entity              a part edited after the mate was made: the face / edge / point is found by its name (naming.py), then by where it was when it is clearly the only candidate
              (within a quarter of the part, the next one at least twice as far); two equally likely ones are refused, saying so.
   _snap      never applies a move that is not finite.
 The original header of asm_model.py follows.
@@ -36,6 +36,7 @@ import os
 
 import numpy as np
 
+import naming as nmg
 import refgeo
 
 FUNCS = {k: getattr(math, k) for k in ("sin", "cos", "tan", "atan", "sqrt", "pi", "radians", "degrees", "floor", "ceil")}
@@ -130,48 +131,28 @@ def edge_entity(edge):
     raise MateError(f"a {g.lower()} edge cannot be mated yet (straight edges and circles can)")
 
 
-def face_ref(face):
+def face_ref(face, solid=None):
+    if solid is not None and nmg.has_names(solid):
+        return nmg.face_ref(solid, face)
     c = face.center()
     return {"c": [c.X, c.Y, c.Z], "g": face.geom_type.name, "n": list(_v(face.normal_at(c))) if face.geom_type.name == "PLANE" else None}
 
 
-def edge_ref(edge):
+def edge_ref(edge, solid=None):
+    if solid is not None and nmg.has_names(solid):
+        return nmg.edge_ref(solid, edge)
     m = edge.position_at(0.5)
     return {"m": [m.X, m.Y, m.Z], "g": edge.geom_type.name, "d": list(_v(edge.tangent_at(0.5)))}
 
 
-def vertex_ref(vertex):
+def vertex_ref(vertex, solid=None):
+    if solid is not None and nmg.has_names(solid):
+        return nmg.vertex_ref(solid, vertex)
     return {"p": list(_v(vertex.center()))}
 
 
-def _diag(solid):
-    try:
-        bb = solid.bounding_box()
-        return max(1.0, float(np.linalg.norm([bb.max.X - bb.min.X, bb.max.Y - bb.min.Y, bb.max.Z - bb.min.Z])))
-    except Exception:
-        return 100.0
-
-
-def _nearest(cands, tol, solid, noun):
-    """The thing a mate reference points at.  cands = [(distance from where the reference remembers it, thing)] of the right kind.  Within `tol` mm the
-    nearest wins, as always.  Beyond that the part has been edited since the mate was made: the nearest is still taken when it is within a quarter of
-    the part and clearly the only candidate (the next one is at least twice as far), so a changed dimension does not break the mate; with two equally
-    likely candidates it refuses, saying so, instead of picking one at random."""
-    if not cands:
-        raise MateError(f"the {noun} it refers to no longer exists")
-    cands = sorted(cands, key=lambda c: c[0])
-    d0, best = cands[0]
-    if d0 <= tol:
-        return best
-    if d0 > 0.25 * _diag(solid):
-        raise MateError(f"the {noun} it refers to no longer exists")
-    if len(cands) > 1 and cands[1][0] < 2 * d0:
-        raise MateError(f"the {noun} it refers to has moved and more than one {noun} could be it - pick it again")
-    return best
-
-
 def local_entity(ref, solid):
-    """The geometry (in the part's own coordinates) that a mate reference points at."""
+    """The geometry (in the part's own coordinates) that a mate reference points at: found by the names of naming.py, then (tier 2) by where it was."""
     k, r = ref["k"], ref.get("r")
     if k == "origin":
         return {"t": "point", "p": np.zeros(3)}
@@ -180,23 +161,16 @@ def local_entity(ref, solid):
     if solid is None:
         raise MateError("its part has no solid")
     if k == "vertex":
-        q = np.array(r["p"])
-        return {"t": "point", "p": _nearest([(float(np.linalg.norm(_v(v.center()) - q)), _v(v.center())) for v in solid.vertices()], 1.0, solid, "point")}
+        return {"t": "point", "p": _v(nmg.resolve_vertex(r, solid).require(MateError).center())}
     if k == "face":
-        c0 = np.array(r["c"])
-        cands = []
-        for f in solid.faces():
-            if f.geom_type.name != r["g"]:
-                continue
-            if r.get("n") is not None and float(_v(f.normal_at()) @ np.array(r["n"])) < 0.98:
-                continue
-            cands.append((float(np.linalg.norm(_v(f.center()) - c0)), f))
-        return face_entity(_nearest(cands, 2.0, solid, "face"))
-    if k == "edge":
-        m0 = np.array(r["m"])
-        cands = [(float(np.linalg.norm(_v(e.position_at(0.5)) - m0)), e) for e in solid.edges() if e.geom_type.name == r["g"]]
-        return edge_entity(_nearest(cands, 2.0, solid, "edge"))
-    raise MateError("unknown reference")
+        ent = face_entity(nmg.resolve_face(r, solid).require(MateError))
+    elif k == "edge":
+        ent = edge_entity(nmg.resolve_edge(r, solid).require(MateError))
+    else:
+        raise MateError("unknown reference")
+    if ent.get("t") in ("axis", "line", "circle") and "d" in ent:
+        ent["d"] = ent["d"] * nmg.turn_to(ent["d"], r)
+    return ent
 
 
 def to_world(ent, T):
