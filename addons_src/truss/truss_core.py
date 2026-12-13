@@ -203,17 +203,34 @@ def _face_from_ops(ops):
 
 # ---------------------------------------------------------------------------------------------------- the sketch
 class SketchSource:
-    """The sketch of a project: its part document (with the configurations) and, per configuration, the lines and the variables."""
+    """The sketches of a project: one part document (with the configurations) and, per configuration, the lines and the variables.
+    The truss is made from one sketch (sid) or from several sketches of the same part (more): each sketch lies on its own plane, and its lines are lifted into 3D with that plane,
+    so sketches on the Front, Top and Right planes (or on reference planes) make one 3D truss.  frame "flat" (a truss made before 3D, and the default for a project that has
+    none) puts every line in the XY plane whatever plane its sketch is on; frame "sketch" uses the plane of each sketch."""
 
-    def __init__(self, doc_json, sid):
+    def __init__(self, doc_json, sid, more=(), frame="sketch"):
         import pm_model as pm
         self.pm = pm
         self.text = doc_json
         self.sid = sid
+        self.more = [x for x in dict.fromkeys(more or ()) if x != sid]
+        self.frame = frame
         self.doc = pm.Document.from_json(doc_json)
         if self.doc.feature(sid) is None:
             raise TrussError("the sketch is not in the part any more")
         self._cache = {}
+
+    def set_frame(self, frame):
+        if frame != self.frame:
+            self.frame = frame
+            self._lines = {}
+
+    def sids(self):
+        return [self.sid] + self.more
+
+    def key(self, sid, lid):
+        """The id of a line in the truss: the plain line id for the first sketch (as it always was), s<sketch>_<line> for the others."""
+        return lid if sid == self.sid else f"s{sid}_{lid}"
 
     def configs(self):
         return list(self.doc.cfg["names"])
@@ -233,15 +250,36 @@ class SketchSource:
         self._cache[config] = (d, m)
         return d, m
 
+    def sketch_name(self, sid):
+        f = self.doc.feature(sid)
+        return f["name"] if f else str(sid)
+
     def lines(self, config):
-        """{line id: {"p0": (x, y), "p1": (x, y), "length": mm, "angle": degrees}} - construction lines are left out."""
-        d, m = self._built(config)
+        """{line key: {"p0", "p1": (x, y) in its own sketch, "P0", "P1": (x, y, z) in the truss's space, "length": mm, "angle": degrees in its sketch, "up": the normal of its sketch plane,
+        "sid": its sketch, "lid": its id there}} - construction lines are left out."""
+        cache = self.__dict__.setdefault("_lines", {})
+        if config in cache:
+            return cache[config]
+        d, _m = self._built(config)
         out = {}
-        for lid, (a, b) in m.lns.items():
-            if ("ln", lid) in m.constr:
+        for sid in self.sids():
+            m = d.models.get(sid)
+            if m is None:
                 continue
-            (x0, y0), (x1, y1) = m.line_pts(lid)
-            out[lid] = {"p0": (x0, y0), "p1": (x1, y1), "length": math.hypot(x1 - x0, y1 - y0), "angle": math.degrees(math.atan2(y1 - y0, x1 - x0))}
+            plane = d.planes.get(sid)
+            if self.frame == "sketch" and plane is not None:
+                o, xd, yd, zd = (tuple(float(v) for v in plane.origin), tuple(float(v) for v in plane.x_dir), tuple(float(v) for v in plane.y_dir),
+                                 tuple(float(v) for v in plane.z_dir))
+            else:
+                o, xd, yd, zd = (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+            lift = lambda p: tuple(o[i] + p[0] * xd[i] + p[1] * yd[i] for i in range(3))
+            for lid in m.lns:
+                if ("ln", lid) in m.constr:
+                    continue
+                (x0, y0), (x1, y1) = m.line_pts(lid)
+                out[self.key(sid, lid)] = {"p0": (x0, y0), "p1": (x1, y1), "P0": lift((x0, y0)), "P1": lift((x1, y1)), "length": math.hypot(x1 - x0, y1 - y0),
+                                           "angle": math.degrees(math.atan2(y1 - y0, x1 - x0)), "up": zd, "sid": sid, "lid": lid}
+        cache[config] = out
         return out
 
     def names(self, config):
@@ -253,7 +291,7 @@ class SketchSource:
         for lid, ln in L.items():
             n[f"len_{lid}"] = ln["length"]
             n[f"angle_{lid}"] = ln["angle"]
-        ids = sorted(L)
+        ids = sorted(L, key=lambda i: (str(type(i)), i))
         for i, a in enumerate(ids):
             for b in ids[i + 1:]:
                 try:
@@ -265,21 +303,39 @@ class SketchSource:
     def joint_angle(self, config, l1, l2):
         """The angle in degrees between two lines that share an end point, measured between the two members (0..180)."""
         L = self.lines(config)
-        a, b = L[l1], L[l2]
-        for pa, qa in ((a["p0"], a["p1"]), (a["p1"], a["p0"])):
-            for pb, qb in ((b["p0"], b["p1"]), (b["p1"], b["p0"])):
-                if math.hypot(pa[0] - pb[0], pa[1] - pb[1]) < 1e-6:
-                    u = (qa[0] - pa[0], qa[1] - pa[1])
-                    v = (qb[0] - pb[0], qb[1] - pb[1])
-                    c = (u[0] * v[0] + u[1] * v[1]) / (math.hypot(*u) * math.hypot(*v))
+        a0, a1 = _ends(L[l1])
+        b0, b1 = _ends(L[l2])
+        for pa, qa in ((a0, a1), (a1, a0)):
+            for pb, qb in ((b0, b1), (b1, b0)):
+                if _norm(_sub(pa, pb)) < 1e-6:
+                    u, v = _sub(qa, pa), _sub(qb, pb)
+                    c = _dot(u, v) / (_norm(u) * _norm(v))
                     return math.degrees(math.acos(max(-1.0, min(1.0, c))))
         raise TrussError("those two lines do not meet")
 
 
 # ---------------------------------------------------------------------------------------------------- the project
 def new_project(name="Truss"):
-    return {"format": FORMAT, "version": 4, "name": name, "sketch": None, "profiles": [], "members": [], "names": {}, "place": {},
+    return {"format": FORMAT, "version": 5, "name": name, "sketch": None, "frame": "sketch", "profiles": [], "members": [], "names": {}, "place": {},
             "next": 1, "next_profile": 1}
+
+
+def project_more(p):
+    """The ids of the sketches of the truss besides the first one (sketch.sid), which lie on planes of their own."""
+    return list((p.get("sketch") or {}).get("more") or [])
+
+
+def source_of(p):
+    """The SketchSource of a project: its part, the sketches in use and how they are placed (None when it has no sketch yet)."""
+    sk = p.get("sketch")
+    if not sk or not sk.get("doc"):
+        return None
+    return SketchSource(sk["doc"], sk["sid"], project_more(p), project_frame(p))
+
+
+def project_frame(p):
+    """How the sketches are placed in space: "sketch" = each on its own plane (a 3D truss), "flat" = every line in the XY plane (a truss made before 3D)."""
+    return p.get("frame") or "flat"
 
 
 def to_json(p):
@@ -304,12 +360,30 @@ def from_json(text):
                 if o is not None and member_profile(p, o) is not None and member_curved(o, p):
                     j["kind"] = "conform"
     _mend_also(p)
+    _mend_miters(p)
+    if p.get("frame") not in ("flat", "sketch"):
+        p["frame"] = "flat"                                # a truss made before 3D lies flat in the XY plane, whatever plane its sketch was on; it stays that way
     for m in p.get("members", []):                         # a crimped end (an option that was removed) is automatic again
         for e, j in list(m["ends"].items()):
             if j.get("kind") == "crimp":
                 m["ends"][e] = {"kind": "auto"}
-    p["version"] = 4
+    p["version"] = 5
     return p
+
+
+def _mend_miters(p):
+    """The other members of a miter (a miter of three or more) are kept only where they make sense: they are in the truss and are not the member itself or the first one."""
+    ids = {m["id"] for m in p.get("members", [])}
+    for m in p.get("members", []):
+        for j in m["ends"].values():
+            if j.get("kind") != "miter":
+                j.pop("others", None)
+                continue
+            keep = [x for x in dict.fromkeys(j.get("others") or []) if x in ids and x not in (m["id"], j.get("with"))]
+            if keep:
+                j["others"] = keep
+            else:
+                j.pop("others", None)
 
 
 def _mend_also(p):
@@ -392,7 +466,16 @@ def remove_member(p, mid):
     p["members"] = [m for m in p["members"] if m["id"] != mid]
     for m in p["members"]:                                  # a joint that pointed at it goes back to automatic
         for e, j in m["ends"].items():
-            if j.get("to") == mid or j.get("with") == mid:
+            if j.get("kind") == "miter" and mid in (j.get("others") or []):      # a member of a miter of three or more goes: the miter keeps the rest
+                j["others"] = [x for x in j["others"] if x != mid]
+                if not j["others"]:
+                    j.pop("others")
+            if j.get("kind") == "miter" and j.get("with") == mid and j.get("others"):
+                j["with"] = j["others"][0]                                        # the next member of the miter takes its place
+                j["others"] = j["others"][1:]
+                if not j["others"]:
+                    j.pop("others")
+            elif j.get("to") == mid or j.get("with") == mid:
                 m["ends"][e] = {"kind": "auto"}
             elif (j.get("also") or {}).get("to") == mid:        # the second member of a joint goes: the joint keeps its first one
                 j.pop("also")
@@ -405,9 +488,10 @@ def member(p, mid):
     return next((m for m in p["members"] if m["id"] == mid), None)
 
 
-def set_end(p, mid, end, kind, other=None, gap="0", face=None, also=None):
-    """Set the joint at one end.  A miter is a pair: the other member's matching end becomes a miter with this one.
-    also: for a butt or a conform, the second member the end sits on too: {"to": member id, "face": None | ..., "gap": "0"} (Add member)."""
+def set_end(p, mid, end, kind, other=None, gap="0", face=None, also=None, others=None):
+    """Set the joint at one end.  A miter is with the member(s) it meets: they are mitred together (one group, each cut by the bisecting plane with every other).
+    also: for a butt or a conform, the second member the end sits on too: {"to": member id, "face": None | ..., "gap": "0"} (Add member).
+    others: for a miter, the other members of the miter besides `other` (Add member, as many as needed)."""
     m = member(p, mid)
     if kind == "auto" or kind == "free":
         m["ends"][end] = {"kind": kind}
@@ -417,7 +501,11 @@ def set_end(p, mid, end, kind, other=None, gap="0", face=None, also=None):
             j["also"] = {"to": also["to"], "face": also.get("face"), "gap": str(also.get("gap", "0") or "0")}
         m["ends"][end] = j
     elif kind == "miter":
-        m["ends"][end] = {"kind": "miter", "with": other}
+        j = {"kind": "miter", "with": other}
+        extra = [x for x in dict.fromkeys(others or []) if x not in (None, other, mid)]
+        if extra:
+            j["others"] = extra
+        m["ends"][end] = j
     else:
         raise TrussError(f"unknown joint {kind}")
 
@@ -435,24 +523,46 @@ def _clean(s):
     return re.sub(r"[^\w\-.]+", "_", str(s)).strip("_") or "x"
 
 
-# ---------------------------------------------------------------------------------------------------- geometry helpers (2D, in the truss plane)
+# ---------------------------------------------------------------------------------------------------- geometry helpers (3D; a flat truss is the same with z = 0)
 def _sub(a, b):
-    return (a[0] - b[0], a[1] - b[1])
+    return tuple(x - y for x, y in zip(a, b))
+
+
+def _add(a, b):
+    return tuple(x + y for x, y in zip(a, b))
+
+
+def _mul(a, k):
+    return tuple(x * k for x in a)
 
 
 def _dot(a, b):
-    return a[0] * b[0] + a[1] * b[1]
+    return sum(x * y for x, y in zip(a, b))
 
 
 def _cross(a, b):
-    return a[0] * b[1] - a[1] * b[0]
+    """Two numbers: the z of their cross product.  Three: the cross product."""
+    if len(a) == 2:
+        return a[0] * b[1] - a[1] * b[0]
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _norm(a):
+    return math.sqrt(sum(x * x for x in a))
 
 
 def _unit(a):
-    n = math.hypot(*a)
+    n = _norm(a)
     if n < 1e-12:
         raise TrussError("a line has no length")
-    return (a[0] / n, a[1] / n)
+    return tuple(x / n for x in a)
+
+
+def _ends(ln):
+    """The two end points of a sketch line in the truss's 3D space: P0, P1 (a line made by hand with only p0 / p1 is flat, z = 0)."""
+    if "P0" in ln:
+        return ln["P0"], ln["P1"]
+    return (ln["p0"][0], ln["p0"][1], 0.0), (ln["p1"][0], ln["p1"][1], 0.0)
 
 
 def _on_segment(pt, p0, p1, tol):
@@ -464,29 +574,31 @@ def _on_segment(pt, p0, p1, tol):
     t = _dot(_sub(pt, p0), d) / L2
     if t < -tol / math.sqrt(L2) or t > 1 + tol / math.sqrt(L2):
         return False, False
-    q = (p0[0] + t * d[0], p0[1] + t * d[1])
-    if math.hypot(pt[0] - q[0], pt[1] - q[1]) > tol:
+    q = _add(p0, _mul(d, t))
+    if _norm(_sub(pt, q)) > tol:
         return False, False
-    at_end = math.hypot(pt[0] - p0[0], pt[1] - p0[1]) <= tol or math.hypot(pt[0] - p1[0], pt[1] - p1[1]) <= tol
+    at_end = _norm(_sub(pt, p0)) <= tol or _norm(_sub(pt, p1)) <= tol
     return True, at_end
 
 
 def _resolve_end(project, lines, m, end, names=None):
     """What an 'auto' joint means at this end of member m: {"kind": free | butt | miter, "to"/"with": member id}.
     Another member's end at the same point, or its line passing through that point, makes a joint.  One member through: this end butts against it.
-    Two members ending at the point: a miter (a collinear pair: a square end).  Three or more: the longest stays whole, the rest butt against it."""
+    Two members ending at the point: a miter (a collinear pair: a square end) when they are the same section in the same plane; else the larger runs through and the other butts on it.
+    Three or more: the longest stays whole, the rest butt against it."""
     ln = lines.get(m["line"])
     if ln is None:
         return {"kind": "free"}
-    node = ln["p0"] if end == "start" else ln["p1"]
+    P0, P1 = _ends(ln)
+    node = P0 if end == "start" else P1
     span = max([v["length"] for v in lines.values()] + [1.0])
     tol = 1e-6 * span + 1e-4
     through, ending = [], []
     for o in project["members"]:
         if o["id"] == m["id"] or o["line"] not in lines or member_profile(project, o) is None:       # a member with no profile is not built, so nothing joins it yet
             continue
-        lo = lines[o["line"]]
-        hit, at_end = _on_segment(node, lo["p0"], lo["p1"], tol)
+        q0, q1 = _ends(lines[o["line"]])
+        hit, at_end = _on_segment(node, q0, q1, tol)
         if hit:
             (ending if at_end else through).append(o)
     if through:
@@ -496,14 +608,17 @@ def _resolve_end(project, lines, m, end, names=None):
     if len(ending) == 1:
         o = ending[0]
         lo = lines[o["line"]]
-        a = _unit(_sub(ln["p1"], ln["p0"]) if end == "start" else _sub(ln["p0"], ln["p1"]))              # leaving the joint along m
-        b = _unit(_sub(lo["p1"], lo["p0"]) if math.hypot(*_sub(node, lo["p0"])) <= tol else _sub(lo["p0"], lo["p1"]))
-        if abs(_cross(a, b)) < 1e-9:                         # in line: nothing to cut
+        q0, q1 = _ends(lo)
+        a = _unit(_sub(P1, P0) if end == "start" else _sub(P0, P1))              # leaving the joint along m
+        b = _unit(_sub(q1, q0) if _norm(_sub(node, q0)) <= tol else _sub(q0, q1))
+        if _norm(_cross(a, b)) < 1e-9:                         # in line: nothing to cut
             return {"kind": "free"}
         try:
             same = section_key(m, project, names) == section_key(o, project, names)
         except TrussError:
             same = True
+        if same and _norm(_sub(tuple(ln.get("up") or (0, 0, 1)), tuple(lo.get("up") or (0, 0, 1)))) > 1e-9:
+            same = False                                     # in different planes the two sections do not sit square to each other: a miter would not fit, so one butts on the other
         if not same:                                         # a flat miter of two different sections leaves them not touching: the larger runs through, the other butts on it
             am, ao = section_area(m, project, names), section_area(o, project, names)
             order = {x["id"]: i for i, x in enumerate(project["members"])}
@@ -524,14 +639,15 @@ def waiting_for(project, lines, m, end):
     ln = lines.get(m["line"])
     if ln is None:
         return None
-    node = ln["p0"] if end == "start" else ln["p1"]
+    P0, P1 = _ends(ln)
+    node = P0 if end == "start" else P1
     span = max([v["length"] for v in lines.values()] + [1.0])
     tol = 1e-6 * span + 1e-4
     for o in project["members"]:
         if o["id"] == m["id"] or o["line"] not in lines or member_profile(project, o) is not None:
             continue
-        lo = lines[o["line"]]
-        if _on_segment(node, lo["p0"], lo["p1"], tol)[0]:
+        q0, q1 = _ends(lines[o["line"]])
+        if _on_segment(node, q0, q1, tol)[0]:
             return o["id"]
     return None
 
@@ -548,7 +664,8 @@ def resolve_end(project, lines, m, end, names=None):
 
 # ---------------------------------------------------------------------------------------------------- one member
 class Geo:
-    """A member's place in the truss plane for one configuration (before any trimming)."""
+    """A member's place in the truss for one configuration (before any trimming): the axis u, the side it calls left (nl = up x u) and the way it calls up.
+    Up is the normal of the plane of its sketch, so a member drawn in a sketch is built exactly as it was in a flat truss, in that plane."""
 
     def __init__(self, project, m, line, names):
         self.m, self.line, self.names = m, line, dict(names)
@@ -556,32 +673,46 @@ class Geo:
         self.hy, self.hz = profile_extent(self.prof, self.names)
         self.roll = float(m.get("roll") or 0.0)
         r = math.radians(self.roll)
-        self.w = abs(self.hy * math.cos(r)) + abs(self.hz * math.sin(r))               # width across the truss plane
-        p0, p1 = line["p0"], line["p1"]
+        self.w = abs(self.hy * math.cos(r)) + abs(self.hz * math.sin(r))               # width across the plane of its sketch
+        self.h = abs(self.hy * math.sin(r)) + abs(self.hz * math.cos(r))               # height, out of that plane
+        p0, p1 = _ends(line)
         self.u = _unit(_sub(p1, p0))
-        self.nl = (-self.u[1], self.u[0])                                              # left of the direction of the line
+        up = tuple(line.get("up") or (0.0, 0.0, 1.0))
+        self.up = _unit(_sub(up, _mul(self.u, _dot(up, self.u))))                       # square to the axis
+        self.nl = _cross(self.up, self.u)                                              # left of the direction of the line
         ref = m.get("ref", "center")
         shift = num(m.get("offset", "0") or "0", self.names)
         if ref == "left":                                                              # the line is the left face: the body lies to its right
             shift -= self.w / 2
         elif ref == "right":
             shift += self.w / 2
-        self.c0 = (p0[0] + self.nl[0] * shift, p0[1] + self.nl[1] * shift)
+        self.c0 = _add(p0, _mul(self.nl, shift))
         self.L0 = line["length"]
         self.angle = line["angle"]
+        self._loc = None
+
+    @property
+    def loc(self):
+        """Where the member's own frame is: its start, x along the axis, z up (a build123d Location)."""
+        if self._loc is None:
+            self._loc = self.frame_at(0.0)
+        return self._loc
+
+    def frame_at(self, t):
+        from build123d import Plane, Vector
+        return Plane(origin=Vector(*self.point(t)), x_dir=Vector(*self.u), z_dir=Vector(*self.up)).location
 
     def point(self, t):
-        return (self.c0[0] + self.u[0] * t, self.c0[1] + self.u[1] * t)
+        return _add(self.c0, _mul(self.u, t))
 
     def raw(self, t0=0.0, t1=None, filled=False):
-        """The untrimmed solid from parameter t0 to t1 along the axis, in the truss plane.  filled: without the hollow of a tube."""
-        from build123d import Pos, Rot, extrude
+        """The untrimmed solid from parameter t0 to t1 along the axis.  filled: without the hollow of a tube."""
+        from build123d import Rot, extrude
         t1 = self.L0 if t1 is None else t1
         s = extrude(_face(self.prof, self.names, filled), amount=t1 - t0)
         if self.roll:
             s = Rot(X=self.roll) * s
-        x, y = self.point(t0)
-        return Pos(x, y, 0) * (Rot(Z=self.angle) * s)
+        return self.frame_at(t0) * s
 
 
 def _curved_kind(kind, roll):
@@ -601,11 +732,11 @@ def tc_member(project, mid):
     return next((x for x in project["members"] if x["id"] == mid), None)
 
 
-def section_key(m, project, names=None):
-    """What makes two members the same stock: profile kind, its sizes, and the turn."""
+def section_key(m, project, names=None, turn=True):
+    """What makes two members the same stock: profile kind, its sizes, and the turn (turn=False: the stock alone, whichever way it is turned)."""
     prof = _profile_of(project, m)
     pr = {k: round(num(v, names), 3) for k, v in {**PROFILES[prof["kind"]][1], **prof.get("params", {})}.items()}
-    return (prof["kind"], tuple(sorted(pr.items())), round(float(m.get("roll") or 0.0), 3))
+    return (prof["kind"], tuple(sorted(pr.items())), round(float(m.get("roll") or 0.0), 3) if turn else 0.0)
 
 
 def section_area(m, project, names=None):
@@ -614,97 +745,128 @@ def section_area(m, project, names=None):
 
 
 def _axis_hit(a, b):
-    """Parameter along a's axis where it meets b's axis."""
-    d = _cross(a.u, b.u)
-    if abs(d) < 1e-9:
+    """Parameter along a's axis where it meets b's axis (the point of a's axis nearest to b's, when two members in space do not quite cross)."""
+    n = _cross(a.u, b.u)
+    d = _dot(n, n)
+    if d < 1e-18:
         raise TrussError("two members that run parallel cannot meet")
-    return _cross(_sub(b.c0, a.c0), b.u) / d
+    return _dot(_cross(_sub(b.c0, a.c0), b.u), n) / d
+
+
+def _hit_or_end(a, b, point):
+    """_axis_hit, except that two members in line (a window cross: the arms of a miter that run on through the node) meet at the node itself, `point`, along a's axis."""
+    try:
+        return _axis_hit(a, b)
+    except TrussError:
+        if _norm(_cross(_sub(point, b.c0), b.u)) > 0.5:
+            raise
+        return _dot(_sub(point, a.c0), a.u)
 
 
 def _foot(point, direction, near):
     """The point of the line through `point` along `direction` that is closest to `near`: where a cutting plane is centred, so a short member far from the other member's start is still reached."""
     d = _dot(_sub(near, point), direction)
-    return (point[0] + direction[0] * d, point[1] + direction[1] * d)
+    return _add(point, _mul(direction, d))
 
 
-def _plane_cutter(point, direction, side, size):
-    """A prism that fills the half of the truss plane on `side` (+1 / -1: the left / right of `direction`) of the line through `point`, all through z."""
-    from build123d import Face, Vector, Wire, extrude
-    nl = (-direction[1], direction[0])
-    S = size
-    pts = [(point[0] - S * direction[0], point[1] - S * direction[1]), (point[0] + S * direction[0], point[1] + S * direction[1]),
-           (point[0] + S * direction[0] + side * S * nl[0], point[1] + S * direction[1] + side * S * nl[1]),
-           (point[0] - S * direction[0] + side * S * nl[0], point[1] - S * direction[1] + side * S * nl[1])]
-    face = Face(Wire.make_polygon([Vector(x, y, 0) for x, y in pts], close=True))
-    return extrude(face, amount=S, both=True)
+def _plane_foot(point, normal, near):
+    """The point of the plane through `point` (square to `normal`) that is closest to `near`."""
+    return _sub(near, _mul(normal, _dot(_sub(near, point), normal)))
+
+
+def _halfspace_cutter(point, n_remove, size):
+    """A block that fills the half of space on the side `n_remove` of the plane through `point` (big enough to cover a member lying anywhere near `point`)."""
+    from build123d import Align, Box, Plane, Vector
+    box = Box(2 * size, 2 * size, size, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    return Plane(origin=Vector(*point), z_dir=Vector(*n_remove)).location * box
+
+
+def _face_toward(o, w):
+    """The face of member o that the vector w (from o's start to a point of another member) is on: left / right, or top / bottom when it is out of the plane of o's sketch."""
+    wl, wu = _dot(w, o.nl), _dot(w, o.up)
+    if abs(wu) > abs(wl) + 1e-9:
+        return "top" if wu > 0 else "bottom"
+    return "left" if wl > 0 else "right"
+
+
+def _face_normals(o):
+    return {"left": o.nl, "right": _mul(o.nl, -1.0), "top": o.up, "bottom": _mul(o.up, -1.0)}
 
 
 class Member:
-    """A member built for one configuration: the trimmed solid in the truss plane, and what the cut list needs."""
+    """A member built for one configuration: the trimmed solid, and what the cut list needs."""
 
-    def __init__(self, project, g, ends, geos):
+    def __init__(self, project, g, ends, geos, groups=None):
         self.project, self.g, self.m = project, g, g.m
         self.ends = ends                                   # {"start": joint dict, "end": joint dict} - resolved (no 'auto')
         self.geos = geos
+        self.groups = groups or {}                         # {"start": [member ids], "end": [...]}: the other members of the miter at each end
         self.info = {"start": {"kind": "free"}, "end": {"kind": "free"}}
 
-    FACES = ("left", "right", "start", "end")
+    FACES = ("left", "right", "top", "bottom", "start", "end")
 
     def auto_face(self, o, end):
         """The long side of member o nearest this member's body (what a joint with no face chosen uses)."""
         g = self.g
         far = g.point(0.0 if end == "end" else g.L0)
-        return "left" if _dot(_sub(far, o.c0), o.nl) > 0 else "right"
+        return _face_toward(o, _sub(far, o.c0))
 
     def butt_plan(self, o, j, end):
-        """Where this end meets the chosen face of member o: (face, t along this member's axis, a flat plane (point, direction, side to remove, outward normal)
-        or None for a saddle on round pipe, angle of the cut)."""
+        """Where this end meets the chosen face of member o: (face, t along this member's axis, a flat plane (a point on it, the normal out of o) or None for a saddle on round pipe,
+        angle of the cut, for a saddle the direction from o's axis to this member)."""
         g = self.g
         far = g.point(0.0 if end == "end" else g.L0)                       # this member's body lies toward its other end
         face = j.get("face")
-        if face not in self.FACES:
-            face = "left" if _dot(_sub(far, o.c0), o.nl) > 0 else "right"        # the long side nearest this member
+        chosen = face in self.FACES
+        if not chosen:
+            face = _face_toward(o, _sub(far, o.c0))                          # the long side nearest this member
         round_o = j.get("kind") == "conform"                                   # Conform Connect wraps the target's curve; Butt Connect is always a flat cut
         gap = num(j.get("gap", "0") or "0", g.names)
-        if face in ("left", "right") and round_o:
+        normals = _face_normals(o)
+        if face in normals and round_o:
             t = _axis_hit(g, o)                                            # a saddle: no flat face, the side only says which way the pipe is approached
-            side = 1 if face == "left" else -1
-            if _dot(_sub(far, o.c0), o.nl) * side < 0:
+            w = _sub(far, o.c0)
+            if _dot(w, normals[face]) < 0:
                 raise TrussError(f"this member is not on the {face} side of {o.m['name']}")
-            return face, t, None, 90.0 - math.degrees(math.acos(min(1.0, abs(_dot(g.u, o.u))))), side
-        if face in ("left", "right"):
-            sgn = 1.0 if face == "left" else -1.0
-            out_n = (sgn * o.nl[0], sgn * o.nl[1])                         # out of o through this face
-            P = (o.c0[0] + out_n[0] * (o.w / 2 + gap), o.c0[1] + out_n[1] * (o.w / 2 + gap))
-            D = o.u
+            toward = normals[face]
+            if not chosen:                                                  # no face asked for: the way from the pipe's axis to this member, whatever it is
+                perp = _sub(w, _mul(o.u, _dot(w, o.u)))
+                if _norm(perp) > 1e-9:
+                    toward = _unit(perp)
+            return face, t, None, 90.0 - math.degrees(math.acos(min(1.0, abs(_dot(g.u, o.u))))), toward
+        if face in normals:
+            out_n = normals[face]
+            P = _add(o.c0, _mul(out_n, (o.w if face in ("left", "right") else o.h) / 2 + gap))
         else:
             tt = 0.0 if face == "start" else o.L0
             sgn = -1.0 if face == "start" else 1.0
-            out_n = (sgn * o.u[0], sgn * o.u[1])
-            Q = o.point(tt)
-            P = (Q[0] + out_n[0] * gap, Q[1] + out_n[1] * gap)
-            D = o.nl
+            out_n = _mul(o.u, sgn)
+            P = _add(o.point(tt), _mul(out_n, gap))
         if _dot(_sub(far, P), out_n) <= 0:
             raise TrussError(f"this member is not on the outside of the {face} face of {o.m['name']}")
-        d = _cross(g.u, D)
+        d = _dot(g.u, out_n)
         if abs(d) < 1e-9:
             raise TrussError(f"{self.m['name']} runs parallel to the {face} face of {o.m['name']}, so that end can never meet it. Choose another member or face, or Automatic.")
-        t = _cross(_sub(P, g.c0), D) / d
-        # the half plane to remove lies on the inside of the face: opposite out_n; side +1 of a direction D is its left normal
-        left_of_D = (-D[1], D[0])
-        side_remove = 1 if _dot(left_of_D, out_n) < 0 else -1
-        ang = 90.0 - math.degrees(math.acos(min(1.0, abs(_dot(g.u, D)))))
-        return face, t, (P, D, side_remove), ang, None
+        t = _dot(_sub(P, g.c0), out_n) / d
+        ang = math.degrees(math.acos(min(1.0, abs(d))))
+        return face, t, (P, out_n), ang, None
 
     def targets(self, j, end):
         """The members an end sits on, planned: [(joint, geometry of the other member, t along this member's axis, plan)].  A butt or a conform sits on one member, or on two when it
-        has a second (Add member: a vertical under the peak of two chords); a miter is with one."""
+        has a second (Add member: a vertical under the peak of two chords); a miter is with the others of its group (the members that are mitred at that point)."""
+        if j["kind"] == "miter":
+            out = []
+            node = self.g.point(0.0 if end == "start" else self.g.L0)
+            for oid in self.groups.get(end) or [j.get("with")]:
+                o = self.geos.get(oid)
+                if o is None:
+                    raise TrussError(f"the {end} joint refers to a member that is not in this configuration")
+                out.append((j, o, _hit_or_end(self.g, o, node), None))
+            return out
         other = j.get("to") or j.get("with")
         o = self.geos.get(other)
         if o is None:
             raise TrussError(f"the {end} joint refers to a member that is not in this configuration")
-        if j["kind"] == "miter":
-            return [(j, o, _axis_hit(self.g, o), None)]
         plan = self.butt_plan(o, j, end)
         out = [(j, o, plan[1], plan)]
         a = j.get("also")
@@ -720,11 +882,12 @@ class Member:
     def cut_butt(self, solid, end, j, o, t, plan, S):
         """The solid with this end cut to one member it sits on (flat on a face, or the saddle of a round pipe), and what the cut list says of it."""
         g = self.g
-        face, tt, flat, ang, side = plan
+        face, tt, flat, ang, toward = plan
         if flat is not None:                                                 # a flat face: cut on its plane
-            P, D, side_remove = flat
-            solid = solid - _plane_cutter(_foot(P, D, g.point(t)), D, side_remove, S)       # centred where this member's axis meets the face, not at the other member's start
+            P, out_n = flat
+            solid = solid - _halfspace_cutter(_plane_foot(P, out_n, g.point(t)), _mul(out_n, -1.0), S)        # centred where this member's axis meets the face, not at the other member's start
             saddle = False
+            n_cut = out_n
         else:                                                                # round pipe: the curved saddle
             ext = 4.0 * (g.w + g.hz + o.w) + 100.0              # the target is cut as if it ran on past its ends, like the flat face line does:
             other = o.raw(-ext, o.L0 + ext, filled=True)         # a member that overhangs the end of the tube is still cut to its face, not left sticking out
@@ -735,9 +898,29 @@ class Member:
                     other = offset(other, amount=gap)
                 except Exception:
                     pass
-            solid = solid - other - _plane_cutter(_foot(o.c0, o.u, g.point(t)), o.u, -side, S)
+            solid = solid - other - _halfspace_cutter(_foot(o.c0, o.u, g.point(t)), _mul(toward, -1.0), S)
             saddle = True
-        return solid, {"to": o.m["id"], "face": face, "angle": round(ang, 3), "saddle": saddle, "shape": "cope" if saddle else "flat"}
+            n_cut = None
+        what = {"to": o.m["id"], "face": face, "angle": round(ang, 3), "saddle": saddle, "shape": "cope" if saddle else "flat"}
+        bev = self.bevel_of(n_cut)
+        if bev:
+            what["bevel"] = bev
+        return solid, what
+
+    def bevel_of(self, n):
+        """The bevel of a flat cut whose normal is n: how far the cut leans out of the plane of the member's sketch (0 when it does not), in degrees."""
+        if n is None:
+            return 0.0
+        g = self.g
+        if g.prof["kind"] in ("round_tube", "round_bar"):      # a round section has no flats to measure from: out of the plane of its sketch
+            lean = abs(_dot(n, g.up))
+        else:                                                 # a section with flats: out of the plane of the nearer of its two pairs of flats, so a tube turned to fit a corner (or a quarter turn) is a plain miter
+            r = math.radians(g.roll)
+            zs = _add(_mul(g.up, math.cos(r)), _mul(g.nl, -math.sin(r)))
+            ys = _add(_mul(g.nl, math.cos(r)), _mul(g.up, math.sin(r)))
+            lean = min(abs(_dot(n, zs)), abs(_dot(n, ys)))
+        b = math.degrees(math.asin(min(1.0, lean)))
+        return round(b, 3) if b > 0.05 else 0.0
 
     def build(self):
         g = self.g
@@ -758,7 +941,8 @@ class Member:
         solid = g.raw(t0, t1)
         S = max(g.L0, 1.0) * 4 + 1000.0
         for end, parts in partner.items():
-            out = g.u if end == "start" else (-g.u[0], -g.u[1])                      # the direction of the body, away from the joint
+            out = g.u if end == "start" else _mul(g.u, -1.0)                      # the direction of the body, away from the joint
+            angles, bevels, ids = [], [], []
             for k, (j, o, t, plan) in enumerate(parts):
                 if j["kind"] in ("butt", "conform"):
                     solid, what = self.cut_butt(solid, end, j, o, t, plan, S)
@@ -767,23 +951,33 @@ class Member:
                     else:
                         self.info[end]["also"] = what                                # the second member of the end (Add member)
                 else:
-                    so = _axis_hit(o, g)                                                      # where the other member meets this one, along its own axis
-                    b = o.u if so < o.L0 / 2 else (-o.u[0], -o.u[1])                          # its body, away from the joint
-                    w = _unit((out[0] + b[0], out[1] + b[1])) if math.hypot(out[0] + b[0], out[1] + b[1]) > 1e-9 else None
-                    if w is None:
+                    so = _hit_or_end(o, g, g.point(t))                                        # where the other member meets this one, along its own axis
+                    b = o.u if so < o.L0 / 2 else _mul(o.u, -1.0)                             # its body, away from the joint
+                    wv = _add(out, b)
+                    inline = _norm(wv) <= 1e-9                                            # the two run in line: in a miter of several members that is a square cut between them
+                    if inline and len(parts) == 1:
                         raise TrussError("two members in line cannot be mitered")
                     c = g.point(t)
-                    keep = 1 if _cross(w, out) > 0 else -1                                # the side of the bisector where this member is
-                    solid = solid - _plane_cutter(c, w, -keep, S)
-                    phi = math.degrees(math.acos(min(1.0, abs(_dot(g.u, w)))))
-                    self.info[end] = {"kind": "miter", "with": o.m["id"], "angle": round(90.0 - phi, 3)}
+                    n_keep = _unit(_sub(out, b))                                          # square to the bisecting plane, toward the side where this member is
+                    solid = solid - _halfspace_cutter(c, _mul(n_keep, -1.0), S)
+                    phi = 90.0 if inline else math.degrees(math.acos(min(1.0, abs(_dot(g.u, _unit(wv))))))
+                    angles.append(round(90.0 - phi, 3))
+                    bevels.append(self.bevel_of(n_keep))
+                    ids.append(o.m["id"])
+            if ids:
+                self.info[end] = {"kind": "miter", "with": ids[0], "angle": angles[0]}
+                if bevels[0]:
+                    self.info[end]["bevel"] = bevels[0]
+                if len(ids) > 1:                                                       # a miter of three or more: every member of the group cuts the end
+                    self.info[end].update({"group": ids, "angles": angles})
+                    if any(bevels):
+                        self.info[end]["bevels"] = bevels
         self.solid = solid
-        from build123d import Rot
-        self.length = float((Rot(Z=-g.angle) * solid).bounding_box().size.X)             # the longest extrusion: the stock length
+        self.length = float((g.loc.inverse() * solid).bounding_box().size.X)             # the longest extrusion: the stock length
         return solid
 
     def placed(self, place=None):
-        """The solid in the truss plane plus a manual offset from the Assembly page."""
+        """The solid in the truss plus a manual offset from the Assembly page."""
         return self.xform(self.solid, place)
 
     @staticmethod
@@ -798,15 +992,71 @@ class Member:
     def cut_row(self):
         def angles(e):
             i = self.info[e]
+            if i.get("angles"):
+                return list(i["angles"])
             return ([i["angle"]] if "angle" in i else []) + ([i["also"]["angle"]] if i.get("also") else [])
+
+        def bevels(e):
+            i = self.info[e]
+            if i.get("bevels"):
+                return list(i["bevels"])
+            return ([i.get("bevel", 0.0)] if "angle" in i else []) + ([i["also"].get("bevel", 0.0)] if i.get("also") else [])
 
         def end_text(e):
             i = self.info[e]
-            return i["kind"] if i["kind"] == "free" else f"{i['kind']} " + "/".join(str(a) for a in angles(e))
+            if i["kind"] == "free":
+                return "free"
+            txt = f"{i['kind']} " + "/".join(str(a) for a in angles(e))
+            bv = [b for b in bevels(e) if b]
+            if bv:
+                txt += " bevel " + "/".join(str(b) for b in bv)
+            return txt
         return {"member": self.m["name"], "profile": self.g.prof["kind"], "params": {k: num(v, self.g.names) for k, v in self.g.prof["params"].items()},
                 "length": round(self.length, 3), "start": self.info["start"], "end": self.info["end"],
-                "start_angles": angles("start"), "end_angles": angles("end"),
+                "start_angles": angles("start"), "end_angles": angles("end"), "start_bevels": bevels("start"), "end_bevels": bevels("end"),
                 "start_text": end_text("start"), "end_text": end_text("end")}
+
+
+def miter_fit(a, b):
+    """How much of the mitred face of member a is matched by the mitred face of member b, in percent (None when it cannot be told).  Two members that were cut on the same bisecting
+    plane touch on the faces they share there: if their sections are turned differently the faces only partly cover each other."""
+    try:
+        ga, gb = a.g, b.g
+        if _norm(_sub(ga.up, gb.up)) < 1e-9 and abs(ga.roll - gb.roll) < 1e-9 and ga.prof == gb.prof:         # the same section turned the same way in the same plane: the faces coincide
+            return 100.0
+        ta, tb = _axis_hit(ga, gb), _axis_hit(gb, ga)
+        c = ga.point(ta)
+        da = ga.u if ta < ga.L0 / 2 else _mul(ga.u, -1.0)
+        db = gb.u if tb < gb.L0 / 2 else _mul(gb.u, -1.0)
+        da, db = _mul(da, -1.0), _mul(db, -1.0)                              # the directions from the corner along the two bodies
+        n = _unit(_sub(da, db))
+
+        def faces(mb):
+            fs = []
+            for f in mb.solid.faces():
+                if not str(f.geom_type).endswith("PLANE"):
+                    continue
+                nn = f.normal_at()
+                ctr = f.center()
+                if abs(abs(nn.X * n[0] + nn.Y * n[1] + nn.Z * n[2]) - 1.0) < 1e-6 and abs(_dot((ctr.X - c[0], ctr.Y - c[1], ctr.Z - c[2]), n)) < 1e-3:
+                    fs.append(f)
+            return fs
+        fa, fb = faces(a), faces(b)
+        if not fa or not fb:
+            return None
+        area_a = sum(f.area for f in fa)
+        area_b = sum(f.area for f in fb)
+        common = 0.0
+        for x in fa:
+            for y in fb:
+                try:
+                    cm = x & y
+                    common += cm.area if cm is not None else 0.0
+                except Exception:
+                    pass
+        return 100.0 * common / max(area_a, area_b, 1e-9)
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------------------------------------------- a whole configuration
@@ -817,10 +1067,12 @@ class Built:
         """cache: the cache_out of the previous Built of this truss; a member whose own data, resolved joints and joint partners are unchanged is reused
         instead of being cut again (the booleans are what take the time)."""
         self.project, self.source, self.config = project, source, config
+        source.set_frame(project_frame(project))
         self.members, self.errors, self.resolved, self.warnings = {}, {}, {}, {}
         self.unprofiled = [m["id"] for m in project["members"] if member_profile(project, m) is None]       # not built, and not a problem: each is built as soon as it has a profile
         self.waiting = {}                                    # {member id: {end: id of the member with no profile that this end is waiting for}}
         self.cache_out, self.reused, self.rebuilt = {}, 0, 0
+        self.groups = {}                                     # {(member id, end): [ids of the other members mitred with it there]}
         lines = source.lines(config)
         names = source.names(config)
         self.names = set_config_names(project, config)
@@ -836,7 +1088,8 @@ class Built:
                 geos[m["id"]] = Geo(project, m, ln, names)
             except TrussError as ex:
                 self.errors[m["id"]] = str(ex)
-        for m in project["members"]:
+        ends_of, pending_of = {}, {}
+        for m in project["members"]:                         # first how every end is joined, then the members that are mitred together, then the solids
             g = geos.get(m["id"])
             if g is None:
                 continue
@@ -857,19 +1110,31 @@ class Built:
                     if a and a.get("to") in self.unprofiled:       # the member added to this end has no profile yet: the end sits on the first one until it has
                         ends[e].pop("also")
                         pending[e] = a["to"]
+                    if j["kind"] == "miter" and j.get("others"):    # a member of the miter that has no profile yet is left out until it has
+                        ends[e]["others"] = [x for x in j["others"] if x not in self.unprofiled]
+                        if len(ends[e]["others"]) != len(j["others"]):
+                            pending[e] = next(x for x in j["others"] if x in self.unprofiled)
+            ends_of[m["id"]], pending_of[m["id"]] = ends, pending
             if pending:
                 self.waiting[m["id"]] = pending
             self.resolved[m["id"]] = {e: dict(j, auto=(m["ends"].get(e) or {"kind": "auto"})["kind"] == "auto") for e, j in ends.items()}
+        self.groups = self.miter_groups(geos)
+        for m in project["members"]:
+            g = geos.get(m["id"])
+            if g is None:
+                continue
+            ends = {e: {k: v for k, v in j.items() if k != "auto"} for e, j in self.resolved[m["id"]].items()}
+            gr = {e: self.groups[(m["id"], e)] for e in ("start", "end") if (m["id"], e) in self.groups}
             try:
-                key = self.member_key(g, self.resolved[m["id"]], geos)
+                key = self.member_key(g, self.resolved[m["id"]], geos, gr)
                 mb = (cache or {}).get(key)
                 if mb is None:
-                    mb = Member(project, g, ends, geos)
+                    mb = Member(project, g, ends, geos, gr)
                     mb.build()
                     self.rebuilt += 1
                 else:
                     self.reused += 1
-                    mb.m, mb.g, mb.geos = g.m, g, geos
+                    mb.m, mb.g, mb.geos, mb.groups = g.m, g, geos, gr
                 self.cache_out[key] = mb
                 self.members[m["id"]] = mb
             except TrussError as ex:
@@ -878,14 +1143,70 @@ class Built:
                 self.errors[m["id"]] = f"could not build: {ex}"
         self.check_joints()
 
+    def miter_groups(self, geos):
+        """The members that are mitred together at one point.  Every miter names the member(s) it meets (the first, and the others added to it); the members named at one point
+        are ONE group: each is cut by the bisecting plane with every other, so they fit together whichever of them the miter was set on.  An end that is automatic and is named by
+        a miter joins the group; an end the user set to something else keeps it (and is reported).  -> {(member id, end): [ids of the other members of its group]}"""
+        refs = {}
+        for mid, r in self.resolved.items():
+            for e, j in r.items():
+                if j["kind"] == "miter":
+                    refs[(mid, e)] = [x for x in [j.get("with")] + list(j.get("others") or []) if x is not None]
+        parent = {}
+
+        def find(x):
+            parent.setdefault(x, x)
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def end_near(y, node):
+            g = geos.get(y)
+            if g is None:
+                return None
+            return "start" if _norm(_sub(g.point(0.0), node)) <= _norm(_sub(g.point(g.L0), node)) else "end"
+        for (mid, e), parts in refs.items():
+            g = geos.get(mid)
+            if g is None:
+                continue
+            node = g.point(0.0 if e == "start" else g.L0)
+            find((mid, e))
+            for y in parts:
+                ey = end_near(y, node)
+                if ey is not None and y != mid:
+                    parent[find((y, ey))] = find((mid, e))
+        sets = {}
+        for k in list(parent):
+            sets.setdefault(find(k), []).append(k)
+        order = {m["id"]: i for i, m in enumerate(self.project["members"])}
+        out = {}
+        for ks in sets.values():
+            ks.sort(key=lambda k: (order.get(k[0], 0), k[1]))
+            if len({k[0] for k in ks}) < 2:
+                continue
+            for (mid, e) in ks:
+                r = self.resolved.get(mid)
+                if r is None:
+                    continue
+                others = list(dict.fromkeys(k[0] for k in ks if k[0] != mid))
+                if r[e]["kind"] != "miter" and r[e].get("auto"):         # automatic: it joins the miter that names it
+                    r[e] = {"kind": "miter", "with": others[0], "others": others[1:], "auto": True}
+                if r[e]["kind"] == "miter":
+                    out[(mid, e)] = others
+        return out
+
     @staticmethod
     def geo_key(g):
         return json.dumps([g.m, g.prof, g.names, g.line], sort_keys=True, default=str)
 
-    def member_key(self, g, resolved, geos):
+    def member_key(self, g, resolved, geos, groups=None):
         """Everything that decides what this member's solid is: its own geometry, how its two ends were resolved, and the geometry of the members it joins."""
-        partners = sorted({x for j in resolved.values() for x in (j.get("to"), j.get("with"), (j.get("also") or {}).get("to")) if x is not None})
-        return json.dumps([self.geo_key(g), resolved, [self.geo_key(geos[p]) for p in partners if p in geos]], sort_keys=True, default=str)
+        ps = {x for j in resolved.values() for x in (j.get("to"), j.get("with"), (j.get("also") or {}).get("to"), *(j.get("others") or ())) if x is not None}
+        for ids in (groups or {}).values():
+            ps |= set(ids)
+        partners = sorted(ps)
+        return json.dumps([self.geo_key(g), resolved, groups or {}, [self.geo_key(geos[p]) for p in partners if p in geos]], sort_keys=True, default=str)
 
     def shape_key(self, mid):
         mb = self.members[mid]
@@ -893,28 +1214,118 @@ class Built:
         return (id(mb.solid), tuple(sorted(pl.items())) if pl else None)
 
     def check_joints(self):
-        """Things that build but will not fit well: a hand-made miter of two different sections (the pieces do not touch), and a flat Butt Connect
-        on a round or turned target (it touches along a line only)."""
+        """Things that build but will not fit well: a hand-made miter of two different sections (the pieces do not touch), a miter whose cut faces do not line up (sections turned
+        differently), a flat Butt Connect on a round or turned target (it touches along a line only), and, in a 3D truss, an end that stops just short of another member."""
         names = self.source.names(self.config)
+        self.fit = {}
         for mid, r in self.resolved.items():
             msgs = []
             a = tc_member(self.project, mid)
             for e, j in r.items():
                 if j["kind"] == "miter" and not j.get("auto"):
-                    o = tc_member(self.project, j.get("with"))
-                    try:
-                        if a and o and section_key(a, self.project, names) != section_key(o, self.project, names):
-                            msgs.append(f"A miter of two different sections leaves them not touching ({a['name']} and {o['name']}). Use a Butt Connect: the larger member runs through.")
-                    except TrussError:
-                        pass
+                    partners = self.groups.get((mid, e)) or [j.get("with")]
+                    for oid in partners:
+                        o = tc_member(self.project, oid)
+                        try:
+                            if a and o and section_key(a, self.project, names, turn=False) != section_key(o, self.project, names, turn=False):
+                                msgs.append(f"A miter of two different sections leaves them not touching ({a['name']} and {o['name']}). Use a Butt Connect: the larger member runs through.")
+                        except TrussError:
+                            pass
                 elif j["kind"] == "butt":
                     for jj in (j, j.get("also")):                                  # the member it sits on, and the second one (Add member)
-                        if jj and jj.get("face") in (None, "left", "right"):
+                        if jj and jj.get("face") in (None, "left", "right", "top", "bottom"):
                             o = tc_member(self.project, jj.get("to"))
                             if o is not None and member_curved(o, self.project):
                                 msgs.append(f"Butt Connect on {o['name']} touches along a line only, because its side is curved. Use Conform Connect.")
+            msgs += self.fit_messages(mid)
+            if project_frame(self.project) == "sketch":
+                msgs += self.near_misses(mid, r)
             if msgs:
                 self.warnings[mid] = "\n".join(dict.fromkeys(msgs))
+
+    def corner_rolls(self, mid, end):
+        """{member id: turn in degrees} that sets the sections of the miter at this end of member mid, and of every other member of it, square to the plane of the corner: then
+        their mitred faces coincide.  None when it is not a miter of members that lie in one plane (nothing to square them to)."""
+        ids = [mid] + list(self.groups.get((mid, end)) or [])
+        if len(ids) < 2 or any(i not in self.members for i in ids):
+            return None
+        g0 = self.members[mid].g
+        node = g0.point(0.0 if end == "start" else g0.L0)
+        dirs = {}
+        for i in ids:
+            g = self.members[i].g
+            near_start = _norm(_sub(g.point(0.0), node)) <= _norm(_sub(g.point(g.L0), node))
+            dirs[i] = g.u if near_start else _mul(g.u, -1.0)
+        n = None
+        for i in ids:
+            for k in ids:
+                c = _cross(dirs[i], dirs[k])
+                if _norm(c) > 1e-6:
+                    n = _unit(c)
+                    break
+            if n is not None:
+                break
+        if n is None or any(abs(_dot(d, n)) > 1e-6 for d in dirs.values()):
+            return None
+        out = {}
+        for i in ids:
+            g = self.members[i].g
+            best = None
+            for nn in (n, _mul(n, -1.0)):
+                # the turn of the section about its axis (from the way its sketch calls "up") that makes it square to the corner's normal
+                ang = math.degrees(math.atan2(_dot(g.u, _cross(g.up, nn)), _dot(g.up, nn)))
+                if best is None or abs(ang) < abs(best):
+                    best = ang
+            out[i] = round(best + 0.0, 6)
+        return out
+
+    def near_misses(self, mid, r):
+        """An end that was left free but stops within 2 mm of another member: probably meant to join it."""
+        out = []
+        lines = self.source.lines(self.config)
+        m = tc_member(self.project, mid)
+        ln = lines.get(m["line"]) if m else None
+        if ln is None:
+            return out
+        span = max([v["length"] for v in lines.values()] + [1.0])
+        tol = 1e-6 * span + 1e-4
+        P0, P1 = _ends(ln)
+        for e, j in r.items():
+            if j["kind"] != "free" or not j.get("auto"):
+                continue
+            node = P0 if e == "start" else P1
+            for o in self.project["members"]:
+                lo = lines.get(o["line"])
+                if o["id"] == mid or lo is None:
+                    continue
+                q0, q1 = _ends(lo)
+                if _on_segment(node, q0, q1, tol)[0]:
+                    continue
+                if _on_segment(node, q0, q1, 2.0)[0]:
+                    d = _norm(_sub(node, _foot(q0, _unit(_sub(q1, q0)), node)))
+                    out.append(f"The {e} of {m['name']} stops {d:.2f} mm from {o['name']} and is not joined to it. Move the point onto the other line, or set the joint by hand.")
+        return out
+
+    def fit_messages(self, mid):
+        """How well the cut faces of the miters of this member line up with the members they meet: a warning under 99 %."""
+        out = []
+        mb = self.members.get(mid)
+        if mb is None:
+            return out
+        for e in ("start", "end"):
+            ids = self.groups.get((mid, e))
+            if not ids:
+                continue
+            for oid in ids:
+                ob = self.members.get(oid)
+                if ob is None or (oid, mid) in self.fit:
+                    continue
+                pct = miter_fit(mb, ob)
+                self.fit[(mid, oid)] = pct
+                if pct is not None and pct < 99.0:
+                    a, o = tc_member(self.project, mid), tc_member(self.project, oid)
+                    out.append(f"The mitred faces of {a['name']} and {o['name']} line up on {pct:.0f} % of their area. Turn a section (the Turn field) so both sit square to the corner, or use a Butt Connect.")
+        return out
 
     def placed(self, mid):
         return self.members[mid].placed(self.project["place"].get(self.config, {}).get(mid))
@@ -947,23 +1358,32 @@ class Built:
         if best is None:
             return None
         g = self.members[best].g
-        rel = (point[0] - g.c0[0], point[1] - g.c0[1])
+        multi = bool(project_more(self.project))                                # sketches on several planes: a click on the top or the bottom is a face too
+        rel = _sub(point, g.c0)
         s_, r_ = _dot(rel, g.u), _dot(rel, g.nl)
         round_ = is_curved(g)
-        nn, nz = (0.0, 0.0), 0.0
+        nv = (0.0, 0.0, 0.0)
         try:
             sol = self.placed(best)
             f = min(sol.faces(), key=lambda f: f.distance_to(v))
             n = f.normal_at(Vector(*point))
-            nn, nz = (n.X, n.Y), abs(n.Z)
+            nv = (n.X, n.Y, n.Z)
         except Exception:
             pass
-        m_ = math.hypot(*nn)
+        nz = abs(_dot(nv, g.up))
+        m_ = math.sqrt(max(0.0, 1.0 - nz * nz)) if _norm(nv) > 0.5 else 0.0
+        if multi and not round_ and nz > 0.9:
+            return {"mid": best, "face": "top" if _dot(nv, g.up) > 0 else "bottom", "curved": False}
         if m_ > 0.5 and not round_:                                            # a face seen from the side: its direction decides
-            cand = {"left": g.nl, "right": (-g.nl[0], -g.nl[1]), "start": (-g.u[0], -g.u[1]), "end": g.u}
-            face = max(cand, key=lambda k: _dot(nn, cand[k]))
+            cand = {"left": g.nl, "right": _mul(g.nl, -1.0), "start": _mul(g.u, -1.0), "end": g.u}
+            face = max(cand, key=lambda k: _dot(nv, cand[k]))
             return {"mid": best, "face": face, "curved": g.prof["kind"] == "rounded_tube" and m_ < 0.95}
         if round_:
+            if multi:
+                rad = _sub(rel, _mul(g.u, s_))
+                ru = _dot(rad, g.up)
+                if abs(ru) > abs(r_) + 1e-9:
+                    return {"mid": best, "face": "top" if ru > 0 else "bottom", "curved": True}
             return {"mid": best, "face": "left" if r_ > 0 else "right", "curved": True}
         dist = {"left": abs(r_ - g.w / 2), "right": abs(r_ + g.w / 2), "start": abs(s_), "end": abs(s_ - g.L0)}      # a top / bottom click
         return {"mid": best, "face": min(dist, key=dist.get), "curved": False}
@@ -975,19 +1395,19 @@ class Built:
             return None
         g = mb.g
         place = self.project["place"].get(self.config, {}).get(target_mid)
-        want = {"left": g.nl, "right": (-g.nl[0], -g.nl[1]), "start": (-g.u[0], -g.u[1]), "end": g.u}.get(face)
+        want = {"left": g.nl, "right": _mul(g.nl, -1.0), "top": g.up, "bottom": _mul(g.up, -1.0), "start": _mul(g.u, -1.0), "end": g.u}.get(face)
         if want is None:
             return None
         try:
             from build123d import Compound
-            if curved and is_curved(g) and face in ("left", "right"):          # a round tube: the half of its surface that faces the other member
+            if curved and is_curved(g) and face in ("left", "right", "top", "bottom"):          # a round tube: the half of its surface that faces the other member
                 env = g.raw(0, g.L0, filled=True)
                 try:
                     from build123d import offset
                     env = offset(env, amount=0.4)                                        # a hair above the surface, so it is not hidden by it
                 except Exception:
                     pass
-                half = env & _plane_cutter(g.c0, g.u, 1 if face == "left" else -1, g.L0 * 2 + 1000.0)
+                half = env & _halfspace_cutter(g.c0, want, g.L0 * 2 + 1000.0)
                 fs = [f for f in half.faces() if not str(f.geom_type).endswith("PLANE")]
             else:
                 fs = []
@@ -995,13 +1415,17 @@ class Built:
                     if not str(f.geom_type).endswith("PLANE"):
                         continue
                     n = f.normal_at()
-                    d = n.X * want[0] + n.Y * want[1]
-                    if d > (0.3 if face in ("start", "end") else 0.9) and abs(n.Z) < 0.2:
+                    d = n.X * want[0] + n.Y * want[1] + n.Z * want[2]
+                    side = abs(n.X * g.up[0] + n.Y * g.up[1] + n.Z * g.up[2])                 # how much the face looks along the member's up
+                    if face in ("top", "bottom"):
+                        if d > 0.9:
+                            fs.append((d, f.area, f))
+                    elif d > (0.3 if face in ("start", "end") else 0.9) and side < 0.2:
                         fs.append((d, f.area, f))
                 if not fs:
                     return None
                 from build123d import Pos
-                fs = [Pos(want[0] * 0.4, want[1] * 0.4, 0) * max(fs, key=lambda t: (round(t[1]), t[0]))[2]]           # a hair above the surface
+                fs = [Pos(want[0] * 0.4, want[1] * 0.4, want[2] * 0.4) * max(fs, key=lambda t: (round(t[1]), t[0]))[2]]           # a hair above the surface
             return mb.xform(Compound(fs), place) if fs else None
         except Exception:
             return None
@@ -1023,7 +1447,7 @@ class Built:
                     g = Geo(self.project, tc_member(self.project, mid), self.source.lines(self.config)[tc_member(self.project, mid)["line"]], self.source.names(self.config))
                     face = jj.get("face")
                     if face not in Member.FACES:
-                        face = "left" if _dot(_sub(g.point(0.0 if e == "end" else g.L0), o.g.c0), o.g.nl) > 0 else "right"
+                        face = _face_toward(o.g, _sub(g.point(0.0 if e == "end" else g.L0), o.g.c0))
                 except Exception:
                     continue
                 sh = self.face_shape(jj["to"], face, curved=(j["kind"] == "conform"))
@@ -1207,6 +1631,8 @@ def save(project, folder):
         import fileio
         fileio.write_text(os.path.join(folder, SKETCH_FILE), sk["doc"])
         slim["sketch"] = {"sid": sk["sid"], "name": sk["name"], "file": SKETCH_FILE}
+        if sk.get("more"):
+            slim["sketch"]["more"] = list(sk["more"])
     import fileio
     fileio.write_text(os.path.join(folder, "project.json"), to_json(slim))
     return os.path.join(folder, "project.json")
@@ -1243,8 +1669,16 @@ def reload_sketch(project, folder):
 def reload_sketch_text(project, text):
     """The sketch of the project is this part document now (the same sketch, edited): the members, joints and profiles stay.  Same report as reload_sketch."""
     sk = project.get("sketch")
-    old = SketchSource(sk["doc"], sk["sid"]) if sk and sk.get("doc") else None
-    new = SketchSource(text, sk["sid"])
+    old = source_of(project)
+    ids_now = {i for i, _n in sketch_ids(text)}
+    gone = [i for i in project_more(project) if i not in ids_now]                       # a sketch that is not in the part any more leaves the truss, with its members
+    if gone:
+        sk["more"] = [i for i in project_more(project) if i in ids_now]
+        if not sk["more"]:
+            sk.pop("more")
+        for m in [m for m in project["members"] if any(str(m["line"]).startswith(f"s{i}_") for i in gone)]:
+            remove_member(project, m["id"])
+    new = SketchSource(text, sk["sid"], project_more(project), project_frame(project))
     before = old.configs() if old else []
     after = new.configs()
     missing = []
@@ -1275,9 +1709,47 @@ def take_sketch(project, text):
     if not sk or not sk.get("doc"):
         sid, name = sks[0]
         project["sketch"] = {"doc": text, "sid": sid, "name": name}
-        sync_members(project, SketchSource(text, sid))
+        sync_members(project, SketchSource(text, sid, (), project_frame(project)))
         return {"first": True, "name": name, "others": [n for _i, n in sks[1:]]}
     if not any(i == sk["sid"] for i, _n in sks):
         raise TrussError(f"the sketch '{sk.get('name')}' is not in the wired part any more (the truss keeps the copy it has)")
     sk["name"] = next(n for i, n in sks if i == sk["sid"])
     return reload_sketch_text(project, text)
+
+
+def add_sketch(project, sid):
+    """Another sketch of the same part joins the truss: its lines are lifted into 3D with its own plane and become members (no profile yet).  A truss with more than one sketch is
+    always placed by the sketch planes.  -> the ids of the members made.  Raises TrussError when the truss has no sketch or the part has no such sketch."""
+    sk = project.get("sketch")
+    if not sk or not sk.get("doc"):
+        raise TrussError("import the first sketch before adding more")
+    if sid == sk["sid"] or sid in project_more(project):
+        return []
+    if not any(i == sid for i, _n in sketch_ids(sk["doc"])):
+        raise TrussError("that sketch is not in the part")
+    sk["more"] = project_more(project) + [sid]
+    project["frame"] = "sketch"
+    return sync_members(project, source_of(project))
+
+
+def remove_sketch(project, sid):
+    """A sketch leaves the truss (the first one cannot): its members go with it, and any joint that named one of them goes back to automatic.  -> the number of members removed."""
+    sk = project.get("sketch")
+    if not sk or sid not in project_more(project):
+        raise TrussError("that sketch is not one of the extra sketches of this truss")
+    gone = [m["id"] for m in project["members"] if str(m["line"]).startswith(f"s{sid}_")]
+    for mid in gone:
+        remove_member(project, mid)
+    sk["more"] = [i for i in project_more(project) if i != sid]
+    if not sk["more"]:
+        sk.pop("more")
+    return len(gone)
+
+
+def set_frame(project, frame):
+    """"sketch": every sketch on its own plane (a 3D truss).  "flat": every line in the XY plane, as a truss made before 3D (only for a truss of one sketch)."""
+    if frame not in ("sketch", "flat"):
+        raise TrussError(f"unknown frame {frame}")
+    if frame == "flat" and project_more(project):
+        raise TrussError("a truss of several sketches is placed by their planes")
+    project["frame"] = frame

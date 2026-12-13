@@ -65,7 +65,7 @@ ok(len(LINES) == 3, "the sketch has three lines")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the engine: profiles
 p = fresh()
-ok(p["profiles"] == [] and p["version"] == 4 and "profile" not in p, "a new truss has no profile at all (there is no default)")
+ok(p["profiles"] == [] and p["version"] == 5 and p["frame"] == "sketch" and "profile" not in p, "a new truss has no profile at all (there is no default)")
 a = tc.add_profile(p)
 b = tc.add_profile(p, "round_tube", name="Web")
 c = tc.add_profile(p)
@@ -114,7 +114,7 @@ old = {"format": tc.FORMAT, "version": 3, "name": "Old", "sketch": {"doc": TEXT,
                    {"id": "m2", "name": "Member 2", "line": LINES[1], "profile": {"kind": "round_tube", "params": {"d": 30, "t": 2}}, "ref": "center", "offset": "0", "roll": 0, "ends": {}},
                    {"id": "m3", "name": "Member 3", "line": LINES[2], "profile": {"kind": "round_tube", "params": {"d": 30, "t": 2}}, "ref": "center", "offset": "0", "roll": 0, "ends": {}}]}
 mg = tc.from_json(json.dumps(old))
-ok(mg["version"] == 4 and "profile" not in mg and len(mg["profiles"]) == 2, f"an old project: the default and the one own profile are named profiles ({[x['name'] for x in mg['profiles']]})")
+ok(mg["version"] == 5 and mg["frame"] == "flat" and "profile" not in mg and len(mg["profiles"]) == 2, f"an old project: the default and the one own profile are named profiles ({[x['name'] for x in mg['profiles']]})")
 ok(mg["members"][0]["profile"] == "p1" and mg["members"][1]["profile"] == mg["members"][2]["profile"] == "p2", "members that had the same profile share one")
 ok(mg["profiles"][0]["params"]["w"] == 40 and mg["profiles"][1]["kind"] == "round_tube", "with their sizes")
 ok(len(tc.Built(mg, src, "Default").members) == 3, "and the old truss still builds all three")

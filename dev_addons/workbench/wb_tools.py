@@ -366,7 +366,7 @@ def truss_assembly(tab, node):
         p = tc.load(folder)
         sk = p.get("sketch")
         if sk and sk.get("doc") and p["members"]:
-            obj, errs = tc.embedded_assembly(p, tc.SketchSource(sk["doc"], sk["sid"]))
+            obj, errs = tc.embedded_assembly(p, tc.source_of(p))
             if obj is None:
                 why = "no member could be built: " + "; ".join(f"{k}: {v}" for k, v in list(errs.items())[:3])
         else:
