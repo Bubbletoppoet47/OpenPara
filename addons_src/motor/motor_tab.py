@@ -9,6 +9,7 @@ yet - use a low current limit, a free-spinning motor and keep a hand on the powe
 import csv
 import json
 import os
+import shutil
 from collections import deque
 
 from PyQt6.QtCore import Qt, QTimer
@@ -804,7 +805,26 @@ class MotorTab(QWidget):
     def to_dict(self):
         return {"format": FORMAT, "version": 1, "rig": self.rig, "settings": self.values()}
 
+    def save_copy(self):
+        """Save As in a Workbench block: the block keeps its own folder (the project saves it); a copy goes where the person says.  The live connection is never part of it."""
+        if not self.save_to(self.path):
+            return False
+        folder, _ = QFileDialog.getSaveFileName(self, "Save a copy of the Motor Control project (a folder; the block stays as it is)", "motor_project.motor", "Motor project (*.motor)")
+        if not folder:
+            return False
+        if not folder.lower().endswith(".motor"):
+            folder += ".motor"
+        try:
+            shutil.copytree(self.path, folder, dirs_exist_ok=True)
+        except OSError as e:
+            QMessageBox.warning(self, "Motor Control", f"Could not save the copy: {e}")
+            return False
+        self.say(f"A copy was saved to {folder}. The project keeps its own.")
+        return True
+
     def save(self, as_new=False):
+        if getattr(self, "in_block", False) and self.path:      # a block of a Workbench project: the project saves it (no dialog); Save As is a copy
+            return self.save_copy() if as_new else self.save_to(self.path)
         folder = self.path
         if as_new or not folder:
             folder, _ = QFileDialog.getSaveFileName(self, "Save Motor Control project (a folder)", "motor_project.motor", "Motor project (*.motor)")

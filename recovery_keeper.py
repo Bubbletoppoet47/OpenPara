@@ -91,8 +91,8 @@ class Keeper:
         busy = QApplication.mouseButtons() != Qt.MouseButton.NoButton or QApplication.activeModalWidget() is not None
         for i in range(self.host.tabs.count()):
             w = self.host.tabs.widget(i)
-            if not covered(w):
-                continue
+            if not covered(w) or self.host.project_of(w) is not None:
+                continue                                   # (the editor of a Workbench block is in its project's copy)
             st = self.state(w)
             if now < st["next"]:
                 continue

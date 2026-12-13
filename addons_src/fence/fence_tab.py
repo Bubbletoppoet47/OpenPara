@@ -297,7 +297,20 @@ class FenceTab(QWidget):
         self.refresh_all()
         self.say("New fence.  Press Input... to choose the part or assembly it goes on.")
 
+    def save_copy(self):
+        """Save As in a Workbench block: a copy of the fence goes into a .fence folder the person picks; the block keeps its own fence and this tab stays on it."""
+        path, _ = QFileDialog.getSaveFileName(self, "Save a copy of the fence (a folder; the block stays as it is)", self.p["name"] + ".fence", "Fence project (*.fence)")
+        if not path:
+            return False
+        if not path.lower().endswith(".fence"):
+            path += ".fence"
+        fc.save(self.p, path)
+        self.say(f"A copy of the fence was saved to {path}.  The project keeps its own fence.")
+        return True
+
     def save(self, as_new=False):
+        if as_new and self.wb is not None:
+            return self.save_copy()
         path = self.path
         if as_new or not path:
             start = self.path or (self.p["name"] + ".fence")
@@ -327,11 +340,28 @@ class FenceTab(QWidget):
     def attach_workbench(self, hook):
         """The tab of a Fencing block in a Workbench project.  `hook` answers source() -> (assembly JSON text, name, origin) of what is wired into the block (or None) and
         export_file(start) -> the file the person chose for Save assembly (or "")."""
-        first = self.wb is None
         self.wb = hook
-        if first:
-            self.btn_input.setToolTip(self.btn_input.toolTip() + "  In the Workbench the assembly wired into this block is the input.")
+        self.btn_input.setText("Import")
+        self.btn_input.setToolTip("Take the assembly wired into this block's Source cell (a part, an assembly, a truss or another fence), or read it again: the panels and the picks that still find their faces stay.")
         self.refresh_from_wired()
+        self.refresh_input()
+
+    def import_linked(self):
+        """Import in a Workbench block: the source is what is wired into the block's Source cell, so nothing is asked about where it comes from."""
+        try:
+            got = self.wb.source()
+        except Exception as ex:                                              # noqa: BLE001
+            self.say(f"The wired input could not be read: {ex}")
+            return False
+        if not got:
+            self.say("Nothing to import yet: wire a Part, an Assembly, a Truss Generator or another Fencing block into this block's Source cell, then press Import.")
+            return False
+        name = got[1]
+        if self.refresh_from_wired():
+            self.say(f"{name} imported as the input.")
+            return True
+        self.say(f"{name} is already the input: nothing changed.")
+        return False
 
     def refresh_from_wired(self):
         """Read the input again from what is wired into the block (picks that still find their faces are kept)."""
@@ -381,6 +411,9 @@ class FenceTab(QWidget):
         return out
 
     def input_menu(self):
+        if self.wb is not None:
+            self.import_linked()
+            return
         if not self.need_folder("The fence keeps a copy of its input."):
             return
         m = QMenu(self)
@@ -613,7 +646,9 @@ class FenceTab(QWidget):
 
     def refresh_input(self):
         src = self.p.get("source")
-        if not src:
+        if not src and self.wb is not None:
+            self.lbl_input.setText("No input yet.  Wire a Part, Assembly or Truss Generator into this block's Source cell, then press Import.")
+        elif not src:
             self.lbl_input.setText("No input yet.  Press Input... to choose the part, assembly or truss the fence goes on.")
         else:
             n = len(self.scene.bodies) if self.scene is not None else 0

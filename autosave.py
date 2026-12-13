@@ -121,6 +121,12 @@ class AutoSave(QObject):
         return w.__dict__.setdefault("_autosave", {"on": False, "last": 0.0, "wait": None, "fail": 0, "msg": "", "bad": False, "flash": 0.0,
                                                    "saved_stamp": None, "checked": 0.0})
 
+    def target(self, w):
+        """The tab whose AutoSave state `w` shows: the project tab for the editor of a Workbench block (the block's document is saved WITH its project, so the switch
+        and the text beside it belong to the project whichever of its tabs is on screen), else w itself."""
+        owner = self.host.project_of(w) if w is not None else None
+        return owner if owner is not None else w
+
     def available(self, w):
         return self.host.saveable(w)
 
@@ -128,7 +134,9 @@ class AutoSave(QObject):
         return bool(w is not None and self.available(w) and self.state(w)["on"])
 
     def set_on(self, w, on):
-        """Turn AutoSave on / off for tab w.  Turning it on for a file with no name asks for one first (False when that was cancelled)."""
+        """Turn AutoSave on / off for tab w.  Turning it on for a file with no name asks for one first (False when that was cancelled).  For the editor of a Workbench
+        block it is the project's switch."""
+        w = self.target(w)
         if not self.available(w):
             return False
         st = self.state(w)
@@ -149,7 +157,7 @@ class AutoSave(QObject):
         return True
 
     def clicked(self):
-        w = self.host.cur()
+        w = self.target(self.host.cur())
         self.set_on(w, self.switch.isChecked())
 
     def stamp_now(self, w):
@@ -184,6 +192,7 @@ class AutoSave(QObject):
     def note_saved(self, w):
         """The shell saved tab w (Ctrl+S, Save As, Save All): the text beside the switch says so, for a few seconds in green; the interval starts again; the
         recovery copy of the tab, now out of date, goes."""
+        w = self.target(w)
         if not self.available(w):
             return
         st = self.state(w)
@@ -198,6 +207,7 @@ class AutoSave(QObject):
 
     def note_failed(self, w, why):
         """The shell could not save tab w: the text beside the switch turns red and says why."""
+        w = self.target(w)
         if not self.available(w):
             return
         st = self.state(w)
@@ -218,8 +228,8 @@ class AutoSave(QObject):
         self.keeper.tick()                                  # the recovery copies (always on)
         for i in range(self.host.tabs.count()):
             w = self.host.tabs.widget(i)
-            if not self.available(w):
-                continue
+            if not self.available(w) or self.host.project_of(w) is not None:
+                continue                                    # (the editor of a block is saved with its project, never on its own)
             st = self.state(w)
             if not st["on"]:
                 k = _key(getattr(w, "path", None))
@@ -251,7 +261,7 @@ class AutoSave(QObject):
 
     def sync(self):
         """The switch and the status show the tab on screen."""
-        w = self.host.cur()
+        w = self.target(self.host.cur())
         ok = self.available(w)
         self.switch.setEnabled(ok)
         self.switch.blockSignals(True)
@@ -264,8 +274,11 @@ class AutoSave(QObject):
             self.label.setToolTip(self.switch.toolTip())
             return
         st = self.state(w)
-        self.switch.setToolTip("AutoSave: write this file after every change (no backup is kept; Undo / Redo still work)." if not st["on"]
-                               else "AutoSave is on: the file is written a moment after each change.")
+        proj = getattr(w, "owns_editors", False)
+        self.switch.setToolTip(("AutoSave: write the project, with everything in its blocks, after every change (no backup is kept; Undo / Redo still work)." if not st["on"]
+                                else "AutoSave is on: the project file, with everything in its blocks, is written a moment after each change.") if proj else
+                               ("AutoSave: write this file after every change (no backup is kept; Undo / Redo still work)." if not st["on"]
+                                else "AutoSave is on: the file is written a moment after each change."))
         self.status.setText(st["msg"])                         # (shown whether or not the switch is on: a Ctrl+S says it saved)
         flash = clock() < st["flash"]
         self.status.setStyleSheet("color:#c00000;" if st["bad"] else "color:#1a7f37;font-weight:600;" if flash else "color:#4a5872;")

@@ -161,7 +161,7 @@ sims = {}
 for kind in ("beam", "fea", "cfd"):
     sh.tabs.setCurrentWidget(ptab)
     w = sim_tab.SimWindow(kind, shell=sh); sh.add_tab(w); settle()
-    assert w.stack.currentWidget() is w.empty and not w.empty.buttons and not w.empty.title.text() and w.src_lbl.text() == "", "no geometry: an empty page, nothing said"
+    assert w.stack.currentWidget() is w.empty and not w.empty.buttons and "Geometry cell" in w.empty.text.text() and w.src_lbl.text() == "", "no geometry: an empty page that says which cell to wire"
     assert not any(hasattr(w, a) for a in ("b_new", "b_import", "b_refresh")), "no Import source: the geometry comes from a wire in the Workbench"
     assert w.create_project(os.path.join(UD, "p_" + kind)) and w.import_file(part); settle()
     assert w.stack.currentWidget() is w.tab and "roof" in w.src_lbl.text(), "the part was copied in: the solver tab is shown"

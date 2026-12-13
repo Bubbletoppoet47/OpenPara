@@ -14,6 +14,8 @@ a .gpd or .gpa file. You can also drop a file on the page.</li>
 <li><b>Import source...</b> in the bar shows another model in the same tab. The sun, the picture and video settings and the output folder
 stay; the cameras, looks, floor and spot light start again, because they depend on the model.</li>
 <li><b>Update from original</b> reads the same model again after you changed it. Looks, lights and cameras stay.</li>
+<li><b>In a Workbench project</b> the model is the part or assembly wired into the block's Model cell, so the bar has one <b>Import</b>: it reads that wire
+(nothing to choose) and takes the new version after one question. The project saves the block; there is no Visualize project of its own to save.</li>
 </ul>
 
 <h3>2. The three stages</h3>

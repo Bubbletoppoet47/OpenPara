@@ -589,8 +589,8 @@ class AppShell(QMainWindow):
         """Saves every document that has unsaved changes (one without a file yet is shown and asks for its name).  Returns how many were saved."""
         done = 0
         for w in [self.tabs.widget(i) for i in range(self.tabs.count())]:
-            if not self.saveable(w) or not self.tab_dirty(w):
-                continue
+            if not self.saveable(w) or self.project_of(w) is not None or not self.tab_dirty(w):
+                continue                                  # (a block's editor is saved with its project)
             if not getattr(w, "path", None):
                 self.tabs.setCurrentWidget(w)             # the name window is about the document that is on screen
             if not self.save_widget(w):
@@ -848,12 +848,44 @@ class AppShell(QMainWindow):
             self.autosave.note_failed(w, "")               # (a name that was asked for and cancelled says nothing; a file that could not be written does)
         return ok is not False
 
+    def project_of(self, w):
+        """The project tab that tab `w` lives in (the editor of a Workbench block, or a tab that belongs to one: a part opened from an assembly's Edit Component), else None.
+        Such a tab has no file of its own: the project keeps its document, so Save, AutoSave and the recovery copy are the project's."""
+        for _ in range(8):
+            fn = getattr(w, "depends_on", None)
+            if not callable(fn):
+                return None
+            try:
+                w = fn()
+            except Exception:                              # noqa: BLE001
+                return None
+            if w is None or self.tabs.indexOf(w) < 0:
+                return None
+            if getattr(w, "owns_editors", False):
+                return w
+        return None
+
+    def read_back_projects(self):
+        """Every project tab takes what is in its blocks' editors into the project (before a question about unsaved work, before the program closes)."""
+        for i in range(self.tabs.count()):
+            w = self.tabs.widget(i)
+            if getattr(w, "owns_editors", False):
+                try:
+                    w.sync_editors()
+                except Exception:                          # noqa: BLE001
+                    pass
+
     def save_now(self, as_new=False):
         """Ctrl+S (Ctrl+Shift+S): saves the tab on screen at once - whatever the AutoSave timer is doing, whether or not it looks changed - and the text beside
-        the AutoSave switch says when.  A tab that has no file of its own to save keeps what it always did."""
+        the AutoSave switch says when.  A tab that has no file of its own to save keeps what it always did.  In the editor of a Workbench block Ctrl+S saves the
+        PROJECT (the block's document lives in it); Ctrl+Shift+S there is still the tool's own Save As (a copy elsewhere, for the tools that make one)."""
         w = self.cur()
         if w is None:
             return None
+        if not as_new:
+            owner = self.project_of(w)
+            if owner is not None:
+                w = owner
         if not self.saveable(w):
             return self.cur_call("save", True) if as_new else self.cur_call("save")
         return self.save_widget(w, as_new)
@@ -1339,7 +1371,8 @@ class AppShell(QMainWindow):
             ask = getattr(w, "can_close", None)
             if callable(ask) and not ask():
                 return False
-        dirty = [w for w in tabs if self.tab_dirty(w)]
+        self.read_back_projects()
+        dirty = [w for w in tabs if self.project_of(w) is None and self.tab_dirty(w)]       # (the editors of a project's blocks are saved with the project)
         if len(dirty) == 1:
             return self.confirm_close(dirty[0], asked=True)
         if len(dirty) > 1:
@@ -1381,6 +1414,13 @@ class AppShell(QMainWindow):
         ask = getattr(w, "can_close", None)               # a tab with work running in the background asks for itself
         if not asked and callable(ask) and not ask():
             return False
+        owner = self.project_of(w)
+        if owner is not None:                             # the editor of a block: what it holds goes into the project now, and the project asks about saving
+            try:
+                owner.sync_editors()
+            except Exception:                             # noqa: BLE001
+                pass
+            return True
         dirty = self.tab_dirty(w)
         if not dirty:
             return True

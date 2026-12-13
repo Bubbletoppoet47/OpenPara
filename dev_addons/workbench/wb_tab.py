@@ -140,6 +140,7 @@ class Toolbox(QTreeWidget):
 # ---------------------------------------------------------------------------------------------------------------------------- the tab
 class WorkbenchTab(QWidget):
     no_session = False                                      # (a workbench itself is listed in the session by its file)
+    owns_editors = True                                     # the tabs opened for its blocks live in this project: AutoSave, Ctrl+S, the unsaved questions and the recovery copy are the project's
 
     def __init__(self, host=None):
         super().__init__()
@@ -149,6 +150,7 @@ class WorkbenchTab(QWidget):
         self.workspace = tempfile.mkdtemp(prefix="opara_wb_")
         atexit.register(self.drop_workspace)
         self.editors = {}                                   # node id -> the editor tab (a widget) that was opened for it
+        self.stamps = {}                                    # node id -> the editor's cheap change counter (rec_stamp) when the project last took what it holds
         self.hosted = {}                                    # node id -> (the analysis window, the node of the Coupled Physics block that shows its panes): an analysis wired into Coupled Physics has no tab
         self.node_state = {}                                # node id -> what the kind's adapter keeps about it (its workspace file, what it last read back)
         self.notes = []                                      # what the steps of the running Refresh / Update had to say (shown with the result)
@@ -276,7 +278,78 @@ class WorkbenchTab(QWidget):
         return os.path.basename(self.path) if self.path else (self.project.name if self.project.name != "Project" else "Workbench")
 
     def is_dirty(self):
-        return self.project.is_dirty()
+        """The project has changes the file does not: its own, or what an open block editor holds that the project has not taken yet."""
+        return self.project.is_dirty() or self.editors_changed()
+
+    # ---- the project and the tabs of its blocks (AutoSave, the recovery copy and the unsaved questions are the project's: see gpd_app.project_of)
+    @staticmethod
+    def stamp_of(w):
+        import recovery_keeper
+        return recovery_keeper.stamp_of(w)
+
+    @staticmethod
+    def flag_dirty(w):
+        try:
+            return bool(w.__dict__.get("_force_dirty")) or bool(w.is_dirty())
+        except Exception:                                   # noqa: BLE001
+            return False
+
+    def editor_changed(self, nid, w):
+        """True when the editor `w` of block `nid` holds something the project has not taken.  An editor with a change counter is asked only when the counter moved."""
+        st = self.stamp_of(w)
+        if st is not None:
+            return st != self.stamps.get(nid, st) and self.flag_dirty(w)
+        return self.flag_dirty(w)
+
+    def open_editors(self):
+        """[(node id, editor)] of the block editors that are open."""
+        out = []
+        for nid in list(self.editors):
+            w = self.editor_of(nid)
+            if w is not None:
+                out.append((nid, w))
+        return out
+
+    def editors_changed(self):
+        return any(self.editor_changed(nid, w) for nid, w in self.open_editors())
+
+    def note_stamp(self, nid, w):
+        st = self.stamp_of(w)
+        if st is None:
+            self.stamps.pop(nid, None)
+        else:
+            self.stamps[nid] = st
+
+    def rec_stamp(self):
+        """One counter for AutoSave and the recovery copy: it moves when the project or anything an open block editor holds may have changed."""
+        parts = []
+        for nid, w in sorted(self.open_editors(), key=lambda t: t[0]):
+            st = self.stamp_of(w)
+            parts.append((nid, st if st is not None else self.flag_dirty(w)))
+        return (self.project.rev, tuple(parts))
+
+    def autosave_busy(self):
+        """True while saving would disturb an open block editor (a part with edits inside a sketch that are not built yet, a tool half done), or while a Refresh / Update of the
+        project is running (the blocks are changing under it): AutoSave waits a moment and the recovery copy does not read the editors back."""
+        if self.busy_now:
+            return True
+        for _nid, w in self.open_editors():
+            fn = getattr(w, "autosave_busy", None)
+            try:
+                if callable(fn) and fn():
+                    return True
+            except Exception:                               # noqa: BLE001
+                pass
+        return False
+
+    def rec_dump(self):
+        """(".opara", the project's text) for the recovery copy.  What the open editors hold is taken first, unless one of them is in the middle of something."""
+        if not self.autosave_busy():
+            try:
+                self.sync_editors()
+            except Exception:                               # noqa: BLE001
+                pass
+        return wp.EXT, self.project.dumps().encode("utf-8")
 
     def refresh_parts(self):
         """The program calls this when the tab is shown again: what was edited in the blocks' editors is read back."""
@@ -341,7 +414,7 @@ class WorkbenchTab(QWidget):
         return self
 
     def save(self, as_new=False):
-        path = self.project.path
+        path = self.path or None                            # (this tab's own file: a project brought back from a recovery copy has none yet, whatever file it was read from)
         if as_new or not path:
             start = path or os.path.join(os.path.dirname(self.path) if self.path else "", (nodes.safe_stem(self.project.name) or "project") + wp.EXT)
             f, _ = QFileDialog.getSaveFileName(self, "Save project", start, FILTER)
@@ -540,7 +613,9 @@ class WorkbenchTab(QWidget):
         """The tab of an editor opened for a node: it does not go in the recent list or the session (it lives in the workspace), it closes with the workbench, and its
         tab is named after the block."""
         self.editors[node.id] = widget
+        self.note_stamp(node.id, widget)
         widget.no_session = True
+        widget.in_block = True                                # (a tool that saves a folder of its own asks this: in a block the project saves it and Save As is a copy)
         widget.depends_on = lambda: self
         widget.title = lambda n=node: f"{n.label} {n.title}"
         return widget
@@ -623,6 +698,9 @@ class WorkbenchTab(QWidget):
             except Exception as ex:                          # noqa: BLE001
                 self.say(f"'{n.title}' could not be read back from its editor: {ex}")
                 continue
+            w = self.editors.get(n.id)
+            if w is not None:
+                self.note_stamp(n.id, w)                      # (the project has what the editor holds now)
             keys = [keys] if isinstance(keys, str) else list(keys or [])
             for key in keys:
                 self.project.touch(n.id, key)

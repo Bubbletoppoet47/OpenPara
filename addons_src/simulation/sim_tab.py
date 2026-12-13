@@ -152,7 +152,8 @@ class SimWindow(QWidget):
         self.status_lbl.setStyleSheet("color:#707070;")
         self.tab = cls(self.host)
         self.tab.picker.on_import = self.on_imported
-        self.empty = ui_kit.EmptyState("", "")                 # no wire into the Geometry cell: nothing to show, and nothing to tell (the cell says '?')
+        self.empty = ui_kit.EmptyState("Nothing to analyse yet", "The geometry of this block is the Part or Assembly wired into its Geometry cell. Wire one that has something in it, "
+                                       "then open the block again (or Refresh the cell in the Workbench): the block reads the wire by itself, there is no file to choose.")
         self.stack = QStackedWidget()                        # the guidance while there is nothing to work on; the solver tab once there is
         self.stack.addWidget(self.empty)
         self.stack.addWidget(self.tab)

@@ -373,6 +373,7 @@ class RenderStudio(QMainWindow):
         self.repack = False                                  # the model was read again: the project's copy is renewed at the next save
         self.snapshot_ext = None                             # ".gpd" / ".gpa": what the snapshot is (there is no file name to tell by)
         self.block_model = False                             # a Workbench block: the model is the part / assembly wired into the block, not chosen here
+        self.wb = None                                       # what the block answers (attach_workbench): model() -> the wired part / assembly, same(item), take(item)
         self._block_loading = False                          # the block itself is putting a model in (its Refresh)
         self.dirty = False
         self.busy = False
@@ -726,6 +727,9 @@ class RenderStudio(QMainWindow):
             if key != "guide":
                 b.setVisible(have)                           # one place for each command: the guidance page has Import while it is up
         b = getattr(self, "bar_buttons", {}).get("update")
+        if b is not None and self.wb is not None:
+            b.setVisible(False)                              # (in a Workbench block Import does this: the wire is the source)
+            b = None
         if b is not None:
             b.setEnabled(how is not None)
             b.setToolTip("Reads the part / assembly again as it is now; the looks, lights and cameras stay." if how else
@@ -755,8 +759,8 @@ class RenderStudio(QMainWindow):
         act(fm, "Export cameras...", self.export_cameras)
         act(fm, "Import cameras...", self.import_cameras)
         fm.addSeparator()
-        act(fm, "Save Visualize project", self.save_project, None if emb else "Ctrl+S")
-        act(fm, "Save Visualize project as...", lambda: self.save_project(True), None if emb else "Ctrl+Shift+S")
+        self.a_save = act(fm, "Save Visualize project", self.save_project, None if emb else "Ctrl+S")
+        self.a_save_as = act(fm, "Save Visualize project as...", lambda: self.save_project(True), None if emb else "Ctrl+Shift+S")
         if not emb:
             fm.addSeparator()
             act(fm, "Quit", self.close)
@@ -1576,8 +1580,44 @@ class RenderStudio(QMainWindow):
                                 "To show another one, change the wire in the Workbench and press Refresh on the Model cell.")
         return True
 
+    def attach_workbench(self, hook):
+        """The tab of a Visualize block in a Workbench project.  `hook` answers model() -> {"name", "kind", "data", "hash"} of the part / assembly wired into the block's Model cell
+        (or None), same(item) -> True when the project already has that model, take(item) -> True when the model was taken in place."""
+        self.wb = hook
+        self.block_model = True
+        bt = getattr(self, "bar_buttons", {}).get("import")
+        if bt is not None:
+            bt.setText("Import")
+            bt.setToolTip("Takes the part or assembly wired into this block's Model cell, or reads it again after it changed. The sun, picture and output settings stay; the cameras, looks, floor and spot light start again.")
+        for a in (getattr(self, "a_save", None), getattr(self, "a_save_as", None)):
+            if a is not None:
+                a.setVisible(False)                          # (the project saves this block: there is no Visualize project of its own to make)
+        self.show_state()
+
+    def import_linked(self):
+        """Import in a Workbench block: the source is the part / assembly wired into the Model cell, so nothing is asked about where it comes from."""
+        try:
+            item = self.wb.model()
+        except Exception as ex:                              # noqa: BLE001
+            self.statusBar().showMessage(f"The wired model could not be read: {ex}")
+            return False
+        if item is None:
+            self.statusBar().showMessage("Nothing to import yet: wire a Part or an Assembly that has something in it into this block's Model cell, then press Import.")
+            return False
+        if self.proj is not None and self.wb.same(item):
+            self.statusBar().showMessage(f"{item['name']} is already the model: nothing changed.")
+            return False
+        if self.proj is not None:
+            r = QMessageBox.question(self, "Import", f"Take the new version of {item['name']}?\n\nThe sun, the picture and video settings and the output folder stay. The cameras, the looks, "
+                                     "the floor and the spot light start again, because they depend on the size and the bodies of the model.")
+            if r != QMessageBox.StandardButton.Yes:
+                return False
+        return bool(self.wb.take(item))
+
     def import_source(self):
         """Choose the model: a part / assembly that is open in the program (as it is on screen, saved or not), or a file."""
+        if self.wb is not None:
+            return self.import_linked()
         if self.block_locked():
             return False
         tabs = self.open_tabs()
@@ -1838,6 +1878,8 @@ class RenderStudio(QMainWindow):
         """Saves the project folder: visualize.json + its own copy of the model + the output folder.  Nothing links back to the original."""
         if self.proj is None:
             return False
+        if as_new and self.wb is not None:
+            return self.save_copy()
         self.pull_from_controls()
         folder = self.proj_path
         fresh = as_new or not folder
@@ -1875,6 +1917,24 @@ class RenderStudio(QMainWindow):
         self.set_title()
         self.statusBar().showMessage(f"Saved {folder}")
         self.refresh_bar()
+        return True
+
+    def save_copy(self):
+        """Save As in a Workbench block: a copy of the project folder (the pictures and videos too) goes where the person says; the block stays as it is."""
+        if not self.save_project():
+            return False
+        start = os.path.join(os.path.dirname(self.proj_path), os.path.basename(self.proj_path))
+        folder, _ = QFileDialog.getSaveFileName(self, "Save a copy of the Visualize project (a folder; the block stays as it is)", start, "Visualize project (*.gpv)")
+        if not folder:
+            return False
+        if not folder.lower().endswith(vp.EXT):
+            folder += vp.EXT
+        try:
+            shutil.copytree(self.proj_path, folder, dirs_exist_ok=True)
+        except OSError as ex:
+            QMessageBox.warning(self, "Visualize", f"Could not save the copy: {ex}")
+            return False
+        self.statusBar().showMessage(f"A copy was saved to {folder}. The project keeps its own.")
         return True
 
     def ask_save(self):

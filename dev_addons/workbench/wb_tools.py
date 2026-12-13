@@ -432,7 +432,7 @@ class TrussAdapter(FileToolAdapter):
         tab.project.touch(node.id, self.first_cell)
         tab.project.set_ready(node.id, self.first_cell, True)
         if rep.get("first"):
-            tab.note(f"{node.label} {node.title}: sketch '{rep['name']}' taken from the wired part." + (f" It has more sketches ({', '.join(rep['others'])}): open the truss and use Import source... to pick another." if rep["others"] else ""))
+            tab.note(f"{node.label} {node.title}: sketch '{rep['name']}' taken from the wired part." + (f" It has more sketches ({', '.join(rep['others'])}): open the truss and tick them in Sketches in this truss to add their lines." if rep["others"] else ""))
         elif rep.get("missing_lines"):
             tab.note(f"{node.label} {node.title}: members whose sketch line is gone: " + ", ".join(rep["missing_lines"]) + ".")
         return None
@@ -1011,6 +1011,8 @@ class VisualizeAdapter(FileToolAdapter):
             if self._why:
                 tab.say(self._why)
             return None
+        if hasattr(w, "attach_workbench"):
+            w.attach_workbench(VisualizeHook(tab, node, self))
         if not had_tab:
             m = node.data.get("model") or {}
             if item is not None and m.get("pending") and m.get("hash") != item["hash"] and hasattr(w, "replace_block_model"):
@@ -1120,6 +1122,29 @@ class VisualizeAdapter(FileToolAdapter):
         else:
             self.write(node, p)
         return p
+
+
+class VisualizeHook:
+    """What the Visualize window of a block asks the Workbench: the part / assembly wired into the Model cell, whether the project already has it, and taking it in place."""
+
+    def __init__(self, tab, node, adapter):
+        self.tab, self.node, self.adapter = tab, node, adapter
+
+    def model(self):
+        return self.adapter.model_item(self.tab, self.node)
+
+    def same(self, item):
+        return (self.node.data.get("model") or {}).get("hash") == item["hash"]
+
+    def take(self, item):
+        w = self.tab.editor_of(self.node.id)
+        if w is None or not hasattr(w, "replace_block_model"):
+            return False
+        ok = self.adapter.take(self.tab, self.node, w, item)
+        if ok:
+            self.tab.project.mark_refreshed(self.node.id, "model")       # the Model cell has the wired model now (the tab is read back into the block by the next save)
+            self.tab.scene.refresh()
+        return ok
 
 
 class AnnotatorAdapter(nodes.Adapter):

@@ -216,9 +216,9 @@ ok(V.data["model"]["src"] == PART.id and V.data["model"]["hash"] == ad.hash_of(b
 ok(W.sync_editors() == [] and not w.is_dirty(), "reading it back again is not a change")
 n_files = len(folder_files(V))
 
-# the tab cannot take another model
+# the tab cannot take another model: Import reads the wire (nothing to choose); with the same model it changes nothing
 MSGS.clear()
-ok(w.import_source() is False and any("wired into its Model cell" in t for t in MSGS) and w.src_name == "Bar", "Import source in the tab says the wire decides (and changes nothing)")
+ok(w.import_source() is False and "already the model" in w.statusBar().currentMessage() and not MSGS and w.src_name == "Bar", "Import in the tab reads the wire: the same model, nothing changed, nothing asked")
 ok("Model cell" in w.bar_buttons["update"].toolTip(), "and Update from original says where the model comes from")
 ok("NOT kept in the project file" in w.o_folder.text(), "the output folder line says the renders are not kept in the project file")
 

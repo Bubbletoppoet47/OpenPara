@@ -1593,7 +1593,21 @@ class TrussTab(QWidget):
         self.refresh_all()
         self.say("New truss. Press Import source... to copy a sketch into it.")
 
+    def save_copy(self):
+        """Save As in a Workbench block: a copy of the truss goes into a .truss folder the person picks; the block keeps its own truss and this tab stays on it."""
+        start = os.path.join("", (self.p["name"] or "Truss") + ".truss")
+        path, _ = QFileDialog.getSaveFileName(self, "Save a copy of the truss (a folder; the block stays as it is)", start, "Truss project (*.truss)")
+        if not path:
+            return False
+        if not path.lower().endswith(".truss"):
+            path += ".truss"
+        tc.save(self.p, path)
+        self.say(f"A copy of the truss was saved to {path}. The project keeps its own truss.")
+        return True
+
     def save(self, as_new=False):
+        if as_new and self.wb is not None:
+            return self.save_copy()
         path = self.path
         if as_new or not path:
             start = (self.path or self.p["name"] + ".truss")
@@ -1630,10 +1644,17 @@ class TrussTab(QWidget):
         """The tab of a Truss Generator block in a Workbench project.  `hook` answers: sketch_choices() -> [(label, doc JSON text, sketch id)] of the sketches of the Part wired into the
         block, take_text() -> the wired Part's document (JSON text) or None, export_folder(start) -> the folder the person chose to export into (or "").  The Export button then asks
         for a folder (the project's own folder is a temporary one), and Update from original reads the wired part."""
-        if self.wb is None:
-            self.btn_import.setToolTip(self.btn_import.toolTip() + " In the Workbench the sketches of the Part wired into this block are listed first.")
         self.wb = hook
-        self.btn_refresh.setToolTip("Read the sketch again from the Part wired into this block (or from the project's sketch.gpd when none is wired). Members, joints and profiles stay; new configurations are built.")
+        self.btn_import.setText("Import")
+        self.btn_import.setToolTip("Take the sketch of the Part wired into this block's Sketch cell, or read it again when the truss has one (members, joints and profiles stay; new configurations are built).")
+        if not self.p.get("sketch"):                             # the first time the block is opened with a part wired: its sketch is taken (a part with several is asked about by Import)
+            try:
+                text = hook.take_text()
+                if text is not None and len(tc.sketch_ids(text)) == 1:
+                    self.import_doc(text)
+            except Exception as ex:                              # noqa: BLE001
+                self.say(f"The wired part could not be read: {ex}")
+        self.update_empty()
 
     def sketch_choices(self):
         """[(label, doc JSON text, sketch id or None)] for every sketch of the wired Part (in the Workbench) and in an open part tab."""
@@ -1650,7 +1671,22 @@ class TrussTab(QWidget):
                     out.append((f"Tab: {e['title']}" + (f" - {nm}" if len(e["sketches"]) > 1 else ""), e["doc"], sid))
         return out
 
+    def import_linked(self):
+        """Import in a Workbench block: the source is the Part wired into the block's Sketch cell, so nothing is asked about where it comes from (a part with several
+        sketches is asked which one, once).  With a sketch already in the truss it is read again from the same part: members, joints and profiles stay."""
+        try:
+            text = self.wb.take_text()
+        except Exception as ex:                                # noqa: BLE001
+            return self.say(f"The wired part could not be read: {ex}")
+        if text is None:
+            return self.say("Nothing to import yet: wire a Part that has a sketch into this block's Sketch cell, then press Import.")
+        if self.p.get("sketch"):
+            return self.refresh_from_wired(text)
+        return self.import_doc(text)
+
     def import_menu(self):
+        if self.wb is not None:
+            return self.import_linked()
         if not self.need_folder("Importing a sketch puts a copy of it in the truss."):
             return
         choices = self.sketch_choices()
@@ -1769,7 +1805,7 @@ class TrussTab(QWidget):
             self.select_first()
         self.refresh_all()
         if rep.get("first"):
-            more = f" The part has more sketches ({', '.join(rep['others'])}): Import source... picks another one." if rep["others"] else ""
+            more = f" The part has more sketches ({', '.join(rep['others'])}): tick them in Sketches in this truss to add their lines." if rep["others"] else ""
             self.say(f"Sketch '{rep['name']}' taken from the wired part. Every line is a member: give each a profile and it appears in the 3D view." + more)
         else:
             self.say(self.refresh_report(rep))
@@ -1840,7 +1876,12 @@ class TrussTab(QWidget):
         """The guidance page while the truss has no sketch; the working view once it has one."""
         have = bool(self.p.get("sketch")) or self.src is not None
         self.stack.setCurrentWidget(self.body if have else self.empty)
-        if self.path:                                        # the folder exists: the next step is the sketch
+        if self.wb is not None:                              # in a Workbench block the link is the source and the block is the project: no project to make, nothing to choose
+            self.empty.set_text("Import the sketch", "The sketch comes from the Part wired into this block's Sketch cell. Wire a Part that has a sketch into it, then press Import.")
+            self.empty.buttons[0].setVisible(False)
+            self.empty.buttons[1].setText("Import")
+            ui_kit.primary(self.empty.buttons[1])
+        elif self.path:                                      # the folder exists: the next step is the sketch
             self.empty.set_text("Import a sketch", "The project folder is made. Import the sketch whose lines become the members: from a part "
                                 "that is open in a tab, or from a part file.")
             self.empty.buttons[0].setVisible(False)
@@ -1854,6 +1895,9 @@ class TrussTab(QWidget):
         # one place for each command: while the guidance page is up IT has New project / Import source, so the bar does not repeat them
         for w_ in (self.btn_new, self.btn_import, self.btn_refresh, self.btn_export, self.btn_sketch):
             w_.setVisible(have)
+        if self.wb is not None:                              # (Import does what New project and Update from original do: the block is the project, the wire is the source)
+            self.btn_new.setVisible(False)
+            self.btn_refresh.setVisible(False)
 
     def config_changed(self, *a):
         if self.busy or not self.src:
