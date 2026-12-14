@@ -47,8 +47,28 @@ The picture on a card is the section itself, drawn by the same code that builds 
 
 - **Pipe, W shapes, channels, angles, IPE, HEB:** published tables (ASME B36.10 for pipe; AISC tables for W shapes, channels and angles; the standard IPE / HEB tables). `test_truss_lib.py` checks the pipe numbers and the drawn **areas** of W shapes, channels, tees, angles and IPE against the published areas (HEB: no area was at hand, so only the dimensions are from the table).
 - **Rolled steel shapes are drawn with parallel flanges and no root fillets** (an American standard channel really has tapered flanges, which the average thickness stands for). The drawn area is therefore **a little under the published one: W shapes and tees within 2.2 %, channels 1.9 %, angles 2 %, IPE up to 4.9 %**. Strength numbers should come from the tables, not from these pictures.
-- **T-slot sections are an approximation**: the slot, pocket, bore and the hollow between cells are **drawn to match the published cross-section area and the second moments of area (both axes)** of the real section, because the makers' drawings (slot depth, bore and so on) were not available. Checked against 80/20 and metric framing figures: 2020, 2040, 3060, 4040, 4080, 4545, 1010, 1020, 1515 and 1530 all within **1.1 %** on area and **0.7 %** on each moment of area. Every T-slot section is **one piece with webs of at least 0.8 mm** (an earlier fit matched the numbers but left pieces unattached, so a connected section was made a condition of the fit). The slot opening and the bore are the usual ones for each series (part from memory), so **the picture is close to the real extrusion, not a copy of its drawing**; **3030 has no published figure to check, its numbers follow the 3060 fit** (area 311 mm2), and the cards say so.
+- **T-slot sections** are drawn from two dimensioned drawings (the 80/20 1010 and a metric 3030) and fitted to the published figures for the rest: see "The T-slot sections (TRS-9)" below. Within 1.0 % on area and each moment of area for the single sizes, 4080 and 1530; the double sizes 1020, 2040 and 3060 are up to 3.4 % over in area and 5.5 % over about the weak axis.
 - **Fixing a T-slot to another member:** another member that butts on a T-slot, channel or I-beam is cut to the **outside rectangle** of it (the square end sits on the face, not in the slot or between the flanges). Angle and tee are cut to their own shape.
+
+## The T-slot sections (TRS-9)
+
+The first drawing of the T-slots (TRS-5) was fitted to the published area and stiffness only, so its webs tapered and each corner had a round hole. Ian's two drawings (Mon 08:07) showed what a real section does: **every diagonal web is a strip of one thickness at 45 degrees, and the pocket walls beside it are its faces, so they are parallel.** The section is built from that:
+
+- Each face: a throat (slot opening) through the lips, lips with rounded tips, a pocket under them whose 45-degree walls (the web faces) end in a flat floor, filleted inside corners (`ri`), a rounded outer corner (`rc`).
+- A bore in each cell; a square cavity in each outer corner where the series has one (3030: 3.8 mm with 1.5 mm walls, from the drawing; 4545).
+- Between two cells, one **octagonal chamber**: the two closed pockets of the faces they share, joined (its 45-degree walls are web faces, so it has the web's thickness to the pockets by construction).
+- 1010 (25.4, slot 6.35, lip 2.21, pocket 14.83, floor 8.30 below the face, web 2.21, bore 5.21, corner R 2.13) and 3030 (slot 8.2, pocket 16.5, bore 6.8, web about 2) follow the drawings: laid over them, the outline sits on the drawing's line (`9-t-slot-over-the-drawings.png`; the 2-degree slope of the 1010's floor and the little hook at the lip tips are not drawn). The other series use the same construction with lip, depth and web fitted to the 80/20 area and second moments of area, starting from the drawings scaled to the cell size.
+- `9-t-slot-now-and-new.png`: all eleven sections, the old drawing and the new one side by side; `10-t-slot-cards.png`: the two cards at the size they have in the program.
+
+| Section | Area | I strong axis | I weak axis |
+|---|---|---|---|
+| 2020, 3030, 4040, 4545, 1010, 1515 | within 0.8 % | within 0.9 % | same as the strong axis (square sections) |
+| 4080, 1530 | within 0.3 % | within 1.0 % | within 0.9 % |
+| 1020, 2040, 3060 | +2.3, +3.4, +2.6 % | +1.3, -0.2, -1.0 % | +5.5, +4.9, +4.8 % |
+
+The three double sizes are heavier than published because a chamber with walls as thin as the published weight asks for broke into the side walls (walls of 0.1 to 0.5 mm, found by Ian on the first pictures); the sections keep at least 0.8 of the web everywhere instead (measured: 1.0 of it). The 1010's published area and stiffness are those of the 1010-S page (0.437 in2, 0.0463 in4): the drawing agrees with that one, not with the plain 1010 (0.0442 in4). The centre bore of the 1010 and 1020 is 5.21 mm (the datasheet's Ø.205), where the first drawing had 4.2.
+
+**Old projects:** a T-slot saved before has a `corner` among its numbers and is drawn as it was. Opened in the profile box it shows the numbers of the nearest new size, and the first edit stores them.
 
 ## What was not built (shapes drawn in the boards as "later")
 
@@ -60,4 +80,4 @@ Oval tube, hex bar, zee, lipped channel (purlin), V-slot, strut channel, slotted
 
 ## Pictures
 
-`5-built-tube-and-pipe.png`, `6-built-t-slot-with-detail.png`, `7-built-structural.png`: the profile box as built (offscreen, on a Linux machine). `8-t-slot-sections.png`: the eleven T-slot sections as drawn.
+`5-built-tube-and-pipe.png`, `6-built-t-slot-with-detail.png`, `7-built-structural.png`: the profile box as built (offscreen, on a Linux machine). `8-t-slot-sections.png`: the eleven T-slot sections as first drawn (TRS-5); `9-t-slot-now-and-new.png`, `9-t-slot-over-the-drawings.png`, `10-t-slot-cards.png`: the parallel-web sections (TRS-9).
