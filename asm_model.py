@@ -15,6 +15,7 @@ import os
 
 import numpy as np
 
+import asm_cfg_follow
 import cfg_ids
 import naming as nmg
 import refgeo
@@ -1432,6 +1433,7 @@ def _cfg_delete(self, name):
     if name == self.cfg["active"]:
         self.cfg_apply(next(n for n in self.cfg["names"] if n != name))
     cfg_ids.drop(self.cfg, name)
+    asm_cfg_follow.drop_row(self.cfg, name)                  # a row deleted by hand is not made again by the part it followed
     self.cfg["names"].remove(name)
     self.cfg["cells"].pop(name, None)
 
@@ -1446,6 +1448,9 @@ def _cfg_rename(self, name, new):
     self.cfg["cells"][new] = self.cfg["cells"].pop(name, {})
     if self.cfg["active"] == name:
         self.cfg["active"] = new
+    fol = self.cfg.get("follow")
+    if fol and name in fol:                                  # the row still follows what it followed (by hand, so the part's later renames leave its name alone)
+        fol[new] = fol.pop(name)
 
 
 def _cfg_add_col(self, key):

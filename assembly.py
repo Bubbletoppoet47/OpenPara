@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDi
                              QListWidget, QMainWindow, QMenu, QMessageBox, QPushButton, QRadioButton, QButtonGroup, QTabWidget,
                              QSizePolicy, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QInputDialog, QTableWidget, QTableWidgetItem, QHeaderView, QComboBox)
 
+import asm_cfg_follow
 import asm_links as al
 import asm_measure
 import asm_model as am
@@ -1571,9 +1572,10 @@ class AssemblyWindow(QMainWindow):
                         self.say(f"{os.path.basename(f)} could not be opened.")
                         continue
                 c = self.asm.add_component(f, fixed=not self.asm.components)
-            try:                                    # a part / assembly with several configurations gets its choosing column at once
+            try:                                    # a part / assembly with several configurations gets its choosing column at once, and a row for each of its configurations
                 if len(self.asm.part_cfgs_fn(c) or []) > 1:
                     self.asm.cfg_add_col("c:" + c["id"])
+                    self.follow_configs(only={c["id"]}, fresh={c["id"]}, snapshot=False)
             except Exception:
                 pass
             d = self.part_doc(c)
@@ -1874,6 +1876,43 @@ class AssemblyWindow(QMainWindow):
         box.exec()
         return box.clickedButton() is yes
 
+    def follow_configs(self, only=None, fresh=(), linked_only=False, snapshot=True):
+        """The rows of the configuration table follow the configurations of the parts (asm_cfg_follow.py): one row per configuration of a part, with the same name, setting that
+        component's column to it.  linked_only: only the components that follow a part in the Workbench.  snapshot: one undo step when something changes (False when the caller made
+        one).  -> the report of asm_cfg_follow.follow, or None when nothing changed."""
+        a = self.asm
+        a.cfg_capture()
+        comps = [c for c in a.components if not c.get("derived")]
+        if linked_only:
+            comps = [c for c in comps if am.is_embedded(c.get("path", "")) and (a.parts.get(am.embed_key(c["path"])) or {}).get(al.LINK)]
+
+        def part_cfg_of(c):
+            d = self.part_base(c)
+            return d.cfg if d is not None else None
+        trial = copy.deepcopy(a.cfg)
+        rep = asm_cfg_follow.follow(trial, comps, part_cfg_of, only, fresh)
+        if trial == a.cfg:
+            return None
+        if snapshot:
+            self.snapshot()
+        a.cfg.clear()
+        a.cfg.update(trial)
+        self.doc_memo.clear()
+        try:
+            self.cfg_panel.refresh()
+        except Exception:                                    # noqa: BLE001
+            pass
+        bits = []
+        if rep["added"]:
+            bits.append("configurations added: " + ", ".join(rep["added"]))
+        if rep["renamed"]:
+            bits.append("renamed with the part: " + ", ".join(f"{o} to {n}" for o, n in rep["renamed"]))
+        if rep["gone"]:
+            bits.append("no longer in the part: " + ", ".join(rep["gone"]))
+        if bits:
+            self.say("The configuration table follows its parts - " + "; ".join(bits) + ".")
+        return rep
+
     def link_rebuild(self, ask=True):
         """Renews the copies of the linked parts that changed.  ask: ask first (coming back to the tab); a "Not now" is remembered, so the same change is not asked about again.
         One undo step.  -> True when the copies were renewed."""
@@ -1900,6 +1939,7 @@ class AssemblyWindow(QMainWindow):
         self.mesh_cache.clear()
         self.part_cache = {k: v for k, v in self.part_cache.items() if not (isinstance(k, tuple) and k and k[0] == "embedded")}
         replaced = self.close_copy_edits(done)
+        self.follow_configs(linked_only=True, snapshot=False)         # a configuration the part gained, renamed or lost
         try:
             self.link_hook.pulled(self)
         except Exception:                                        # noqa: BLE001

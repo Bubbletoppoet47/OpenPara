@@ -231,8 +231,9 @@ ok(cfg_ids_of := ci.ids_of(sub.cfg), f"the sub-assembly of the truss has ids ({c
 PID = d0.cfg_ids()["Wide"]                                    # the id the part gave its configuration Wide
 ok(sub.cfg["names"] == ["Default", "Wide"] and ci.ids_of(sub.cfg) == {"Default": "legacy:Default", "Wide": PID} and PID.startswith("c"), "the truss's sub-assembly has the part's configurations with the part's ids")
 sw.snapshot()
-sw.asm.cfg_add("Wide")                                       # a row of the assembly's own table: the component in the truss's Wide configuration
-sw.asm.cfg_set_cell("Wide", f"c:{cid_}", "Wide") if f"c:{cid_}" in sw.asm.cfg["cols"] else (sw.asm.cfg_add_col(f"c:{cid_}"), sw.asm.cfg_set_cell("Wide", f"c:{cid_}", "Wide"))
+if "Wide" not in sw.asm.cfg["names"]:                          # a row of the assembly's own table: the component in the truss's Wide configuration (the table already has it since CFG-2)
+    sw.asm.cfg_add("Wide")
+    sw.asm.cfg_set_cell("Wide", f"c:{cid_}", "Wide") if f"c:{cid_}" in sw.asm.cfg["cols"] else (sw.asm.cfg_add_col(f"c:{cid_}"), sw.asm.cfg_set_cell("Wide", f"c:{cid_}", "Wide"))
 sw.asm.cfg_apply("Wide")
 sw.doc_memo.clear()
 ok(c.get("config") == "Wide" and c.get("config_id") == PID, f"the component is in the truss's Wide configuration and knows its id ({c.get('config')}, {c.get('config_id')})")
@@ -263,8 +264,9 @@ ok(asm is not None and asm["cfg"]["names"] == ["Default", "Wider"] and ci.ids_of
 sw2 = W.open_cell(nA.id, "geometry")
 c = sw2.asm.components[0]
 done = sw2.link_rebuild(ask=False)
-ok(sw2.asm.cfg["cells"]["Wide"][f"c:{cid_}"] == "Wider", f"the row of the assembly's table follows the rename ({sw2.asm.cfg['cells']['Wide']})")
-sw2.asm.cfg_apply("Wide")
+rows = [n for n in sw2.asm.cfg["names"] if sw2.asm.cfg["cells"].get(n, {}).get(f"c:{cid_}") == "Wider"]
+ok(len(rows) == 1 and not any(sw2.asm.cfg["cells"].get(n, {}).get(f"c:{cid_}") == "Wide" for n in sw2.asm.cfg["names"]), f"the row of the assembly's table follows the rename (rows setting the truss to Wider: {rows})")
+sw2.asm.cfg_apply(rows[0])
 sw2.doc_memo.clear()
 ok(c.get("config") == "Wider" and c.get("config_id") == PID, f"the component is in Wider, the same configuration ({c.get('config')}, {c.get('config_id')})")
 XW2 = comp_x(sw2, c)

@@ -15,6 +15,7 @@ import copy
 import json
 import os
 
+import asm_cfg_follow
 import asm_links as al
 import wb_nodes as nodes
 import wb_project as wp
@@ -261,16 +262,19 @@ class AssemblyAdapter(DocAdapter):
         w = tab.editor_of(node.id)
         if w is not None and hasattr(w, "link_rebuild"):
             w.link_rebuild(ask=False)
+            if hasattr(w, "follow_configs"):                     # the table's rows follow the configurations of the linked parts (also when no part changed: a first time)
+                w.follow_configs(linked_only=True)
             return None
         tab.sync_editors(skip={node.id})
         obj = node.data.get(self.key)
         if obj is None:
             return None
         ren = {}
-        if al.pull(obj.get("parts") or {}, link_sources_of(tab, node), ren):
-            if ren:                                              # a configuration the part renamed: the components (and the table's rows) that use it keep using it
-                import asm_model as am
-                al.follow(obj.get("components") or [], obj.get("cfg") or {}, ren, lambda c: am.embed_key(c["path"]) if am.is_embedded(c.get("path", "")) else None)
+        import asm_model as am
+        pulled = al.pull(obj.get("parts") or {}, link_sources_of(tab, node), ren)
+        if ren:                                                  # a configuration the part renamed: the components (and the table's rows) that use it keep using it
+            al.follow(obj.get("components") or [], obj.get("cfg") or {}, ren, lambda c: am.embed_key(c["path"]) if am.is_embedded(c.get("path", "")) else None)
+        if self.follow_configs(obj) or pulled:
             st = tab.node_state.get(node.id)
             if st and "base" in st:                              # it was opened once: its file and the state it was read at are what the data is now (else the next reading takes the old file)
                 self.materialize(tab, node)
@@ -278,6 +282,25 @@ class AssemblyAdapter(DocAdapter):
             tab.project.touch(node.id, "geometry")
             tab.project.set_ready(node.id, "geometry", bool(self.ready_of(tab, node, None, obj)))
         return None
+
+    @staticmethod
+    def follow_configs(obj):
+        """The table of an assembly nobody has open follows the configurations of its linked parts (asm_cfg_follow.py).  -> True when it changed."""
+        import asm_model as am
+        parts, cfg = obj.get("parts") or {}, obj.get("cfg")
+        if not cfg:
+            return False
+
+        def ent_of(c):
+            return parts.get(am.embed_key(c["path"])) if am.is_embedded(c.get("path", "")) else None
+        comps = [c for c in obj.get("components") or [] if not c.get("derived") and (ent_of(c) or {}).get(al.LINK)]
+
+        def part_cfg_of(c):
+            ent = ent_of(c)
+            return (ent.get(al.field_of(ent)) or {}).get("cfg") if ent else None
+        before = copy.deepcopy(cfg)
+        asm_cfg_follow.follow(cfg, comps, part_cfg_of)
+        return cfg != before
 
     def export(self, tab, node, folder):
         """The assembly as a .gpa of its own: the links point into THIS project, so a file written out has none."""

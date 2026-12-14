@@ -4,6 +4,7 @@ from PyQt6.QtGui import QBrush, QColor, QFont
 from PyQt6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QMessageBox,
                              QPushButton, QSlider, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+import asm_cfg_follow
 import material_look
 import unitctl
 
@@ -34,6 +35,11 @@ class ConfigPanel(QWidget):
         b = QPushButton("Add Configuration")
         b.clicked.connect(self.add_config)
         row.addWidget(b)
+        if noun == "assembly":
+            b = QPushButton("Add Rows for Parts")
+            b.setToolTip("Add a row for each configuration of the parts in this assembly, with the same name, that sets the part's column to it.  Rows and cells that are there stay as they are.")
+            b.clicked.connect(self.follow_parts)
+            row.addWidget(b)
         self.col_btn = QPushButton("Add Column")
         self.col_btn.setToolTip("Put a global, a dimension or a suppress switch in the table")
         self.col_menu = QMenu(self.col_btn)
@@ -85,9 +91,10 @@ class ConfigPanel(QWidget):
         self.tree.clear()
         root = QTreeWidgetItem(self.tree, [self.title()])
         root.setExpanded(True)
+        gone = asm_cfg_follow.gone_rows(c) if self.noun == "assembly" else {}
         for n in c["names"]:
             act = n == c["active"]
-            it = QTreeWidgetItem(root, [("✔  " if act else "      ") + f"{n} [{self.owner.title().rsplit('.', 1)[0]}]"])
+            it = QTreeWidgetItem(root, [("✔  " if act else "      ") + f"{n} [{self.owner.title().rsplit('.', 1)[0]}]" + ("  (no longer in the part)" if n in gone else "")])
             it.setData(0, Qt.ItemDataRole.UserRole, n)
             if act:
                 f = it.font(0)
@@ -108,6 +115,11 @@ class ConfigPanel(QWidget):
                 f.setBold(True)
                 it.setFont(f)
                 it.setBackground(QBrush(QColor("#e1ecfb")))
+            if n in gone:
+                f = it.font()
+                f.setItalic(True)
+                it.setFont(f)
+                it.setToolTip("This configuration is no longer in the part it followed.  The row stays until you delete it.")
             t.setItem(r, 0, it)
             for j, k in enumerate(cols):
                 self.fill_cell(r, 1 + j, n, k, c["cells"].get(n, {}).get(k))
@@ -228,6 +240,10 @@ class ConfigPanel(QWidget):
             return
         self.owner.config_changed()
         self.owner.say(f"Configuration {name} is active.")
+
+    def follow_parts(self):
+        if self.owner.follow_configs() is None:
+            self.owner.say("The table already has a row for every configuration of its parts.")
 
     def add_config(self, copy_of=None):
         name, ok = QInputDialog.getText(self, "Add Configuration", "Name:", text=f"Config{len(self.m.cfg['names']) + 1}")
