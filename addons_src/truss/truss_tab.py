@@ -1498,6 +1498,24 @@ class TrussTab(QWidget):
         self.mroll = QLineEdit("0")
         self.mroll.setToolTip("Turn the profile about the member's axis, degrees")
         self.mroll.editingFinished.connect(self.member_edited)
+        self.mcrimp = QCheckBox("Crimped ends")
+        self.mcrimp.setToolTip("Flatten both ends of this round tube or pipe: each end lofts from the round into an oval over the crimp length, and is Conform Connect on the member it sits on (the loft is cut "
+                               "where it meets that member, nothing is extruded beyond it). The flat lies across the plane of the sketch; Turn rolls it. Round tube and pipe profiles only.")
+        self.mcrimp.toggled.connect(self.member_edited)
+        self.crimp_edits = {}
+        cf = QFormLayout()
+        cf.setContentsMargins(18, 0, 0, 0)
+        for k_, label_, tip_ in (("len", "Crimp length", "How long the loft from the round tube to the flat end is"),
+                                 ("w", "End width", "Width of the flat end, across the plane of the sketch"),
+                                 ("h", "End thickness", "Thickness of the flat end, out of the plane of the sketch")):
+            e_ = QLineEdit()
+            e_.setToolTip(f"{tip_}, {unitctl.length_unit()}. Empty = automatic (sized from the pipe's outside diameter).")
+            e_.editingFinished.connect(self.member_edited)
+            self.crimp_edits[k_] = e_
+            cf.addRow(label_, e_)
+        self.crimp_box = QWidget()
+        self.crimp_box.setLayout(cf)
+        self.crimp_box.hide()
         self.stock = QLabel("")
         self.stock.setWordWrap(True)
         f = QFormLayout()
@@ -1506,6 +1524,8 @@ class TrussTab(QWidget):
         f.addRow("Offset", self.moff)
         f.addRow("Turn", self.mroll)
         ml.addLayout(f)
+        ml.addWidget(self.mcrimp)
+        ml.addWidget(self.crimp_box)
         ml.addWidget(self.stock)
         self.end_ed = {"start": EndEditor("Start"), "end": EndEditor("End")}
         for e_, w_ in self.end_ed.items():
@@ -2357,6 +2377,7 @@ class TrussTab(QWidget):
             if not m:
                 self.mname.setText("")
                 self.stock.setText("")
+                self.load_crimp(None)
                 for w_ in self.end_ed.values():
                     w_.load(None)
                 return
@@ -2365,9 +2386,31 @@ class TrussTab(QWidget):
             self.mref.setCurrentIndex(max(0, self.mref.findData(m.get("ref", "center"))))
             self.moff.setText(disp(m.get("offset", "0")))
             self.mroll.setText(str(m.get("roll", 0)))
+            self.load_crimp(m)
             self.show_joints(m)
         finally:
             self.busy = False
+
+    def load_crimp(self, m):
+        """The Crimped ends check box and its sizes for member m (None: no member)."""
+        c = (m or {}).get("crimp") or {}
+        on = bool(c.get("on"))
+        auto = None
+        if m is not None:
+            try:
+                auto = tc.crimp_auto(self.p, m, self.src.names(self.config) if self.src else {})
+            except Exception:                                    # noqa: BLE001 - a name that is not known (yet): no automatic sizes to show
+                auto = None
+        was, self.busy = self.busy, True
+        try:
+            self.mcrimp.setChecked(on)
+            self.mcrimp.setEnabled(m is not None and (auto is not None or on))           # round tube and pipe only; a member that has it on can always switch it off
+            self.crimp_box.setVisible(on)
+            for k, e_ in self.crimp_edits.items():
+                e_.setText(disp(c.get(k, "")) if str(c.get(k, "")).strip() else "")
+                e_.setPlaceholderText(f"automatic ({udisp(auto[k])})" if auto else "automatic")
+        finally:
+            self.busy = was
 
     def joint_texts(self, m, end):
         """(what Automatic / No Cut came to in a few words, the sentence for a joint that names its member, the warning) for this end of member m in the current configuration."""
@@ -2405,6 +2448,8 @@ class TrussTab(QWidget):
                 result += f"\nIt will also sit on {a_to} once that has a profile."
         elif r["kind"] == "conform":
             brief, result = f"conform on {tgt}", f"This end is shaped to fit {face} of {tgt}."
+            if info.get("crimp"):
+                brief, result = brief + ", crimped", f"This end is crimped flat and shaped to fit {face} of {tgt}: the loft is cut where it meets {tgt}."
             if wait and a_to:
                 result += f"\nIt will also sit on {a_to} once that has a profile."
         elif info.get("group"):
@@ -2467,6 +2512,12 @@ class TrussTab(QWidget):
             m["roll"] = float(self.mroll.text() or 0)
         except ValueError:
             m["roll"] = 0.0
+        sizes = {k: store(e_.text()) for k, e_ in self.crimp_edits.items()}
+        if self.mcrimp.isChecked() or any(sizes.values()):               # switched off keeps the sizes that were typed, for when it is switched on again
+            m["crimp"] = {"on": self.mcrimp.isChecked(), **sizes}
+        else:
+            m.pop("crimp", None)
+        self.crimp_box.setVisible(self.mcrimp.isChecked())
         self.touch()
         self.refresh_all()
 

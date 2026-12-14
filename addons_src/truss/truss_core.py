@@ -10,7 +10,9 @@ A project is one JSON-able dict (the folder `<name>.truss/` holds it as project.
     member = {"id": "m1", "name": "Top chord", "line": <sketch line id>, "profile": None | a profile id,       # there is no default: a member with no profile is not built
               "ref": "center" | "left" | "right",     # what the sketch line is: the centreline, or the left / right face (looking start -> end)
               "offset": "0",                          # the line is this far from that reference, across the member (mm, + = to the left)
-              "roll": 0.0, "ends": {"start": joint, "end": joint}}
+              "roll": 0.0, "ends": {"start": joint, "end": joint},
+              "crimp": {"on": True, "len": "", "w": "", "h": ""}}    # optional, round tube / pipe only: both ends crimped flat (a loft from the round to an oval, Conform Connect);
+                                                                       # an empty size is automatic (crimp_defaults); the oval's width lies in the plane of the sketch, "roll" turns it
     joint  = {"kind": "auto"}                                          # worked out from the sketch (see resolve_end)
            | {"kind": "free"}                                          # a square end at the joint point
            | {"kind": "butt" | "conform", "to": member id, "face": None | "left" | "right" | "start" | "end", "gap": "0",   # Butt Connect (flat) / Conform Connect (fits the curve)
@@ -663,6 +665,27 @@ def resolve_end(project, lines, m, end, names=None):
 
 
 # ---------------------------------------------------------------------------------------------------- one member
+CRIMP_FIELDS = ("len", "w", "h")
+
+
+def crimp_defaults(od):
+    """The crimp of a round tube of outside diameter od when nothing is typed: 1.6 od long, ending in an oval 1.41 od wide and 0.44 od thick.  (The ratios of a 2.00 in crimp to a
+    1.76 x 0.55 in oval on 1.25 in tube: the oval has about the circumference of the tube, as a crimp does.)"""
+    return {"len": 1.6 * od, "w": 1.408 * od, "h": 0.44 * od}
+
+
+def crimp_auto(project, m, names=None):
+    """The automatic crimp sizes {"len", "w", "h"} (mm) of member m, or None when its profile is not a round tube or pipe (or it has none)."""
+    prof = member_profile(project, m)
+    if prof is None or prof["kind"] != "round_tube":
+        return None
+    try:
+        od = num({**PROFILES["round_tube"][1], **prof.get("params", {})}["d"], names)
+    except TrussError:
+        return None
+    return crimp_defaults(od) if od > 0 else None
+
+
 class Geo:
     """A member's place in the truss for one configuration (before any trimming): the axis u, the side it calls left (nl = up x u) and the way it calls up.
     Up is the normal of the plane of its sketch, so a member drawn in a sketch is built exactly as it was in a flat truss, in that plane."""
@@ -690,6 +713,51 @@ class Geo:
         self.L0 = line["length"]
         self.angle = line["angle"]
         self._loc = None
+        self.crimp = self._crimp_of(m)
+
+    def _crimp_of(self, m):
+        """The crimp of a member with Crimped ends on, as {"len", "w", "h", "od", "t"} in mm (an empty field is the automatic size of crimp_defaults), or None."""
+        c = m.get("crimp")
+        if not isinstance(c, dict) or not c.get("on"):
+            return None
+        if self.prof["kind"] != "round_tube":
+            raise TrussError(f"{m['name']} has Crimped ends, which are for round tube and pipe; its profile is not one")
+        p = {k: num(v, self.names) for k, v in {**PROFILES["round_tube"][1], **self.prof.get("params", {})}.items()}
+        od, t = p["d"], max(p.get("t", 0.0), 0.0)
+        out = {"od": od, "t": t}
+        auto = crimp_defaults(od)
+        for k in CRIMP_FIELDS:
+            text = str(c.get(k) or "").strip()
+            out[k] = num(text, self.names) if text else auto[k]
+        if min(out["len"], out["w"], out["h"]) <= 0:
+            raise TrussError("the crimp length, end width and end thickness must be more than zero")
+        if out["w"] < out["h"] - 1e-9:
+            raise TrussError("the end width of a crimp must be at least its thickness (use Turn to put the flat the other way)")
+        if t > 0 and out["h"] / 2 - t < 0.2:
+            raise TrussError(f"the crimped end is too thin for the {t:.2f} mm wall: its thickness must be more than {2 * (t + 0.2):.2f} mm")
+        return out
+
+    def crimped(self, ts, te):
+        """The member from ts to te along its axis with both ends crimped: round tube between, and at each end a loft (as long as the crimp) to the flat oval, the width across the plane
+        of the sketch and the thickness out of it (Turn turns it).  The loft ends where the oval is; nothing is extruded past it - the joint cuts the loft where it meets the other member."""
+        from build123d import Plane, Rot, Solid, Wire
+        c = self.crimp
+        od, t, a, b = c["od"], c["t"], c["w"] / 2, c["h"] / 2
+        stations = [(ts, "e"), (ts + c["len"], "c"), (te - c["len"], "c"), (te, "e")]
+
+        def loft(shrink, pad):
+            secs = []
+            for i, (x, k) in enumerate(stations):
+                xx = x - pad if i == 0 else (x + pad if i == len(stations) - 1 else x)
+                pl = Plane.YZ.offset(xx)
+                secs.append(Wire.make_circle(od / 2 - shrink, pl) if k == "c" else Wire.make_ellipse(a - shrink, b - shrink, pl))
+            return Solid.make_loft(secs, ruled=True)
+        s = loft(0.0, 0.0)
+        if t > 0:
+            s = s - loft(t, 0.02)
+        if self.roll:
+            s = Rot(X=self.roll) * s
+        return self.frame_at(0.0) * s
 
     @property
     def loc(self):
@@ -879,13 +947,15 @@ class Member:
             out.append((j2, o2, plan2[1], plan2))
         return out
 
-    def cut_butt(self, solid, end, j, o, t, plan, S):
-        """The solid with this end cut to one member it sits on (flat on a face, or the saddle of a round pipe), and what the cut list says of it."""
+    def end_cutters(self, j, o, t, plan, S):
+        """What cuts this end to one member it sits on: ([solids to subtract, in order], [the solids the end first runs into], what the cut list says of the cut).
+        A flat face is one half-space; the saddle of a round pipe is the pipe (as if it ran on past its ends) and then everything beyond its axis."""
         g = self.g
         face, tt, flat, ang, toward = plan
         if flat is not None:                                                 # a flat face: cut on its plane
             P, out_n = flat
-            solid = solid - _halfspace_cutter(_plane_foot(P, out_n, g.point(t)), _mul(out_n, -1.0), S)        # centred where this member's axis meets the face, not at the other member's start
+            half = _halfspace_cutter(_plane_foot(P, out_n, g.point(t)), _mul(out_n, -1.0), S)        # centred where this member's axis meets the face, not at the other member's start
+            subtract, touch = [half], [half]
             saddle = False
             n_cut = out_n
         else:                                                                # round pipe: the curved saddle
@@ -898,14 +968,77 @@ class Member:
                     other = offset(other, amount=gap)
                 except Exception:
                     pass
-            solid = solid - other - _halfspace_cutter(_foot(o.c0, o.u, g.point(t)), _mul(toward, -1.0), S)
+            subtract, touch = [other, _halfspace_cutter(_foot(o.c0, o.u, g.point(t)), _mul(toward, -1.0), S)], [other]
             saddle = True
             n_cut = None
         what = {"to": o.m["id"], "face": face, "angle": round(ang, 3), "saddle": saddle, "shape": "cope" if saddle else "flat"}
         bev = self.bevel_of(n_cut)
         if bev:
             what["bevel"] = bev
+        return subtract, touch, what
+
+    def cut_butt(self, solid, end, j, o, t, plan, S, made=None):
+        """The solid with this end cut to one member it sits on (flat on a face, or the saddle of a round pipe), and what the cut list says of it.  made: the end_cutters already worked out."""
+        subtract, _touch, what = made if made is not None else self.end_cutters(j, o, t, plan, S)
+        for c in subtract:
+            solid = solid - c
         return solid, what
+
+    def crimp_plane(self, end, touch):
+        """Where along the axis the flat oval of a crimped end goes: the point at which its LAST edge reaches the other member(s).  Rays along the axis, one from each point of the oval's edge,
+        run from the body toward the joint to the first solid they meet; the end whose ray goes farthest is the last to touch, and the oval sits there.  The loft is then cut by the other
+        member everywhere it reaches it earlier, so nothing has to be extruded past the oval."""
+        from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
+        from OCP.gp import gp_Dir, gp_Lin, gp_Pnt
+        g, c = self.g, self.g.crimp
+        a, b = c["w"] / 2, c["h"] / 2
+        r = math.radians(g.roll)
+        cr, sr = math.cos(r), math.sin(r)
+        sgn = 1.0 if end == "start" else -1.0                       # +1: the body lies toward larger t, so the rays run toward smaller t
+        t_far = g.L0 if end == "start" else 0.0
+        hits = []
+        inters = []
+        for solid in touch:
+            it = IntCurvesFace_ShapeIntersector()
+            it.Load(solid.wrapped, 1e-6)
+            inters.append(it)
+        for k in range(96):
+            ph = 2.0 * math.pi * k / 96
+            y0, z0 = a * math.cos(ph), b * math.sin(ph)
+            y, z = y0 * cr - z0 * sr, y0 * sr + z0 * cr                    # the turn of the section
+            o = _add(g.point(t_far), _add(_mul(g.nl, y), _mul(g.up, z)))
+            d = _mul(g.u, -sgn)
+            best = None
+            for it in inters:
+                it.PerformNearest(gp_Lin(gp_Pnt(*o), gp_Dir(*d)), 0.0, 1e9)
+                if it.NbPnt() < 1:
+                    continue
+                w = min(it.WParameter(i) for i in range(1, it.NbPnt() + 1))
+                tt = t_far - sgn * w                                            # where along the axis the ray meets that solid
+                if best is None or (tt > best if end == "start" else tt < best):         # the first one met from the body
+                    best = tt
+            if best is not None:
+                hits.append(best)
+        if not hits:
+            raise TrussError(f"the crimped {end} end of {self.m['name']} does not reach the member it sits on")
+        return min(hits) if end == "start" else max(hits)
+
+    def crimped_solid(self, partner, S):
+        """The member with both ends crimped: where each oval goes (see crimp_plane; a free end has it at the end of the line), then the loft through them."""
+        g, c = self.g, self.g.crimp
+        made = {end: [self.end_cutters(j, o, t, plan, S) for (j, o, t, plan) in parts] for end, parts in partner.items() if parts and parts[0][0]["kind"] in ("butt", "conform")}
+        self.made = made
+        planes = {}
+        for end in ("start", "end"):
+            if end in made:
+                planes[end] = self.crimp_plane(end, [x for m_ in made[end] for x in m_[1]])
+            else:
+                planes[end] = 0.0 if end == "start" else g.L0
+        ts, te = planes["start"], planes["end"]
+        self.crimp_at = (ts, te)                                  # where along the axis (from the start of the line) the two ovals are
+        if te - ts < 2.0 * c["len"] + 1e-6:
+            raise TrussError(f"{self.m['name']} is too short to crimp both ends: the two crimps are {2.0 * c['len']:.1f} mm long together and the member has {max(te - ts, 0.0):.1f} mm between where its ends reach the other members")
+        return g.crimped(ts, te)
 
     def bevel_of(self, n):
         """The bevel of a flat cut whose normal is n: how far the cut leans out of the plane of the member's sketch (0 when it does not), in degrees."""
@@ -927,8 +1060,11 @@ class Member:
         t0, t1 = 0.0, g.L0
         margin = 2.0 * (g.w + g.hz) + 10.0
         partner = {}
+        self.made = {}
         for end in ("start", "end"):
             j = self.ends[end]
+            if g.crimp and j["kind"] == "miter":
+                raise TrussError("A crimped end sits on the other member with Conform Connect (or is left square with No Cut); it cannot be mitered")
             if j["kind"] in ("butt", "conform", "miter"):
                 partner[end] = self.targets(j, end)
                 ts = [x[2] for x in partner[end]]                     # the end runs out to the farthest of the faces it sits on, and each one then cuts it back
@@ -938,14 +1074,14 @@ class Member:
                     t1 = max(ts) + margin
         if t1 - t0 < 1e-6:
             raise TrussError("the member has no length")
-        solid = g.raw(t0, t1)
         S = max(g.L0, 1.0) * 4 + 1000.0
+        solid = self.crimped_solid(partner, S) if g.crimp else g.raw(t0, t1)
         for end, parts in partner.items():
             out = g.u if end == "start" else _mul(g.u, -1.0)                      # the direction of the body, away from the joint
             angles, bevels, ids = [], [], []
             for k, (j, o, t, plan) in enumerate(parts):
                 if j["kind"] in ("butt", "conform"):
-                    solid, what = self.cut_butt(solid, end, j, o, t, plan, S)
+                    solid, what = self.cut_butt(solid, end, j, o, t, plan, S, made=(self.made.get(end) or [None] * len(parts))[k])
                     if k == 0:
                         self.info[end] = {"kind": j["kind"], **what}
                     else:
@@ -972,6 +1108,9 @@ class Member:
                     self.info[end].update({"group": ids, "angles": angles})
                     if any(bevels):
                         self.info[end]["bevels"] = bevels
+        if g.crimp:
+            for end in ("start", "end"):
+                self.info[end]["crimp"] = True
         self.solid = solid
         self.length = float((g.loc.inverse() * solid).bounding_box().size.X)             # the longest extrusion: the stock length
         return solid
@@ -1004,17 +1143,21 @@ class Member:
 
         def end_text(e):
             i = self.info[e]
+            tail = " crimped" if i.get("crimp") else ""
             if i["kind"] == "free":
-                return "free"
+                return "free" + tail
             txt = f"{i['kind']} " + "/".join(str(a) for a in angles(e))
             bv = [b for b in bevels(e) if b]
             if bv:
                 txt += " bevel " + "/".join(str(b) for b in bv)
-            return txt
-        return {"member": self.m["name"], "profile": self.g.prof["kind"], "params": {k: num(v, self.g.names) for k, v in self.g.prof["params"].items()},
-                "length": round(self.length, 3), "start": self.info["start"], "end": self.info["end"],
-                "start_angles": angles("start"), "end_angles": angles("end"), "start_bevels": bevels("start"), "end_bevels": bevels("end"),
-                "start_text": end_text("start"), "end_text": end_text("end")}
+            return txt + tail
+        row = {"member": self.m["name"], "profile": self.g.prof["kind"], "params": {k: num(v, self.g.names) for k, v in self.g.prof["params"].items()},
+               "length": round(self.length, 3), "start": self.info["start"], "end": self.info["end"],
+               "start_angles": angles("start"), "end_angles": angles("end"), "start_bevels": bevels("start"), "end_bevels": bevels("end"),
+               "start_text": end_text("start"), "end_text": end_text("end")}
+        if self.g.crimp:
+            row["crimp"] = {k: round(self.g.crimp[k], 3) for k in CRIMP_FIELDS}
+        return row
 
 
 def miter_fit(a, b):
@@ -1098,6 +1241,8 @@ class Built:
                 j = m["ends"].get(e) or {"kind": "auto"}
                 if j["kind"] == "auto":
                     ends[e] = resolve_end(project, lines, m, e, names)
+                    if ends[e]["kind"] == "butt" and (m.get("crimp") or {}).get("on"):          # the end of a crimped member sits on what it meets with Conform Connect
+                        ends[e] = dict(ends[e], kind="conform")
                     w = waiting_for(project, lines, m, e)
                     if w and ends[e]["kind"] == "free":
                         pending[e] = w
