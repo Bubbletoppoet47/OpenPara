@@ -1077,6 +1077,11 @@ class RenderStudio(QMainWindow):
             lb = QLabel(unitctl.label(text))
             self.len_labels.append((lb, text))
             fd.addRow(lb, row(*ws))
+        self.cam_roll = dspin(-180, 180, 0, 1, 1)
+        self.cam_roll.setToolTip("Roll: the tilt of the picture's horizon, in degrees.  0 = the ground is level (the model's up direction points up in the picture).  + turns the camera "
+                                 "clockwise, - anticlockwise.  It stays the same when the camera is moved.")
+        self._roll_shown = 0.0                                   # the value the box was given last: a different value in it means the person typed one
+        fd.addRow("Roll (deg)", self.cam_roll)
         fd.addRow("Field of view (deg)", self.cam_fov)
         self.cam_lock = QCheckBox("Target lock (stays aimed at the target when moved)")
         self.cam_lock.setToolTip("On: moving the camera in the 3D view swings it round its target, which stays where it is.  Off: the camera and its aim move together "
@@ -1435,6 +1440,7 @@ class RenderStudio(QMainWindow):
         self.o_exp.valueChanged.connect(lambda _=0: ch("none"))
         for w in [self.cam_fov] + self.cam_o + self.cam_t:
             w.valueChanged.connect(lambda _=0: ch("helpers"))
+        self.cam_roll.valueChanged.connect(self.roll_changed)
         for w, kind in ((self.sun_int, "lights"), (self.sun_amb, "lights"), (self.sp_pow, "lights"), (self.fl_rough, "scene")):
             w.valueChanged.connect(lambda _=0, k=kind: ch(k))
             w.sliderPressed.connect(self.hold_on)                # a held slider draws nothing until it is let go
@@ -1656,7 +1662,17 @@ class RenderStudio(QMainWindow):
         p["output"]["pictures"], p["output"]["video"] = self.o_pics.isChecked(), self.o_vid.isChecked()
         if 0 <= self.cur_cam < len(p["cameras"]):
             c = p["cameras"][self.cur_cam]
-            c["origin"], c["target"], c["fov"] = [w.value() for w in self.cam_o], [w.value() for w in self.cam_t], self.cam_fov.value()
+            upn = p.get("up", "+Z")
+            r0 = rs.camera_roll(c, upn)                          # the roll before this change
+            o, t = [w.value() for w in self.cam_o], [w.value() for w in self.cam_t]
+            moved = o != list(c["origin"]) or t != list(c["target"])
+            c["origin"], c["target"], c["fov"] = o, t, self.cam_fov.value()
+            want = self.cam_roll.value()
+            if abs(want - self._roll_shown) > 1e-9:              # a roll was typed
+                rs.set_camera_roll(c, want, upn)
+                self._roll_shown = want
+            elif moved and abs(r0) > 1e-6:                       # the camera was moved: its roll stays
+                rs.set_camera_roll(c, r0, upn)
 
     def changed(self, kind="scene"):
         """A control was changed: put its value into the project, and have what it changes drawn again (see connect_props)."""
@@ -2612,11 +2628,23 @@ class RenderStudio(QMainWindow):
                 for w, v in zip(self.cam_t, c["target"]):
                     w.setValue(v)
                 self.cam_fov.setValue(c["fov"])
+                self.show_roll(c)
         finally:
             self.loading = loading
         self.sync_tools()
         if redraw:
             self.want_redraw("helpers")                       # only the cameras' look (which one is selected) changes, not the model
+
+    def show_roll(self, c):
+        """The Roll box shows camera dict c's roll (no change signal from the caller: it has `loading` set)."""
+        self.cam_roll.setValue(rs.camera_roll(c, self.proj.get("up", "+Z")))
+        self._roll_shown = self.cam_roll.value()
+
+    def roll_changed(self, _v=0):
+        """A roll was typed: the project follows, and the 3D view too when it is looking through this camera."""
+        self.changed("helpers")
+        if self.proj is not None and not getattr(self, "loading", False) and 0 <= self.view_cam == self.cur_cam < len(self.proj["cameras"]):
+            self.apply_camera(self.proj["cameras"][self.view_cam])
 
     def cam_renamed(self, item):
         i = self.cam_list.row(item)
@@ -2800,9 +2828,9 @@ class RenderStudio(QMainWindow):
         ac = [c for c in p["cameras"] if c.get("anim")]
         if len(ac) < 2:
             return []
-        key = (repr([(c["origin"], c["target"], c["fov"]) for c in ac]), p["anim"]["curved"], p["anim"]["ease"])
+        key = (repr([(c["origin"], c["target"], c["fov"], c.get("up")) for c in ac]), p["anim"]["curved"], p["anim"]["ease"], p.get("up", "+Z"))
         if self._path[0] != key:
-            self._path = (key, rs.path_cameras(ac, 300, curved=p["anim"]["curved"], ease=p["anim"]["ease"]))
+            self._path = (key, rs.path_cameras(ac, 300, curved=p["anim"]["curved"], ease=p["anim"]["ease"], up_name=p.get("up", "+Z")))
         return self._path[1]
 
     def has_track(self):
@@ -3369,6 +3397,7 @@ class RenderStudio(QMainWindow):
         pos = [float(v) for v in pos]
         if k in ("cam", "tgt"):
             c = p["cameras"][key[1]]
+            r0 = rs.camera_roll(c, p.get("up", "+Z"))            # a camera that is moved keeps its roll
             if k == "tgt":
                 c["target"] = pos
             elif c.get("lock", True):
@@ -3377,6 +3406,8 @@ class RenderStudio(QMainWindow):
                 d = np.array(pos) - np.array(c["origin"], float)
                 c["origin"] = pos
                 c["target"] = [float(v) for v in np.array(c["target"], float) + d]
+            if abs(r0) > 1e-6:
+                rs.set_camera_roll(c, r0, p.get("up", "+Z"))
         elif k == "spot":
             p["spot"]["pos"] = pos
         elif k == "spt":
@@ -3393,6 +3424,7 @@ class RenderStudio(QMainWindow):
                     w.setValue(v)
                 for w, v in zip(self.cam_t, c["target"]):
                     w.setValue(v)
+                self.show_roll(c)
             sp = self.proj["spot"]
             for w, v in zip(self.sp_pos, sp["pos"]):
                 w.setValue(v)
@@ -3574,7 +3606,7 @@ class RenderStudio(QMainWindow):
             if fmt == "mp4" and p["render"]["background"] == "transparent":
                 over["background"] = "color"                       # the quick preview is an MP4, and an MP4 has no transparency
             n = max(2, int(round(secs * fps)))
-            frames = rs.path_cameras(ac, n, a["curved"], a["ease"])
+            frames = rs.path_cameras(ac, n, a["curved"], a["ease"], up_name=p.get("up", "+Z"))
             p_use = dict(p)
             p_use["cameras"] = frames
         elif mode == "all":

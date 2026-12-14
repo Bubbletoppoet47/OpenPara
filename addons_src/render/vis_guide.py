@@ -54,7 +54,8 @@ the picture is the model alone, with nothing under it.</li>
 (Iso, Front, Top ...) that frames the whole model. <b>&#10005;</b> deletes the selected camera, <b>&#9650;</b> and <b>&#9660;</b> move it in the list,
 and <b>&#8943;</b> exports the cameras to a file or imports them from one.</li>
 <li>Select a camera, then <b>Look through</b> it, <b>Set from current view</b> to move it, or open <b>Camera details</b> to type its position,
-target and field of view.</li>
+target, roll and field of view. <b>Roll</b> tilts the picture's horizon: 0 keeps the ground level, + turns the camera clockwise, - anticlockwise; it stays when the
+camera is moved. A video path turns smoothly from one camera's roll to the next.</li>
 <li>Double-click a name to rename it. The name becomes the file name of its picture.</li>
 </ul>
 

@@ -245,6 +245,47 @@ def view_camera(lo, hi, direction, fov=35.0, name="Camera", up="+Z"):
             "up": [float(x) for x in up_vector(up)], "fov": fov}
 
 
+def camera_frame(origin, target, up_name="+Z"):
+    """(forward, up, right) of a camera that looks from origin to target with a LEVEL horizon: `up` is the model's up direction made square to the line of sight.  Looking straight
+    along the up direction there is no horizon, and the +Y of the Z-up frame is used instead (the way the Top view is drawn).  None when origin and target are the same point."""
+    f = np.array(target, float) - np.array(origin, float)
+    n = float(np.linalg.norm(f))
+    if n < 1e-12:
+        return None
+    f = f / n
+    for ref in (up_vector(up_name), rotation_to_z(up_name).T @ np.array([0.0, 1.0, 0.0])):
+        u = ref - float(ref @ f) * f
+        m = float(np.linalg.norm(u))
+        if m > 1e-6:
+            u = u / m
+            return f, u, np.cross(f, u)
+    return None
+
+
+def camera_roll(c, up_name="+Z"):
+    """The roll of camera dict `c` in degrees, -180..180: 0 = the horizon is level (the model's up direction points up in the picture), + = the camera is turned clockwise (seen
+    from behind it), - anticlockwise.  Read from the camera's stored up vector."""
+    fr = camera_frame(c["origin"], c["target"], up_name)
+    if fr is None:
+        return 0.0
+    f, u, r = fr
+    cu = np.array(c.get("up", [0, 0, 1]), float)
+    cu = cu - float(cu @ f) * f
+    if float(np.linalg.norm(cu)) < 1e-9:
+        return 0.0
+    return math.degrees(math.atan2(float(cu @ r), float(cu @ u)))
+
+
+def set_camera_roll(c, deg, up_name="+Z"):
+    """Turn camera dict `c` to the roll `deg` (see camera_roll) by writing its up vector."""
+    fr = camera_frame(c["origin"], c["target"], up_name)
+    if fr is None:
+        return
+    f, u, r = fr
+    a = math.radians(float(deg))
+    c["up"] = [float(x) for x in u * math.cos(a) + r * math.sin(a)]
+
+
 PRESET_VIEWS = {"Iso": (1.0, -1.2, 0.8), "Front": (0.0, -1.0, 0.0), "Back": (0.0, 1.0, 0.0), "Right": (1.0, 0.0, 0.0), "Left": (-1.0, 0.0, 0.0),
                 "Top": (0.0, -0.001, 1.0)}
 
@@ -341,16 +382,17 @@ def _linear(P, s):
     return P[i] * (1 - t) + P[i + 1] * t
 
 
-def path_cameras(cams, n_frames, curved=True, ease=False, name="frame"):
+def path_cameras(cams, n_frames, curved=True, ease=False, name="frame", up_name="+Z"):
     """The cameras of a video: `cams` = the checked cameras in their order (>= 2).  Position, the point looked at and the field of view
     move along a smooth curve through them (Curved; with 3 cameras it passes exactly through the middle one) or along straight pieces
-    (Straight).  Constant speed along the path (Ease: starts and stops gently).  Returns n_frames camera dicts."""
+    (Straight); so does the roll (camera_roll), which turns the short way from one camera's to the next.  Constant speed along the path (Ease: starts and stops
+    gently).  Returns n_frames camera dicts."""
     if len(cams) < 2:
         raise ValueError("Tick at least two cameras for the animation.")
     O = np.array([c["origin"] for c in cams], float)
     T = np.array([c["target"] for c in cams], float)
     F = np.array([[c["fov"]] for c in cams], float)
-    up = np.array(cams[0].get("up", [0, 0, 1]), float)
+    R = np.degrees(np.unwrap(np.radians([camera_roll(c, up_name) for c in cams])))[:, None]        # the rolls, 350 -> 10 degrees is a turn of 20
     K = len(cams)
     f = _catmull if (curved and K > 2) else _linear
     dense = np.linspace(0, K - 1, 2000)
@@ -367,8 +409,10 @@ def path_cameras(cams, n_frames, curved=True, ease=False, name="frame"):
         if ease:
             u = u * u * (3 - 2 * u)
         s = float(np.interp(u, arc, dense))
-        out.append({"name": f"{name}_{i:05d}", "origin": [float(x) for x in f(O, s)], "target": [float(x) for x in f(T, s)],
-                    "up": [float(x) for x in up], "fov": float(max(2.0, min(150.0, f(F, s)[0])))})
+        fr = {"name": f"{name}_{i:05d}", "origin": [float(x) for x in f(O, s)], "target": [float(x) for x in f(T, s)],
+              "up": [0.0, 0.0, 1.0], "fov": float(max(2.0, min(150.0, f(F, s)[0])))}
+        set_camera_roll(fr, float(f(R, s)[0]), up_name)
+        out.append(fr)
     return out
 
 
