@@ -91,6 +91,26 @@ Where: `ui_kit.py` (`StepRibbon` `arrows`, `add_mode`, `add_gap`, `set_mode_lit`
 
 Where: `addons_src/render/vis_glyphs.py` (new: the geometry, no Qt), `vis_move.py` (new: picking, the drag maths, the second layer and the mouse hook), `render_studio.py` (state, drawing, the window's drag methods). Tests: `test_visualize_markers.py` (rewritten for the new builders), `test_visualize_move.py` (new).
 
+## Sun place, faster controls, Render items, Preview pixels, camera drag, no pixel limit (`VIS-6`)
+
+**Status:** asked for by Ian 2026-12-14 09:40 and approved at 09:57 ("This looks good, go ahead, test local for more cores, push to dev") after three mock-ups drawn with scratch code (nothing built before he saw them). His answers that fixed the design: the Sun gets a **Now button and a city list**; the poor picture is the **Preview** (the Previs view is fine); Render items are **ticks for items and for cameras**; the camera glitch is **flicker or stutter while dragging**. The code commit is in `../../ISSUES.md`.
+
+| Picture | What it shows |
+|---|---|
+| `11-vis6-sun-and-sky.png` | The Sun page with the Now button, the Place list and the typed numbers. |
+| `12-vis6-render-items-cameras-pixels.png` | The Render page: Pictures / Video ticks, the camera checklist with All / None, the Quick previews row, the picture size with the memory line. |
+| `13-vis6-preview-pixels.png` | The Preview page with Preview pixels and its note. |
+
+- **Sun:** *Use this computer's date and time now* fills date, time and UTC offset from the clock. *Place* fills latitude, longitude and the UTC offset (daylight saving at that date and time); typing a latitude or longitude switches it to *Custom*. A new project starts at Mesa; existing projects keep their numbers.
+- **Held sliders:** a slider that is held draws nothing; the view is redrawn once when it is let go. Typed boxes commit on Enter or when left. Lights-only changes redraw the lights without the model; helper-only changes redraw the helpers.
+- **Render items:** Pictures and Video are ticks; the cameras are a checklist (the tick is saved with each camera); Render makes one picture per ticked camera and then the video. *Quick still* and *Quick video* are the old Still preview and Video preview. Old projects tick the selected camera.
+- **Preview pixels:** *Screen size* is as before (default). A larger number makes a still picture of the 3D view when it stands still and lays it over the live view; any press, wheel turn, key, resize or change takes it away until the view is still again. The Previs view is not changed.
+- **Camera drag:** only the dragged camera's drawing is redrawn while the mouse moves; one full redraw follows the drag.
+- **No pixel limit:** the boxes have no limit of their own; from 16 megapixels a line gives the memory the picture takes ("rendering needs several times that"). Memory is the limit: the renderer is not tiled.
+- **Seen only headless:** the sharp picture was checked under a virtual screen with software OpenGL (ten VTK shader-error lines appear at its first picture there; cause not found), no real render was run (no Mitsuba in the cloud), and nothing was seen on Ian's Windows screen. Mock-ups are scratch drawings, not the built windows.
+
+Where: `addons_src/render/render_studio.py` (all six; the redraw scheduler, `PLACES`, `zone_offset`, `SharpOverlay`, the Render items queue), `render_scene.py` (new-project defaults), `vis_guide.py` (the guide text). Tests: `test_visualize_speed.py` (new; `OPARA_TEST_GL=1` under `xvfb-run` also checks the sharp picture), `test_visualize_studio.py`.
+
 ## Where the build is
 
 Not started. When approved it is built in steps, each with its own item (VIS-1 *Fixed when*). CPL-5 (remove the auto-turn) does not wait for this.
