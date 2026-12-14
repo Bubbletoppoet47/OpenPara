@@ -23,6 +23,17 @@ import sys
 
 import numpy as np
 
+
+def use_addon_packages():
+    """The packages this add-on needs (Mitsuba, Drjit, imageio-ffmpeg) are installed into the add-on's own  site/  folder (see addons.py), which the
+    program puts on its path when it starts.  A separate program (python render_core.py ...) starts with the plain path and would not find them
+    ("No module named 'mitsuba'"), so it puts the folder on its path itself.  Harmless where the folder is already there or does not exist."""
+    site = os.path.join(os.path.dirname(os.path.abspath(__file__)), "site")
+    if os.path.isdir(site) and site not in sys.path:
+        sys.path.insert(0, site)
+    return site
+
+
 # ---------------------------------------------------------------------------------------------- the sun
 def sun_position(lat, lon, date, time, tz):
     """(elevation, azimuth) in degrees for a place (lat north +, lon east +), a local date 'YYYY-MM-DD', a local time 'HH:MM' and the offset of
@@ -237,6 +248,7 @@ def _write_png(path, a):
 
 
 def load_mitsuba():
+    use_addon_packages()
     import mitsuba as mi
     for v in ("cuda_ad_rgb", "llvm_ad_rgb", "scalar_rgb"):
         try:
@@ -428,6 +440,7 @@ def render_video(sc, out_dir, say=print, tmp=None):
         os.replace(fdir, final)
         say(f"saved {final}")
         return final
+    use_addon_packages()
     import imageio_ffmpeg
     exe = imageio_ffmpeg.get_ffmpeg_exe()
     out = os.path.join(out_dir, v["file"])

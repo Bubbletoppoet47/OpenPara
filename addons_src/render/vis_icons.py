@@ -1,10 +1,11 @@
 """
-vis_icons.py - the icons of the eight steps of the Visualize ribbon (Scene, Appearance, Sun and sky, Spot light, Floor, Cameras, Preview, Render), in the
+vis_icons.py - the icons of the Visualize ribbon: the six steps (Scene, Appearance, Sun and sky, Spot light, Floor, Cameras), the two ways of looking
+(Previs, Preview) and Render, in the
 program's icon look (icon_kit.py, "2000 bevel": grid of 24, body / paper / accent / ink line roles).
 
     icon(step) -> QIcon (None when the program has no icon_kit)      STEPS  [(key, drawing name)]
 Keys are vz_<step>.  Each picture says what the step is about in a few strokes: the model and its up direction, a shiny ball (its material), the sun, a spot light, the ground
-plane, a camera, an eye (the live view), a finished picture.
+plane, a camera, a wire cube (the simple Previs view), an eye (the live Preview), a finished picture.
 """
 try:
     import icon_kit
@@ -30,6 +31,9 @@ ICONS = {
     # a camera: body, lens and the viewfinder
     "vz_cameras": ('<rect class="b" x="2" y="7" width="14" height="11" rx="2"/><circle class="a" cx="9" cy="12.500" r="3.300"/>'
                    '<path class="b" d="M16 11L22.200 7.800V17.200L16 14Z"/>', "ana"),
+    # Previs, the simple fast view: a cube drawn as lines
+    "vz_previs": ('<path class="n" stroke-width="1.700" d="M12 2.800L20.500 7.600V16.400L12 21.200L3.500 16.400V7.600Z"/>'
+                  '<path class="n" stroke-width="1.700" d="M3.500 7.600L12 12.400L20.500 7.600M12 12.400V21.200"/>', "ana"),
     # an eye: the live view
     "vz_preview": ('<path class="p" d="M1.800 12C5 6.200 9 4.800 12 4.800C15 4.800 19 6.200 22.200 12C19 17.800 15 19.200 12 19.200C9 19.200 5 17.800 1.800 12Z"/>'
                    '<circle class="a" cx="12" cy="12" r="4.200"/><circle class="k" cx="12" cy="12" r="1.600"/>', "ana"),
@@ -38,7 +42,7 @@ ICONS = {
                   '<path class="a" d="M2.500 18.500L9 11.200L13.200 15.600L16 12.800L21.500 18.500V20H2.500Z"/><circle class="d" cx="17" cy="8.600" r="1.900"/>', "ana"),
 }
 STEPS = [("scene", "vz_scene"), ("appearance", "vz_appearance"), ("sun", "vz_sun"), ("spot", "vz_spot"), ("floor", "vz_floor"), ("cameras", "vz_cameras"),
-         ("preview", "vz_preview"), ("render", "vz_render")]
+         ("previs", "vz_previs"), ("preview", "vz_preview"), ("render", "vz_render")]
 _done = False
 
 

@@ -19,8 +19,10 @@ stay; the cameras, looks, floor and spot light start again, because they depend 
 </ul>
 
 <h3>2. The three stages</h3>
-<p>The ribbon across the top lists the steps in the order you do them: <b>1 Scene, 2 Appearance, 3 Sun and sky, 4 Spot light, 5 Floor,
-6 Cameras, 7 Preview, 8 Render</b>. A click on a step shows only that step's settings on the left; the 3D view stays where it is. The three stages are the views you look at:</p>
+<p>The ribbon across the top lists the steps in the order you do them: <b>Scene, Appearance, Sun and sky, Spot light, Floor, Cameras</b>, then
+<b>Previs</b> and <b>Preview</b>, then <b>Render</b>. A click on a step shows only that step's settings on the left; the 3D view stays where it is.
+<b>Previs</b> and <b>Preview</b> are the two ways of looking: they switch the 3D view at once (the lit one, in teal, is the one you see), and Preview
+opens its own settings on the left. The three stages are the views you look at:</p>
 <table cellspacing="0" cellpadding="4">
 <tr><td><b>Previs</b></td><td>The simple, fast view. Set up looks, lights and cameras here. It shows the cameras (the selected one in orange),
 the sun (yellow, with an arrow for the way its light travels) and the spot light (a lamp with its light cone).</td></tr>
@@ -34,7 +36,7 @@ the sun (yellow, with an arrow for the way its light travels) and the spot light
 <li><b>Appearance:</b> one block for each body. Colour; Metallic (0 paint or plastic, 1 bare metal) and Roughness (0 mirror-like, 1 matt),
 both typed as numbers from 0 to 1. They come from the part: its <b>Display</b> tab (colour, metallic, roughness), else its material. In an
 assembly the component's own Display setting wins over its part's. What you set here wins over all of that, and says so under the boxes;
-<b>Back to the part's look</b> (or a right-click on one box) takes it back. <b>Update from original</b> brings a changed part look in
+<b>Restore original</b> (or a right-click on one box) takes it back. <b>Update from original</b> brings a changed part look in
 and keeps what you set here.</li>
 <li><b>Sun and sky:</b> date, clock time, UTC offset, latitude and longitude give the real position of the sun; the readout shows its height
 and direction. <b>North direction</b> says where north is in the model. <b>Sun shadows</b> off leaves only soft sky light. <b>Even light</b>
@@ -47,22 +49,25 @@ the picture is the model alone, with nothing under it.</li>
 
 <h3>4. Cameras</h3>
 <ul>
-<li>Move around until you like the view, then <b>Add from current view</b>. <b>Add view</b> makes a standard camera (Iso, Front, Top ...)
-that frames the whole model.</li>
-<li>Select a camera, then <b>Look through</b> it, <b>Set from current view</b> to move it, or type its position, target and field of view.</li>
+<li>Move around until you like the view, then press <b>+</b> and choose <b>From the current view</b>. The same menu makes a standard camera
+(Iso, Front, Top ...) that frames the whole model. <b>&#10005;</b> deletes the selected camera, <b>&#9650;</b> and <b>&#9660;</b> move it in the list,
+and <b>&#8943;</b> exports the cameras to a file or imports them from one.</li>
+<li>Select a camera, then <b>Look through</b> it, <b>Set from current view</b> to move it, or open <b>Camera details</b> to type its position,
+target and field of view.</li>
 <li>Double-click a name to rename it. The name becomes the file name of its picture.</li>
 </ul>
 
 <h3>5. A video</h3>
 <ul>
-<li>Tick two or more cameras. They are the keyframes, in the order of the list (<b>Move up</b> / <b>Move down</b>).</li>
-<li><b>Video path:</b> curved or straight, constant speed or a gentle start and stop, the length in seconds and the frames per second.</li>
+<li>Tick two or more cameras. They are the keyframes, in the order of the list (&#9650; / &#9660;).</li>
+<li><b>Video path</b> (a fold under the cameras): curved or straight, constant speed or a gentle start and stop, the length in seconds and the frames per second.</li>
 <li>The bar under the 3D view scrubs along the path, in Previs and in Preview.</li>
 </ul>
 
 <h3>6. Render</h3>
 <ul>
-<li><b>What to render:</b> the selected camera, all cameras, the video, or a fast preview of a still or of the video (small and grainy,
+<li>The big <b>Render</b> button is at the bottom of the Render settings; the progress bar, the last picture and the log are under it.</li>
+<li><b>Render items:</b> the selected camera, all cameras, the video, or a fast preview of a still or of the video (small and grainy,
 nothing is saved to your folder).</li>
 <li><b>Picture size</b> and <b>Quality</b> (samples per pixel) set the time: it grows in proportion to pixels x samples. For a test use
 Draft at 800 x 600; for a final picture High at 1920 x 1080 or more.</li>

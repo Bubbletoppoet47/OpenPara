@@ -21,28 +21,73 @@ d.add(pm.new_feature("extrude", sketch=s["id"], depth="40")); d.rebuild()
 pa = os.path.join(tmp, "plate.gpd"); open(pa, "w").write(d.to_json())
 w = st.RenderStudio(); w.open_any(pa)
 assert w.proj and len(w.bodies) == 1 and w.pl is not None
-# ---- the ribbon of the eight steps, in order; each opens only its own panel
-steps = ["scene", "appearance", "sun", "spot", "floor", "cameras", "preview", "render"]
+# ---- the ribbon: six steps, then the two ways of looking (Previs, Preview), then Render; no numbers, no arrows; each step opens only its own panel
+steps = ["scene", "appearance", "sun", "spot", "floor", "cameras", "render"]
 assert w.ribbon.keys() == steps, w.ribbon.keys()
-assert [w.ribbon.button(k).number for k in steps] == list(range(1, 9))
-pages = [w.s_scene, w.s_app, w.s_sun, w.s_spot, w.s_floor, w.s_cam, w.s_prev, w.s_out]
+assert list(w.ribbon.modes) == ["previs", "preview"] and not w.ribbon.arrows and not w.ribbon.arrows_on
+assert [w.ribbon.button(k).number for k in steps] == [None] * 7, "no numbers"
+pages = [w.s_scene, w.s_app, w.s_sun, w.s_spot, w.s_floor, w.s_cam, w.s_out]
 heads = [p_.head.text() for p_ in pages]
-for i, h in enumerate(heads, 1):
-    assert h.startswith(f"{i} "), heads
+assert heads == ["Scene", "Appearance", "Sun and sky", "Spot light", "Floor", "Cameras", "Render"], heads
+assert w.s_prev.head.text() == "Preview"
+from PyQt6.QtWidgets import QLabel
+for p_ in pages + [w.s_prev]:                                          # the ribbon button says what the step is: no line of explanation under the heading
+    first = p_.lay.itemAt(1).widget()
+    assert first is not None and not isinstance(first, QLabel), (p_.head.text(), "a line under the heading", first)
 assert [b.text() for b in (w.b_previs, w.b_preview, w.b_render)] == ["Previs", "Preview", "Render"]
+assert w.b_previs is w.ribbon.modes["previs"] and w.b_preview is w.ribbon.modes["preview"]
 assert w.steps.current_key() == "scene" and w.ribbon.current() == "scene"
 for k, pg in zip(steps, pages):
     w.ribbon.button(k).click()
     assert w.steps.currentWidget() is pg and w.ribbon.current() == k and w.ribbon.button(k).isChecked()
     assert sum(1 for kk in steps if w.ribbon.button(kk).isChecked()) == 1, "exactly one step is lit"
+    assert w.mode == "previs", "a step does not change the way of looking"
 w.show_step("scene")
 assert [w.o_what.itemText(i) for i in range(w.o_what.count())][:3] == ["Selected camera", "All cameras", "Video"]
 assert w.b_stop.parent() is not None and w.run_btns == [w.b_render]
-# ---- Previs <-> Preview toggling
+# the Render page: the big Render button is at the bottom, under the settings; the progress, the last picture and the log are under it
+fo = w.s_out.form
+rows = [fo.itemAt(i, fo.ItemRole.FieldRole) or fo.itemAt(i, fo.ItemRole.SpanningRole) for i in range(fo.rowCount())]
+ws_ = [it.widget() for it in rows if it is not None and it.widget() is not None]
+assert ws_.index(w.o_what) < ws_.index(w.b_render) and ws_.index(w.b_render) < ws_.index(w.run_row) < ws_.index(w.res_box) < ws_.index(w.log_btn), "the Render button is below the settings"
+lab = fo.labelForField(w.o_what)
+assert lab is not None and lab.text() == "Render items"
+# ---- Previs <-> Preview toggling: two buttons of the ribbon, one always lit; Preview shows its settings, Previs leaves the panel where it is
 assert w.mode == "previs" and w.b_previs.isChecked() and not w.b_preview.isChecked()
+w.show_step("cameras")
+w.b_previs.click(); assert w.mode == "previs" and w.b_previs.isChecked() and w.steps.current_key() == "cameras" and w.ribbon.current() == "cameras"
 w.b_preview.click(); assert w.mode == "preview" and w.b_preview.isChecked() and not w.b_previs.isChecked()
+assert w.steps.current_key() == "preview" and w.steps.currentWidget() is w.s_prev and w.ribbon.current() is None and not any(w.ribbon.button(k).isChecked() for k in steps)
+w.b_preview.click(); assert w.b_preview.isChecked() and w.mode == "preview", "clicking the current way keeps it"
+w.ribbon.button("sun").click(); assert w.mode == "preview" and w.b_preview.isChecked() and w.steps.currentWidget() is w.s_sun, "a step: the way of looking stays"
+w.b_preview.click(); assert w.steps.currentWidget() is w.s_prev
 w.b_previs.click(); assert w.mode == "previs" and w.b_previs.isChecked() and not w.b_preview.isChecked()
+assert w.steps.current_key() == "sun" and w.ribbon.current() == "sun", "back from Preview's settings: the step that was open"
 w.b_previs.click(); assert w.b_previs.isChecked(), "clicking the current mode keeps it"
+w.show_step("preview"); assert w.mode == "preview" and w.steps.currentWidget() is w.s_prev
+w.set_mode("previs"); assert w.b_previs.isChecked() and not w.b_preview.isChecked()
+w.show_step("scene")
+# ---- the Cameras page: a list with small buttons beside it, two buttons for the selected camera, the rest folded away
+w.show(); w.show_step("cameras"); app.processEvents()
+assert not w.fold_det.is_open() and not w.fold_vid.is_open(), "Camera details and Video path are folded to begin with"
+assert w.cam_o[0].isHidden() and w.an_sec.isHidden() or not w.cam_o[0].isVisible() and not w.an_sec.isVisible()
+w.fold_det.set_open(True); w.fold_vid.set_open(True); app.processEvents()
+assert w.cam_o[0].isVisibleTo(w) and w.cam_fov.isVisibleTo(w) and w.an_sec.isVisibleTo(w) and w.an_curve.isVisibleTo(w)
+w.fold_det.set_open(False); w.fold_vid.set_open(False)
+texts = [b.text() for b in (w.cam_add_btn, w.cam_del_btn, w.cam_up_btn, w.cam_dn_btn, w.cam_more_btn)]
+assert texts == ["+", "\u2715", "\u25b2", "\u25bc", "\u22ef"], texts
+acts = [a.text() for a in w.cam_add_btn.menu().actions() if not a.isSeparator()]
+assert acts[0] == "From the current view" and acts[1:] == [n_ + " view" for n_ in st.rs.PRESET_VIEWS], acts
+assert [a.text() for a in w.cam_more_btn.menu().actions()] == ["Export cameras...", "Import cameras..."]
+n0 = len(w.proj["cameras"])
+front = next(a for a in w.cam_add_btn.menu().actions() if a.text() == "Top view"); front.trigger()
+assert len(w.proj["cameras"]) == n0 + 1 and w.proj["cameras"][-1]["name"].startswith("Top") and w.cur_cam == n0, "a standard view from the + menu"
+w.cam_list.setCurrentRow(n0)
+w.cam_up_btn.click(); assert w.proj["cameras"][n0 - 1]["name"].startswith("Top") and w.cur_cam == n0 - 1
+w.cam_dn_btn.click(); assert w.proj["cameras"][n0]["name"].startswith("Top")
+w.cam_del_btn.click(); assert len(w.proj["cameras"]) == n0 and not any(c_["name"].startswith("Top") for c_ in w.proj["cameras"])
+w.cam_add_preset("Front"); assert w.proj["cameras"][-1]["name"].startswith("Front"); w.cam_delete()
+assert len(w.proj["cameras"]) == n0
 # ---- camera view: panel combo and view-bar combo are one thing
 w.cam_add_preset(); w.cam_add_preset()
 n = len(w.proj["cameras"]); assert n >= 3 and w.vw_cam.count() == n + 1 and w.pv_cam.count() == n

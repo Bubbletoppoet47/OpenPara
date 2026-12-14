@@ -402,6 +402,8 @@ def hline():
 RIBBON_QSS = ("QToolButton { font-size:11px; padding:2px; border:1px solid transparent; border-radius:3px; }"
               "QToolButton:hover { background:#e6efff; } QToolButton:disabled { color:#a0a0a0; }"
               "QToolButton:checked { background:#cfe3fb; border:1px solid #6aa0e0; }")
+MODE_QSS = (f"QToolButton:checked {{ background:{TEAL}; color:white; border:1px solid {TEAL}; }}"
+            "QToolButton:hover:!checked { background:#d8eef0; }")                      # a mode button lit: teal like the big action buttons
 MARKS = {"check": ("\u2713", GOOD), "bolt": ("\u26a1", WARN), "ask": ("?", BAD)}      # ready / needs a look / something is missing
 
 
@@ -445,14 +447,20 @@ class StepButton(QToolButton):
 
 class StepRibbon(QFrame):
     """The ribbon of a piece of work: its steps left to right in the order they are done, each a button (icon over its name; look of the Part
-    window's ribbon).  Exactly one is lit; `picked(key)` is sent when the user chooses one.  A small arrow between two steps says "then".
+    window's ribbon).  Exactly one is lit; `picked(key)` is sent when the user chooses one.  A small arrow between two steps says "then"
+    (StepRibbon(arrows=False): none; with no `number` given a step has no number either).
 
         add(key, text, icon=None, tip="", number=None)      set_mark(key, "check" | "bolt" | "ask" | None)
-        select(key)   current()   keys()   button(key)      set_step_visible(key, on)   set_step_enabled(key, on)"""
+        select(key)   current()   keys()   button(key)      set_step_visible(key, on)   set_step_enabled(key, on)   clear()
+        add_gap()                                            a thin divider between groups of buttons
+        add_mode(key, text, icon=None, tip="")               a button that is not a step but a way of looking (Previs / Preview): teal when lit,
+                                                             `moded(key)` is sent on a click, set_mode_lit(key) lights one (the others go out)"""
     picked = pyqtSignal(str)
+    moded = pyqtSignal(str)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, arrows=True):
         super().__init__(parent)
+        self.arrows_on, self.modes = arrows, {}
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setStyleSheet(f"StepRibbon {{ background:{BG}; border-bottom:1px solid {LINE}; }}")
         self.lay = QHBoxLayout(self)
@@ -464,7 +472,7 @@ class StepRibbon(QFrame):
     def add(self, key, text, icon=None, tip="", number=None):
         b = StepButton(key, text, number, icon, tip)
         b.clicked.connect(lambda _c=False, k=key: self.select(k))
-        if self.btns:
+        if self.btns and self.arrows_on:
             ar = QLabel("\u203a")                                   # a small arrow: this step, then the next
             ar.setStyleSheet(f"color:{FAINT}; font-size:20px; padding:0 1px;")
             ar.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -473,6 +481,31 @@ class StepRibbon(QFrame):
         self.lay.insertWidget(self.lay.count() - 1, b)
         self.btns[key] = b
         return b
+
+    def add_gap(self):
+        ln = QFrame()
+        ln.setFrameShape(QFrame.Shape.VLine)
+        ln.setStyleSheet(f"color:{LINE};")
+        ln.setFixedWidth(14)
+        self.lay.insertWidget(self.lay.count() - 1, ln)
+
+    def add_mode(self, key, text, icon=None, tip=""):
+        b = StepButton(key, text, None, icon, tip)
+        b.setStyleSheet(RIBBON_QSS + MODE_QSS)
+        b.clicked.connect(lambda _c=False, k=key: self.moded.emit(k))
+        self.lay.insertWidget(self.lay.count() - 1, b)
+        self.modes[key] = b
+        return b
+
+    def set_mode_lit(self, key):
+        for k, b in self.modes.items():
+            b.setChecked(k == key)
+
+    def clear(self):
+        """No step lit (the panel on show belongs to a mode button)."""
+        for b in self.btns.values():
+            b.setChecked(False)
+        self._cur = None
 
     def keys(self):
         return list(self.btns)
@@ -535,6 +568,42 @@ class StepPage(QWidget):
         self.form.setContentsMargins(0, 2, 0, 6)
         self.lay.addWidget(self.body)
         self.lay.addStretch(1)
+
+
+class Fold(QWidget):
+    """A heading with an arrow that opens and closes a small form under it (.form, a QFormLayout).  `toggled(bool)` is sent when it opens or closes."""
+    toggled = pyqtSignal(bool)
+
+    def __init__(self, title, open_=False, parent=None):
+        super().__init__(parent)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 2, 0, 0)
+        v.setSpacing(2)
+        self.btn = QToolButton()
+        self.btn.setText(title)
+        self.btn.setCheckable(True)
+        self.btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn.setStyleSheet(f"QToolButton {{ border:none; font-weight:700; color:{INK}; padding:4px 0; }}")
+        self.btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.body = QWidget()
+        self.form = QFormLayout(self.body)
+        self.form.setContentsMargins(0, 2, 0, 4)
+        v.addWidget(self.btn)
+        v.addWidget(self.body)
+        self.btn.toggled.connect(self._on)
+        self.btn.setChecked(open_)
+        self._on(open_)
+
+    def _on(self, on):
+        self.btn.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
+        self.body.setVisible(on)
+        self.toggled.emit(bool(on))
+
+    def is_open(self):
+        return self.btn.isChecked()
+
+    def set_open(self, on):
+        self.btn.setChecked(bool(on))
 
 
 class StepStack(QStackedWidget):

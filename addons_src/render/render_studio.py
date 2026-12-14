@@ -29,7 +29,7 @@ import numpy as np
 from PyQt6.QtCore import QDate, QEvent, QProcess, QSize, Qt, QTime, QTimer, QUrl
 from PyQt6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDialog, QDockWidget, QDoubleSpinBox, QFileDialog,
-                             QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+                             QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
                              QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QButtonGroup, QScrollArea, QSizePolicy, QSlider, QSpinBox,
                              QStackedWidget, QTextBrowser, QTimeEdit, QToolBar, QToolButton, QVBoxLayout, QWidget, QDialogButtonBox)
 
@@ -846,12 +846,7 @@ class RenderStudio(QMainWindow):
         self.steps = ui_kit.StepStack()                       # one panel at a time: the step chosen in the ribbon
         lay.addWidget(self.steps)
         # ---- scene
-        self.s_scene = StepPage("Scene", 1)
-        self.b_previs = big_button("Previs", checkable=True)
-        self.b_previs.setChecked(True)
-        self.b_previs.clicked.connect(lambda _=False: self.set_mode("previs"))
-        self.s_scene.form.addRow(self.b_previs)
-        self.s_scene.form.addRow(note_label("Set up the cameras, looks and lights here. A simple, fast view."))
+        self.s_scene = StepPage("Scene")
         self.src_lbl = QLabel("(nothing open)")
         self.src_lbl.setWordWrap(True)
         self.s_scene.form.addRow(self.src_lbl)
@@ -863,14 +858,14 @@ class RenderStudio(QMainWindow):
         self.s_scene.form.addRow("Up direction of the model", self.up_combo)
         self.steps.add_page("scene", self.s_scene)
         # ---- appearance
-        self.s_app = StepPage("Appearance", 2, "Colour, metallic and roughness of each body. They come from the part's (or assembly's) Display tab; what you set here wins.")
+        self.s_app = StepPage("Appearance")
         self.app_host = QWidget()
         self.app_lay = QVBoxLayout(self.app_host)
         self.app_lay.setContentsMargins(0, 0, 0, 0)
         self.s_app.form.addRow(self.app_host)
         self.steps.add_page("appearance", self.s_app)
         # ---- sun
-        self.s_sun = StepPage("Sun and sky", 3, "Where the sun is and how bright and hazy the sky is. They light the scene; the sky is only drawn behind the model when the background is Sky.")
+        self.s_sun = StepPage("Sun and sky")
         f = self.s_sun.form
         self.sun_on = QCheckBox("Sun and sky light")
         self.sun_shadows = QCheckBox("Sun shadows (off = soft sky light only)")
@@ -906,7 +901,7 @@ class RenderStudio(QMainWindow):
         f.addRow(self.sun_read)
         self.steps.add_page("sun", self.s_sun)
         # ---- spot
-        self.s_spot = StepPage("Spot light", 4, "An extra light that you place and aim at the model.")
+        self.s_spot = StepPage("Spot light")
         f = self.s_spot.form
         self.sp_on = QCheckBox("Spot light")
         self.sp_pos = [dlen(-1e6, 1e6, 0) for _ in range(3)]
@@ -925,7 +920,7 @@ class RenderStudio(QMainWindow):
         f.addRow("Colour", self.sp_col)
         self.steps.add_page("spot", self.s_spot)
         # ---- floor
-        self.s_floor = StepPage("Floor", 5, "A flat plane under the model that catches its shadow and reflections. Off: the picture is the model alone.")
+        self.s_floor = StepPage("Floor")
         f = self.s_floor.form
         self.fl_on = QCheckBox("Floor")
         self.fl_z = dlen(-1e6, 1e6, 0, 1.0, 84)
@@ -942,60 +937,77 @@ class RenderStudio(QMainWindow):
         f.addRow("Roughness", self.fl_rough)
         self.steps.add_page("floor", self.s_floor)
         # ---- cameras
-        self.s_cam = StepPage("Cameras", 6)
+        self.s_cam = StepPage("Cameras")
         f = self.s_cam.form
         self.cam_list = QListWidget()
-        self.cam_list.setMaximumHeight(120)
+        self.cam_list.setMaximumHeight(130)
         self.cam_list.currentRowChanged.connect(self.cam_selected)
         self.cam_list.itemChanged.connect(self.cam_renamed)
-        f.addRow(self.cam_list)
-        b_add = QPushButton("Add from current view")
-        b_add.setToolTip("A new camera where you are looking now in the 3D view.")
-        b_add.clicked.connect(self.cam_add_view)
-        self.preset = QComboBox()
-        self.preset.addItems(list(rs.PRESET_VIEWS))
-        self.preset.setToolTip("A standard view to add as a camera")
-        b_pre = QPushButton("Add view")
-        b_pre.setToolTip("Adds the standard view chosen on the left as a camera.")
-        b_pre.clicked.connect(self.cam_add_preset)
-        f.addRow(row(b_add, self.preset, b_pre))
-        b_up = QPushButton("Move up")
-        b_up.clicked.connect(lambda: self.cam_move(-1))
-        b_dn = QPushButton("Move down")
-        b_dn.clicked.connect(lambda: self.cam_move(1))
-        b_exp = QPushButton("Export cameras...")
-        b_exp.clicked.connect(self.export_cameras)
-        b_imp = QPushButton("Import cameras...")
-        b_imp.clicked.connect(self.import_cameras)
-        f.addRow(row(b_up, b_dn, b_exp, b_imp))
-        f.addRow(note_label("A ticked camera is part of the video path; the order of the list is the order of the path."))
-        sc_ = QLabel("Selected camera")
-        sc_.setStyleSheet("font-weight:700; color:#16324f; padding-top:8px;")
-        f.addRow(sc_)
+        self.cam_list.setToolTip("A ticked camera is a keyframe of the video path; the order of the list is the order of the path. Double-click a name to rename it.")
+
+        def small(text, tip, menu=False):
+            b_ = QToolButton()
+            b_.setText(text)
+            b_.setToolTip(tip)
+            b_.setFixedSize(30, 28)
+            b_.setStyleSheet("QToolButton { border:1px solid #b9c4cc; border-radius:4px; background:white; font-size:14px; } QToolButton:hover { background:#e6efff; }"
+                             "QToolButton::menu-indicator { image:none; }")
+            if menu:
+                b_.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            return b_
+        self.cam_add_btn = small("+", "Add a camera: from the view you are looking at, or a standard view", menu=True)
+        m_add = QMenu(self.cam_add_btn)
+        m_add.addAction("From the current view").triggered.connect(lambda _=False: self.cam_add_view())
+        m_add.addSeparator()
+        for nm in rs.PRESET_VIEWS:
+            m_add.addAction(nm + " view").triggered.connect(lambda _=False, n=nm: self.cam_add_preset(n))
+        self.cam_add_btn.setMenu(m_add)
+        self.cam_del_btn = small("\u2715", "Delete the selected camera")
+        self.cam_del_btn.clicked.connect(self.cam_delete)
+        self.cam_up_btn = small("\u25b2", "Move the selected camera up the list")
+        self.cam_up_btn.clicked.connect(lambda: self.cam_move(-1))
+        self.cam_dn_btn = small("\u25bc", "Move the selected camera down the list")
+        self.cam_dn_btn.clicked.connect(lambda: self.cam_move(1))
+        self.cam_more_btn = small("\u22ef", "Export the cameras to a file, or import them from one", menu=True)
+        m_more = QMenu(self.cam_more_btn)
+        m_more.addAction("Export cameras...").triggered.connect(lambda _=False: self.export_cameras())
+        m_more.addAction("Import cameras...").triggered.connect(lambda _=False: self.import_cameras())
+        self.cam_more_btn.setMenu(m_more)
+        side = QVBoxLayout()
+        side.setSpacing(4)
+        for b_ in (self.cam_add_btn, self.cam_del_btn, self.cam_up_btn, self.cam_dn_btn, self.cam_more_btn):
+            side.addWidget(b_)
+        side.addStretch(1)
+        lr = QHBoxLayout()
+        lr.setContentsMargins(0, 0, 0, 0)
+        lr.addWidget(self.cam_list, 1)
+        lr.addLayout(side)
+        lw = QWidget()
+        lw.setLayout(lr)
+        f.addRow(lw)
         b_look = QPushButton("Look through")
         b_look.setToolTip("Shows the 3D view from the selected camera.")
         b_look.clicked.connect(self.cam_look)
         b_upd = QPushButton("Set from current view")
         b_upd.setToolTip("Moves the selected camera to where you are looking now.")
         b_upd.clicked.connect(self.cam_update)
-        b_del = QPushButton("Delete")
-        b_del.clicked.connect(self.cam_delete)
-        f.addRow(row(b_look, b_upd, b_del))
+        f.addRow(row(b_look, b_upd))
         self.cam_o = [dlen(-1e6, 1e6, 0) for _ in range(3)]
         self.cam_t = [dlen(-1e6, 1e6, 0) for _ in range(3)]
         self.cam_fov = dspin(5, 120, 35, 1, 1)
         self.cam_fov.setToolTip("Vertical field of view in degrees (small = telephoto, large = wide).")
+        self.fold_det = ui_kit.Fold("Camera details")
+        fd = self.fold_det.form
         for text, ws in (("Position x y z (mm)", self.cam_o), ("Looks at x y z (mm)", self.cam_t)):
             lb = QLabel(unitctl.label(text))
             self.len_labels.append((lb, text))
-            f.addRow(lb, row(*ws))
-        f.addRow("Field of view (deg)", self.cam_fov)
+            fd.addRow(lb, row(*ws))
+        fd.addRow("Field of view (deg)", self.cam_fov)
+        f.addRow(self.fold_det)
         self.steps.add_page("cameras", self.s_cam)
         # ---- animation
-        f = self.s_cam.form
-        vp = QLabel("Video path")
-        vp.setStyleSheet("font-weight:700; color:#16324f; padding-top:8px;")
-        f.addRow(vp)
+        self.fold_vid = ui_kit.Fold("Video path")
+        f = self.fold_vid.form
         self.an_curve = QComboBox()
         self.an_curve.addItems(["Curved (smooth through the cameras)", "Straight (point to point)"])
         self.an_ease = QComboBox()
@@ -1017,13 +1029,10 @@ class RenderStudio(QMainWindow):
         f.addRow("Frames per second", self.an_fps)
         f.addRow(self.an_info)
         f.addRow(self.an_show)
+        self.s_cam.form.addRow(self.fold_vid)
         # ---- preview
-        self.s_prev = StepPage("Preview", 7)
+        self.s_prev = StepPage("Preview")
         f = self.s_prev.form
-        self.b_preview = big_button("Preview", checkable=True)
-        self.b_preview.clicked.connect(lambda _=False: self.set_mode("preview"))
-        f.addRow(self.b_preview)
-        f.addRow(note_label("A live lit view of the scene: orbit, pan and zoom as usual."))
         self.rb_env = QRadioButton("Environment  (move around freely)")
         self.rb_cam = QRadioButton("Through a camera:")
         self.rb_env.setChecked(True)
@@ -1059,47 +1068,12 @@ class RenderStudio(QMainWindow):
         f.addRow(self.pv_note)
         self.steps.add_page("preview", self.s_prev)
         # ---- render
-        self.s_out = StepPage("Render", 8)
+        self.s_out = StepPage("Render")
         f = self.s_out.form
-        self.b_render = big_button("Render")
-        self.b_render.clicked.connect(lambda _=False: self.render_clicked())
-        self.run_btns.append(self.b_render)
-        f.addRow(self.b_render)
-        f.addRow(note_label("The finished picture or video, ray traced. It is written to the output folder below."))
-        self.run_row = QWidget()
-        rl = QHBoxLayout(self.run_row)
-        rl.setContentsMargins(0, 0, 0, 0)
-        rl.addWidget(self.bar, 1)
-        rl.addWidget(self.b_stop)
-        self.run_row.hide()                                  # shown while a render runs
-        f.addRow(self.run_row)
-        self.res_box = QWidget()                             # the last picture or video: seen here, opened with one click
-        vl = QVBoxLayout(self.res_box)
-        vl.setContentsMargins(0, 2, 0, 2)
-        vl.setSpacing(4)
-        self.res_pic = QToolButton()
-        self.res_pic.setAutoRaise(True)
-        self.res_pic.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.res_pic.setToolTip("Open the picture")
-        self.res_pic.clicked.connect(lambda _=False: self.open_result())
-        self.res_lbl = QLabel("")
-        self.res_lbl.setWordWrap(True)
-        self.res_open = QPushButton("Open")
-        self.res_open.setToolTip("Opens the last picture or video in the program your computer uses for it.")
-        self.res_open.clicked.connect(lambda _=False: self.open_result())
-        vl.addWidget(self.res_pic, 0, Qt.AlignmentFlag.AlignHCenter)
-        hl = QHBoxLayout()
-        hl.addWidget(self.res_lbl, 1)
-        hl.addWidget(self.res_open)
-        vl.addLayout(hl)
-        self.res_box.hide()
-        f.addRow(self.res_box)
-        f.addRow(self.log_btn)
-        f.addRow(self.log)
         self.o_what = QComboBox()
         for t, m in WHAT:
             self.o_what.addItem(t, m)
-        f.addRow("What to render", self.o_what)
+        f.addRow("Render items", self.o_what)
         self.o_vfmt = QComboBox()
         self.o_vfmt.setToolTip("The kind of video file. Only the kinds that keep a transparent background are offered while the background is transparent. "
                                "Pictures in a folder (PNG sequence) always works, whatever is installed.")
@@ -1151,6 +1125,40 @@ class RenderStudio(QMainWindow):
         f.addRow("File name start", self.o_prefix)
         f.addRow("Folder", self.o_folder)
         f.addRow(row(b_fold, b_fold2, b_open))
+        self.b_render = big_button("Render")
+        self.b_render.clicked.connect(lambda _=False: self.render_clicked())
+        self.run_btns.append(self.b_render)
+        f.addRow(self.b_render)
+        self.run_row = QWidget()
+        rl = QHBoxLayout(self.run_row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(self.bar, 1)
+        rl.addWidget(self.b_stop)
+        self.run_row.hide()                                  # shown while a render runs
+        f.addRow(self.run_row)
+        self.res_box = QWidget()                             # the last picture or video: seen here, opened with one click
+        vl = QVBoxLayout(self.res_box)
+        vl.setContentsMargins(0, 2, 0, 2)
+        vl.setSpacing(4)
+        self.res_pic = QToolButton()
+        self.res_pic.setAutoRaise(True)
+        self.res_pic.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.res_pic.setToolTip("Open the picture")
+        self.res_pic.clicked.connect(lambda _=False: self.open_result())
+        self.res_lbl = QLabel("")
+        self.res_lbl.setWordWrap(True)
+        self.res_open = QPushButton("Open")
+        self.res_open.setToolTip("Opens the last picture or video in the program your computer uses for it.")
+        self.res_open.clicked.connect(lambda _=False: self.open_result())
+        vl.addWidget(self.res_pic, 0, Qt.AlignmentFlag.AlignHCenter)
+        hl = QHBoxLayout()
+        hl.addWidget(self.res_lbl, 1)
+        hl.addWidget(self.res_open)
+        vl.addLayout(hl)
+        self.res_box.hide()
+        f.addRow(self.res_box)
+        f.addRow(self.log_btn)
+        f.addRow(self.log)
         self.steps.add_page("render", self.s_out)
         lay.addStretch(1)
         sc = QScrollArea()
@@ -1168,22 +1176,27 @@ class RenderStudio(QMainWindow):
         self.connect_props()
         self.setEnabled_props(False)
 
-    STEPS = [("scene", "Scene", "The model, which way is up, and the simple Previs view."),
+    STEPS = [("scene", "Scene", "The model and which way is up."),
              ("appearance", "Appearance", "Colour, metallic and roughness of each body."),
              ("sun", "Sun and\nsky", "Where the sun is, and the sky that lights the scene."),
              ("spot", "Spot\nlight", "An extra light you aim at the model."),
              ("floor", "Floor", "A plane under the model for shadows and reflections."),
-             ("cameras", "Cameras", "Where pictures are taken from, and the path of a video."),
-             ("preview", "Preview", "A live lit view of the scene."),
-             ("render", "Render", "The finished picture or video.")]
+             ("cameras", "Cameras", "Where pictures are taken from, and the path of a video.")]
 
     def make_ribbon(self):
-        """The ribbon of the steps, in the order the work is done (the look of the Part window's ribbon); a click shows only that step's panel
-        on the left.  It sits under the bar, across the whole window, and is only there while a model is open."""
-        self.ribbon = ui_kit.StepRibbon()
-        for i, (key, text, tip) in enumerate(self.STEPS, 1):
-            self.ribbon.add(key, text, vis_icons.icon(key), tip, i)
-        self.ribbon.picked.connect(self.steps.show_key)
+        """The ribbon, in the order the work is done: the steps (each shows only its own panel on the left), then the two ways of looking at the
+        scene - Previs and Preview, buttons that switch the 3D view at once, one of them always lit - then Render.  No numbers, no arrows.  It sits
+        under the bar, across the whole window, and is only there while a model is open."""
+        self.ribbon = ui_kit.StepRibbon(arrows=False)
+        for key, text, tip in self.STEPS:
+            self.ribbon.add(key, text, vis_icons.icon(key), tip)
+        self.ribbon.add_gap()
+        self.b_previs = self.ribbon.add_mode("previs", "Previs", vis_icons.icon("previs"), "The simple, fast view: set up the cameras, looks and lights here.")
+        self.b_preview = self.ribbon.add_mode("preview", "Preview", vis_icons.icon("preview"), "A live lit view of the scene (its settings are on the left).")
+        self.ribbon.add_gap()
+        self.ribbon.add("render", "Render", vis_icons.icon("render"), "The finished picture or video, ray traced.")
+        self.ribbon.picked.connect(self.step_picked)
+        self.ribbon.moded.connect(self.mode_clicked)
         tb = QToolBar("Steps", self)
         tb.setObjectName("stepbar")
         tb.setMovable(False)
@@ -1196,11 +1209,31 @@ class RenderStudio(QMainWindow):
         self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
         self.step_bar = tb
+        self.last_step = "scene"
         self.ribbon.select("scene")
+        self.ribbon.set_mode_lit(self.mode)
+
+    def step_picked(self, key):
+        """A step of the ribbon: its panel on the left (the way of looking, Previs or Preview, stays as it is)."""
+        self.last_step = key
+        self.steps.show_key(key)
+
+    def mode_clicked(self, key):
+        """Previs or Preview: the 3D view changes at once.  Preview has its own settings, shown on the left (no step is lit then); Previs has none,
+        so coming back from Preview's settings it returns to the step that was open before."""
+        self.set_mode(key)
+        if key == "preview":
+            self.ribbon.clear()
+            self.steps.show_key("preview")
+        elif self.steps.current_key() == "preview":
+            self.ribbon.select(self.last_step)
 
     def show_step(self, key):
-        """Opens the panel of a step (as a click on the ribbon does)."""
-        self.ribbon.select(key)
+        """Opens the panel of a step (as a click on the ribbon does); "preview" is Preview's settings, as its button shows them (and turns Preview on)."""
+        if key == "preview":
+            self.mode_clicked("preview")
+        else:
+            self.ribbon.select(key)
 
     def make_bottom(self):
         """No bottom area any more: the Stop button, the progress bar and the (folded) log live in the Render section of the panel;
@@ -1982,7 +2015,7 @@ class RenderStudio(QMainWindow):
             cb.clicked.connect(lambda _=False, n=name, b=cb: self.pick_body_color(n, b))
             rough = self.look_box(name, "roughness", ap["roughness"], "0 = a mirror, 1 = completely matt.")
             met = self.look_box(name, "metallic", ap["metallic"], "0 = paint or plastic, 1 = bare metal.")
-            reset = QPushButton("Back to the part's look")
+            reset = QPushButton("Restore original")
             reset.setToolTip("Takes away what was set here for this body: it looks as the part (or the assembly) says again - its Display tab, "
                              "else its material.")
             reset.clicked.connect(lambda _=False, n=name: self.reset_body(n))
@@ -2159,11 +2192,11 @@ class RenderStudio(QMainWindow):
         self.fill_cameras()
         self.mark()
 
-    def cam_add_preset(self):
+    def cam_add_preset(self, nm="Iso"):
+        """A standard view (Iso, Front, Top ...) as a new camera, framing the whole model."""
         if self.proj is None:
             return
         lo, hi = self.model_bounds()
-        nm = self.preset.currentText()
         self.proj["cameras"].append(rs.view_camera(lo, hi, rs.PRESET_VIEWS[nm], name=self.unique_name(nm), up=self.proj.get("up", "+Z")))
         self.cur_cam = len(self.proj["cameras"]) - 1
         self.fill_cameras()
@@ -2203,12 +2236,10 @@ class RenderStudio(QMainWindow):
     WHATMODE = dict(WHAT)
 
     def set_mode(self, mode):
-        """Previs <-> Preview: each button is the way back for the other."""
+        """Previs <-> Preview: the 3D view, and the one of the two ribbon buttons that is lit (each is the way back for the other)."""
         self.mode = mode
-        for b, m in ((self.b_previs, "previs"), (self.b_preview, "preview")):
-            b.blockSignals(True)
-            b.setChecked(mode == m)
-            b.blockSignals(False)
+        if getattr(self, "ribbon", None) is not None:
+            self.ribbon.set_mode_lit(mode)
         self.mode_lbl.setText("Previs" if mode == "previs" else "Preview")
         self.draw_scene()
 
