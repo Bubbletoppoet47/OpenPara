@@ -39,7 +39,8 @@ assembly the component's own Display setting wins over its part's. What you set 
 <b>Restore original</b> (or a right-click on one box) takes it back. <b>Update from original</b> brings a changed part look in
 and keeps what you set here.</li>
 <li><b>Sun and sky:</b> date, clock time, UTC offset, latitude and longitude give the real position of the sun; the readout shows its height
-and direction. <b>North direction</b> says where north is in the model. <b>Sun shadows</b> off leaves only soft sky light. <b>Even light</b>
+and direction. <b>Use this computer's date and time now</b> takes the date, the time and the UTC offset from the clock, and <b>Place</b> sets the
+latitude, longitude and UTC offset of a city (Mesa, Phoenix, Tucson, Los Angeles, London, Tokyo ...); typing other numbers makes it Custom. <b>North direction</b> says where north is in the model. <b>Sun shadows</b> off leaves only soft sky light. <b>Even light</b>
 adds a plain white light from everywhere, useful at night or with the sun off.</li>
 <li><b>Spot light:</b> where it is, the point it aims at, power, cone angle and colour.</li>
 <li><b>Floor:</b> a flat plane under the model, off to begin with. <b>At the bottom of the model</b> puts it there. With the floor off
@@ -67,10 +68,12 @@ target and field of view.</li>
 <h3>6. Render</h3>
 <ul>
 <li>The big <b>Render</b> button is at the bottom of the Render settings; the progress bar, the last picture and the log are under it.</li>
-<li><b>Render items:</b> the selected camera, all cameras, the video, or a fast preview of a still or of the video (small and grainy,
-nothing is saved to your folder).</li>
+<li><b>Render items:</b> tick <b>Pictures</b> and / or <b>Video</b>. Pictures are taken of every camera ticked in the list under them (<b>All</b> and
+<b>None</b> tick them all or none; these ticks are not the video keyframes of the Cameras page). With both ticked the pictures are made first, then the
+video. <b>Quick previews</b> (<b>Quick still</b> of the selected camera, <b>Quick video</b>) are small and grainy and nothing is saved to your folder.</li>
 <li><b>Picture size</b> and <b>Quality</b> (samples per pixel) set the time: it grows in proportion to pixels x samples. For a test use
-Draft at 800 x 600; for a final picture High at 1920 x 1080 or more.</li>
+Draft at 800 x 600; for a final picture High at 1920 x 1080 or more. The width and height have no upper limit of their own: a note under them says
+what a big picture costs in memory, and the computer's memory is what stops a picture that is too big.</li>
 <li><b>Exposure</b> in stops: + brighter, - darker. <b>Background:</b> <b>transparent</b> to begin with (a PNG with an alpha channel: nothing behind the model; the
 sun and sky still light it), the sky, or a solid colour.</li>
 <li><b>Video file</b> (when you render a video): <b>ProRes 4444 (.mov)</b> to edit, <b>WebM VP9</b> for a web page - both keep a transparent
@@ -104,5 +107,9 @@ Preview and in the render.</li>
 <li>With a transparent background the floor is still a solid plane when it is on, and the picture has no shadow of its own on nothing:
 turn the floor on to catch the shadow.</li>
 <li>Curved faces are drawn from the same mesh as the 3D view, so a very close camera may show facets.</li>
+<li>Sliders and boxes: a slider that is held down changes nothing in the view until you let go; a number typed in a box counts when you press Enter or
+leave the box. Changing only the sun or a light does not draw the model again.</li>
+<li><b>Preview pixels</b> (on the Preview page) sets how sharp the Preview is. The live view is drawn at the size of the window; when you stop moving, a
+picture with that many pixels across is made and shown in its place, scaled to fit. Moving or turning shows the live view again.</li>
 </ul>
 """

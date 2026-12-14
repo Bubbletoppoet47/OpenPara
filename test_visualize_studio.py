@@ -43,14 +43,14 @@ for k, pg in zip(steps, pages):
     assert sum(1 for kk in steps if w.ribbon.button(kk).isChecked()) == 1, "exactly one step is lit"
     assert w.mode == "previs", "a step does not change the way of looking"
 w.show_step("scene")
-assert [w.o_what.itemText(i) for i in range(w.o_what.count())][:3] == ["Selected camera", "All cameras", "Video"]
+assert w.o_pics.text() == "Pictures" and w.o_vid.text() == "Video" and w.o_pics.isChecked() and not w.o_vid.isChecked()
 assert w.b_stop.parent() is not None and w.run_btns == [w.b_render]
 # the Render page: the big Render button is at the bottom, under the settings; the progress, the last picture and the log are under it
 fo = w.s_out.form
 rows = [fo.itemAt(i, fo.ItemRole.FieldRole) or fo.itemAt(i, fo.ItemRole.SpanningRole) for i in range(fo.rowCount())]
 ws_ = [it.widget() for it in rows if it is not None and it.widget() is not None]
-assert ws_.index(w.o_what) < ws_.index(w.b_render) and ws_.index(w.b_render) < ws_.index(w.run_row) < ws_.index(w.res_box) < ws_.index(w.log_btn), "the Render button is below the settings"
-lab = fo.labelForField(w.o_what)
+assert ws_.index(w.o_items) < ws_.index(w.b_render) and ws_.index(w.b_render) < ws_.index(w.run_row) < ws_.index(w.res_box) < ws_.index(w.log_btn), "the Render button is below the settings"
+lab = fo.labelForField(w.o_items)
 assert lab is not None and lab.text() == "Render items"
 # ---- Previs <-> Preview toggling: two buttons of the ribbon, one always lit; Preview shows its settings, Previs leaves the panel where it is
 assert w.mode == "previs" and w.b_previs.isChecked() and not w.b_preview.isChecked()
@@ -144,11 +144,25 @@ for q in range(3):
     assert actors() < na, (q, actors(), na)       # no camera glyphs / labels / path / sun arrow
     assert len(w.pl.renderer.lights) >= 3, len(w.pl.renderer.lights)
 w.set_mode("previs"); assert actors() == na
-# ---- What-to-render mapping
+# ---- Render items: pictures of the ticked cameras, then the video (VIS-6); the quick previews are their own buttons
 calls = []
-w.start_render = lambda mode: calls.append(mode)
-for i, want in enumerate(("selected", "all", "video", "preview", "video_preview")):
-    w.o_what.setCurrentIndex(i); w.b_render.click(); assert calls[-1] == want, (i, calls)
+def stub(mode, names=None): calls.append((mode, names))
+w.start_render = stub
+cn = [c["name"] for c in w.proj["cameras"]]
+assert [w.r_cams.item(i).text() for i in range(w.r_cams.count())] == cn
+assert [w.r_cams.item(i).checkState() == st.Qt.CheckState.Checked for i in range(len(cn))][:2] == [True, False], "Iso is ticked, Front is not"
+w.pic_all(False); w.b_render.click(); assert calls == [], "no camera ticked: nothing is rendered"
+w.r_cams.item(0).setCheckState(st.Qt.CheckState.Checked); w.r_cams.item(2).setCheckState(st.Qt.CheckState.Checked)
+assert [c["pic"] for c in w.proj["cameras"]][:3] == [True, False, True] and "2 of" in w.r_note.text() and "2 pictures" in w.r_note.text(), w.r_note.text()
+w.b_render.click(); assert calls == [("pictures", [cn[0], cn[2]])], calls
+w.pic_all(True); calls.clear(); w.b_render.click(); assert calls == [("pictures", cn)], calls
+w.pic_all(False); calls.clear(); w.o_pics.setChecked(False); w.b_render.click(); assert calls == [], "nothing ticked at all"
+w.o_vid.setChecked(True); w.b_render.click(); assert calls == [("video", None)], calls         # the keyframes ticked on the Cameras page are the video's
+w.o_vid.setChecked(False); w.o_pics.setChecked(True); calls.clear()
+assert w.o_vfmt.isHidden() and fo.labelForField(w.o_vfmt).isHidden(), "the video file is asked only when Video is ticked"
+w.o_vid.setChecked(True); assert not w.o_vfmt.isHidden() and not fo.labelForField(w.o_vfmt).isHidden(); w.o_vid.setChecked(False)
+w.b_qstill.click(); w.b_qvid.click(); assert calls == [("preview", None), ("video_preview", None)] or [c[0] for c in calls] == ["preview", "video_preview"], calls
+assert w.b_qstill in w.run_btns_extra and w.b_qvid in w.run_btns_extra
 # ---- saved as a project folder with its own copy; reopened keeps the camera ticks and the video path
 del w.start_render
 fd = os.path.join(tmp, "t.gpv")

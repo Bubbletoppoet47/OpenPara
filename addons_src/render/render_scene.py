@@ -254,13 +254,14 @@ def new_project(bodies, meshes, source=""):
     diag = float(np.linalg.norm(hi - lo))
     cen = 0.5 * (lo + hi)
     iso = view_camera(lo, hi, PRESET_VIEWS["Iso"], name="Iso")
+    iso["pic"] = True                                      # "pic": a picture is taken of this camera when Render is pressed (Render items)
     looks = getattr(bodies, "looks", {})
     src_look = {n: ml.resolve(m, looks.get(n)) for n, _s, m in bodies}
     return {
         "version": 1, "source": source, "up": "+Z",
         "source_look": src_look, "look_over": {}, "appearance": {n: dict(v) for n, v in src_look.items()},
-        "cameras": [iso, view_camera(lo, hi, PRESET_VIEWS["Front"], name="Front")],
-        "sun": {"on": True, "shadows": True, "date": "2026-06-21", "time": "16:00", "tz": -7.0, "lat": 33.45, "lon": -112.07, "north": 0.0,
+        "cameras": [iso, dict(view_camera(lo, hi, PRESET_VIEWS["Front"], name="Front"), pic=False)],
+        "sun": {"on": True, "shadows": True, "date": "2026-06-21", "time": "16:00", "tz": -7.0, "lat": 33.415, "lon": -111.832, "north": 0.0,
                 "turbidity": 3.0, "intensity": 1.0},
         "ambient": 0.0,
         "spot": {"on": False, "pos": [float(cen[0] + diag), float(cen[1] - diag), float(hi[2] + diag)], "target": [float(x) for x in cen],

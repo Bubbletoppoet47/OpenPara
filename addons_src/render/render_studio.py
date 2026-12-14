@@ -25,10 +25,12 @@ import os
 import shutil
 import sys
 import tempfile
+import time
+from datetime import datetime
 
 import numpy as np
 from PyQt6.QtCore import QDate, QEvent, QPointF, QProcess, QRectF, QSize, Qt, QTime, QTimer, QUrl
-from PyQt6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap
+from PyQt6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDialog, QDockWidget, QDoubleSpinBox, QFileDialog,
                              QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
                              QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QButtonGroup, QScrollArea, QSizePolicy, QSlider, QSpinBox,
@@ -64,8 +66,20 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_EXT = (".gpd", ".gpa")
 # what a new model keeps from the one it replaces: the settings that do not depend on the size or the bodies of the model
 KEPT_ON_IMPORT = ("sun", "ambient", "render", "output", "anim")
-WHAT = [("Selected camera", "selected"), ("All cameras", "all"), ("Video", "video"), ("Still preview (fast)", "preview"),
-        ("Video preview (fast)", "video_preview")]
+# places for the sun: (name, latitude, longitude, IANA time zone, the usual offset from UTC in hours when the zone database is not there)
+PLACES = [("Mesa, Arizona", 33.415, -111.832, "America/Phoenix", -7.0), ("Phoenix, Arizona", 33.449, -112.074, "America/Phoenix", -7.0),
+          ("Tucson, Arizona", 32.222, -110.975, "America/Phoenix", -7.0), ("Flagstaff, Arizona", 35.198, -111.651, "America/Phoenix", -7.0),
+          ("Los Angeles", 34.052, -118.244, "America/Los_Angeles", -8.0), ("Seattle", 47.606, -122.332, "America/Los_Angeles", -8.0),
+          ("Denver", 39.739, -104.990, "America/Denver", -7.0), ("Chicago", 41.878, -87.630, "America/Chicago", -6.0),
+          ("New York", 40.713, -74.006, "America/New_York", -5.0), ("Honolulu", 21.307, -157.858, "Pacific/Honolulu", -10.0),
+          ("London", 51.507, -0.128, "Europe/London", 0.0), ("Paris", 48.857, 2.352, "Europe/Paris", 1.0), ("Berlin", 52.520, 13.405, "Europe/Berlin", 1.0),
+          ("Dubai", 25.205, 55.271, "Asia/Dubai", 4.0), ("Mumbai", 19.076, 72.878, "Asia/Kolkata", 5.5), ("Singapore", 1.352, 103.820, "Asia/Singapore", 8.0),
+          ("Tokyo", 35.682, 139.692, "Asia/Tokyo", 9.0), ("Sydney", -33.869, 151.209, "Australia/Sydney", 10.0)]
+CUSTOM_PLACE = "Custom (typed below)"
+PLACE_TOL = 0.02                                           # degrees: typed numbers this close to a place in the list are that place
+PREVIEW_PX = [("Screen size", 0), ("1280 px", 1280), ("1920 px", 1920), ("2560 px", 2560), ("3840 px", 3840), ("Same as the render picture", -1), ("Custom", -2)]
+BIG_PICTURE_MP = 60.0                                      # a picture with more megapixels than this gets no thumbnail in the panel (it is still saved)
+MAX_SIDE = 1000000                                         # the picture-size boxes stop here only because a box needs a top; the computer's memory is the real limit
 SIZES = [("1280 x 720", 1280, 720), ("1920 x 1080", 1920, 1080), ("800 x 600", 800, 600), ("1080 x 1080 (square)", 1080, 1080),
          ("3840 x 2160 (4K)", 3840, 2160), ("Custom", 0, 0)]
 QUALITY = [("Draft (fast, grainy)", 32), ("Normal", 128), ("High", 512), ("Very high", 2048), ("Ultra 4096 (slow)", 4096), ("Ultra+ 8192 (slower)", 8192), ("Maximum 16384 (very slow)", 16384)]
@@ -73,6 +87,21 @@ QUALITY = [("Draft (fast, grainy)", 32), ("Normal", 128), ("High", 512), ("Very 
 
 def mitsuba_ok():
     return importlib.util.find_spec("mitsuba") is not None
+
+
+def clock_now():
+    """This computer's date and time, with its offset from UTC (a function of its own so that a test can set the clock)."""
+    return datetime.now().astimezone()
+
+
+def zone_offset(zone, usual, y, mo, d, hh, mm):
+    """Hours from UTC of time zone `zone` at that date and clock time (daylight saving included); `usual` when the computer has no zone database."""
+    try:
+        from zoneinfo import ZoneInfo
+        off = datetime(y, mo, d, hh, mm, tzinfo=ZoneInfo(zone)).utcoffset()
+        return off.total_seconds() / 3600.0 if off is not None else usual
+    except Exception:  # noqa: BLE001
+        return usual
 
 
 BIG_CSS = ("QPushButton { background:#0e7f86; color:white; font-size:15px; font-weight:bold; border:none; border-radius:8px; margin:4px 2px; }"
@@ -246,6 +275,34 @@ class FrameOverlay(QWidget):
         p.drawRect(int(x), int(y), int(w), int(h))
 
 
+class SharpOverlay(QWidget):
+    """The sharp Preview (Preview pixels): a picture of the Preview made with more pixels than the view has, shown on top of the live view, scaled to fit.  It lets the
+    mouse through and is taken away at the first move, so the live view is always what you work in."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.img = None
+        self.hide()
+
+    def show_image(self, img):
+        self.img = img
+        self.setGeometry(0, 0, self.parent().width(), self.parent().height())
+        self.show()
+        self.update()
+
+    def clear(self):
+        self.img = None
+        self.hide()
+
+    def paintEvent(self, _ev):
+        if self.img is None:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        p.drawImage(self.rect(), self.img)
+
+
 class ViewOverlay(QWidget):
     """On top of the Previs 3D view, mouse clicks pass through: Blender's axis gizmo (which way the view looks), a line of hints at the bottom, and the name of the axis
     a move is locked to at the top."""
@@ -352,7 +409,23 @@ class RenderStudio(QMainWindow):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(120)
-        self.timer.timeout.connect(self.draw_scene)
+        self.timer.timeout.connect(self.flush_redraw)
+        self.pending = None                                  # what the next redraw has to do: None (a whole scene) | "helpers" | "lights" | "scene"
+        self.hold = 0                                        # above 0 while a slider is held: nothing is redrawn until it is let go
+        self.queue = []                                      # what the Render button still has to do after the one that runs now
+        self.helper_by_group = {}                            # group key -> the names of its actors (see draw_helpers)
+        self.drag_keys = set()                               # the helper groups a drag has changed since they were last drawn
+        self.drag_last = 0.0
+        self.drag_timer = QTimer(self)
+        self.drag_timer.setSingleShot(True)
+        self.drag_timer.setInterval(16)
+        self.drag_timer.timeout.connect(self.drag_flush)
+        self.px_timer = QTimer(self)                         # Preview pixels: the sharp picture is made when the view has been still for a moment
+        self.px_timer.setSingleShot(True)
+        self.px_timer.setInterval(450)
+        self.px_timer.timeout.connect(self.sharp_now)
+        self.px_label = None
+        self.px_off = False                                  # the sharp picture failed once: it stays off until the setting is changed
         self.sel = ("cam", 0)                                # what is selected in the 3D view: ("cam", i) a camera, ("tgt", i) its target, ("spot",) the spot light, ("spt",) its aim, ("sun",)
         self.move_on = True                                  # the Move switch of the view: off, a drag cannot move anything
         self.scene_info = None                               # what the helpers need from the last full draw: the middle and size of the model, the sun's direction, the ground
@@ -587,6 +660,8 @@ class RenderStudio(QMainWindow):
         lay.addWidget(top)
         self.pl = None
         self.overlay = None
+        self.sharp = None
+        self.px_busy = False
         self.nav = self.navview = None                           # nav: the mouse hook (the tabbed window's Flip zoom talks to it), navview: what it turns about
         if QtInteractor is None:
             lay.addWidget(QLabel("The 3D view needs the pyvista and pyvistaqt packages, which were not found."))
@@ -603,6 +678,9 @@ class RenderStudio(QMainWindow):
                     except Exception:                                  # noqa: BLE001
                         self.nav = self.navview = None
                 self.overlay = FrameOverlay(w, lambda: self.proj["render"]["width"] / max(1, self.proj["render"]["height"]) if self.proj else 1.5)
+                self.sharp = SharpOverlay(w)                           # Preview pixels: under the frame, above the live view
+                self.sharp.stackUnder(self.overlay)
+                w.installEventFilter(self)
                 self.make_move_tools(w)
             except Exception as ex:
                 self.pl = None
@@ -651,6 +729,14 @@ class RenderStudio(QMainWindow):
 
     def eventFilter(self, obj, ev):
         """Files dropped on the guidance page are imported here (anywhere else the program opens them as their own tabs)."""
+        sh = getattr(self, "sharp", None)
+        if sh is not None and obj is sh.parent():                          # the live view: a press, a turn of the wheel, a key or a resize takes the sharp picture away
+            t = ev.type()
+            if t in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.Wheel, QEvent.Type.KeyPress, QEvent.Type.Resize):
+                self.sharp_hide()
+            if t in (QEvent.Type.MouseButtonRelease, QEvent.Type.Wheel, QEvent.Type.KeyRelease, QEvent.Type.Resize):
+                self.px_schedule()
+            return False
         if obj is getattr(self, "empty", None) and ev.type() in (QEvent.Type.DragEnter, QEvent.Type.Drop):
             paths = [u.toLocalFile() for u in ev.mimeData().urls() if u.isLocalFile()] if ev.mimeData().hasUrls() else []
             good = [q for q in paths if self.can_take(q)]
@@ -843,15 +929,27 @@ class RenderStudio(QMainWindow):
         f = self.s_sun.form
         self.sun_on = QCheckBox("Sun and sky light")
         self.sun_shadows = QCheckBox("Sun shadows (off = soft sky light only)")
+        self.sun_now = QPushButton("Use this computer's date and time now")
+        self.sun_now.setToolTip("Sets the date, the time and the UTC offset from this computer's clock.")
+        self.sun_now.clicked.connect(lambda _=False: self.sun_use_now())
         self.sun_date = QDateEdit()
         self.sun_date.setCalendarPopup(True)
         self.sun_date.setDisplayFormat("yyyy-MM-dd")
+        self.sun_date.setKeyboardTracking(False)             # typed digits count when you press Enter or leave the box, not at every key
         self.sun_time = QTimeEdit()
         self.sun_time.setDisplayFormat("HH:mm")
+        self.sun_time.setKeyboardTracking(False)
+        self.sun_place = QComboBox()
+        for nm, *_rest in PLACES:
+            self.sun_place.addItem(nm)
+        self.sun_place.addItem(CUSTOM_PLACE)
+        self.sun_place.setToolTip("Choosing a place sets the latitude, the longitude and the UTC offset (daylight saving where the computer knows it).  "
+                                  "Typing other numbers below switches this to Custom.")
+        self.sun_place.activated.connect(self.place_picked)
         self.sun_tz = dspin(-12, 14, -7, 1, 1)
         self.sun_tz.setToolTip("Hours from UTC of the clock time you give (Arizona = -7, no daylight saving).")
-        self.sun_lat = dspin(-90, 90, 33.45, 0.5, 3)
-        self.sun_lon = dspin(-180, 180, -112.07, 0.5, 3)
+        self.sun_lat = dspin(-90, 90, 33.415, 0.5, 3)
+        self.sun_lon = dspin(-180, 180, -111.832, 0.5, 3)
         self.sun_north = dspin(-360, 360, 0, 5, 1)
         self.sun_north.setToolTip("Where north is, as an angle clockwise from the model's +Y direction seen from above.  0 = the model's +Y is north, "
                                   "+X is east.")
@@ -863,9 +961,11 @@ class RenderStudio(QMainWindow):
         self.sun_read = QLabel()
         f.addRow(self.sun_on)
         f.addRow(self.sun_shadows)
+        f.addRow(self.sun_now)
         f.addRow("Date", self.sun_date)
         f.addRow("Time", self.sun_time)
         f.addRow("UTC offset (h)", self.sun_tz)
+        f.addRow("Place", self.sun_place)
         f.addRow("Latitude", self.sun_lat)
         f.addRow("Longitude", self.sun_lon)
         f.addRow("North direction (deg)", self.sun_north)
@@ -1000,7 +1100,7 @@ class RenderStudio(QMainWindow):
         self.an_info.setWordWrap(True)
         self.an_show = QCheckBox("Show the path in the 3D view")
         self.an_show.setChecked(True)
-        self.an_show.toggled.connect(lambda _=False: self.timer.start())
+        self.an_show.toggled.connect(lambda _=False: self.want_redraw("helpers"))
         self.run_btns_extra = []
         f.addRow(note_label("Tick two or more cameras above (start, middle, end ...) and put them in order: they are the keyframes."))
         f.addRow("Path", self.an_curve)
@@ -1031,8 +1131,29 @@ class RenderStudio(QMainWindow):
         self.pv_qual.addItems(["Fast", "Good", "Best"])
         self.pv_qual.setCurrentIndex(1)
         self.pv_qual.setToolTip("Fast: lights only.  Good: adds shadows.  Best: adds shadows and smooth edges (a little slower).")
-        self.pv_qual.currentIndexChanged.connect(lambda _=0: self.mode == "preview" and self.timer.start())
+        self.pv_qual.currentIndexChanged.connect(lambda _=0: self.mode == "preview" and self.want_redraw("scene"))
         f.addRow("Quality", self.pv_qual)
+        self.pv_px = QComboBox()
+        for t, n in PREVIEW_PX:
+            self.pv_px.addItem(t, n)
+        self.pv_px.setToolTip("How many pixels the Preview is drawn with.  The view is shown at the size of its window; when you stop moving, a sharper picture made "
+                              "with this many pixels across is shown in its place and scaled to fit.  Moving or turning shows the live view again.")
+        self.pv_px_n = QSpinBox()
+        self.pv_px_n.setRange(320, 8192)
+        self.pv_px_n.setValue(2560)
+        self.pv_px_n.setSuffix(" px")
+        self.pv_px_n.setKeyboardTracking(False)
+        self.pv_px_n.hide()
+        self.pv_px_note = note_label("")
+        pxw = QWidget()
+        pxl = QHBoxLayout(pxw)
+        pxl.setContentsMargins(0, 0, 0, 0)
+        pxl.addWidget(self.pv_px, 1)
+        pxl.addWidget(self.pv_px_n)
+        f.addRow("Preview pixels", pxw)
+        f.addRow(self.pv_px_note)
+        self.pv_px.currentIndexChanged.connect(lambda _=0: self.px_changed())
+        self.pv_px_n.valueChanged.connect(lambda _=0: self.px_changed())
         vt = QLabel("Video track")
         vt.setStyleSheet("font-weight:700; color:#16324f; padding-top:8px;")
         f.addRow(vt)
@@ -1050,10 +1171,42 @@ class RenderStudio(QMainWindow):
         # ---- render
         self.s_out = StepPage("Render")
         f = self.s_out.form
-        self.o_what = QComboBox()
-        for t, m in WHAT:
-            self.o_what.addItem(t, m)
-        f.addRow("Render items", self.o_what)
+        self.o_pics = QCheckBox("Pictures")
+        self.o_pics.setToolTip("One picture of each camera that is ticked in the list below.")
+        self.o_pics.setChecked(True)
+        self.o_vid = QCheckBox("Video")
+        self.o_vid.setToolTip("One video along the video path: the cameras ticked in the Cameras list, in the order of that list.")
+        self.r_cams = QListWidget()
+        self.r_cams.setMaximumHeight(110)
+        self.r_cams.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        self.r_cams.setToolTip("Tick the cameras to take a picture of.  (The ticks of the Cameras page are another thing: they choose the keyframes of the video.)")
+        self.r_cams.itemChanged.connect(self.pic_toggled)
+        b_all = QPushButton("All")
+        b_none = QPushButton("None")
+        b_all.clicked.connect(lambda _=False: self.pic_all(True))
+        b_none.clicked.connect(lambda _=False: self.pic_all(False))
+        self.r_note = note_label("")
+        self.o_items = QWidget()
+        iv = QVBoxLayout(self.o_items)
+        iv.setContentsMargins(0, 0, 0, 0)
+        iv.setSpacing(3)
+        ih = QHBoxLayout()
+        ih.addWidget(self.o_pics)
+        ih.addWidget(self.o_vid)
+        ih.addStretch(1)
+        iv.addLayout(ih)
+        il = QHBoxLayout()
+        il.addWidget(self.r_cams, 1)
+        ib = QVBoxLayout()
+        ib.addWidget(b_all)
+        ib.addWidget(b_none)
+        ib.addStretch(1)
+        il.addLayout(ib)
+        iv.addLayout(il)
+        iv.addWidget(self.r_note)
+        f.addRow("Render items", self.o_items)
+        self.o_pics.toggled.connect(lambda _=False: self.items_changed())
+        self.o_vid.toggled.connect(lambda _=False: self.items_changed())
         self.o_vfmt = QComboBox()
         self.o_vfmt.setToolTip("The kind of video file. Only the kinds that keep a transparent background are offered while the background is transparent. "
                                "Pictures in a folder (PNG sequence) always works, whatever is installed.")
@@ -1062,15 +1215,19 @@ class RenderStudio(QMainWindow):
         for t, _w, _h in SIZES:
             self.o_size.addItem(t)
         self.o_w = QSpinBox()
-        self.o_w.setRange(64, 8000)
+        self.o_w.setRange(64, MAX_SIDE)
         self.o_h = QSpinBox()
-        self.o_h.setRange(64, 8000)
+        self.o_h.setRange(64, MAX_SIDE)
+        for sp in (self.o_w, self.o_h):
+            sp.setKeyboardTracking(False)                    # typed digits count on Enter or when the box is left, not at every key
+        self.o_mem = note_label("")
         self.o_qual = QComboBox()
         for t, _n in QUALITY:
             self.o_qual.addItem(t)
         self.o_qual.setToolTip("Samples per pixel: more = smoother picture, slower (time grows in proportion).")
         self.o_spp = QSpinBox()
         self.o_spp.setRange(1, 200000)
+        self.o_spp.setKeyboardTracking(False)
         self.o_exp = dspin(-4, 4, 0.5, 0.25, 2)
         self.o_exp.setToolTip("Exposure in stops (EV): + brighter, - darker.")
         self.o_bg = QComboBox()
@@ -1094,6 +1251,7 @@ class RenderStudio(QMainWindow):
         self.o_prefix.setToolTip("Put in front of every file name (the camera name follows).")
         f.addRow("Picture size", self.o_size)
         f.addRow("Width x height (px)", row(self.o_w, QLabel("x"), self.o_h))
+        f.addRow(self.o_mem)
         f.addRow("Quality", self.o_qual)
         f.addRow("Samples per pixel", self.o_spp)
         f.addRow("Exposure (EV)", self.o_exp)
@@ -1105,6 +1263,19 @@ class RenderStudio(QMainWindow):
         f.addRow("File name start", self.o_prefix)
         f.addRow("Folder", self.o_folder)
         f.addRow(row(b_fold, b_fold2, b_open))
+        self.b_qstill = QPushButton("Quick still")
+        self.b_qstill.setToolTip("A small, grainy picture of the selected camera in a few seconds.  It is only shown here; nothing is saved.")
+        self.b_qstill.clicked.connect(lambda _=False: self.start_render("preview"))
+        self.b_qvid = QPushButton("Quick video")
+        self.b_qvid.setToolTip("A small, fast MP4 of the video path, opened when it is ready.  Nothing is kept in the output folder.")
+        self.b_qvid.clicked.connect(lambda _=False: self.start_render("video_preview"))
+        qw = QWidget()
+        ql = QHBoxLayout(qw)
+        ql.setContentsMargins(0, 0, 0, 0)
+        ql.addWidget(self.b_qstill, 1)
+        ql.addWidget(self.b_qvid, 1)
+        f.addRow("Quick previews", qw)
+        self.run_btns_extra += [self.b_qstill, self.b_qvid]
         self.b_render = big_button("Render")
         self.b_render.clicked.connect(lambda _=False: self.render_clicked())
         self.run_btns.append(self.b_render)
@@ -1245,28 +1416,43 @@ class RenderStudio(QMainWindow):
 
     # ================================================================ binding of the controls
     def connect_props(self):
+        """Every control tells `changed` what it changed, so that only that is drawn again: "lights" (the sun, the sky, the spot light), "helpers" (the cameras and the
+        video path), "scene" (the floor, the looks - the whole scene) or "none" (a setting that only the render uses).  A slider that is held down draws nothing until it is
+        let go; a typed number counts when Enter is pressed or the box is left (setKeyboardTracking(False))."""
         ch = self.changed
-        for w in (self.sun_on, self.sun_shadows, self.sp_on, self.fl_on, self.o_fire, self.o_den):
-            w.toggled.connect(lambda _=False: ch())
-        for w in ([self.sun_tz, self.sun_lat, self.sun_lon, self.sun_north, self.sun_turb, self.sp_cone, self.fl_z, self.cam_fov, self.o_exp]
-                  + self.sp_pos + self.sp_tgt + self.cam_o + self.cam_t):
-            w.valueChanged.connect(lambda _=0: ch())
-        for w in (self.sun_int, self.sun_amb, self.sp_pow, self.fl_rough):
-            w.valueChanged.connect(lambda _=0: ch())
-        self.sun_date.dateChanged.connect(lambda _=None: ch())
-        self.sun_time.timeChanged.connect(lambda _=None: ch())
+        for w in (self.sun_on, self.sun_shadows, self.sp_on):
+            w.toggled.connect(lambda _=False: ch("lights"))
+        self.fl_on.toggled.connect(lambda _=False: ch("scene"))
+        for w in (self.o_fire, self.o_den):
+            w.toggled.connect(lambda _=False: ch("none"))
+        for w in [self.sun_tz, self.sun_north, self.sp_cone] + self.sp_pos + self.sp_tgt:
+            w.valueChanged.connect(lambda _=0: ch("lights"))
+        for w in (self.sun_lat, self.sun_lon):
+            w.valueChanged.connect(lambda _=0: (self.sync_place(), ch("lights")))
+        self.sun_turb.valueChanged.connect(lambda _=0: ch("none"))
+        self.fl_z.valueChanged.connect(lambda _=0: ch("scene"))
+        self.o_exp.valueChanged.connect(lambda _=0: ch("none"))
+        for w in [self.cam_fov] + self.cam_o + self.cam_t:
+            w.valueChanged.connect(lambda _=0: ch("helpers"))
+        for w, kind in ((self.sun_int, "lights"), (self.sun_amb, "lights"), (self.sp_pow, "lights"), (self.fl_rough, "scene")):
+            w.valueChanged.connect(lambda _=0, k=kind: ch(k))
+            w.sliderPressed.connect(self.hold_on)                # a held slider draws nothing until it is let go
+            w.sliderReleased.connect(self.hold_off)
+        self.sun_date.dateChanged.connect(lambda _=None: ch("lights"))
+        self.sun_time.timeChanged.connect(lambda _=None: ch("lights"))
         self.o_size.currentIndexChanged.connect(self.size_changed)
         self.o_qual.currentIndexChanged.connect(self.quality_changed)
         for w in (self.an_curve, self.an_ease):
-            w.currentIndexChanged.connect(lambda _=0: ch())
-        self.an_sec.valueChanged.connect(lambda _=0: ch())
-        self.an_fps.valueChanged.connect(lambda _=0: ch())
-        self.o_w.valueChanged.connect(lambda _=0: ch())
-        self.o_h.valueChanged.connect(lambda _=0: ch())
-        self.o_spp.valueChanged.connect(lambda _=0: ch())
-        self.o_bg.currentIndexChanged.connect(lambda _=0: (self.bg_changed(), ch()))
-        self.o_vfmt.currentIndexChanged.connect(lambda _=0: ch())
-        self.o_prefix.editTextChanged.connect(lambda _="": ch())
+            w.currentIndexChanged.connect(lambda _=0: ch("helpers"))
+        self.an_sec.valueChanged.connect(lambda _=0: ch("helpers"))
+        self.an_fps.valueChanged.connect(lambda _=0: ch("none"))
+        self.an_fps.setKeyboardTracking(False)
+        self.o_w.valueChanged.connect(lambda _=0: ch("size"))
+        self.o_h.valueChanged.connect(lambda _=0: ch("size"))
+        self.o_spp.valueChanged.connect(lambda _=0: ch("none"))
+        self.o_bg.currentIndexChanged.connect(lambda _=0: (self.bg_changed(), ch("none")))
+        self.o_vfmt.currentIndexChanged.connect(lambda _=0: ch("none"))
+        self.o_prefix.editTextChanged.connect(lambda _="": ch("none"))
         for btn, key in ((self.sp_col, "spot"), (self.fl_col, "floor"), (self.o_bgc, "bg")):
             btn.clicked.connect(lambda _=False, k=key: self.pick(k))
 
@@ -1311,6 +1497,7 @@ class RenderStudio(QMainWindow):
         self.o_vfmt.blockSignals(False)
 
     def setEnabled_props(self, on):
+        self.hold = 0
         for s in (self.s_app, self.s_sun, self.s_spot, self.s_floor, self.s_cam, self.s_prev, self.s_out, self.up_combo, self.b_previs, self.b_preview, self.ribbon):
             s.setEnabled(on)
         for b in self.run_btns + self.run_btns_extra:
@@ -1331,7 +1518,7 @@ class RenderStudio(QMainWindow):
         else:
             p["render"]["bg_color"] = c
             set_button_color(self.o_bgc, c)
-        self.mark()
+        self.mark({"spot": "lights", "floor": "scene"}.get(key, "none"))
 
     def size_changed(self, i):
         _t, w, h = SIZES[i]
@@ -1344,13 +1531,13 @@ class RenderStudio(QMainWindow):
             sp.blockSignals(False)
         self.o_w.setEnabled(not w)
         self.o_h.setEnabled(not w)
-        self.changed()
+        self.changed("size")
 
     def quality_changed(self, i):
         self.o_spp.blockSignals(True)
         self.o_spp.setValue(QUALITY[i][1])
         self.o_spp.blockSignals(False)
-        self.changed()
+        self.changed("none")
 
     # ---- project <-> controls
     def push_to_controls(self):
@@ -1412,12 +1599,18 @@ class RenderStudio(QMainWindow):
             self.an_sec.setValue(a["seconds"])
             self.an_fps.setValue(a["fps"])
             self.o_prefix.setEditText(p["output"].get("name", "render"))
+            self.o_pics.setChecked(p["output"].get("pictures", True))
+            self.o_vid.setChecked(p["output"].get("video", False))
+            self.show_video_row()
+            self.push_px(r.get("preview_px", 0))
+            self.update_mem_note()
+            self.sync_place()
             self.update_output_label()
             self.fill_appearance()
             self.fill_cameras()
         finally:
             self.loading = False
-        self.update_anim_info()
+        self.update_anim_info("scene")
 
     def pull_from_controls(self):
         p = self.proj
@@ -1442,21 +1635,31 @@ class RenderStudio(QMainWindow):
             r["video_format"] = self.o_vfmt.currentData()
         r["fireflies"] = self.o_fire.isChecked()
         r["denoise"] = self.o_den.isChecked()
+        r["preview_px"] = self.px_value()
         a = p["anim"]
         a["curved"], a["ease"] = self.an_curve.currentIndex() == 0, self.an_ease.currentIndex() == 1
         a["seconds"], a["fps"] = self.an_sec.value(), self.an_fps.value()
         p["output"]["name"] = self.o_prefix.currentText()
+        p["output"]["pictures"], p["output"]["video"] = self.o_pics.isChecked(), self.o_vid.isChecked()
         if 0 <= self.cur_cam < len(p["cameras"]):
             c = p["cameras"][self.cur_cam]
             c["origin"], c["target"], c["fov"] = [w.value() for w in self.cam_o], [w.value() for w in self.cam_t], self.cam_fov.value()
 
-    def changed(self):
+    def changed(self, kind="scene"):
+        """A control was changed: put its value into the project, and have what it changes drawn again (see connect_props)."""
         if self.proj is None or getattr(self, "loading", False):
             return
         self.pull_from_controls()
-        self.mark()
+        if kind == "size":                                   # the picture's shape: the frame in the view, the camera glyphs and the memory note follow
+            self.update_mem_note()
+            self.update_frame()
+            self.update_px_note()
+            self.sharp_hide()
+            self.px_schedule()
+            kind = "helpers"
+        self.mark(kind)
 
-    def update_anim_info(self):
+    def update_anim_info(self, redraw=None):
         if self.proj is None:
             return
         cams = [c["name"] for c in self.proj["cameras"] if c.get("anim")]
@@ -1466,15 +1669,80 @@ class RenderStudio(QMainWindow):
             self.an_info.setText("<span style='color:#53647c'>No video path yet: tick at least two cameras in the list.</span>")
         else:
             self.an_info.setText(f"{n} frames from {len(cams)} cameras: " + " -> ".join(cams))
-        self.timer.start()
+        self.update_items_note()
+        if redraw:
+            self.want_redraw(redraw)
 
-    def mark(self):
+    def mark(self, kind="scene"):
+        """The project changed.  `kind` is what has to be drawn again: "scene" (all), "lights", "helpers" or "none"."""
         self.dirty = True
         self.update_anim_info()
         self.update_scrub_info()
         self.update_sun_readout()
-        self.timer.start()
+        self.want_redraw(kind)
         self.set_title()
+
+    # ---- when and what is drawn again
+    REDRAW_RANK = {"helpers": 1, "lights": 2, "scene": 3}
+
+    def want_redraw(self, kind="scene"):
+        """Ask for a redraw of `kind` ("helpers": cameras, sun and spot light glyphs, the video path; "lights": the lights too; "scene": everything).  The asks of
+        the next moments are joined into the biggest one and done once, 120 ms after the last; nothing is done while a slider is held."""
+        if kind not in self.REDRAW_RANK:
+            return
+        if self.pending is None or self.REDRAW_RANK[kind] > self.REDRAW_RANK[self.pending]:
+            self.pending = kind
+        if self.hold == 0:
+            self.timer.start()
+
+    def flush_redraw(self):
+        kind, self.pending = self.pending or "scene", None
+        if self.pl is None or self.proj is None:
+            return
+        if kind == "lights":
+            self.apply_lights()
+        elif kind == "helpers":
+            self.refresh_helpers()
+        else:
+            self.draw_scene()
+
+    def hold_on(self):
+        self.hold += 1
+        self.timer.stop()
+
+    def hold_off(self):
+        self.hold = max(0, self.hold - 1)
+        if self.hold == 0 and self.pending is not None:
+            self.timer.start(1)                               # one redraw, now that the slider is let go
+
+    def sun_dir(self):
+        """Where the sun is, as a direction in the model's coordinates (None: sun off, or the Preview, which makes its own light)."""
+        p = self.proj
+        if self.mode == "preview" or not p["sun"]["on"]:
+            return None
+        R = rs.rotation_to_z(p.get("up", "+Z"))
+        el, az = rc.sun_position(p["sun"]["lat"], p["sun"]["lon"], p["sun"]["date"], p["sun"]["time"], p["sun"]["tz"])
+        return R.T @ rc.sun_vector(max(el, 1.0), az, p["sun"]["north"])
+
+    def apply_lights(self):
+        """Only the lights and the sky changed (not the model or the floor): the Preview's lights are set again, the Previs' sun and spot light glyphs are drawn again.
+        The model's meshes are not rebuilt, so this is much faster than draw_scene."""
+        info = self.scene_info
+        if self.pl is None or self.proj is None or info is None:
+            return self.draw_scene()
+        try:
+            if self.mode == "preview":
+                self.passes_off()
+                self.preview_scene_setup(True, info["cen"], info["diag"])
+                self.passes_on()
+                self.pl.render()
+                self.sharp_hide()
+                self.px_schedule()
+            else:
+                info["sun_v"] = self.sun_dir()
+                self.draw_helpers()
+        except Exception:  # noqa: BLE001 - whatever went wrong, the whole scene is drawn again
+            self.draw_scene()
 
     def update_sun_readout(self):
         if self.proj is None:
@@ -1486,6 +1754,207 @@ class RenderStudio(QMainWindow):
             self.sun_read.setText(f"Sun: {el:.1f} deg above the horizon, from the {comp} ({az:.0f} deg)" + ("   - BELOW THE HORIZON (night)" if el <= 0 else ""))
         except Exception:
             self.sun_read.setText("")
+
+    # ---- the sun: this computer's clock, and a place
+    def sun_use_now(self):
+        """Date, time and UTC offset from this computer's clock."""
+        if self.proj is None:
+            return
+        now = clock_now()
+        off = now.utcoffset()
+        loading = getattr(self, "loading", False)
+        self.loading = True
+        try:
+            self.sun_date.setDate(QDate(now.year, now.month, now.day))
+            self.sun_time.setTime(QTime(now.hour, now.minute))
+            self.sun_tz.setValue(max(-12.0, min(14.0, round((off.total_seconds() / 3600.0 if off is not None else 0.0) * 2) / 2)))
+        finally:
+            self.loading = loading
+        self.changed("lights")
+
+    def place_picked(self, i):
+        """A place of the list: its latitude, longitude and UTC offset (for the date and time in the boxes).  Custom changes nothing."""
+        if self.proj is None or not 0 <= i < len(PLACES):
+            return
+        _nm, lat, lon, zone, usual = PLACES[i]
+        d, t = self.sun_date.date(), self.sun_time.time()
+        tz = zone_offset(zone, usual, d.year(), d.month(), d.day(), t.hour(), t.minute())
+        loading = getattr(self, "loading", False)
+        self.loading = True
+        try:
+            self.sun_lat.setValue(lat)
+            self.sun_lon.setValue(lon)
+            self.sun_tz.setValue(tz)
+        finally:
+            self.loading = loading
+        self.changed("lights")
+
+    def sync_place(self):
+        """The Place box shows the place whose numbers are in the latitude and longitude boxes, or Custom when typed numbers match none."""
+        lat, lon = self.sun_lat.value(), self.sun_lon.value()
+        k = next((i for i, (_n, a, o, _z, _u) in enumerate(PLACES) if abs(a - lat) <= PLACE_TOL and abs(o - lon) <= PLACE_TOL), len(PLACES))
+        self.sun_place.blockSignals(True)
+        self.sun_place.setCurrentIndex(k)
+        self.sun_place.blockSignals(False)
+
+    # ---- Render items: pictures and / or video, and which cameras
+    def ensure_pics(self):
+        """Every camera has a "pic" flag (a picture is taken of it).  A project from before has none: the selected camera is ticked, like Render used to do."""
+        cams = self.proj["cameras"]
+        if cams and not any("pic" in c for c in cams):
+            k = self.cur_cam if 0 <= self.cur_cam < len(cams) else 0
+            for i, c in enumerate(cams):
+                c["pic"] = i == k
+        for c in cams:
+            c.setdefault("pic", True)
+
+    def fill_render_cams(self):
+        if self.proj is None:
+            return
+        self.ensure_pics()
+        self.r_cams.blockSignals(True)
+        self.r_cams.clear()
+        for c in self.proj["cameras"]:
+            it = QListWidgetItem(c["name"])
+            it.setFlags((it.flags() | Qt.ItemFlag.ItemIsUserCheckable) & ~Qt.ItemFlag.ItemIsEditable)
+            it.setCheckState(Qt.CheckState.Checked if c.get("pic") else Qt.CheckState.Unchecked)
+            self.r_cams.addItem(it)
+        self.r_cams.blockSignals(False)
+        self.update_items_note()
+
+    def pic_toggled(self, item):
+        i = self.r_cams.row(item)
+        cams = self.proj["cameras"] if self.proj else []
+        if 0 <= i < len(cams):
+            cams[i]["pic"] = item.checkState() == Qt.CheckState.Checked
+            self.update_items_note()
+            self.mark("none")
+
+    def pic_all(self, on):
+        if self.proj is None:
+            return
+        for c in self.proj["cameras"]:
+            c["pic"] = bool(on)
+        self.fill_render_cams()
+        self.mark("none")
+
+    def items_changed(self):
+        self.show_video_row()
+        self.update_items_note()
+        self.changed("none")
+
+    def show_video_row(self):
+        """The kind of video file is asked only when a video is to be made."""
+        on = self.o_vid.isChecked()
+        self.o_vfmt.setVisible(on)
+        lab = self.s_out.form.labelForField(self.o_vfmt)
+        if lab is not None:
+            lab.setVisible(on)
+
+    def update_items_note(self):
+        if getattr(self, "r_note", None) is None:
+            return
+        cams = self.proj["cameras"] if self.proj else []
+        n = sum(1 for c in cams if c.get("pic"))
+        k = sum(1 for c in cams if c.get("anim"))
+        lines = []
+        if self.o_pics.isChecked():
+            lines.append(f"{n} of {len(cams)} cameras ticked: " + (f"{n} picture{'s' if n != 1 else ''}." if n else "no pictures yet, tick a camera."))
+        if self.o_vid.isChecked():
+            lines.append(f"Video along the {k} cameras ticked on the Cameras page." if k >= 2 else "Video needs two or more cameras ticked on the Cameras page.")
+        if not lines:
+            lines.append("Tick Pictures or Video.")
+        self.r_note.setText("<br>".join(lines))
+
+    def update_mem_note(self):
+        """A very big picture is allowed; this says what it costs (a rough guide: 16 bytes a pixel for the picture, and the renderer needs several times that)."""
+        w, h = self.o_w.value(), self.o_h.value()
+        mp = w * h / 1e6
+        self.o_mem.setVisible(mp >= 16)
+        self.o_mem.setText(f"{mp:.0f} megapixels: about {w * h * 16 / 1e9:.1f} GB for the picture; rendering needs several times that.")
+
+    # ---- Preview pixels: the sharp picture
+    def px_value(self):
+        n = self.pv_px.currentData()
+        return int(self.pv_px_n.value()) if n == -2 else int(n if n is not None else 0)
+
+    def push_px(self, v):
+        """The project's value (0 screen size, -1 same as the render picture, else pixels across) into the two boxes."""
+        v = int(v)
+        k = next((i for i, (_t, n) in enumerate(PREVIEW_PX) if n == v and n != -2), None)
+        if k is None:
+            k = next(i for i, (_t, n) in enumerate(PREVIEW_PX) if n == -2)
+            self.pv_px_n.setValue(max(self.pv_px_n.minimum(), min(self.pv_px_n.maximum(), v)))
+        self.pv_px.setCurrentIndex(k)
+        self.pv_px_n.setVisible(PREVIEW_PX[k][1] == -2)
+        self.update_px_note()
+
+    def px_target(self):
+        """Pixels across the sharp Preview picture, 0 = just the live view."""
+        if self.proj is None:
+            return 0
+        v = self.px_value()
+        return int(self.proj["render"]["width"]) if v == -1 else max(0, v)
+
+    def update_px_note(self):
+        if getattr(self, "pv_px_note", None) is None:
+            return
+        n = self.px_target()
+        if n <= 0:
+            self.pv_px_note.setText("Drawn at the size of the view on screen: the fastest.")
+        else:
+            r = self.proj["render"]
+            self.pv_px_note.setText(f"Drawn {n} px across ({n} x {int(round(n * r['height'] / max(1, r['width'])))} for the picture frame), then scaled to fit the view. "
+                                    "More pixels are sharper and slower.")
+
+    def px_changed(self):
+        self.pv_px_n.setVisible(self.pv_px.currentData() == -2)
+        self.px_off = False
+        if self.proj is None or getattr(self, "loading", False):
+            return
+        self.proj["render"]["preview_px"] = self.px_value()
+        self.dirty = True
+        self.set_title()
+        self.update_px_note()
+        self.sharp_hide()
+        self.px_schedule()
+
+    def sharp_hide(self):
+        if self.sharp is not None:
+            self.sharp.clear()
+
+    def px_schedule(self):
+        """Make the sharp picture when the view has been still for a moment (Preview only, and only when more pixels than the screen's are asked for)."""
+        if self.pl is None or self.proj is None or self.mode != "preview" or self.px_off or self.px_target() <= 0:
+            self.px_timer.stop()
+            self.sharp_hide()
+            return
+        self.px_timer.start()
+
+    def sharp_now(self):
+        if self.pl is None or self.proj is None or self.mode != "preview" or self.px_off:
+            return
+        n = self.px_target()
+        if n <= 0:
+            return self.sharp_hide()
+        if (self.hold or self.pending is not None or self.timer.isActive() or self.play_timer.isActive() or self.px_busy
+                or QApplication.mouseButtons() != Qt.MouseButton.NoButton):
+            self.px_timer.start()                               # not still yet: look again in a moment
+            return
+        try:
+            self.px_busy = True
+            w_px = max(1, int(self.pl.render_window.GetSize()[0]))
+            k = max(1, min(16, int(math.ceil(n / w_px))))
+            img = np.ascontiguousarray(self.pl.screenshot(None, return_img=True, scale=k))[..., :3]
+            h, w = img.shape[:2]
+            qi = QImage(img.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
+            self.sharp.show_image(qi)
+        except Exception as ex:  # noqa: BLE001 - the live view is still there: say so, and stop trying until the setting is changed
+            self.px_off = True
+            self.sharp_hide()
+            self.say(f"(Preview pixels: the sharp picture could not be made here, the live view is shown instead: {ex})")
+        finally:
+            self.px_busy = False
 
     # ================================================================ settings and cameras as text files
     def json_dialog_save(self, title, name, data):
@@ -1567,7 +2036,7 @@ class RenderStudio(QMainWindow):
             return
         self.cur_cam = 0
         self.fill_cameras()
-        self.mark()
+        self.mark("helpers")
 
     # ================================================================ opening / saving
     def open_tabs(self):
@@ -2115,8 +2584,9 @@ class RenderStudio(QMainWindow):
             self.cam_list.setCurrentRow(self.cur_cam)
         self.cam_selected(self.cur_cam)
         self.fill_view_combos()
+        self.fill_render_cams()
 
-    def cam_selected(self, i):
+    def cam_selected(self, i, redraw=True):
         self.cur_cam = i
         self.sel = ("tgt", i) if self.sel[0] == "tgt" else ("cam", i)
         loading = getattr(self, "loading", False)
@@ -2132,7 +2602,8 @@ class RenderStudio(QMainWindow):
         finally:
             self.loading = loading
         self.sync_tools()
-        self.timer.start()
+        if redraw:
+            self.want_redraw("helpers")                       # only the cameras' look (which one is selected) changes, not the model
 
     def cam_renamed(self, item):
         i = self.cam_list.row(item)
@@ -2148,7 +2619,8 @@ class RenderStudio(QMainWindow):
                 self.cam_list.blockSignals(True)
                 item.setText(name)
                 self.cam_list.blockSignals(False)
-            self.mark()
+            self.fill_render_cams()
+            self.mark("helpers")
 
     def cam_move(self, d):
         i, L = self.cur_cam, self.proj["cameras"] if self.proj else []
@@ -2178,7 +2650,7 @@ class RenderStudio(QMainWindow):
         if self.proj is None or self.pl is None:
             return
         o, t, u, fov = self.view_now()
-        self.proj["cameras"].append({"name": self.unique_name(f"Camera {len(self.proj['cameras']) + 1}"), "origin": o, "target": t, "up": u, "fov": fov})
+        self.proj["cameras"].append({"name": self.unique_name(f"Camera {len(self.proj['cameras']) + 1}"), "origin": o, "target": t, "up": u, "fov": fov, "pic": True})
         self.cur_cam = len(self.proj["cameras"]) - 1
         self.fill_cameras()
         self.mark()
@@ -2188,7 +2660,9 @@ class RenderStudio(QMainWindow):
         if self.proj is None:
             return
         lo, hi = self.model_bounds()
-        self.proj["cameras"].append(rs.view_camera(lo, hi, rs.PRESET_VIEWS[nm], name=self.unique_name(nm), up=self.proj.get("up", "+Z")))
+        c = rs.view_camera(lo, hi, rs.PRESET_VIEWS[nm], name=self.unique_name(nm), up=self.proj.get("up", "+Z"))
+        c["pic"] = True                                       # a camera you add is one you want a picture of
+        self.proj["cameras"].append(c)
         self.cur_cam = len(self.proj["cameras"]) - 1
         self.fill_cameras()
         self.mark()
@@ -2224,8 +2698,6 @@ class RenderStudio(QMainWindow):
         self.pl.render()
 
     # ================================================================ Previs / Preview, the camera view and the video track
-    WHATMODE = dict(WHAT)
-
     def set_mode(self, mode):
         """Previs <-> Preview: the 3D view, and the one of the two ribbon buttons that is lit (each is the way back for the other)."""
         self.mode = mode
@@ -2277,7 +2749,7 @@ class RenderStudio(QMainWindow):
             self.cam_selected(self.cur_cam)
             self.apply_camera(self.proj["cameras"][self.view_cam])
         self.sync_view_ui()
-        self.timer.start()
+        self.want_redraw("helpers")
 
     def apply_camera(self, c):
         """Put the 3D view where camera dict `c` is.  With the picture frame shown the field of view is matched to the frame's height."""
@@ -2419,7 +2891,26 @@ class RenderStudio(QMainWindow):
             self.scrub_to(u)
 
     def render_clicked(self):
-        self.start_render(self.o_what.currentData() or "selected")
+        """The Render button: the pictures of the ticked cameras, then the video, as ticked under Render items."""
+        if self.proj is None or self.busy:
+            return
+        self.pull_from_controls()
+        pics, vid = self.o_pics.isChecked(), self.o_vid.isChecked()
+        names = [c["name"] for c in self.proj["cameras"] if c.get("pic")]
+        if not pics and not vid:
+            QMessageBox.information(self, "Render", "Tick Pictures or Video under Render items first.")
+            return
+        if pics and not names:
+            QMessageBox.information(self, "Render", "Tick at least one camera in the Render items list to take pictures of.")
+            return
+        if vid and sum(1 for c in self.proj["cameras"] if c.get("anim")) < 2:
+            QMessageBox.information(self, "Video", "Tick at least two cameras (start, middle, end ...) on the Cameras page first: they are the keyframes of the video.")
+            return
+        jobs = ([("pictures", names)] if pics else []) + ([("video", None)] if vid else [])
+        self.queue = jobs[1:]
+        self.start_render(*jobs[0])
+        if not self.busy:                                     # it did not start (a message said why): nothing waits for it
+            self.queue = []
 
     # ================================================================ the 3D view
     def draw_scene(self, reset=False):
@@ -2427,6 +2918,9 @@ class RenderStudio(QMainWindow):
         if pl is None or self.proj is None:
             return
         p = self.proj
+        self.pending = None                                  # a whole redraw does everything a waiting one would
+        self.timer.stop()
+        self.sharp_hide()
         keep = None if reset else (pl.camera_position, pl.camera.view_angle)
         try:
             self.passes_off()
@@ -2449,7 +2943,6 @@ class RenderStudio(QMainWindow):
                     continue
                 pl.add_mesh(poly, color=ap["color"], smooth_shading=False, pbr=False, specular=0.2 + 0.6 * ap["metallic"], specular_power=10 + 40 * (1 - ap["roughness"]),
                             reset_camera=False, pickable=True)
-            R = rs.rotation_to_z(p.get("up", "+Z"))
             up = rs.up_vector(p.get("up", "+Z"))
             if p["floor"]["on"]:
                 ax = rs.UP_AXES[p.get("up", "+Z")]
@@ -2459,10 +2952,7 @@ class RenderStudio(QMainWindow):
                 pl.add_mesh(pv.Plane(center=c, direction=tuple(up), i_size=3.0 * diag, j_size=3.0 * diag), color=p["floor"]["color"],
                             opacity=1.0 if prev else 0.55, reset_camera=False, pickable=False, lighting=prev,
                             specular=0.3 * (1 - p["floor"].get("roughness", 0.5)) if prev else 0.0)
-            sun_v = None
-            if not prev and p["sun"]["on"]:
-                el, az = rc.sun_position(p["sun"]["lat"], p["sun"]["lon"], p["sun"]["date"], p["sun"]["time"], p["sun"]["tz"])
-                sun_v = R.T @ rc.sun_vector(max(el, 1.0), az, p["sun"]["north"])
+            sun_v = self.sun_dir() if not prev else None
             self.scene_info = dict(cen=cen, diag=diag, sun_v=sun_v, ground=self.ground_info(lo, hi))
             if keep is None:
                 pl.camera_position = "iso"
@@ -2475,6 +2965,7 @@ class RenderStudio(QMainWindow):
             pl.suppress_rendering = False
             self.passes_on()
             pl.render()
+            self.px_schedule()
         except Exception as ex:
             pl.suppress_rendering = False
             self.statusBar().showMessage(f"(3D view: {ex})")
@@ -2559,7 +3050,7 @@ class RenderStudio(QMainWindow):
         if not on and self.sel[0] == "tgt":
             self.sel = ("cam", self.cur_cam)
         self.sync_tools()
-        self.mark()
+        self.mark("helpers")
 
     def hint_text(self):
         k = self.sel[0]
@@ -2583,6 +3074,10 @@ class RenderStudio(QMainWindow):
         if key == self._view_key:
             return
         self._view_key = key
+        if self.px_busy:                                     # the sharp picture itself is being made
+            return
+        self.sharp_hide()
+        self.px_schedule()
         if getattr(self, "view_overlay", None) is not None:
             self.view_overlay.update()
         self.helper_timer.start()
@@ -2615,44 +3110,68 @@ class RenderStudio(QMainWindow):
     def handles_pos(self):
         return self.sel_pos() if self.move_active() else None
 
+    def helper_keys(self):
+        """The groups the helpers are drawn in, in drawing order: "grid", "cam0" "cam1" ... (a camera with its target and name), "spot", "sun", "path"."""
+        p, info = self.proj, self.scene_info
+        if p is None or info is None or self.mode == "preview" or vg is None:
+            return []
+        keys = ["grid"] + [f"cam{i}" for i in range(len(p["cameras"]))]
+        if p["spot"]["on"]:
+            keys.append("spot")
+        if info["sun_v"] is not None:
+            keys.append("sun")
+        if sum(1 for c in p["cameras"] if c.get("anim")) >= 2 and self.an_show.isChecked():
+            keys.append("path")
+        return keys
+
+    def helper_group(self, key, cx=None):
+        """([(mesh, options)], [(position, text, colour)]) of one group of helpers."""
+        p, info = self.proj, self.scene_info
+        if cx is None:
+            ax, sign, level = info["ground"]
+            up = np.zeros(3)
+            up[ax] = sign
+            cx = dict(cen=info["cen"], diag=info["diag"], ax=ax, sign=sign, level=level, up=up, basis=vg.Basis.of(self.pl),
+                      aspect=p["render"]["width"] / max(1, p["render"]["height"]))
+        diag = cx["diag"]
+        items, labels = [], []
+        if key == "grid":
+            items += vg.grid_items(cx["cen"], diag, cx["ax"], cx["level"], cx["sign"])[0]
+        elif key.startswith("cam"):
+            i = int(key[3:])
+            c = p["cameras"][i]
+            sel = self.sel[0] in ("cam", "tgt") and self.sel[1] == i
+            g = vg.camera_glyph(c, cx["aspect"], diag, sel)
+            if g:                                            # a camera with no direction (its position is its target) has nothing to draw
+                items += g
+                if c.get("lock", True):
+                    items += vg.target_glyph(c["origin"], c["target"], diag, sel)
+                pos, text = vg.camera_label(c, diag)
+                labels.append((pos, text, vg.SEL_TEXT if sel else vg.TEXT_COL))
+        elif key == "spot":
+            sp = p["spot"]
+            sel = self.sel[0] in ("spot", "spt")
+            items += vg.spot_glyph(sp, diag, cx["basis"], sel, cx["ax"], cx["level"])
+            if sel:
+                items += vg.target_glyph(sp["pos"], sp["target"], diag, True)
+            labels.append((np.array(sp["pos"], float) + cx["up"] * 0.11 * diag, "Spot light", vg.SEL_TEXT if sel else vg.TEXT_COL))
+        elif key == "sun":
+            sel = self.sel[0] == "sun"
+            items += vg.sun_glyph(cx["cen"], info["sun_v"], diag, cx["basis"], cx["ax"], cx["level"], sel)
+            labels.append((vg.sun_position(cx["cen"], info["sun_v"], diag) + cx["up"] * 0.12 * diag, "Sun", vg.SEL_TEXT if sel else vg.TEXT_COL))
+        elif key == "path":
+            ac = [c for c in p["cameras"] if c.get("anim")]
+            items.append((vg.polyline(rs.path_polyline(ac, p["anim"]["curved"])), dict(color="#2f9e44", line_width=4, lighting=False)))
+        return items, labels
+
     def helper_items(self):
         """What the helpers are made of now: ([(mesh, options)] for the scene, [(position, text, colour)] for the names).  Nothing is drawn here (the tests and the
         mock-up renderer use it as well)."""
-        p, info = self.proj, self.scene_info
-        if p is None or info is None or self.mode == "preview" or vg is None:
-            return [], []
-        cen, diag = info["cen"], info["diag"]
-        ax, sign, level = info["ground"]
-        basis = vg.Basis.of(self.pl)
-        aspect = p["render"]["width"] / max(1, p["render"]["height"])
-        up = np.zeros(3)
-        up[ax] = sign
         items, labels = [], []
-        items += vg.grid_items(cen, diag, ax, level, sign)[0]
-        for i, c in enumerate(p["cameras"]):
-            sel = self.sel[0] in ("cam", "tgt") and self.sel[1] == i
-            g = vg.camera_glyph(c, aspect, diag, sel)
-            if not g:
-                continue                                     # a camera with no direction (its position is its target) has nothing to draw
-            items += g
-            if c.get("lock", True):
-                items += vg.target_glyph(c["origin"], c["target"], diag, sel)
-            pos, text = vg.camera_label(c, diag)
-            labels.append((pos, text, vg.SEL_TEXT if sel else vg.TEXT_COL))
-        sp = p["spot"]
-        if sp["on"]:
-            sel = self.sel[0] in ("spot", "spt")
-            items += vg.spot_glyph(sp, diag, basis, sel, ax, level)
-            if sel:
-                items += vg.target_glyph(sp["pos"], sp["target"], diag, True)
-            labels.append((np.array(sp["pos"], float) + up * 0.11 * diag, "Spot light", vg.SEL_TEXT if sel else vg.TEXT_COL))
-        if info["sun_v"] is not None:
-            sel = self.sel[0] == "sun"
-            items += vg.sun_glyph(cen, info["sun_v"], diag, basis, ax, level, sel)
-            labels.append((vg.sun_position(cen, info["sun_v"], diag) + up * 0.12 * diag, "Sun", vg.SEL_TEXT if sel else vg.TEXT_COL))
-        ac = [c for c in p["cameras"] if c.get("anim")]
-        if len(ac) >= 2 and self.an_show.isChecked():
-            items.append((vg.polyline(rs.path_polyline(ac, p["anim"]["curved"])), dict(color="#2f9e44", line_width=4, lighting=False)))
+        for k in self.helper_keys():
+            it, lb = self.helper_group(k)
+            items += it
+            labels += lb
         return items, labels
 
     def top_items(self):
@@ -2666,28 +3185,37 @@ class RenderStudio(QMainWindow):
             out += vg.lock_line(pos, self.axis_note[0], 1.4 * basis.dist())
         return out
 
-    def draw_helpers(self, render=True):
-        """The ground grid, the cameras with their targets, the sun, the spot light, the video path and the move handles.  Named actors: drawn again alone (not the model)
-        when the view turns or something moves."""
+    def draw_helpers(self, render=True, only=None):
+        """The ground grid, the cameras with their targets, the sun, the spot light, the video path and the move handles.  Named actors, drawn in groups (helper_keys):
+        again alone (not the model) when the view turns or something moves, and, with `only` (a set of group keys), only those groups - a drag redraws the one camera it
+        moves, not everything."""
         pl = self.pl
         if pl is None or vg is None:
             return
-        for nm in self.helper_names:
-            try:
-                pl.remove_actor(nm, render=False)
-            except Exception:  # noqa: BLE001
-                pass
-        self.helper_names = []
-        items, labels = self.helper_items()
-        for k, (m, kw) in enumerate(items):
-            nm = f"vh{k}"
-            pl.add_mesh(m, name=nm, reset_camera=False, pickable=False, render=False, **kw)
-            self.helper_names.append(nm)
-        for k, (pos, text, col) in enumerate(labels):
-            nm = f"vl{k}"
-            pl.add_point_labels(np.array([pos], float), [text], font_size=11, text_color=col, shape=None, show_points=False, always_visible=True, reset_camera=False,
-                                name=nm, render=False)
-            self.helper_names.append(nm)
+        keys = self.helper_keys()
+        if only is not None and set(keys) != set(self.helper_by_group):
+            only = None                                          # not the same helpers as last time: all of them again
+        todo = keys if only is None else [k for k in keys if k in only]
+        for g in (list(self.helper_by_group) if only is None else todo):
+            for nm in self.helper_by_group.pop(g, []):
+                try:
+                    pl.remove_actor(nm, render=False)
+                except Exception:  # noqa: BLE001
+                    pass
+        for g in todo:
+            items, labels = self.helper_group(g)
+            names = []
+            for k, (m, kw) in enumerate(items):
+                nm = f"vh_{g}_{k}"
+                pl.add_mesh(m, name=nm, reset_camera=False, pickable=False, render=False, **kw)
+                names.append(nm)
+            for k, (pos, text, col) in enumerate(labels):
+                nm = f"vl_{g}_{k}"
+                pl.add_point_labels(np.array([pos], float), [text], font_size=11, text_color=col, shape=None, show_points=False, always_visible=True, reset_camera=False,
+                                    name=nm, render=False)
+                names.append(nm)
+            self.helper_by_group[g] = names
+        self.helper_names = [nm for g in keys for nm in self.helper_by_group.get(g, [])]
         self.draw_top(render=False)
         if render:
             pl.render()
@@ -2708,12 +3236,13 @@ class RenderStudio(QMainWindow):
             self.cam_list.blockSignals(True)
             self.cam_list.setCurrentRow(key[1])
             self.cam_list.blockSignals(False)
-            self.cam_selected(key[1])
+            self.cam_selected(key[1], redraw=False)           # the helpers are drawn here, once
             self.sel = key
         if show_page:
             self.show_step({"cam": "cameras", "tgt": "cameras", "spot": "spot", "spt": "spot", "sun": "sun"}[k])
         self.sync_tools()
         self.draw_helpers()
+        self.helper_timer.stop()                              # (the step that was shown asked for the same a moment later: it is drawn)
 
     def pick_groups(self):
         """What a click can take hold of: [(key, line segments, round parts)] of every camera, target, the spot light and the sun."""
@@ -2799,7 +3328,27 @@ class RenderStudio(QMainWindow):
         self.apply_move(st["key"], g.move(x, y))
         self.move_note(g)
         self.fill_move_fields()
-        self.draw_helpers()
+        self.drag_keys |= self.groups_of(st["key"])
+        if not self.drag_timer.isActive():                    # the picture is drawn at most about every 16 ms, and only the helper that moves
+            if time.monotonic() - self.drag_last >= 0.016:
+                self.drag_flush()
+            else:
+                self.drag_timer.start()
+
+    def groups_of(self, key):
+        """The helper groups that change when `key` (a camera, a target, the spot light or its aim) moves."""
+        if key[0] in ("cam", "tgt"):
+            g = {f"cam{key[1]}"}
+            if 0 <= key[1] < len(self.proj["cameras"]) and self.proj["cameras"][key[1]].get("anim"):
+                g.add("path")                                # a keyframe camera is a point of the video path
+            return g
+        return {"spot"} if key[0] in ("spot", "spt") else set()
+
+    def drag_flush(self):
+        keys, self.drag_keys = self.drag_keys, set()
+        self.drag_last = time.monotonic()
+        if keys:
+            self.draw_helpers(only=keys)
 
     def apply_move(self, key, pos):
         """Put the dragged thing at pos.  A camera with a target lock turns to keep looking at its target; one without moves together with its aim."""
@@ -2840,13 +3389,17 @@ class RenderStudio(QMainWindow):
             self.loading = loading
 
     def move_end(self, st):
+        self.drag_timer.stop()
+        self.drag_keys = set()
         self.hot, self.axis_note = None, None
         self.fill_move_fields()
-        self.mark()
+        self.mark("none")                                     # nothing but the helpers changed, and they are drawn here: the model is not drawn again
         self.draw_helpers()
 
     def move_cancel(self, st):
         """Esc during a drag: everything goes back where it was."""
+        self.drag_timer.stop()
+        self.drag_keys = set()
         self.proj["cameras"][:] = st["snap"]["cameras"]                  # in place: whatever holds the list or the dict keeps seeing the project's own
         self.proj["spot"].clear()
         self.proj["spot"].update(st["snap"]["spot"])
@@ -2966,8 +3519,8 @@ class RenderStudio(QMainWindow):
         os.makedirs(f, exist_ok=True)
         return f
 
-    def start_render(self, mode):
-        """mode: preview | selected | all | video_preview | video"""
+    def start_render(self, mode, names=None):
+        """mode: preview | selected | all | pictures (the cameras called `names`) | video_preview | video"""
         if self.proj is None or self.busy:
             return
         if not mitsuba_ok():
@@ -2978,7 +3531,7 @@ class RenderStudio(QMainWindow):
         self.pull_from_controls()
         p = self.proj
         video = mode.startswith("video")
-        names, over, prefix = None, None, p["output"].get("name", "")
+        over, prefix = None, p["output"].get("name", "")
         p_use = p
         if video:
             fmt = "mp4" if mode == "video_preview" else (self.o_vfmt.currentData() or "png")
@@ -3012,6 +3565,14 @@ class RenderStudio(QMainWindow):
             p_use = dict(p)
             p_use["cameras"] = frames
         elif mode == "all":
+            names = None
+            folder = self.out_folder()
+            if not folder:
+                return
+        elif mode == "pictures":
+            names = [n for n in (names or []) if any(c["name"] == n for c in p["cameras"])]
+            if not names:
+                return
             folder = self.out_folder()
             if not folder:
                 return
@@ -3111,6 +3672,11 @@ class RenderStudio(QMainWindow):
         if not ok and not self.stop_asked:
             self.log.appendPlainText("(the renderer stopped; if the text above does not explain it, please report it together with this log)")
             self.log_btn.setChecked(True)                    # the reason is in the log: show it
+        if ok and not self.stop_asked and self.queue:        # the Render button had more to do (pictures, then the video): the next one starts
+            mode, nm = self.queue.pop(0)
+            QTimer.singleShot(0, lambda: self.start_render(mode, nm))
+        else:
+            self.queue = []
 
     def stop_render(self):
         if self.proc is None:
@@ -3151,14 +3717,20 @@ class RenderStudio(QMainWindow):
         """The last picture (or video) in the Render section: a small copy of a picture, its name, and Open."""
         self.last_result = path
         preview = os.path.normcase(os.path.abspath(path)).startswith(os.path.normcase(os.path.abspath(self.tmp)))
-        pm = QPixmap(path) if os.path.isfile(path) and path.lower().endswith((".png", ".jpg", ".jpeg", ".bmp")) else QPixmap()
+        pm, big = QPixmap(), False
+        if os.path.isfile(path) and path.lower().endswith((".png", ".jpg", ".jpeg", ".bmp")):
+            sz = QImageReader(path).size()                   # a very big picture is not read just for a thumbnail (it would need as much memory as the picture)
+            big = sz.isValid() and sz.width() * sz.height() > BIG_PICTURE_MP * 1e6
+            if not big:
+                pm = QPixmap(path)
         if not pm.isNull():
             w = max(200, min(380, self.props_host.width() - 40))
             pm = pm.scaled(QSize(w, int(w * 0.75)), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             self.res_pic.setIcon(QIcon(pm))
             self.res_pic.setIconSize(pm.size())
         self.res_pic.setVisible(not pm.isNull())
-        self.res_lbl.setText(("Preview (not saved)" if preview else f"<b>{os.path.basename(path)}</b>") + ("" if not pm.isNull() or preview else ("<br>pictures in a folder" if os.path.isdir(path) else "<br>video")))
+        self.res_lbl.setText(("Preview (not saved)" if preview else f"<b>{os.path.basename(path)}</b>") + ("" if not pm.isNull() or preview else
+                             ("<br>too big to show here: Open shows it" if big else "<br>pictures in a folder" if os.path.isdir(path) else "<br>video")))
         self.res_box.show()
 
     def open_result(self):
