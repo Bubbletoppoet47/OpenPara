@@ -119,6 +119,14 @@ Asked for by Ian, Mon 2026-12-14 10:54 and 11:31; the mock-up `14-vis7-custom-qu
 - **No limit of ours:** the box goes to 2,147,483,647 (a spin box's largest). The renderer renders passes of at most 32 samples and averages them; the quick previews keep their own 16 and 24 samples.
 - Where: `addons_src/render/render_studio.py` (`QUALITY`, `MAX_SPP`, `quality_of`, `quality_changed`, `spp_changed`), `vis_guide.py`. Test: `test_visualize_speed.py` section 8.
 
+## Roll in Camera details (`VIS-8`)
+
+Asked for by Ian, Mon 2026-12-14 12:05; the mock-up (Camera details now and with the row) was shown first, built as shown: `15-vis8-roll-in-camera-details.png` (the real panel, roll 15).
+
+- **Roll (deg)** between *Looks at* and *Field of view*. 0 = level horizon relative to the project's Up direction; + turns the camera clockwise, - anticlockwise. Stored in the camera's `up` vector: no new field.
+- A camera moved by its boxes or dragged keeps its roll; looking through a camera, a typed roll turns the 3D view; the video path turns the roll smoothly (the short way) from one checked camera to the next.
+- Where: `addons_src/render/render_scene.py` (`camera_frame`, `camera_roll`, `set_camera_roll`, `path_cameras`), `render_studio.py`, `vis_guide.py`. Test: `test_visualize_roll.py`.
+
 ## Where the build is
 
 Not started. When approved it is built in steps, each with its own item (VIS-1 *Fixed when*). CPL-5 (remove the auto-turn) does not wait for this.
