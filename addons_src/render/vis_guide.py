@@ -72,7 +72,8 @@ target and field of view.</li>
 <b>None</b> tick them all or none; these ticks are not the video keyframes of the Cameras page). With both ticked the pictures are made first, then the
 video. <b>Quick previews</b> (<b>Quick still</b> of the selected camera, <b>Quick video</b>) are small and grainy and nothing is saved to your folder.</li>
 <li><b>Picture size</b> and <b>Quality</b> (samples per pixel) set the time: it grows in proportion to pixels x samples. For a test use
-Draft at 800 x 600; for a final picture High at 1920 x 1080 or more. The width and height have no upper limit of their own: a note under them says
+Draft at 800 x 600; for a final picture High at 1920 x 1080 or more. Type any number in <b>Samples per pixel</b> (there is no upper limit) and Quality
+switches to <b>Custom</b> by itself; choosing one of the presets sets the number, choosing Custom leaves it alone. The width and height have no upper limit of their own: a note under them says
 what a big picture costs in memory, and the computer's memory is what stops a picture that is too big.</li>
 <li><b>Exposure</b> in stops: + brighter, - darker. <b>Background:</b> <b>transparent</b> to begin with (a PNG with an alpha channel: nothing behind the model; the
 sun and sky still light it), the sky, or a solid colour.</li>

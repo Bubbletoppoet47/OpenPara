@@ -988,9 +988,12 @@ class Document:
                 tool = exchange.unpack(text) if text else exchange.mesh_solid(mesh)
             except Exception as ex:
                 raise ModelError(f"the stored shape could not be read: {ex}")
+            if not tool.is_valid:                               # a saved shape can come back with an edge that no longer fits its face: repair it before refusing it
+                fixed = exchange.healed(tool)
+                if fixed is None or not fixed.is_valid:
+                    raise ModelError("the imported shape is not a valid solid")
+                tool = fixed
             memo[key] = tool
-        if not tool.is_valid:
-            raise ModelError("the imported shape is not a valid solid")
         if nmg.names_of(tool) is None:
             nmt.by_order(tool, f["id"])
         if solid is None:

@@ -411,5 +411,26 @@ st.QImageReader = _qr
 from PyQt6.QtGui import QImage
 small = os.path.join(tmp, "small.png"); QImage(40, 30, QImage.Format.Format_RGB32).save(small)
 w.show_result(small); assert not w.res_pic.isHidden() and "small.png" in w.res_lbl.text()
+# 8. Quality follows the number of samples: Custom when it is not a preset, and no limit of ours on the number
+names = [t for t, _n in st.QUALITY]
+assert names[-1] == "Custom" and w.o_qual.count() == len(names) and names.count("Custom") == 1, names
+assert w.o_spp.maximum() == 2147483647, w.o_spp.maximum()
+for t, n in st.QUALITY[:-1]:                                        # a typed preset number selects its own entry
+    w.o_spp.setValue(n); assert w.o_qual.currentText() == t and w.o_spp.value() == n, (t, n)
+w.o_spp.setValue(300); assert w.o_qual.currentText() == "Custom" and w.o_spp.value() == 300
+w.o_spp.setValue(5_000_000); assert w.o_qual.currentText() == "Custom" and w.o_spp.value() == 5_000_000
+w.o_spp.setValue(2147483647); assert w.o_qual.currentText() == "Custom" and w.o_spp.value() == 2147483647
+w.o_spp.setValue(1); assert w.o_qual.currentText() == "Custom" and w.o_spp.value() == 1
+# a preset sets the number; Custom leaves it alone
+w.o_qual.setCurrentIndex(names.index("Very high")); assert w.o_spp.value() == 2048
+w.o_qual.setCurrentIndex(len(names) - 1); assert w.o_spp.value() == 2048 and w.o_qual.currentText() == "Custom"
+w.o_spp.setValue(2049); w.o_spp.setValue(2048); assert w.o_qual.currentText() == "Very high"      # typing a preset number leaves Custom
+# the project keeps the number, and an opened project shows Custom for a number that is not a preset
+w.o_spp.setValue(7777); w.pull_from_controls(); assert P["render"]["spp"] == 7777
+w.o_qual.blockSignals(True); w.o_qual.setCurrentIndex(1); w.o_qual.blockSignals(False)
+w.push_to_controls(); assert w.o_spp.value() == 7777 and w.o_qual.currentText() == "Custom", w.o_qual.currentText()
+P["render"]["spp"] = 4096; w.push_to_controls(); assert w.o_qual.currentText() == "Ultra 4096 (slow)" and w.o_spp.value() == 4096
+P["render"]["spp"] = 100_000_000; w.push_to_controls(); assert w.o_spp.value() == 100_000_000 and w.o_qual.currentText() == "Custom"
+w.o_spp.setValue(128); w.pull_from_controls()
 w.shutdown()
 print("visualize speed OK")

@@ -1238,6 +1238,22 @@ class AssemblyWindow(QMainWindow):
             name = str(ent.get("name") or lid)
         return ("  (linked, part changed)" if key in stale else "  (linked)"), f"Follows {name}. " + ("The part changed: Rebuild brings the new version in." if key in stale else "Edit Component edits the part itself.")
 
+    @staticmethod
+    def shape_problem(pd):
+        """(short text for the tree, full text) when a component is not all drawn: a part that has no shape, or a sub-assembly that lost some of its parts.  None when it is all there."""
+        if pd is None:
+            return None
+        if getattr(pd, "is_sub", False):
+            if not pd.missing:
+                return None
+            short = f"{pd.total - len(pd.missing)} of {pd.total} parts drawn"
+            return short, short + ". No shape: " + "; ".join(f"{nm} ({why})" for nm, why in pd.missing)
+        if pd.solid is None:
+            why = asm_sub.no_shape_reason(pd)
+            if why:
+                return "no shape", f"no shape: {why}"
+        return None
+
     def refresh_tree(self):
         self.busy = True
         self.tree.clear()
@@ -1273,6 +1289,7 @@ class AssemblyWindow(QMainWindow):
         link_stale = set(al.stale(a.parts, link_src)) if link_src else set()
         comps = QTreeWidgetItem(root, [f"▣  Components ({len(a.components)})"])
         comps.setExpanded(True)
+        problems = []                                              # components that are not (all) drawn, for the message in the status bar
         for c in a.components:
             tag = "(f)" if c.get("fixed") else ("(-)" if a.dof.get(c["id"], 6) else "")
             if c.get("suppressed"):
@@ -1299,6 +1316,12 @@ class AssemblyWindow(QMainWindow):
                 o.setData(0, Qt.ItemDataRole.UserRole, ("corigin", c["id"]))
                 pd = self.part_doc(c)
                 it.setIcon(0, icon_set.qicon("subassembly" if getattr(pd, "is_sub", False) else "component", 16))
+                bad = self.shape_problem(pd)
+                if bad:
+                    it.setForeground(0, QBrush(QColor("#c00000")))
+                    it.setText(0, it.text(0) + "   ✖ " + bad[0])
+                    it.setToolTip(0, bad[1])
+                    problems.append(f"{c['name']}: {bad[1]}")
                 cfgs = [n for n in (a.part_cfgs_fn(c) or [])] if pd is not None else []
                 if len(cfgs) > 1:
                     self.add_config_row(it, c, cfgs)
@@ -1306,12 +1329,21 @@ class AssemblyWindow(QMainWindow):
                     inside = QTreeWidgetItem(it, [f"▣  Parts inside ({len(pd.leaf_names)})"])
                     for nm in pd.leaf_names:
                         QTreeWidgetItem(inside, [nm]).setFlags(Qt.ItemFlag.ItemIsEnabled)
+                    for nm, why in pd.missing:
+                        q = QTreeWidgetItem(inside, [f"{nm}   ✖ no shape: {why}"])
+                        q.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                        q.setForeground(0, QBrush(QColor("#c00000")))
                 for g in (pd.features if pd is not None else []):
                     if g["kind"] in ("refplane", "refaxis") and g["id"] in pd.refgeo:
                         q = QTreeWidgetItem(it, [("▱  " if g["kind"] == "refplane" else "⁞  ") + g["name"]])
                         q.setData(0, Qt.ItemDataRole.UserRole, ("cref", c["id"], g["id"], g["kind"]))
             if c["id"] == self.sel_comp:
                 self.tree.setCurrentItem(it)
+        text = "  |  ".join(problems)
+        if text != getattr(self, "_shape_say", ""):                  # say it once, not at every refresh
+            self._shape_say = text
+            if text:
+                self.say("Not all of it is drawn - " + text)
         if a.patterns:
             pp = QTreeWidgetItem(root, [f"☷  Patterns ({len(a.patterns)})"])
             pp.setExpanded(True)

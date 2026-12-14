@@ -82,7 +82,8 @@ BIG_PICTURE_MP = 60.0                                      # a picture with more
 MAX_SIDE = 1000000                                         # the picture-size boxes stop here only because a box needs a top; the computer's memory is the real limit
 SIZES = [("1280 x 720", 1280, 720), ("1920 x 1080", 1920, 1080), ("800 x 600", 800, 600), ("1080 x 1080 (square)", 1080, 1080),
          ("3840 x 2160 (4K)", 3840, 2160), ("Custom", 0, 0)]
-QUALITY = [("Draft (fast, grainy)", 32), ("Normal", 128), ("High", 512), ("Very high", 2048), ("Ultra 4096 (slow)", 4096), ("Ultra+ 8192 (slower)", 8192), ("Maximum 16384 (very slow)", 16384)]
+QUALITY = [("Draft (fast, grainy)", 32), ("Normal", 128), ("High", 512), ("Very high", 2048), ("Ultra 4096 (slow)", 4096), ("Ultra+ 8192 (slower)", 8192), ("Maximum 16384 (very slow)", 16384), ("Custom", None)]      # Custom: any number of samples, typed in the box; it has no number of its own
+MAX_SPP = 2147483647                                                    # the largest number a spin box holds: no limit of ours
 
 
 def mitsuba_ok():
@@ -1224,9 +1225,9 @@ class RenderStudio(QMainWindow):
         self.o_qual = QComboBox()
         for t, _n in QUALITY:
             self.o_qual.addItem(t)
-        self.o_qual.setToolTip("Samples per pixel: more = smoother picture, slower (time grows in proportion).")
+        self.o_qual.setToolTip("Samples per pixel: more = smoother picture, slower (time grows in proportion). Custom is chosen by itself when the number below is not one of these.")
         self.o_spp = QSpinBox()
-        self.o_spp.setRange(1, 200000)
+        self.o_spp.setRange(1, MAX_SPP)
         self.o_spp.setKeyboardTracking(False)
         self.o_exp = dspin(-4, 4, 0.5, 0.25, 2)
         self.o_exp.setToolTip("Exposure in stops (EV): + brighter, - darker.")
@@ -1449,7 +1450,7 @@ class RenderStudio(QMainWindow):
         self.an_fps.setKeyboardTracking(False)
         self.o_w.valueChanged.connect(lambda _=0: ch("size"))
         self.o_h.valueChanged.connect(lambda _=0: ch("size"))
-        self.o_spp.valueChanged.connect(lambda _=0: ch("none"))
+        self.o_spp.valueChanged.connect(self.spp_changed)
         self.o_bg.currentIndexChanged.connect(lambda _=0: (self.bg_changed(), ch("none")))
         self.o_vfmt.currentIndexChanged.connect(lambda _=0: ch("none"))
         self.o_prefix.editTextChanged.connect(lambda _="": ch("none"))
@@ -1533,10 +1534,23 @@ class RenderStudio(QMainWindow):
         self.o_h.setEnabled(not w)
         self.changed("size")
 
+    @staticmethod
+    def quality_of(spp):
+        """The Quality entry of a number of samples: its own preset, else Custom (the last entry)."""
+        return next((i for i, (_t, n) in enumerate(QUALITY) if n == spp), len(QUALITY) - 1)
+
     def quality_changed(self, i):
-        self.o_spp.blockSignals(True)
-        self.o_spp.setValue(QUALITY[i][1])
-        self.o_spp.blockSignals(False)
+        if QUALITY[i][1] is not None:                              # a preset sets the number; Custom leaves it as it is
+            self.o_spp.blockSignals(True)
+            self.o_spp.setValue(QUALITY[i][1])
+            self.o_spp.blockSignals(False)
+        self.changed("none")
+
+    def spp_changed(self, _v=0):
+        """A number typed (or stepped) in the box: Quality follows it, to the preset with that number or to Custom."""
+        self.o_qual.blockSignals(True)
+        self.o_qual.setCurrentIndex(self.quality_of(self.o_spp.value()))
+        self.o_qual.blockSignals(False)
         self.changed("none")
 
     # ---- project <-> controls
@@ -1582,9 +1596,8 @@ class RenderStudio(QMainWindow):
             self.o_w.setEnabled(SIZES[k][1] == 0)
             self.o_h.setEnabled(SIZES[k][1] == 0)
             self.o_spp.setValue(r["spp"])
-            q = next((i for i, (_t, n) in enumerate(QUALITY) if n == r["spp"]), 1)
             self.o_qual.blockSignals(True)
-            self.o_qual.setCurrentIndex(q)
+            self.o_qual.setCurrentIndex(self.quality_of(r["spp"]))
             self.o_qual.blockSignals(False)
             self.o_exp.setValue(r["exposure"])
             self.o_bg.setCurrentIndex({"sky": 0, "color": 1, "transparent": 2}.get(r["background"], 0))

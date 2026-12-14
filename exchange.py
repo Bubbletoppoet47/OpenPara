@@ -225,3 +225,37 @@ def unpack(text):
         return import_brep(p)
     finally:
         os.remove(p)
+
+
+def healed(shape):
+    """A repaired copy of the shape (OpenCascade ShapeFix: edge tolerances, curves that drifted off their faces, small gaps), or None when that cannot be done.  A solid stays a solid."""
+    try:
+        from OCP.ShapeFix import ShapeFix_Shape
+        fx = ShapeFix_Shape(shape.wrapped)
+        fx.Perform()
+        out = Shape.cast(fx.Shape())
+        if isinstance(shape, Solid) and not isinstance(out, Solid):
+            one = out.solids()
+            out = one[0] if len(one) == 1 else out
+        return out
+    except Exception:
+        return None
+
+
+def reads_back(shape):
+    """True when the shape, saved (`pack`) and read again (`unpack`), is still a valid solid: what a part, an assembly or a project file does with it."""
+    try:
+        return bool(unpack(pack(shape)).is_valid)
+    except Exception:
+        return False
+
+
+def storable(shape):
+    """-> (shape, ok).  The shape itself when it survives saving and reading it back; otherwise its repaired copy, when that does; otherwise (shape, False).  A shape can be valid
+    in memory and still come back from the saved BREP text with an edge that no longer fits its face (a part then refuses to load it), so the check is done on the round trip."""
+    if reads_back(shape):
+        return shape, True
+    fixed = healed(shape)
+    if fixed is not None and fixed.is_valid and reads_back(fixed):
+        return fixed, True
+    return shape, False

@@ -1,0 +1,260 @@
+{
+ "format": "openpara-truss",
+ "version": 5,
+ "name": "Truss",
+ "sketch": {
+  "sid": "F1",
+  "name": "Sketch1",
+  "file": "sketch.gpd"
+ },
+ "frame": "sketch",
+ "profiles": [
+  {
+   "id": "p1",
+   "name": "Heavy Duty",
+   "kind": "round_tube",
+   "params": {
+    "d": "41.275",
+    "t": "1.79578"
+   },
+   "color": 0,
+   "lib": {
+    "shape": "round_tube",
+    "size": ""
+   }
+  },
+  {
+   "id": "p2",
+   "name": "Standard",
+   "kind": "round_tube",
+   "params": {
+    "d": "31.75",
+    "t": "1.79578"
+   },
+   "color": 1,
+   "lib": {
+    "shape": "round_tube",
+    "size": ""
+   }
+  }
+ ],
+ "members": [
+  {
+   "id": "m1",
+   "name": "Member 1",
+   "line": 4,
+   "profile": "p2",
+   "ref": "right",
+   "offset": "0",
+   "roll": 0.0,
+   "ends": {
+    "start": {
+     "kind": "conform",
+     "to": "m10",
+     "face": null,
+     "gap": "0"
+    },
+    "end": {
+     "kind": "conform",
+     "to": "m2",
+     "face": null,
+     "gap": "0"
+    }
+   }
+  },
+  {
+   "id": "m2",
+   "name": "Member 2",
+   "line": 5,
+   "profile": "p2",
+   "ref": "center",
+   "offset": "0",
+   "roll": 0.0,
+   "ends": {
+    "start": {
+     "kind": "free"
+    },
+    "end": {
+     "kind": "auto"
+    }
+   }
+  },
+  {
+   "id": "m3",
+   "name": "Member 3",
+   "line": 10,
+   "profile": "p1",
+   "ref": "center",
+   "offset": "0",
+   "roll": 0.0,
+   "ends": {
+    "start": {
+     "kind": "auto"
+    },
+    "end": {
+     "kind": "auto"
+    }
+   }
+  },
+  {
+   "id": "m4",
+   "name": "Member 4",
+   "line": 15,
+   "profile": "p2",
+   "ref": "center",
+   "offset": "0",
+   "roll": 0.0,
+   "ends": {
+    "start": {
+     "kind": "auto"
+    },
+    "end": {
+     "kind": "auto"
+    }
+   },
+   "crimp": {
+    "on": true,
+    "len": "",
+    "w": "",
+    "h": ""
+   }
+  },
+  {
+   "id": "m5",
+   "name": "Member 5",
+   "line": 17,
+   "profile": "p2",
+   "ref": "center",
+   "offset": "0",
+   "roll": 0.0,
+   "ends": {
+    "start": {
+     "kind": "auto"
+    },
+    "end": {
+     "kind": "auto"
+    }
+   },
+   "crimp": {
+    "on": true,
+    "len": "",
+    "w": "",
+    "h": ""
+   }
+  },
+  {
+   "id": "m6",
+   "name": "Member 6",
+   "line": 23,
+   "profile": "p2",
+   "ref": "center",
+   "offset": "0",
+   "roll": 0.0,
+   "ends": {
+    "start": {
+     "kind": "auto"
+    },
+    "end": {
+     "kind": "auto"
+    }
+   },
+   "crimp": {
+    "on": true,
+    "len": "",
+    "w": "",
+    "h": ""
+   }
+  },
+  {
+   "id": "m7",
+   "name": "Member 7",
+   "line": 26,
+   "profile": "p2",
+   "ref": "center",
+   "offset": "0",
+   "roll": 0.0,
+   "ends": {
+    "start": {
+     "kind": "auto"
+    },
+    "end": {
+     "kind": "auto"
+    }
+   },
+   "crimp": {
+    "on": true,
+    "len": "",
+    "w": "",
+    "h": ""
+   }
+  },
+  {
+   "id": "m8",
+   "name": "Member 8",
+   "line": 38,
+   "profile": "p1",
+   "ref": "center",
+   "offset": "0",
+   "roll": 0.0,
+   "ends": {
+    "start": {
+     "kind": "auto"
+    },
+    "end": {
+     "kind": "auto"
+    }
+   }
+  },
+  {
+   "id": "m9",
+   "name": "Member 9",
+   "line": 41,
+   "profile": "p1",
+   "ref": "center",
+   "offset": "0",
+   "roll": 0.0,
+   "ends": {
+    "start": {
+     "kind": "auto"
+    },
+    "end": {
+     "kind": "auto"
+    }
+   }
+  },
+  {
+   "id": "m10",
+   "name": "Member 10",
+   "line": 46,
+   "profile": "p1",
+   "ref": "center",
+   "offset": "0",
+   "roll": 0.0,
+   "ends": {
+    "start": {
+     "kind": "auto"
+    },
+    "end": {
+     "kind": "free"
+    }
+   }
+  }
+ ],
+ "names": {
+  "Default": {
+   "m1": "Truss_Default_Member_1",
+   "m2": "Truss_Default_Member_2",
+   "m3": "Truss_Default_Member_3",
+   "m4": "Truss_Default_Member_4",
+   "m5": "Truss_Default_Member_5",
+   "m6": "Truss_Default_Member_6",
+   "m7": "Truss_Default_Member_7",
+   "m8": "Truss_Default_Member_8",
+   "m9": "Truss_Default_Member_9",
+   "m10": "Truss_Default_Member_10"
+  }
+ },
+ "place": {},
+ "next": 11,
+ "next_profile": 3
+}

@@ -1115,6 +1115,15 @@ class Member:
         self.length = float((g.loc.inverse() * solid).bounding_box().size.X)             # the longest extrusion: the stock length
         return solid
 
+    def make_storable(self):
+        """The member's solid must survive being saved and read back (a part, an assembly and a project file all keep it as BREP text).  Some shapes are valid in memory and come back
+        with an edge that no longer fits its face; those are repaired here (OpenCascade ShapeFix, a volume change of a few millionths).  -> False when it cannot be made to."""
+        import exchange as ex
+        if not hasattr(ex, "storable"):                            # a program older than this add-on: build as before
+            return True
+        self.solid, ok = ex.storable(self.solid)
+        return ok
+
     def placed(self, place=None):
         """The solid in the truss plus a manual offset from the Assembly page."""
         return self.xform(self.solid, place)
@@ -1276,6 +1285,9 @@ class Built:
                 if mb is None:
                     mb = Member(project, g, ends, geos, gr)
                     mb.build()
+                    if not mb.make_storable():
+                        raise TrussError("its shape cannot be saved and read back as a valid solid, even after repair, so it is left out of the exports and the assembly. "
+                                         "Change its crimp or its end joints a little, or turn the crimp off")
                     self.rebuilt += 1
                 else:
                     self.reused += 1
@@ -1676,7 +1688,10 @@ def _member_document(m, nm, configs, builts, present):
     d = pm.Document()
     fids = {}
     for c in present:
-        f = d.add(pm.new_feature("imported", brep=ex.pack(builts[c].placed(m["id"])), source="Truss Generator", name=f"{nm} ({c})"))
+        shape, ok = ex.storable(builts[c].placed(m["id"]))             # also with the offset of the Assembly page applied
+        if not ok:
+            raise TrussError(f"{nm} ({c}): its shape cannot be saved and read back as a valid solid, even after repair")
+        f = d.add(pm.new_feature("imported", brep=ex.pack(shape), source="Truss Generator", name=f"{nm} ({c})"))
         fids[c] = f["id"]
     d.rebuild()
     d.cfg["names"] = [configs[0]]

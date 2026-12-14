@@ -24,6 +24,7 @@ class SubLoop(Exception):
 class SubDoc(pm.Document):
     """Looks like a part Document to the assembly window."""
     is_sub = True
+    total, missing = 0, ()                                             # the parts that should be drawn, and [(name, why)] of those with no shape
 
     def rebuild(self):
         pass
@@ -192,6 +193,14 @@ def _ident(p):
     return p if am.is_embedded(p) else os.path.normcase(os.path.abspath(p))
 
 
+def no_shape_reason(d):
+    """Why a part has no shape: the text of the first feature that reported an error; None when none did (an empty part has no shape and nothing to report)."""
+    for v in getattr(d, "status", {}).values():
+        if isinstance(v, str) and v.startswith("error:"):
+            return v[6:].strip() or "a feature failed"
+    return None
+
+
 def sub_doc(ctx, p, cfg=None, text=None):
     """The SubDoc of the assembly file p in configuration cfg (None = as saved).  None when it cannot be loaded (missing, or a loop).
     text: the assembly's JSON when it is not in a file but embedded in the assembly that uses it (p is then its "embedded:<key>/<name>.gpa" path)."""
@@ -224,12 +233,24 @@ def sub_doc(ctx, p, cfg=None, text=None):
     except am.MateError:
         pass
     solids, items, names = [], [], []
+    total, missing = 0, []                                            # the parts that should be drawn, and those that have no shape (and why): the window says so
     for c in a.components:
         if c.get("hidden") or c.get("suppressed"):
             continue
         src = (a.root(c) or c) if c.get("derived") else c
         d = L.part_doc(src) if src is not None else None
-        if d is None or d.solid is None:
+        if d is None:
+            total += 1
+            missing.append((c["name"], "its file was not found"))
+            continue
+        if getattr(d, "is_sub", False):
+            total += d.total
+            missing += [(f"{c['name']}/{nm}", why) for nm, why in d.missing]
+        else:
+            total += 1
+        if d.solid is None:
+            if not getattr(d, "is_sub", False):
+                missing.append((c["name"], no_shape_reason(d) or "it has no shape"))
             continue
         T = a.T4(c)
         placed = place(d.solid, T)
@@ -243,6 +264,7 @@ def sub_doc(ctx, p, cfg=None, text=None):
     doc.sub_path = p
     doc.cfg = {"active": a.cfg["active"], "names": list(a.cfg["names"]), "cols": [], "cells": {}}
     doc.leaf_names = names
+    doc.total, doc.missing = total, missing
     doc.solid = nmg.union(solids, Compound(solids)) if solids else None
     doc._mass = combine(items)
     doc.leaf_bodies = bodies_of(L, a)
