@@ -1,7 +1,9 @@
 """dr_geom.py - the shape of a model of a drawing: a build123d shape made from the copy of a part or an assembly that the drawing keeps.
 
-    shape_of(kind, data)     kind "part": data = the JSON object of a .gpd file; "assembly": that of a .gpa file (every part inside it is its own copy).
+    shape_of(kind, data, cfg=None)   kind "part": data = the JSON object of a .gpd file; "assembly": that of a .gpa file (every part inside it is its own copy).
                              -> the solid (a part) or the compound of the placed solids of its visible components (an assembly); GeometryError when there is nothing to show.
+                             cfg = {"id", "name"}: the configuration to draw it in (cfg_model.py; found by its id, then its name; one that is gone is drawn as the model is).
+    configs_of(kind, data, cfg=None)   ([(id, name)], the name the model is drawn in, the cfg that is not in the model any more or None): what the Configuration box shows.
 """
 import json
 import os
@@ -12,10 +14,34 @@ class GeometryError(Exception):
     pass
 
 
-def part_shape(data):
+def _model(kind, data):
+    """The part or the assembly as a model object (nothing is built)."""
+    if kind == "part":
+        import pm_model as pm
+        return pm.Document.from_json(json.dumps(data))
+    import asm_model as am
+    return am.Assembly.from_json(json.dumps(data))
+
+
+def configs_of(kind, data, cfg=None):
+    import cfg_model
+    try:
+        m = _model(kind, data)
+    except Exception:                                                        # noqa: BLE001 (a model that cannot be read has no configurations to pick)
+        return [], None, None
+    names, active = cfg_model.configs(m)
+    name = cfg_model.resolve(m, cfg)
+    return names, name or active, (cfg if cfg and not name else None)
+
+
+def part_shape(data, cfg=None):
+    import cfg_model
     import pm_model as pm
     try:
         d = pm.Document.from_json(json.dumps(data))
+        name = cfg_model.resolve(d, cfg)
+        if name and name != d.cfg["active"]:
+            d.cfg_apply(name)
         d.rebuild()
     except Exception as ex:                                                  # noqa: BLE001
         raise GeometryError(f"The part could not be built: {ex}")
@@ -24,9 +50,10 @@ def part_shape(data):
     return d.solid
 
 
-def assembly_shape(data):
+def assembly_shape(data, cfg=None):
     """The compound of the placed solids of the visible components (a sub-assembly gives its own bodies)."""
     import assembly                                                          # installs the Loader methods (abs, wire, part_doc ...)
+    import cfg_model
     import asm_model as am
     import asm_patterns
     import asm_sub
@@ -39,6 +66,9 @@ def assembly_shape(data):
         L = asm_sub.Loader(path, None, ())
         L.asm = am.Assembly.from_json(json.dumps(data))
         L.wire(L.asm)
+        name = cfg_model.resolve(L.asm, cfg)
+        if name and name != L.asm.cfg["active"]:
+            L.asm.cfg_apply(name)
         try:
             asm_patterns.rebuild_derived(L)
             L.asm.solve()
@@ -62,9 +92,9 @@ def assembly_shape(data):
     return solids[0] if len(solids) == 1 else Compound(solids)
 
 
-def shape_of(kind, data):
+def shape_of(kind, data, cfg=None):
     if kind == "part":
-        return part_shape(data)
+        return part_shape(data, cfg)
     if kind == "assembly":
-        return assembly_shape(data)
+        return assembly_shape(data, cfg)
     raise GeometryError(f"A drawing shows a part or an assembly, not a '{kind}'.")

@@ -10,7 +10,7 @@ import os
 import numpy as np
 from PyQt6.QtCore import QObject, Qt, QTimer
 from PyQt6.QtGui import QKeySequence, QShortcut
-from PyQt6.QtWidgets import (QButtonGroup, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea,
+from PyQt6.QtWidgets import (QButtonGroup, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea,
                              QSplitter, QToolButton, QVBoxLayout, QWidget)
 
 import fence_core as fc
@@ -413,6 +413,9 @@ class FenceTab(QWidget):
 
     def set_source(self, src, keep_picks=False):
         """A new input: the panels stay, their picks are dropped (they pointed at the old input) unless keep_picks (the same input, changed)."""
+        old = (self.p.get("source") or {}).get("config")
+        if keep_picks and old and not src.get("config"):
+            src["config"] = old                                              # the same input, changed: its configuration choice stays (found by its id)
         self.p["source"] = src
         if not keep_picks:
             for pn in self.p["panels"]:
@@ -441,7 +444,11 @@ class FenceTab(QWidget):
         self.scene = None
         if src and src.get("asm"):
             try:
-                self.scene = fc.Scene(src["asm"])
+                self.scene = fc.Scene(src["asm"], src.get("config"))
+                if self.scene.gone:                                          # the configuration the project chose is not in the input any more
+                    src["config"] = None
+                    self.touch()
+                    self.say(f"The configuration {self.scene.gone.get('name')} is no longer in the input: it is shown as the input is.")
             except fc.FenceError as ex:
                 self.say(str(ex))
         self.view.set_scene(self.scene)
@@ -821,8 +828,32 @@ class FenceTab(QWidget):
         form.addRow(box)
 
     # ---- the steps' panels
+    def pick_config(self, name):
+        """The Configuration box of the Input step: the fence is made on the input in this configuration (kept in the project by its id; the picks stay)."""
+        src = self.p.get("source")
+        if src is None or self.scene is None:
+            return
+        spec = next(({"id": i, "name": n} for i, n in self.scene.configs if n == name), None)
+        if spec is None or spec == src.get("config") and name == self.scene.shown:
+            return
+        src["config"] = spec
+        self.touch()
+        if self.path:
+            fc.save(self.p, self.path)
+            self.dirty = False
+        self.load_scene()
+        self.say(f"The fence is made on the input in the configuration {self.scene.shown if self.scene is not None else name}.")
+
     def build_input(self, form):
         src = self.p.get("source")
+        if self.scene is not None and len(getattr(self.scene, "configs", [])) > 1:
+            self.cfg_box = QComboBox()
+            self.cfg_box.addItems([n for _i, n in self.scene.configs])
+            self.cfg_box.setCurrentText(self.scene.shown)
+            self.cfg_box.setToolTip("Which configuration of the input assembly the fence is made on. It is kept by the configuration's id, so a rename in the input is followed;\n"
+                                    "the output assembly has this configuration active.")
+            self.cfg_box.activated.connect(lambda i: self.pick_config(self.cfg_box.itemText(i)))
+            form.addRow("Configuration", self.cfg_box)
         if self.scene is not None and src:
             for b in self.scene.bodies[:12]:
                 form.addRow(QLabel(f"  {b.name}"))

@@ -133,6 +133,9 @@ def fit_scale(w, h, sheet_w, sheet_h):
     return best
 
 
+_KEEP = object()                                                             # refresh_model: "the choice of configuration stays"
+
+
 def model_hash(data):
     return hashlib.sha1(json.dumps(data, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
@@ -213,17 +216,33 @@ class Drawing:
         if mid not in self.cache:
             import dr_geom
             m = self.model(mid)
-            self.cache[mid] = dr_geom.shape_of(m["kind"], m["data"])
+            self.cache[mid] = dr_geom.shape_of(m["kind"], m["data"], m.get("config"))
         return self.cache[mid]
 
-    def refresh_model(self, mid, data, name=None):
+    def model_configs(self, mid):
+        """What the Configuration box of a model shows: ([(id, name)], the name it is drawn in, the choice that is gone from the model or None).  (CFG-5)"""
+        m = self.model(mid)
+        import dr_geom
+        return dr_geom.configs_of(m["kind"], m["data"], m.get("config"))
+
+    def set_model_config(self, mid, spec):
+        """Draw a model in another of its configurations (spec = {"id", "name"}, or None: as the model is): its views are projected again, and when the model cannot be built in it
+        the drawing stays as it was.  The choice is kept by the configuration's id, so a rename or a new copy of the model does not lose it.  -> the ids of the views."""
+        m = self.model(mid)
+        if (m.get("config") or None) == (spec or None):
+            return []
+        return self.refresh_model(mid, m["data"], config=spec)
+
+    def refresh_model(self, mid, data, name=None, config=_KEEP):
         """The model changed (a wired block changed): the views of it are projected again.  -> the ids of the views."""
         m = self.model(mid)
         old = (m["data"], m["hash"], m["name"], self.cache.get(mid), [(v, v["geom"], v["eye"], v["up"]) for v in self.views if v["model"] == mid],
-               copy.deepcopy((self.dims, self.marks)))
+               copy.deepcopy((self.dims, self.marks)), m.get("config"))
         m["data"], m["hash"] = data, model_hash(data)
         if name:
             m["name"] = str(name)
+        if config is not _KEEP:
+            m["config"] = config
         self.cache.pop(mid, None)
         out = []
         try:
@@ -234,6 +253,10 @@ class Drawing:
             out += [d["id"] for d in self.views if d["kind"] == "detail" and d["model"] == mid]
         except Exception:                                          # the new model cannot be built: the drawing keeps the model and the views it had
             m["data"], m["hash"], m["name"] = old[0], old[1], old[2]
+            if old[6] is None:
+                m.pop("config", None)
+            else:
+                m["config"] = old[6]
             if old[3] is not None:
                 self.cache[mid] = old[3]
             else:
@@ -248,7 +271,7 @@ class Drawing:
         """A Drawing block of the Workbench: `items` = [{"src", "name", "kind", "data"}] is what is wired into the block now.  A model that is new is added, one whose data (or name)
         changed is refreshed (its views are drawn again; one that cannot be built is reported and left as it was), one that is no longer wired goes with its views.  A model that
         was not wired in (it came from a file) is left alone.  -> {"added", "refreshed", "removed": [names], "failed": [(name, message)], "lost": the number of dimensions and marks
-        whose geometry is not in their view any more}."""
+        whose geometry is not in their view any more; "gone": [(model name, configuration)] only when a configuration the drawing was made on left the model}."""
         out = {"added": [], "refreshed": [], "removed": [], "failed": [], "lost": 0}
         want = {it["src"] for it in items}
         for m in [m for m in self.models if m.get("src") and m["src"] not in want]:
@@ -263,6 +286,13 @@ class Drawing:
                 try:
                     self.refresh_model(m["id"], it["data"], name=it["name"])
                     out["refreshed"].append(it["name"])
+                    if m.get("config"):
+                        _n, _shown, gone = self.model_configs(m["id"])
+                        if gone:                                           # the configuration the drawing was made on is not in the model any more: it is drawn as the model is
+                            m["config"] = None
+                            out.setdefault("gone", []).append((it["name"], gone.get("name")))
+                        elif _shown != m["config"].get("name"):            # found by its id under another name (a rename): the name kept beside the id follows
+                            m["config"] = {**m["config"], "name": _shown}
                 except (DrawingError, G.GeometryError) as ex:
                     out["failed"].append((it["name"], str(ex)))
         out["lost"] = len(self.lost_annots())

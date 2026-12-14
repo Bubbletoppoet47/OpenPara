@@ -301,8 +301,14 @@ class ModelViewPanel(QWidget):
         self.models = QListWidget()
         self.models.setMaximumHeight(96)
         self.models.setIconSize(QSize(18, 18))
-        self.models.currentRowChanged.connect(lambda _r: self.sync_hint())
+        self.models.currentRowChanged.connect(lambda _r: (self.sync_hint(), self.refresh_cfg()))
         lay.addWidget(self.models)
+        self.cfg_title = section("Configuration")
+        self.cfg_box = QComboBox()
+        self.cfg_box.setToolTip("Which configuration of this part or assembly the views of it show.  Kept by the configuration's id, so a rename in the part is followed.")
+        self.cfg_box.activated.connect(lambda i: tab.pick_model_config(self.current_model(), self.cfg_box.itemText(i)))
+        lay.addWidget(self.cfg_title)
+        lay.addWidget(self.cfg_box)
         self.add_btn = QPushButton("Add from file…")
         self.add_btn.setToolTip("Bring a part (.gpd) or an assembly (.gpa) into the drawing")
         self.add_btn.clicked.connect(lambda _c=False: tab.add_model_file())
@@ -369,7 +375,26 @@ class ModelViewPanel(QWidget):
         self.models.blockSignals(False)
         self.add_btn.setVisible(not self.tab.models_from_wires)
         self.sync_hint()
+        self.refresh_cfg()
         self.show_view()
+
+    def refresh_cfg(self):
+        """The Configuration box: there when the model picked above has more than one, showing the one its views are drawn in."""
+        mid = self.current_model()
+        names, shown = [], None
+        if mid is not None:
+            try:
+                names, shown, _gone = self.tab.d.model_configs(mid)
+            except M.DrawingError:
+                names = []
+        self.cfg_box.blockSignals(True)
+        self.cfg_box.clear()
+        if len(names) > 1:
+            self.cfg_box.addItems([n for _i, n in names])
+            self.cfg_box.setCurrentText(shown)
+        self.cfg_box.blockSignals(False)
+        self.cfg_title.setVisible(len(names) > 1)
+        self.cfg_box.setVisible(len(names) > 1)
 
     def target_view(self):
         """The view that the style buttons and the scale field change now (None: the next view)."""

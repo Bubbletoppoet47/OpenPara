@@ -266,6 +266,156 @@ settle()
 QProcess.start = orig_start
 ok(len(STARTED) == 1 and av2.cfg_batch is None and av2.cfg_prefix == "" and av2.queue == [] and av2.proj["config"] is None and av2.cfg_shown == "Default", "stopped after the first picture: nothing more is rendered and the model goes back")
 
+# ------------------------------------------------------------------------------------------------------------------------------------ Fence: the input in a configuration
+import fence_core as fc
+import fence_tab as ft
+aw.sync_embedded() if hasattr(aw, "sync_embedded") else None
+FTEXT = aw.asm.to_json()
+sc0 = fc.Scene(FTEXT)
+fvol = lambda sc: round(sum(b.solid.volume for b in sc.bodies))
+ok({n for _i, n in sc0.configs} >= {"Default", "Tiny", "Huge"} and sc0.shown == "Default" and sc0.gone is None and fvol(sc0) == 16000, "Fence Scene: no choice = the input as it is (Default, 2 x 8000 mm3)")
+huge = cfg_model.spec_of(aw.asm, "Huge")
+sc1 = fc.Scene(FTEXT, huge)
+ok(sc1.shown == "Huge" and fvol(sc1) == 32000 and sc1.gone is None, "Fence Scene: in Huge both blocks are Long (32000 mm3)")
+ok(fvol(fc.Scene(FTEXT, cfg_model.spec_of(aw.asm, "Tiny"))) == 8000, "Fence Scene: in Tiny both blocks are Short (8000 mm3)")
+a2 = am.Assembly.from_json(FTEXT)
+a2.cfg_rename("Huge", "Enormous")
+sc2 = fc.Scene(a2.to_json(), huge)
+ok(sc2.shown == "Enormous" and fvol(sc2) == 32000, "Fence Scene: the choice is found by its id after a rename in the input")
+a3 = am.Assembly.from_json(FTEXT)
+a3.cfg_delete("Huge")
+sc3 = fc.Scene(a3.to_json(), huge)
+ok(sc3.shown == a3.cfg["active"] and sc3.gone == huge and fvol(sc3) == 16000, "Fence Scene: a configuration that is gone is shown as the input is, and said to be gone")
+ok(fc.Scene(FTEXT, {"id": "nope", "name": "Tiny"}).shown == "Tiny", "Fence Scene: an id that is not found falls back to the name")
+# the output assembly has the configuration the panels were made on
+pj = fc.new_project("t")
+pj["source"] = {"name": "frame", "origin": "assembly", "asm": FTEXT, "config": huge}
+out, errs = fc.make_output(pj)
+ok(out is not None and am.Assembly.from_json(json.dumps(out)).cfg["active"] == "Huge", "Fence output: the input comes out in the configuration the fence was made on")
+pj["source"] = {"name": "frame", "origin": "assembly", "asm": FTEXT}
+out, errs = fc.make_output(pj)
+ok(am.Assembly.from_json(json.dumps(out)).cfg["active"] == "Default", "Fence output: with no choice it is the input as it is")
+
+# the window: a Configuration box on the Input step
+from PyQt6.QtWidgets import QComboBox
+ftab = ft.FenceTab()
+ftab.resize(1300, 800)
+ftab.show()
+settle()
+ftab.set_source_text(FTEXT, "frame", "assembly")
+settle()
+ftab.set_step("input")
+settle()
+boxes = ftab.box.findChildren(QComboBox)
+cb = next((b for b in boxes if b is getattr(ftab, "cfg_box", None)), None)
+ok(cb is not None and [cb.itemText(i) for i in range(cb.count())][:1] == ["Default"] and cb.currentText() == "Default" and {"Tiny", "Huge"} <= {cb.itemText(i) for i in range(cb.count())},
+   "Fence window: the Input step has a Configuration box showing the input's configurations")
+ftab.p["panels"] or ftab.add_panel()
+ftab.pick_config("Huge")
+settle()
+ok(ftab.scene.shown == "Huge" and fvol(ftab.scene) == 32000 and ftab.p["source"]["config"]["name"] == "Huge" and ftab.p["source"]["config"]["id"] == huge["id"], "Fence window: picking Huge shows the input in Huge and keeps the choice by id in the project")
+ok(ft.fc.from_json(ft.fc.to_json(ftab.p))["source"]["config"] == huge, "Fence window: the choice is in the project file")
+ftab.set_source_text(FTEXT, "frame", "assembly", keep_picks=True)
+settle()
+ok(ftab.scene.shown == "Huge" and ftab.p["source"]["config"] == huge, "Fence window: Refresh from the Workbench (same input, changed) keeps the choice")
+ftab.set_source_text(FTEXT, "frame", "assembly")
+settle()
+ok(ftab.scene.shown == "Default" and not ftab.p["source"].get("config"), "Fence window: a new input starts as it is")
+ftab.pick_config("Huge")
+ftab.set_source_text(a3.to_json(), "frame", "assembly", keep_picks=True)
+settle()
+ok(ftab.scene.shown == a3.cfg["active"] and not ftab.p["source"].get("config") and ftab.dirty, "Fence window: when the choice is gone from the input the project goes back to the input as it is")
+
+# ------------------------------------------------------------------------------------------------------------------------------------ Drawing: a model in a configuration
+sys.path[:0] = [os.path.join(HERE, "dev_addons", "drawings"), os.path.join(HERE, "dev_addons", "workbench")]
+import dr_geom as G
+import dr_model as M
+import dr_tab as DT
+DT.DrawingTab.ASK_SHEET = False
+pdata = json.loads(part_doc().to_json())
+adata = json.loads(FTEXT)
+nm, cs, gone = G.configs_of("part", pdata)
+ok([n for _i, n in nm] == ["Default", "Short", "Long"] and cs == "Default" and gone is None, "Drawing geometry: the configurations of a part")
+ok(round(G.shape_of("part", pdata).volume) == 8000 and round(G.shape_of("part", pdata, cfg_model.spec_of(pm.Document.from_json(json.dumps(pdata)), "Long")).volume) == 16000, "Drawing geometry: a part in Long is 16000 mm3, as it is 8000")
+ok(round(G.shape_of("assembly", adata, huge).volume) == 32000 and round(G.shape_of("assembly", adata).volume) == 16000, "Drawing geometry: an assembly in Huge is 32000 mm3, as it is 16000")
+d = M.Drawing()
+mid = d.add_model("blk", "part", pdata, src="n1")
+vw0 = d.add_view(mid, "Front", (100.0, 100.0))
+vid = vw0["id"]
+bx = lambda: (lambda b: (round(b[2] - b[0], 3), round(b[3] - b[1], 3)))(d.bbox(vw0))
+w0, h0 = bx()
+sc0_ = vw0["scale"]
+spec_long = cfg_model.spec_of(pm.Document.from_json(json.dumps(pdata)), "Long")
+ids = d.set_model_config(mid, spec_long)
+w1, h1 = bx()
+ok(ids == [vid] and d.model(mid)["config"] == spec_long and round(w1 * h1) == round(2 * w0 * h0) and d.view(vid)["scale"] == sc0_, f"Drawing: Long redraws the view ({w0} x {h0} -> {w1} x {h1}), the scale stays")
+ok(d.set_model_config(mid, spec_long) == [], "Drawing: the same choice again changes nothing")
+nm, cs, gone = d.model_configs(mid)
+ok(cs == "Long" and gone is None, "Drawing: the box shows the configuration the views are drawn in")
+d2 = M.Drawing.from_json(d.to_json())
+ok(d2.model(mid)["config"] == spec_long and round(d2.shape(mid).volume) == 16000, "Drawing: the choice is in the file and the reopened drawing draws it")
+# a rename in the part is followed (by id), and a wired change keeps the choice
+pdoc = pm.Document.from_json(json.dumps(pdata))
+pdoc.cfg_rename("Long", "Longer")
+pdata2 = json.loads(pdoc.to_json())
+res = d.sync_models([{"src": "n1", "name": "blk", "kind": "part", "data": pdata2}])
+ok(res["refreshed"] == ["blk"] and not res.get("gone") and d.model_configs(mid)[1] == "Longer" and bx() == (w1, h1), "Drawing: a Workbench change with the configuration renamed keeps the choice and the view")
+pdoc.cfg_delete("Longer")
+res = d.sync_models([{"src": "n1", "name": "blk", "kind": "part", "data": json.loads(pdoc.to_json())}])
+ok(res["gone"] == [("blk", "Longer")] and not d.model(mid).get("config") and bx() == (w0, h0), "Drawing: a configuration that is gone is drawn as the model is, and reported")
+# a model that cannot be built in the choice stays as it was
+import dr_geom
+real = dr_geom.shape_of
+d.set_model_config(mid, cfg_model.spec_of(pm.Document.from_json(json.dumps(pdata)), "Short"))
+good = d.model(mid)["config"]
+def boom(kind, data, cfg=None):
+    if cfg and cfg.get("name") == "Long":
+        raise G.GeometryError("no solid in Long")
+    return real(kind, data, cfg)
+dr_geom.shape_of = boom
+try:
+    d.set_model_config(mid, spec_long)
+    raised = False
+except G.GeometryError:
+    raised = True
+dr_geom.shape_of = real
+ok(raised and d.model(mid)["config"] == good, "Drawing: when the model cannot be built in the new choice the drawing keeps the one it had")
+# the window
+dt = DT.DrawingTab()
+dt.resize(1250, 800)
+dt.show()
+settle()
+dt.sync_models([{"src": "n1", "name": "blk", "kind": "part", "data": pdata}, {"src": "n2", "name": "frame", "kind": "assembly", "data": adata}])
+settle()
+dt.open_command("model")
+settle()
+mp = dt.model_panel
+ok(mp.cfg_box.isVisibleTo(mp) and [mp.cfg_box.itemText(i) for i in range(mp.cfg_box.count())] == ["Default", "Short", "Long"] and mp.cfg_box.currentText() == "Default", "Drawing window: the Model View panel has a Configuration box for the part picked")
+mp.models.setCurrentRow(1)
+settle()
+ok(mp.cfg_box.isVisibleTo(mp) and {"Tiny", "Huge"} <= {mp.cfg_box.itemText(i) for i in range(mp.cfg_box.count())}, "Drawing window: it follows the model picked (the assembly's configurations)")
+mp.models.setCurrentRow(0)
+settle()
+mid0 = dt.d.models[0]["id"]
+vw = dt.d.add_view(mid0, "Front", (100.0, 100.0))
+dt.commit("view")
+undo_n = len(dt.undo_stack)
+before = dt.d.bbox(vw)
+ok(dt.pick_model_config(mid0, "Long") is True and dt.d.model(mid0)["config"]["name"] == "Long" and dt.d.bbox(vw) != before and len(dt.undo_stack) == undo_n + 1 and dt.is_dirty(), "Drawing window: picking Long redraws the view; one step to undo")
+dt.do_undo()
+settle()
+vw = dt.d.views[0]
+ok(not dt.d.model(mid0).get("config") and dt.d.bbox(vw) == before and mp.cfg_box.currentText() == "Default", "Drawing window: undo goes back to the configuration it was (the box too)")
+dt.do_redo()
+settle()
+vw = dt.d.views[0]
+ok(dt.d.model(mid0)["config"]["name"] == "Long" and mp.cfg_box.currentText() == "Long", "Drawing window: redo draws Long again")
+single = [m for m in dt.d.models if m["id"] == mid0][0]
+dt.sync_models([{"src": "n1", "name": "blk", "kind": "part", "data": json.loads(part_doc(()).to_json())}, {"src": "n2", "name": "frame", "kind": "assembly", "data": adata}])
+settle()
+ok(not dt.d.model(mid0).get("config") and not mp.cfg_box.isVisibleTo(mp), "Drawing window: a part that has one configuration has no Configuration box")
+
+
 print()
 print("FAILED:" if FAILS else "all passed", *FAILS, sep="\n" if FAILS else " ")
 os._exit(1 if FAILS else 0)

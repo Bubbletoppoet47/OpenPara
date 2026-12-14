@@ -502,7 +502,27 @@ class DrawingTab(QWidget):
             self.commit("models")
         if out.get("lost"):
             self.status.say(self.lost_text(out["lost"]), "warn")
+        if out.get("gone"):
+            self.status.say("  ".join(f"The configuration {c} is no longer in {n}: it is drawn as the model is." for n, c in out["gone"]), "warn")
         return out
+
+    def pick_model_config(self, mid, name):
+        """The Configuration box of the Model View panel: draw the model in this configuration (its views are projected again; one undo step).  (CFG-5)"""
+        if mid is None:
+            return False
+        names, _shown, _gone = self.d.model_configs(mid)
+        spec = next(({"id": i, "name": n} for i, n in names if n == name), None)
+        if spec is None:
+            return False
+        ok, _ = self.guard(self.d.set_model_config, mid, spec)
+        if not ok:
+            self.model_panel.refresh()                                        # (the model cannot be built in it: the box goes back to the one the views show)
+            return False
+        self.canvas.r.cache.clear()
+        self.commit("configuration")
+        lost = len(self.d.lost_annots())
+        self.status.say(f"{self.d.model(mid)['name']} is drawn in the configuration {name}." + (("  " + self.lost_text(lost)) if lost else ""), "warn" if lost else "good")
+        return True
 
     @staticmethod
     def lost_text(n):

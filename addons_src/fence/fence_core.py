@@ -11,7 +11,7 @@ So the fence can be put in a bigger assembly like any other part, and it moves w
                     {"k": "aref", "id": reference plane id}  a reference plane the input assembly was given
                     {"k": "face"|"edge", "c": component id, "r": ref}  a face / an edge of a component, as asm_model.face_ref / edge_ref (or, for a round face, {"c": [x, y, z], "g": "CYLINDER"})
                     a boundary pick may also carry "off": its own offset (text or number), in place of the panel's, perpendicular to the edge in the plane
-  Scene(text)       the input assembly loaded without a window: the placed bodies, in the assembly's frame
+  Scene(text, cfg=None)   the input assembly loaded without a window: the placed bodies, in the assembly's frame, in the configuration cfg ({"id", "name"}; cfg_model.py)
   build_panel       picks -> plane, boundary, region, wires (wiremesh.py)          make_output   the output assembly
 All lengths are mm.
 """
@@ -235,8 +235,9 @@ class Body:
 class Scene:
     """The input assembly loaded without a window: .bodies (visible components that have a solid), .errors (what could not be built)."""
 
-    def __init__(self, text):
+    def __init__(self, text, cfg=None):
         import assembly                                                      # noqa: F401 - installs the loader's methods (part_doc, ...)
+        import cfg_model
         import asm_model as am
         import asm_patterns
         import asm_sub
@@ -244,6 +245,11 @@ class Scene:
         try:
             L.asm = am.Assembly.from_json(text)
             L.wire(L.asm)
+            self.configs, active = cfg_model.configs(L.asm)                  # the configurations of the input, and the one the project chose (found by its id, then its name)
+            name = cfg_model.resolve(L.asm, cfg)
+            self.shown, self.gone = name or active, (cfg if cfg and not name else None)
+            if name and name != active:
+                L.asm.cfg_apply(name)
             try:
                 asm_patterns.rebuild_derived(L)
                 L.asm.solve()
@@ -614,9 +620,14 @@ def make_output(project, scene=None):
     src = project.get("source")
     if not src or not src.get("asm"):
         return None, {"input": "no input assembly yet"}
-    scene = scene or Scene(src["asm"])
+    scene = scene or Scene(src["asm"], src.get("config"))
     errors = {}
     asm = am.Assembly() if project["output"].get("fence_only") else am.Assembly.from_json(src["asm"])
+    if not project["output"].get("fence_only"):
+        import cfg_model
+        name = cfg_model.resolve(asm, src.get("config"))                     # the input in the configuration the panels were made on
+        if name and name != asm.cfg["active"]:
+            asm.cfg_apply(name)
     n = 0
     for panel in project["panels"]:
         try:
