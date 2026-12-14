@@ -8,7 +8,7 @@ what the picker needs: a FAMILY holds SHAPES (a shape is a kind with its own lis
 The drawing is a list of operations in the plane across the member: x across the truss plane, y out of it (y up):
     (mode, "rect", cx, cy, w, h)   (mode, "rrect", cx, cy, w, h, r)   (mode, "circle", cx, cy, d)   (mode, "poly", [(x, y), ...])      mode: "add" or "sub"
 Adds come first.  Sections are drawn in their plain form (no root fillets): the area of a drawn section is a little under the published one (a few per cent for rolled steel shapes);
-the T-slot sections are fitted so that the area and the second moments of area match the published ones (see `test_truss_lib.py`)."""
+the T-slot sections are drawn from the maker's own drawings (1010, 3030) and fitted so that the area and the second moments of area match the published ones (see `test_truss_lib.py`)."""
 import math
 from fractions import Fraction
 
@@ -47,8 +47,128 @@ def _rot(pts, deg, cx, cy):
     return [(cx + x * c - y * s, cy + x * s + y * c) for x, y in pts]
 
 
+def _fillet(vs, arc=math.pi / 8):
+    """A closed polygon [(x, y, r), ...] with a radius at each corner (0: sharp), as plain points: a rounded corner is an arc of short straight pieces (at most 22.5 degrees each).
+    The radius is cut down where the two edges of a corner are too short to carry it."""
+    n = len(vs)
+    out = []
+    for i in range(n):
+        x, y, r = vs[i]
+        px, py = vs[i - 1][0], vs[i - 1][1]
+        qx, qy = vs[(i + 1) % n][0], vs[(i + 1) % n][1]
+        ax, ay, bx, by = x - px, y - py, qx - x, qy - y
+        la, lb = math.hypot(ax, ay), math.hypot(bx, by)
+        if r <= 1e-9 or la < 1e-9 or lb < 1e-9:
+            out.append((x, y))
+            continue
+        ax, ay, bx, by = ax / la, ay / la, bx / lb, by / lb
+        phi = math.acos(max(-1.0, min(1.0, ax * bx + ay * by)))                  # how far the direction turns at this corner
+        if phi < 1e-6:
+            out.append((x, y))
+            continue
+        t = math.tan(phi / 2)
+        d = min(r * t, 0.5 * la, 0.5 * lb)
+        r = d / t
+        s = 1.0 if ax * by - ay * bx > 0 else -1.0                                # left turn +1, right turn -1
+        t1 = (x - ax * d, y - ay * d)
+        cx, cy = t1[0] - s * ay * r, t1[1] + s * ax * r                          # the centre of the arc
+        v0 = (t1[0] - cx, t1[1] - cy)
+        k = max(2, math.ceil(phi / arc - 1e-6))                                      # (a quarter turn is four pieces whichever way the rounding of phi goes)
+        for j in range(k + 1):
+            g = s * phi * j / k
+            c, sn = math.cos(g), math.sin(g)
+            out.append((cx + v0[0] * c - v0[1] * sn, cy + v0[0] * sn + v0[1] * c))
+    return [(round(x, 4), round(y, 4)) for x, y in out]
+
+
+def _tslot_pocket(p, hf, closed=False):
+    """The numbers of the T-slot cut into a face that lies `hf` from the middle of its cell: the floor (yf), where the 45-degree wall meets the straight wall (y1), and their half widths.
+    The pocket wall runs 45 degrees, parallel to the web that carries the corner block to the core, half a web thickness (measured across) away from the web's middle line.
+    closed: the cavity of a face that two cells share (no throat, no lips): the pocket of the hollow between them."""
+    L, t = float(p["lip"]), float(p["web"])
+    c1 = t / math.sqrt(2)
+    wp, D = (float(p["iwidth"]), float(p["idepth"])) if closed else (float(p["pocket"]), float(p["depth"]))
+    yf = max(hf - D, c1 + 0.4)
+    y1 = max(min(wp / 2 + c1, hf - L), yf + 0.3)
+    return yf, y1, y1 - c1, yf - c1
+
+
+def _tslot_face(p, hf):
+    """One face of a cell, face up (+y), from its right-hand end to its left-hand end, as corners (x, y, radius): the lips with their rounded tips, the pocket under them and its floor,
+    all with filleted inside corners.  The two ends of the face are not in it."""
+    s, L = float(p["slot"]), float(p["lip"])
+    yf, y1, xw, xf = _tslot_pocket(p, hf)
+    ylip = hf - L
+    xw = max(xw, s / 2 + 0.2)
+    rt, ri = min(float(p["rt"]), 0.45 * L), float(p["ri"])
+    right = [(s / 2, hf, rt), (s / 2, ylip, rt), (xw, ylip, ri)]
+    if y1 < ylip - 1e-6:
+        right.append((xw, y1, ri))
+    right.append((xf, yf, ri))
+    return right + [(-x, y, r) for x, y, r in reversed(right)]
+
+
 def tslot_ops(p):
-    """A T-slot extrusion: a grid of cells (nx by ny, one cell is the 'pitch' of the series), a T-slot in every face that lies on the outside, a bore in the middle of each cell, a small hole
+    """A T-slot extrusion: a grid of cells (nx by ny, one cell is the 'pitch' of the series).  Every face on the outside has a T-slot; the walls of each pocket run at 45 degrees, parallel
+    to the webs that carry the corner blocks to the core, so every web has one thickness.  A bore in the middle of each cell, a square cavity in each outer corner (cc, when there is one),
+    and, between two cells, one octagonal chamber (the two pockets of the faces they share, joined).  A project made before this drawing (its numbers have a `corner`) keeps its old one."""
+    if "corner" in p:
+        return _tslot_ops_legacy(p)
+    w, h = float(p["w"]), float(p["h"])
+    pitch = max(float(p["pitch"]), 1e-6)
+    nx, ny = max(1, round(w / pitch)), max(1, round(h / pitch))
+    cw, ch = w / nx, h / ny
+
+    def cell(i, j):
+        return -w / 2 + cw * (i + 0.5), -h / 2 + ch * (j + 0.5)
+
+    def face(i, j, hf, deg):
+        cx, cy = cell(i, j)
+        out = []
+        for x, y, r in _tslot_face(p, hf):
+            gx, gy = {0: (x, y), 90: (-y, x), 180: (-x, -y)}.get(deg, (y, -x))
+            out.append((cx + gx, cy + gy, r))
+        return out
+
+    rc = max(min(float(p["rc"]), min(w, h) / 2 - 0.05), 0.0)
+    vs = []
+    for i in range(nx - 1, -1, -1):
+        vs += face(i, ny - 1, ch / 2, 0)                    # the top, from right to left
+    vs.append((-w / 2, h / 2, rc))
+    for j in range(ny - 1, -1, -1):
+        vs += face(0, j, cw / 2, 90)                        # the left side, top to bottom
+    vs.append((-w / 2, -h / 2, rc))
+    for i in range(nx):
+        vs += face(i, 0, ch / 2, 180)                       # the bottom, left to right
+    vs.append((w / 2, -h / 2, rc))
+    for j in range(ny):
+        vs += face(nx - 1, j, cw / 2, -90)                  # the right side, bottom to top
+    vs.append((w / 2, h / 2, rc))
+    out = [("add", "poly", _fillet(vs))]
+    ri = float(p["ri"])
+    for hf, shared in ((ch / 2, [(cell(i, 0)[0], -h / 2 + ch * j, False) for i in range(nx) for j in range(1, ny)]), (cw / 2, [(-w / 2 + cw * i, cell(0, j)[1], True) for i in range(1, nx) for j in range(ny)])):
+        yf, y1, xw, xf = _tslot_pocket(p, hf, True)         # the chamber on a line the cells share: two closed pockets back to back
+        di, e1 = hf - yf, hf - y1
+        octo = [(xf, -di), (xw, -e1), (xw, e1), (xf, di), (-xf, di), (-xw, e1), (-xw, -e1), (-xf, -di)]
+        for cx, cy, turned in shared:
+            out.append(("sub", "poly", _fillet([((cx + y, cy + x) if turned else (cx + x, cy + y)) + (ri,) for x, y in octo])))
+    bore = float(p["bore"])
+    if bore > 0:
+        for i in range(nx):
+            for j in range(ny):
+                cx, cy = cell(i, j)
+                out.append(("sub", "circle", cx, cy, bore))
+    cc, ccw, ccr = float(p["cc"]), float(p["ccw"]), float(p["ccr"])
+    if cc > 0:
+        r = min(ccr, cc / 2 - 0.01)
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                out.append(("sub", "rrect", sx * (w / 2 - ccw - cc / 2), sy * (h / 2 - ccw - cc / 2), cc, cc, max(r, 0.0)))
+    return out
+
+
+def _tslot_ops_legacy(p):
+    """The T-slot of a project made before the parallel webs (its numbers have a `corner`): a grid of cells (nx by ny, one cell is the 'pitch' of the series), a T-slot in every face that lies on the outside, a bore in the middle of each cell, a small hole
     in each outer corner, and, between two cells, one hollow cavity (a long hexagon: cav_w along the line the cells share, cav_e across it at its ends, cav_h across it in the middle)."""
     w, h = float(p["w"]), float(p["h"])
     pitch = max(float(p["pitch"]), 1e-6)
@@ -160,10 +280,15 @@ LABELS = {
     "tslot": {"w": ("Width", "Across the truss plane."), "h": ("Height", "Out of the truss plane."), "slot": ("Slot opening", "The throat of each T-slot."), "bore": ("Centre bore", "The hole in the middle of each cell."),
               "pitch": ("Cell size", "One cell of the series: the size of a single-slot-per-face section (20 for a 2020)."), "lip": ("Lip thickness", "How deep the throat of the slot is."),
               "pocket": ("Pocket width", "The width of the T-slot under the lips."), "depth": ("Slot depth", "From the face to the floor of the slot."),
-              "corner": ("Corner hole", "Diameter of the small hole in each outer corner (0: none)."), "cav_w": ("Cavity along", "Between two cells: the hollow's size along the line they share (0: none)."),
-              "cav_e": ("Cavity at the ends", "Between two cells: the hollow's size across that line, at its two ends."), "cav_h": ("Cavity across", "Between two cells: the hollow's size across that line, in the middle.")},
+              "web": ("Web thickness", "The webs that carry each corner to the core; the walls of the pocket run parallel to them."),
+              "rc": ("Corner radius", "Outside radius of the four corners of the section."), "rt": ("Lip tip radius", "Rounding of the tips of the lips at the throat."),
+              "ri": ("Inside radius", "Rounding of the inside corners of the pocket and of the chamber."),
+              "cc": ("Corner cavity", "Size of the square cavity in each outer corner (0: none)."), "ccw": ("Corner cavity wall", "Wall between the corner cavity and the faces."),
+              "ccr": ("Corner cavity radius", "Rounding of the corners of the corner cavity."),
+              "idepth": ("Chamber depth", "Between two cells: how far the chamber reaches into each cell, from the line they share."),
+              "iwidth": ("Chamber width", "Between two cells: the width of the chamber along the line they share.")},
 }
-ADVANCED = {"tslot": ("pitch", "lip", "pocket", "depth", "corner", "cav_w", "cav_e", "cav_h")}
+ADVANCED = {"tslot": ("pitch", "lip", "pocket", "depth", "web", "rc", "rt", "ri", "cc", "ccw", "ccr", "idepth", "iwidth")}
 
 
 # ---------------------------------------------------------------------------------------------------- the sizes
@@ -271,23 +396,48 @@ def _tee_sizes():
 
 # T-slot series: the cell (pitch), the slot opening and the bore, and the numbers that make the drawn section match the published area and second moments of area (see test_truss_lib.py).
 # dbl: the hollow between two cells (along the shared line, across it at the ends, across it in the middle).  Every section is one piece with webs of 0.8 mm or more.
+# The cell of each series.  1010 and 3030 follow the maker's dimensioned drawings (25.4 square with a 6.35 slot, 2.21 lips, 14.83 pocket, 5.2 bore; 30 square with an 8.2 slot, 16.5 pocket,
+# 6.8 bore and 2 mm walls); the lip, depth and web of every series are fitted so that the area and the second moments of area match the published ones of 80/20 (see test_truss_lib.py).
+# idepth and iwidth are the chamber between two cells (the sizes 1020, 1530, 2040, 3060, 4080).
+TSLOT_KEYS = ("pitch", "slot", "lip", "pocket", "depth", "bore", "web", "rc", "rt", "ri", "cc", "ccw", "ccr", "idepth", "iwidth")
 TSLOT_SERIES = {
-    "10": dict(pitch=25.4, slot=6.5, lip=2.05, pocket=13.96, depth=8.36, bore=4.2, corner=3.18, dbl=(19.57, 6.02, 15.15)),
-    "15": dict(pitch=38.1, slot=8.2, lip=2.5, pocket=19.64, depth=12.10, bore=6.6, corner=2.89, dbl=(26.51, 7.6, 22.2)),
-    "20": dict(pitch=20.0, slot=6.0, lip=1.62, pocket=10.11, depth=6.88, bore=4.2, corner=2.93, dbl=(15.72, 8.59, 12.06)),
-    "30": dict(pitch=30.0, slot=8.0, lip=1.52, pocket=20.25, depth=9.34, bore=6.8, corner=3.04, dbl=(22.73, 6.75, 17.14)),
-    "40": dict(pitch=40.0, slot=8.0, lip=3.0, pocket=19.59, depth=12.78, bore=6.8, corner=2.44, dbl=(30.03, 8.44, 22.58)),
-    "45": dict(pitch=45.0, slot=10.0, lip=2.02, pocket=28.74, depth=13.65, bore=8.5, corner=6.34, dbl=None),
+    "10": dict(pitch=25.4, slot=6.35, lip=2.21, pocket=14.83, depth=8.3, bore=5.21, web=2.21, rc=2.13, rt=1.02, ri=1.02, cc=0.0, ccw=0.0, ccr=0.8, idepth=8.19, iwidth=18.54),
+    "15": dict(pitch=38.1, slot=8.2, lip=3.71, pocket=22.25, depth=11.39, bore=6.6, web=3.5, rc=3.2, rt=1.3, ri=1.3, cc=0.0, ccw=0.0, ccr=0.8, idepth=12.39, iwidth=27.48),
+    "20": dict(pitch=20.0, slot=6.0, lip=1.47, pocket=11.0, depth=6.59, bore=4.2, web=1.32, rc=1.8, rt=0.8, ri=0.8, cc=0.0, ccw=0.0, ccr=0.8, idepth=6.71, iwidth=15.47),
+    "30": dict(pitch=30.0, slot=8.2, lip=1.93, pocket=16.5, depth=9.3, bore=6.8, web=1.94, rc=2.5, rt=1.0, ri=1.0, cc=3.8, ccw=1.5, ccr=0.8, idepth=9.85, iwidth=25.94),
+    "40": dict(pitch=40.0, slot=8.0, lip=3.1, pocket=16.95, depth=11.96, bore=6.8, web=2.68, rc=3.2, rt=1.3, ri=1.3, cc=0.0, ccw=0.0, ccr=0.8, idepth=12.09, iwidth=30.5),
+    "45": dict(pitch=45.0, slot=10.0, lip=2.51, pocket=24.75, depth=13.49, bore=8.5, web=2.87, rc=3.6, rt=1.4, ri=1.4, cc=5.7, ccw=2.25, ccr=0.8, idepth=13.49, iwidth=24.75),
 }
+LEGACY_TSLOT = {"10": (6.5, 4.2), "15": (8.2, 6.6), "20": (6.0, 4.2), "30": (8.0, 6.8), "40": (8.0, 6.8), "45": (10.0, 8.5)}      # slot opening and bore of the sections drawn before the parallel webs
 
 
 def tslot_params(series, nx, ny):
     s = TSLOT_SERIES[series]
     p = {"w": round(s["pitch"] * nx, 3), "h": round(s["pitch"] * ny, 3)}
-    p.update({k: s[k] for k in ("pitch", "slot", "lip", "pocket", "depth", "bore", "corner")})
-    d = s["dbl"] if nx * ny > 1 and s["dbl"] else (0.0, 0.0, 0.0)
-    p["cav_w"], p["cav_e"], p["cav_h"] = d
+    p.update({k: s[k] for k in TSLOT_KEYS})
     return p
+
+
+def migrate_params(kind, p):
+    """The numbers of a profile made before the parallel webs (its T-slot has a `corner` and no `web`) in the new ones: the series nearest in cell size, the same width and height, and
+    the slot opening and bore only where the profile had its own.  Other profiles come back as they are."""
+    if kind != "tslot" or "web" in p or "corner" not in p:
+        return dict(p)
+    try:
+        pitch, w, h = float(p["pitch"]), float(p["w"]), float(p["h"])
+    except (KeyError, TypeError, ValueError):
+        return dict(p)
+    ser = min(TSLOT_SERIES, key=lambda k: abs(TSLOT_SERIES[k]["pitch"] - pitch))
+    q = tslot_params(ser, 1, 1)
+    q.update(w=w, h=h)
+    try:
+        if abs(float(p["slot"]) - LEGACY_TSLOT[ser][0]) > 1e-6:
+            q["slot"] = float(p["slot"])
+        if abs(float(p["bore"]) - LEGACY_TSLOT[ser][1]) > 1e-6:
+            q["bore"] = float(p["bore"])
+    except (KeyError, TypeError, ValueError):
+        pass
+    return q
 
 
 def _tslot_metric_sizes():
@@ -315,8 +465,8 @@ SHAPES = {
     "channel": _shape("Structural", "Channel (C)", "channel", _channel_sizes(), "C6x8.2", "Web and two flanges (American standard channel, flanges drawn parallel).", "Flanges are drawn parallel and without root fillets, so the area is a few per cent under the published one. Another member butts against the outside rectangle."),
     "ibeam": _shape("Structural", "I-beam / wide flange", "ibeam", _ibeam_sizes(), "W8x31", "W shapes, IPE and HEB (flanges drawn parallel, no root fillets).", "Flanges are drawn parallel and without root fillets, so the area is a few per cent under the published one. Another member butts against the outside rectangle."),
     "tee": _shape("Structural", "Tee", "tee", _tee_sizes(), "WT4x15.5  (half of W8x31)", "Flange and stem; the tees cut from W shapes.", "Drawn without root fillets, so the area is a few per cent under the published one."),
-    "tslot_m": _shape("Extrusions", "T-slot, metric", "tslot", _tslot_metric_sizes(), "2020 - 20 x 20 mm", "Aluminum T-slot framing, 20, 30, 40 and 45 series.", "Drawn to match the published area and stiffness of the real section; the slot details are close, not the maker's drawing. Another member butts against the outside rectangle. 3030 has no published figure to check against."),
-    "tslot_i": _shape("Extrusions", "T-slot, inch (80/20)", "tslot", _tslot_inch_sizes(), "1010 - 1 x 1 in", "Aluminum T-slot framing, 10 and 15 series (inch).", "Drawn to match the published area and stiffness of the real section; the slot details are close, not the maker's drawing. Another member butts against the outside rectangle."),
+    "tslot_m": _shape("Extrusions", "T-slot, metric", "tslot", _tslot_metric_sizes(), "2020 - 20 x 20 mm", "Aluminum T-slot framing, 20, 30, 40 and 45 series.", "3030 follows a dimensioned drawing; the other sizes are fitted to the published area and stiffness of 80/20 (single sizes within 1.5 %, the double sizes within 3.5 % in area and 6 % in stiffness about the weak axis). The chamber between two cells is drawn, not the maker's. Another member butts against the outside rectangle."),
+    "tslot_i": _shape("Extrusions", "T-slot, inch (80/20)", "tslot", _tslot_inch_sizes(), "1010 - 1 x 1 in", "Aluminum T-slot framing, 10 and 15 series (inch).", "1010 follows 80/20's dimensioned drawing; the other sizes are fitted to the published area and stiffness (single sizes within 1.5 %, the double sizes within 3.5 % in area and 6 % in stiffness about the weak axis). The chamber between two cells is drawn, not the maker's. Another member butts against the outside rectangle."),
 }
 DEFAULT_SHAPE = {"rect_tube": "rect_tube", "rounded_tube": "rounded_tube", "round_tube": "round_tube", "round_bar": "round_bar", "rect_bar": "rect_bar", "flat_bar": "flat_bar", "angle": "angle",
                  "channel": "channel", "ibeam": "ibeam", "tee": "tee", "tslot": "tslot_m"}

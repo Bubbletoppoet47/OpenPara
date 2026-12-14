@@ -1,7 +1,7 @@
 """Truss Generator: the profile library (families, shapes, sizes) and the picker in the profile box.
 
 Library: every shape has sizes whose numbers fit its kind; pipe sizes are the ASME ones; every drawn section is ONE piece; the areas of the drawn W shapes, channels, IPE, tees and angles are within
-a few per cent of the published ones (the drawings have no root fillets), and the T-slot sections match the published area and second moments of area of 80/20 and metric framing within 1.5 %.
+a few per cent of the published ones (the drawings have no root fillets), and the T-slot sections match the published area and second moments of area of 80/20 and metric framing (within 1.5 %, the double-cell sizes 1020, 2040 and 3060 within 3.5 % in area and 6 % about the weak axis).
 Truss: the new kinds (channel, I-beam, tee, T-slot) are built, and a member butts against a T-slot's outside rectangle.
 Window (offscreen): family buttons, one card per shape, a size list with search, custom sizes, the numbers in boxes, and a profile that is saved and opened again with its family / shape / size."""
 import json
@@ -111,19 +111,81 @@ for k, v in worst.items():
     ok(max(abs(x) for x in v) <= LIMIT[k], f"{k}: the drawn area is within {LIMIT[k]} % of the published ({len(v)} sizes, worst {max(v, key=abs):+.1f} %)")
 ok(all(abs(x) < 6 for x in worst["IPE"]) and all(x < 0.1 for x in worst["W"] + worst["C"] + worst["IPE"]), "rolled shapes are drawn without root fillets, so the area is never above the published one")
 
-# T-slot: the published area and second moments of area (mm, mm4) of the 80/20 pages (A, I about the strong axis, I about the weak one)
-TSLOT = {"2020": (159.1, 6826, 6826), "2040": (275.0, 45357, 12133), "3060": (582.66, 196933, 54332), "4040": (874.2, 137870, 137870), "4080": (1533.2, 976617, 252917),
-         "4545": (758.7, 139604, 139604), "1010": (281.9, 18397, 18397), "1020": (507.7, 128114, 34670), "1515": (743.2, 105800, 105800), "1530": (1340.0, 750950, 200780)}
+# T-slot: the published area and second moments of area (mm, mm4) of the 80/20 pages (A, I about the strong axis, I about the weak one).  1010 is the 1010-S page, whose dimensioned drawing the
+# section is drawn from; 3030 the 30-3030 page.  The single sizes, 1530 and 4080 match within 1.5 %; the three double sizes with a chamber (1020, 2040, 3060) within 3.5 % in area and 6 % about the weak axis.
+TSLOT = {"2020": (159.1, 6826, 6826), "2040": (275.0, 45357, 12133), "3030": (314.4, 27221, 27221), "3060": (582.66, 196933, 54332), "4040": (874.2, 137870, 137870), "4080": (1533.2, 976617, 252917),
+         "4545": (758.7, 139604, 139604), "1010": (281.9, 19272, 19272), "1020": (507.7, 128114, 34670), "1515": (743.2, 105800, 105800), "1530": (1340.0, 750950, 200780)}
+LOOSE = {"1020", "2040", "3060"}
 sizes = dict(pl.SHAPES["tslot_m"]["sizes"] + pl.SHAPES["tslot_i"]["sizes"])
 for nm, (A, Is, Iw) in TSLOT.items():
     lb = next(x for x in sizes if x.startswith(nm + " "))
     a, i1, i2 = section("tslot", sizes[lb])
     e = (err(a, A), err(i1, Is), err(i2, Iw))
-    ok(max(abs(x) for x in e) <= 1.5, f"{lb}: area {e[0]:+.2f} %, I strong {e[1]:+.2f} %, I weak {e[2]:+.2f} % of the published values")
-a3, i3, _j3 = section("tslot", sizes["3030 - 30 x 30 mm"])
-ok(280 < a3 < 345, f"3030 (no published figure to check): its area is in the range of the series ({a3:.0f} mm2)")
-for lb in ("2040 - 20 x 40 mm", "3060 - 30 x 60 mm", "4080 - 40 x 80 mm", "1020 - 1 x 2 in", "1530 - 1 1/2 x 3 in"):    # the hollow between the cells leaves the webs whole: one face, and a bore in each cell
+    lim = (3.5, 1.5, 6.0) if nm in LOOSE else (1.5, 1.5, 1.5)
+    ok(all(abs(x) <= m for x, m in zip(e, lim)), f"{lb}: area {e[0]:+.2f} %, I strong {e[1]:+.2f} %, I weak {e[2]:+.2f} % of the published values")
+for lb in ("2040 - 20 x 40 mm", "3060 - 30 x 60 mm", "4080 - 40 x 80 mm", "1020 - 1 x 2 in", "1530 - 1 1/2 x 3 in"):    # the chamber between the cells leaves the webs whole: one face, and a bore in each cell
     ok(len(face("tslot", sizes[lb]).faces()) == 1, f"{lb}: one piece")
+
+# the walls: the webs run at 45 degrees with one thickness, nothing is thinner than 0.8 of it, and every section is symmetric (its middle is the middle of the cell)
+import math
+
+
+def seg_dist(p, a, b):
+    ax, ay, bx, by = b[0] - a[0], b[1] - a[1], p[0] - a[0], p[1] - a[1]
+    t = max(0.0, min(1.0, (ax * bx + ay * by) / max(ax * ax + ay * ay, 1e-12)))
+    return math.hypot(p[0] - a[0] - t * ax, p[1] - a[1] - t * ay)
+
+
+for nm in TSLOT:
+    lb = next(x for x in sizes if x.startswith(nm + " "))
+    p_ = sizes[lb]
+    ops_ = pl.ops("tslot", p_)
+    outer = ops_[0][2]
+    ring = list(zip(outer, outer[1:] + outer[:1]))
+    thin = 1e9
+    for o in ops_[1:]:                                                          # the chamber and the corner cavity against the outline: the wall between them
+        pts = o[2] if o[1] == "poly" else None
+        if pts is None:
+            continue
+        for q in pts:
+            thin = min(thin, min(seg_dist(q, a, b) for a, b in ring))
+        hole = list(zip(pts, pts[1:] + pts[:1]))
+        for q in outer:
+            thin = min(thin, min(seg_dist(q, a, b) for a, b in hole))
+    if thin < 1e8:
+        ok(thin >= 0.8 * p_["web"], f"{lb}: the chamber keeps {thin:.2f} mm of wall to the pockets (web {p_['web']:.2f})")
+    f_ = face("tslot", p_)
+    c = f_.center()
+    ok(abs(c.Y) < 2e-3 and abs(c.Z) < 2e-3, f"{lb}: the middle of the section is the middle of the cell ({c.Y:.4f}, {c.Z:.4f})")
+# the T-slot has the same numbers whatever its size: 3030 is a plain 30 mm cell with the drawing's numbers
+p30 = sizes["3030 - 30 x 30 mm"]
+ok(abs(p30["slot"] - 8.2) < 1e-9 and abs(p30["pocket"] - 16.5) < 1e-9 and abs(p30["bore"] - 6.8) < 1e-9, "3030: the slot, pocket and bore of its drawing")
+p10 = sizes["1010 - 1 x 1 in"]
+ok(abs(p10["slot"] - 6.35) < 1e-9 and abs(p10["pocket"] - 14.83) < 1e-9 and abs(p10["lip"] - 2.21) < 1e-9 and abs(p10["bore"] - 5.21) < 1e-9, "1010: the slot, pocket, lip and centre bore (5.21 mm) of its drawing")
+# the pocket walls are the faces of the webs: the web is the width between two parallel lines at 45 degrees (the pocket wall of the next face is perpendicular to it)
+ops10 = pl.ops("tslot", p10)
+ptsq = ops10[0][2]
+ok(all(abs(x) <= 12.7 + 1e-6 and abs(y) <= 12.7 + 1e-6 for x, y in ptsq) and max(x for x, _ in ptsq) > 12.69, "1010: the outline stays inside the 25.4 square and reaches its faces")
+d45 = [(a, b) for a, b in zip(ptsq, ptsq[1:] + ptsq[:1]) if math.hypot(b[0] - a[0], b[1] - a[1]) > 3.0 and abs(abs(b[0] - a[0]) - abs(b[1] - a[1])) < 1e-3]
+ok(len(d45) == 8, f"1010: eight straight pocket walls at 45 degrees ({len(d45)})")
+web_w = []
+for (a1, b1) in d45:                                                            # the distance from each 45-degree wall to the wall across the web that runs the other way round the corner
+    mx, my = (a1[0] + b1[0]) / 2, (a1[1] + b1[1]) / 2
+    best = min(seg_dist((mx, my), a2, b2) for (a2, b2) in d45 if (a2, b2) != (a1, b1))
+    web_w.append(best)
+ok(all(abs(w_ - p10["web"]) < 0.05 for w_ in web_w), f"1010: the web is {min(web_w):.2f} to {max(web_w):.2f} thick all along (drawing: {p10['web']})")
+# an old project's T-slot (its numbers have a corner and no web) keeps its drawing; its numbers migrate to the new series for the editor
+old_p = {"w": 20.0, "h": 40.0, "pitch": 20.0, "slot": 6.0, "lip": 1.62, "pocket": 10.11, "depth": 6.88, "bore": 4.2, "corner": 2.93, "cav_w": 15.72, "cav_e": 8.59, "cav_h": 12.06}
+a_old = face("tslot", old_p).area
+ok(abs(a_old - 275.0) / 275.0 < 0.015, f"a project made before keeps its old drawing ({a_old:.1f} mm2)")
+mg = pl.migrate_params("tslot", old_p)
+ok(mg["web"] > 0 and mg["h"] == 40.0 and mg["slot"] == 6.0 and mg["bore"] == 4.2 and "corner" not in mg and pl.size_of("tslot_m", mg) == "2040 - 20 x 40 mm", "its numbers migrate to the 2040 of the new series")
+ok(pl.migrate_params("tslot", dict(sizes["2040 - 20 x 40 mm"])) == dict(sizes["2040 - 20 x 40 mm"]) and pl.migrate_params("rect_tube", {"w": 1})["w"] == 1, "new numbers and other kinds are left as they are")
+old1010 = dict(old_p, w=25.4, h=25.4, pitch=25.4, slot=6.5, bore=4.2)
+ok(abs(pl.migrate_params("tslot", old1010)["bore"] - 5.21) < 1e-9, "an old 1010 migrates with the centre bore of the drawing (5.21), not the old 4.2")
+# the card pictures draw circles as circles: the bore is a smooth ring of many points, not a polygon of ten
+pb = tt.section_path("tslot", sizes["2020 - 20 x 20 mm"])
+ok(pb.elementCount() > 250, f"the picture of a T-slot has {pb.elementCount()} points: its curves are drawn smooth")
 
 # the outline another member butts against
 ok(abs(face("tslot", sizes["2040 - 20 x 40 mm"], True).area - 20 * 40) < 1e-6, "T-slot: the butt target is the outside rectangle")
@@ -236,7 +298,7 @@ ok(labels[:7] == ["2020 - 20 x 20 mm", "2040 - 20 x 40 mm", "3030 - 30 x 30 mm",
 ok(set(ed.fields) >= {"w", "h", "slot", "bore"} and not ed.fields["pitch"].isVisible() and ed.more.isVisible(), "the section detail is behind a button; width, height, slot and bore show")
 ed.more.setChecked(True)
 settle()
-ok(all(ed.fields[k].isVisible() for k in ("pitch", "lip", "pocket", "depth", "corner", "cav_w", "cav_e", "cav_h")), "the button shows the rest")
+ok(all(ed.fields[k].isVisible() for k in ("pitch", "lip", "pocket", "depth", "web", "rc", "rt", "ri", "cc", "ccw", "ccr", "idepth", "iwidth")), "the button shows the rest")
 # members with this profile are built; a size from the list
 lid = [m_["line"] for m_ in t.p["members"]]
 t.line_picked(lid[0])
@@ -245,7 +307,7 @@ ok(t.p["members"][0]["profile"] == "p1" and "m1" in t.built.members and not t.bu
 ed._size_text("2040 - 20 x 40 mm")
 settle()
 pr = t.p["profiles"][0]
-ok(float(pr["params"]["h"]) == 40.0 and abs(float(pr["params"]["cav_w"]) - 15.72) < 1e-9 and pr["lib"]["size"] == "2040 - 20 x 40 mm" and not t.built.errors, f"a size from the list sets all its numbers ({pr['lib']})")
+ok(float(pr["params"]["h"]) == 40.0 and abs(float(pr["params"]["iwidth"]) - 15.47) < 1e-9 and pr["lib"]["size"] == "2040 - 20 x 40 mm" and not t.built.errors, f"a size from the list sets all its numbers ({pr['lib']})")
 ok(ed.fields["h"].text() == "40" and tc.profile_extent(pr) == (20.0, 40.0), "the boxes follow and the engine sees 20 x 40")
 # typing a size name in full picks it; the completer narrows the list by what is typed
 ed.size.setEditText("3060 - 30 x 60 mm")

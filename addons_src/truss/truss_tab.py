@@ -1,5 +1,6 @@
 """truss_tab.py - the Truss Generator window: the sketch with its profiles and members on the left, the selected profile / member and its joints in the middle, the 3D view on the right.
 The engine is truss_core.py."""
+import math
 import os
 
 import numpy as np
@@ -440,10 +441,22 @@ _THUMBS = {}
 _ICON_TURN = {"ibeam": (0, 1, 1, 0), "tee": (0, -1, 1, 0)}      # QTransform(m11, m12, m21, m22): a quarter turn (and, for the tee, the flange on top)
 
 
+def _rrect_points(cx, cy, w, h, r, per_corner=16):
+    """A rounded rectangle as points (the corners as arcs of per_corner pieces)."""
+    r = max(min(r, w / 2, h / 2), 0.0)
+    pts = []
+    for sx, sy, a0 in ((1, 1, 0.0), (-1, 1, 90.0), (-1, -1, 180.0), (1, -1, 270.0)):
+        ox, oy = cx + sx * (w / 2 - r), cy + sy * (h / 2 - r)
+        for i in range(per_corner + 1):
+            a = math.radians(a0 + 90.0 * i / per_corner)
+            pts.append((ox + r * math.cos(a), oy + r * math.sin(a)))
+    return pts
+
+
 def section_path(kind, params, flip=True):
     """The drawing of a section (profile_lib.ops) as a Qt path, y up on the screen like the truss plane."""
-    from PyQt6.QtCore import QRectF
-    from PyQt6.QtGui import QPainterPath
+    from PyQt6.QtCore import QPointF, QRectF
+    from PyQt6.QtGui import QPainterPath, QPolygonF
     out = None
     subs = []
     for o in plib.ops(kind, params):
@@ -451,10 +464,12 @@ def section_path(kind, params, flip=True):
         k = o[1]
         if k == "rect":
             q.addRect(QRectF(o[2] - o[4] / 2, o[3] - o[5] / 2, o[4], o[5]))
-        elif k == "rrect":
-            q.addRoundedRect(QRectF(o[2] - o[4] / 2, o[3] - o[5] / 2, o[4], o[5]), o[6], o[6])
+        elif k == "rrect":                                                  # the boolean operations of a path flatten a curve into a few straight pieces: draw the curves as many
+            q.addPolygon(QPolygonF([QPointF(x, y) for x, y in _rrect_points(o[2], o[3], o[4], o[5], o[6])]))
+            q.closeSubpath()
         elif k == "circle":
-            q.addEllipse(QRectF(o[2] - o[4] / 2, o[3] - o[4] / 2, o[4], o[4]))
+            q.addPolygon(QPolygonF([QPointF(o[2] + o[4] / 2 * math.cos(2 * math.pi * i / 96), o[3] + o[4] / 2 * math.sin(2 * math.pi * i / 96)) for i in range(96)]))
+            q.closeSubpath()
         else:
             q.moveTo(*o[2][0])
             for pt in o[2][1:]:
@@ -781,7 +796,7 @@ class ProfileEditor(QWidget):
             self.name.setText(prof.get("name", ""))
             self._last_name = self.name.text().strip()
             shape = plib.shape_of(prof) or plib.DEFAULT_SHAPE["rect_tube"]
-            params = prof.get("params", {})
+            params = plib.migrate_params(plib.SHAPES[shape]["kind"], prof.get("params", {}))        # a T-slot drawn before the parallel webs opens with the numbers of the new one
             self._set_shape(shape, plib.size_of(shape, params) or "", params)
         finally:
             self.busy = False
