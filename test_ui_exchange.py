@@ -24,7 +24,7 @@ vol = lambda s: sum(x.volume for x in s.solids())
 plate = Box(40, 30, 10) - Pos(10, 0, 0) * Cylinder(4, 10)
 sh = gpd_app.AppShell([])
 acts = [a.text() for a in sh.menuBar().actions()[0].menu().actions()]
-ok("Import STEP..." in acts and "Save As..." in acts and not any("Export" in t for t in acts), "File menu has Import STEP... and Save As... (Export is part of Save As)")
+ok("Import STEP..." in acts and not any(t.startswith("Export") for t in acts) and "Save As..." not in acts and sh.acts["save_as"] in sh.actions(), "File menu has Import STEP..., no Export (it is part of Save As, which is in the block and on Ctrl+Shift+S)")
 
 # ---- import one solid
 step = os.path.join(tmp, "plate.step")

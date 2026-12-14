@@ -1,7 +1,7 @@
 """The fixed block of a program (BLK-1, ui_kit.QuickBlock): on the Part and the Assembly window it sits at the left of the ribbon, the same on every tab, with the tab row full width
 under it; Save ▾ (Save, Save As..., Save All), Undo, Redo, the stoplight (Update) and the gear (Settings, Units, Add-ons).  In the Workbench it is one row at the left of the strip, with no
-Undo and Redo, and the strip has lost its New, Open, Save, Save As and Update Project buttons.  The File menu does not list Save, Save As and Save All for a tab that has the block (their
-shortcuts stay), and does for one that does not.  python test_quick_block.py"""
+Undo and Redo, and the strip has lost its New, Open, Save, Save As and Update Project buttons.  Every other tab (BLK-2) has the one-row block at the left of the AutoSave row instead (no Undo
+and Redo, a light only when the tab has one), and the File menu lists no Save, Save As or Save All at all (their shortcuts stay).  python test_quick_block.py"""
 import atexit
 import faulthandler
 faulthandler.dump_traceback_later(250, exit=True)
@@ -143,7 +143,7 @@ b.light.click()
 ok(CALLS == ["rebuild"], f"the light of a part of its own is Rebuild ({CALLS})")
 # the File menu
 t = visible_texts()
-ok(not any(x in t for x in ("Save", "Save As...", "Save All", "Export (STEP, STL)...")), f"the File menu does not list Save, Save As, Save All or Export for a tab with the block ({t})")
+ok(not any(x in t for x in ("Save", "Save As...", "Save All", "Export (STEP, STL)...")), f"the File menu does not list Save, Save As, Save All or Export ({t})")
 ok("Open..." in t and "Add-ons..." in t and "Units..." in t and "Settings..." in t and "New Part" in t and "Close Tab" in t, "it keeps New, Open, Add-ons, Units, Settings, Close Tab")
 ok(sh.acts["save"].shortcut() == QKeySequence("Ctrl+S") and sh.acts["save_as"].shortcut() == QKeySequence("Ctrl+Shift+S") and sh.acts["save_all"].shortcut() == QKeySequence("Ctrl+Alt+S")
    and all(sh.acts[k] in sh.actions() for k in ("save", "save_as", "save_all")), "the shortcuts of Save, Save As and Save All are still there")
@@ -187,18 +187,55 @@ sh.tabs.setCurrentWidget(aw)
 settle()
 ok(aw.quick_block.isVisible() and "Save" not in visible_texts(), "the File menu follows the tab on screen (Assembly: no Save entries)")
 
-# ------------------------------------------------------------------------------------------------------------------------------------ a tab without the block
+# ------------------------------------------------------------------------------------------------------------------------------------ a tab without a block of its own (BLK-2)
+tbk = sh.top_block
+ok(isinstance(tbk, ui_kit.QuickBlock) and tbk.row and tbk.parent() is not None and not tbk.isVisible(), "the window has a one-row block in the AutoSave row, hidden while the tab on screen has its own")
 other = QLabel("something")
 other.title = lambda: "something"
 other.save = lambda as_new=False: True
 sh.add_tab(other)
 sh.tabs.setCurrentWidget(other)
 settle()
-t = visible_texts()
-ok(all(x in t for x in ("Save", "Save As...", "Save All")), f"a tab without the block still has Save, Save As and Save All in the File menu ({t})")
+ok(tbk.isVisible() and sh.autosave.bar.isAncestorOf(tbk), "a tab without the block: the AutoSave row shows it")
+ok(tbk.geometry().x() < sh.autosave.switch.mapTo(sh.autosave.bar, sh.autosave.switch.rect().topLeft()).x(), "at the left of the AutoSave switch")
+ok(not tbk.undo_btn.isVisible() and not tbk.redo_btn.isVisible() and not tbk.light.isVisible(), "with no Undo, no Redo, and no light (the tab has none)")
+ok(not any(x in visible_texts() for x in ("Save", "Save As...", "Save All")), "the File menu has no Save entries for it either")
+CALLS.clear()
+tbk.save_btn.click()
+tbk.act_save_as.trigger()
+tbk.act_save_all.trigger()
+tbk.act_settings.trigger()
+tbk.act_units.trigger()
+tbk.act_addons.trigger()
+ok(CALLS == ["save", "save_as", "save_all", "settings", "units", "addons"], f"its Save ▾ and gear do what the ones of the Part do ({CALLS})")
+ok(tbk.save_btn.isEnabled() and tbk.act_save_as.isEnabled(), "Save is on for a tab that can save")
+nosave = QLabel("nothing to save")
+nosave.title = lambda: "nothing to save"
+sh.add_tab(nosave)
+sh.tabs.setCurrentWidget(nosave)
+settle()
+ok(tbk.isVisible() and not tbk.save_btn.isEnabled() and not tbk.act_save_as.isEnabled(), "and off for a tab that cannot")
+# a tab that has a light of its own gets it in the block
+LIT = {"state": "stale"}
+UP = []
+nosave.block_light = lambda: (LIT["state"], "Needs an update")
+nosave.block_update = lambda: UP.append("update")
+sh.update_window()
+settle()
+ok(tbk.light.isVisible() and tbk.light.state == "stale" and tbk.light.toolTip() == "Needs an update", "a tab that reports a light: the block shows it")
+tbk.light.click()
+ok(UP == ["update"], "and a click on it is that tab's update")
+LIT["state"] = "ok"
+sh.update_window()
+ok(tbk.light.state == "ok", "it follows the tab")
 sh.tabs.setCurrentWidget(pw)
 settle()
-ok("Save" not in visible_texts(), "and they are gone again on a tab that has the block")
+ok(not tbk.isVisible(), "on a Part the block of the AutoSave row is hidden again (it has its own)")
+sh.tabs.setCurrentWidget(other)
+settle()
+ok(tbk.isVisible() and not tbk.light.isVisible(), "and back on the other tab it is there, with no light")
+sh.tabs.setCurrentWidget(pw)
+settle()
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the Workbench
 for fn in ext.hooks("shell.start"):

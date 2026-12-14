@@ -876,7 +876,8 @@ class QuickBlock(QWidget):
     def refresh(self):
         """The light and the greyed buttons follow the owner (its block_light() -> (state, text), what it can save and undo)."""
         o = self.owner
-        can_save = callable(getattr(o, "save", None)) or self.shell() is not None
+        can = getattr(o, "block_can_save", None)                              # (the window's block asks what the tab on screen can save)
+        can_save = bool(can()) if callable(can) else (callable(getattr(o, "save", None)) or self.shell() is not None)
         self.save_btn.setEnabled(bool(can_save))
         self.act_save.setEnabled(bool(can_save))
         self.act_save_as.setEnabled(bool(can_save))
@@ -891,6 +892,9 @@ class QuickBlock(QWidget):
                 state, tip = "off", None
         self.light.set_state(state, tip)
         self.light.setEnabled(callable(getattr(o, "block_update", None)))
+        shows = getattr(o, "block_has_light", None)
+        if callable(shows):
+            self.light.setVisible(bool(shows()))                              # (a tab with no light of its own: no light in the window's block)
 
 
 class BlockRibbon(QTabWidget):

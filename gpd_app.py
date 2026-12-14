@@ -115,6 +115,7 @@ class AppShell(QMainWindow):
         self.build_menus()
         import autosave
         self.autosave = autosave.AutoSave(self)           # the AutoSave switch at the top
+        self.make_top_block()
         unitctl.on_change(self.units_changed)
         unitctl.on_heat_change(self.heat_changed)
         settings.on_change(self.settings_changed)
@@ -454,11 +455,10 @@ class AppShell(QMainWindow):
         add(fm, "Open Project Folder...", self.open_project_folder_dialog)          # always there: it offers the add-on that opens the folder
         self.recent_menu = fm.addMenu("Open Recent")
         self.recent_menu.aboutToShow.connect(self.fill_recent_menu)
-        # Save, Save As and Save All: the actions (and their shortcuts) belong to the window; a tab that has the fixed block (ui_kit.QuickBlock) has them in its Save ▾ and the File menu
-        # does not list them for it; a tab without the block still finds them in the File menu (update_window shows / hides these entries).
+        # Save, Save As and Save All: the actions (and their shortcuts) belong to the window; every tab has the fixed block (ui_kit.QuickBlock) - its own on the Part, the Assembly and the
+        # Workbench, the one in the AutoSave row on every other tab - so the File menu does not list them.
         for old in getattr(self, "save_actions", []):
             self.removeAction(old)
-        self.save_mirrors = []
         self.save_actions = []
         for key, text, fn, short, tip in (("save", "Save", lambda: self.save_now(), "Ctrl+S", None),
                                           ("save_as", "Save As...", lambda: self.save_now(True), "Ctrl+Shift+S", "Save under another name, or write a STEP or STL file"),
@@ -471,14 +471,6 @@ class AppShell(QMainWindow):
             self.addAction(a)
             self.acts[key] = a
             self.save_actions.append(a)
-            mirror = QAction(text, self)
-            mirror.setShortcut(QKeySequence(short))                       # (shown in the menu; the window's own action above is the one that answers the keys)
-            mirror.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
-            if tip:
-                mirror.setStatusTip(tip)
-            mirror.triggered.connect(lambda _c=False, f=fn: f())
-            fm.addAction(mirror)
-            self.save_mirrors.append((key, mirror))
         fm.addSeparator()
         add(fm, "Import STEP...", self.import_step)
         self.addon_commands(fm, "file", add)
@@ -575,15 +567,47 @@ class AppShell(QMainWindow):
             except RuntimeError:
                 pass                                      # (an entry of a menu that was rebuilt)
         has_block = w is not None and getattr(w, "quick_block", None) is not None
-        for key, mirror in getattr(self, "save_mirrors", []):
-            try:
-                mirror.setVisible(not has_block)
-                mirror.setEnabled(bool(can.get(key, True)))
-            except RuntimeError:
-                pass
+        self.show_top_block(w is not None and not has_block)
         rb = getattr(w, "refresh_block", None)
         if callable(rb):
             rb()                                          # the light and the greyed buttons of the fixed block follow the tab on screen
+
+    # ------------------------------------------------------------------ the fixed block of the tabs that have none of their own
+    def make_top_block(self):
+        """The one-row block (Save ▾, the gear ▾, and the stoplight when the tab has one) at the left of the AutoSave row: every tab that does not carry the block itself (the Part, the Assembly and
+        the Workbench do) finds it there, in the same place.  Its owner is the window: what it asks for it answers for the tab on screen (block_*)."""
+        import ui_kit
+        bar = self.autosave.bar
+        first = bar.actions()[0]
+        self.top_block = ui_kit.QuickBlock(self, row=True, undo=False)
+        self.top_block_act = bar.insertWidget(first, self.top_block)
+        self.top_block_sep = bar.insertSeparator(first)
+        self.show_top_block(False)
+
+    def show_top_block(self, on):
+        blk = getattr(self, "top_block", None)
+        if blk is None:
+            return
+        for a in (self.top_block_act, self.top_block_sep):
+            if a.isVisible() != bool(on):
+                a.setVisible(bool(on))
+        if on:
+            blk.refresh()
+
+    def block_can_save(self):
+        w = self.cur()
+        return w is not None and callable(getattr(w, "save", None))
+
+    def block_has_light(self):
+        return callable(getattr(self.cur(), "block_light", None))
+
+    def block_light(self):
+        fn = getattr(self.cur(), "block_light", None)
+        return fn() if callable(fn) else ("off", None)
+
+    def block_update(self):
+        fn = getattr(self.cur(), "block_update", None)
+        return fn() if callable(fn) else None
 
     def step_tab(self, d):
         n = self.tabs.count()

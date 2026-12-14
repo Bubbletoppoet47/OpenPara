@@ -127,7 +127,8 @@ ok(save_as.folder_for("x/Hall.stl") == "x/Hall" and save_as.folder_for("x/Hall.s
 # ------------------------------------------------------------------------------------------------------------------------------------ the File menu
 sh = gpd_app.AppShell([])
 acts = [a.text() for a in sh.menuBar().actions()[0].menu().actions()]
-ok("Save As..." in acts and "Import STEP..." in acts, "the File menu has Save As... and Import STEP...")
+ok("Import STEP..." in acts and "Save As..." not in acts and sh.acts["save_as"] in sh.actions() and sh.top_block.save_btn.menu().actions()[1].text().startswith("Save As"),
+   "Save As... is in the Save ▾ of the block and on Ctrl+Shift+S, not in the File menu; Import STEP... is there")
 ok(not any("Export" in t for t in acts) and "export" not in sh.acts and not hasattr(sh, "export_file"), "File > Export is gone")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ a part with three configurations
