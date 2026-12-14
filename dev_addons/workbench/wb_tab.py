@@ -17,6 +17,7 @@ from PyQt6.QtGui import QAction, QColor, QDrag, QFont, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QToolBar,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+import ui_kit
 import wb_canvas as cv
 import wb_icons as ic
 import wb_nodes as nodes
@@ -168,6 +169,8 @@ class WorkbenchTab(QWidget):
         self.scene.menuAsked.connect(self.on_menu)
         self.scene.message.connect(self.say)
         self.scene.edited.connect(self.on_edited)
+        self.scene.refreshed.connect(self.refresh_block)
+        self.refresh_block()
         self.view.dropped.connect(self.on_dropped)
         self.view.filesDropped.connect(lambda paths, pos: QTimer.singleShot(0, lambda: self.on_files_dropped(paths, pos)))      # (after the drop is over: a message may be shown)
         self.view.deleteAsked.connect(self.delete_selected)
@@ -187,6 +190,9 @@ class WorkbenchTab(QWidget):
         lead = QWidget()
         lead.setFixedWidth(6)                                # (the bar's own padding would squeeze its buttons, so the space before the chip is a widget)
         bar.addWidget(lead)
+        self.quick_block = ui_kit.QuickBlock(self, row=True, undo=False)          # the fixed block of the program: Save, the stoplight (Update Project), the gear (BLK-1)
+        bar.addWidget(self.quick_block)
+        bar.addSeparator()
         chip = QLabel("Workbench")
         chip.setObjectName("wbChip")
         chip.setStyleSheet("#wbChip { %s }" % CHIP_CSS)
@@ -198,23 +204,25 @@ class WorkbenchTab(QWidget):
         self.file_label.setFixedHeight(24)
         bar.addWidget(self.file_label)
 
-        def act(key, text, fn, tip, shortcut=None):
+        def act(key, text, fn, tip, shortcut=None, shown=True):
             a = QAction(text, self)
             a.setToolTip(tip)
             a.setStatusTip(tip)
             if shortcut:
                 a.setShortcut(shortcut)
             a.triggered.connect(lambda _c=False, f=fn: f())
-            bar.addAction(a)
+            if shown:
+                bar.addAction(a)
             self.acts[key] = a
             return a
-        act("new", "New", self.new_project, "A new, empty project in a new tab")
-        act("open", "Open...", self.open_dialog, "Open a project file (.opara)")
-        act("save", "Save", lambda: self.save(), "Save the project: everything in it goes into the one .opara file")
-        act("save_as", "Save As...", lambda: self.save(True), "Save the project under another name")
-        bar.addSeparator()
+        # New, Open, Save, Save As and Update Project are not buttons of the strip any more: Save is in the block (Save ▾), Update Project is the stoplight, New and Open are in the File menu.
+        # (The actions stay: the tests and the commands that run them use them.)
+        act("new", "New", self.new_project, "A new, empty project in a new tab", shown=False)
+        act("open", "Open...", self.open_dialog, "Open a project file (.opara)", shown=False)
+        act("save", "Save", lambda: self.save(), "Save the project: everything in it goes into the one .opara file", shown=False)
+        act("save_as", "Save As...", lambda: self.save(True), "Save the project under another name", shown=False)
         act("refresh", "Refresh Project", lambda: self.refresh_project(), "Refresh the cells that take data from another block (the geometry of an analysis)")
-        act("update", "Update Project", lambda: self.update_project(), "Refresh and compute everything that is out of date, in the order of the wires")
+        act("update", "Update Project", lambda: self.update_project(), "Refresh and compute everything that is out of date, in the order of the wires", shown=False)
         bar.addSeparator()
         act("import", "Import...", self.import_dialog, "Add parts, assemblies, STEP or STL files, tool files or another project (.opara) from files as blocks")
         act("import_folder", "Import Folder...", self.import_folder_dialog, "Add an analysis project folder (.gpv, .gpf ...) or a Truss Generator folder as a block")
@@ -252,6 +260,42 @@ class WorkbenchTab(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(sp)
+
+    # ---- the fixed block: the stoplight is the state of the whole project, its click is Update Project
+    def block_light(self):
+        """(state, text): red when a cell's last update failed, amber when a cell needs a refresh or an update, green when everything is up to date, no lamp when nothing in the project is ready."""
+        prj = self.project
+        sts = [prj.node_status(nid) for nid in prj.nodes]
+        if not sts:
+            return "off", "Nothing to update: the project has no block yet"
+        if wp.FAILED in sts:
+            return "failed", wp.STATUS_TEXT[wp.FAILED] + ". Press to update again (Update Project)."
+        if wp.REFRESH in sts:
+            return "stale", wp.STATUS_TEXT[wp.REFRESH] + ". Press to update (Update Project)."
+        if wp.UPDATE in sts:
+            return "stale", wp.STATUS_TEXT[wp.UPDATE] + ". Press to update (Update Project)."
+        if all(s == wp.INCOMPLETE for s in sts):
+            return "off", wp.STATUS_TEXT[wp.INCOMPLETE]
+        return "ok", wp.STATUS_TEXT[wp.OK]
+
+    def block_update(self):
+        return self.update_project()
+
+    def refresh_block(self):
+        b = getattr(self, "quick_block", None)
+        if b is not None:
+            b.refresh()
+
+    def update_block_chain(self, nid):
+        """The light of a block's own window was pressed: that block and every block that feeds it are updated, in the order of the wires."""
+        seen, todo = {nid}, [nid]
+        while todo:
+            cur = todo.pop()
+            for k in self.project.links:
+                if k.b == cur and k.a not in seen:
+                    seen.add(k.a)
+                    todo.append(k.a)
+        return self.update_project(only=seen)
 
     def update_header(self):
         """The name of the project file in the bar (a star when there is something to save)."""

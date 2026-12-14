@@ -455,6 +455,7 @@ class SchematicScene(QGraphicsScene):
     menuAsked = pyqtSignal(object)             # the context menu was asked: {"on": "cell"|"node"|"link"|"empty", "node", "cell", "link", "global": QPoint, "scene": QPointF}
     message = pyqtSignal(str)                  # a short sentence for the status line
     edited = pyqtSignal()                      # the project changed through the canvas (a block moved, a wire made ...)
+    refreshed = pyqtSignal()                   # the marks of the cells were drawn again (a status may have changed: the stoplight follows)
 
     def __init__(self, project):
         super().__init__()
@@ -515,6 +516,7 @@ class SchematicScene(QGraphicsScene):
         for it in self.items_by_id.values():
             it.update()
         self.update()
+        self.refreshed.emit()
 
     # ---- the space between blocks, and the roads of the wires
     def keep_rects(self, exclude=()):

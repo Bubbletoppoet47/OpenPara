@@ -11,13 +11,17 @@ ui_kit.py - small building blocks every window of the program and of its add-ons
     kind_chip(text)                       a small coloured label that says what kind of document this is
     primary(button) / quiet(button)       the two button weights: the one action that moves the work on, and everything else
     note(text)                            a grey, wrapping note under a control
+    QuickBlock(owner, row=False)          the fixed block of a program: Save ▾ (Save, Save As..., Save All), Undo, Redo, the stoplight (Update) and a gear ▾ (Settings, Units,
+                                          Add-ons).  In a ribbon: 2 columns x 3 rows with a tall light, drawn at the left of every ribbon page (BlockRibbon);
+                                          row=True: one row, for a program with a strip on top (the Workbench).  (BLK-1)
+    BlockRibbon                           a QTabWidget (the ribbon pages with the tab row under them) with a QuickBlock over the left of its pages; every call of a QTabWidget works
 
 Colours are the ones of the program's theme (pm_app.THEME); nothing here knows about any add-on.
 """
 from PyQt6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QPainter
-from PyQt6.QtWidgets import (QApplication, QComboBox, QFormLayout, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QStackedWidget, QStyle, QToolBar,
-                             QToolButton, QToolTip, QVBoxLayout, QWidget)
+from PyQt6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PyQt6.QtWidgets import (QApplication, QComboBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QStackedWidget, QStyle,
+                             QTabWidget, QToolBar, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 INK = "#1f2a3c"
 MUTED = "#6a7790"
@@ -634,3 +638,290 @@ class StepStack(QStackedWidget):
         for w in self.pages.values():
             w.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred if w is cur else QSizePolicy.Policy.Ignored)
         self.updateGeometry()
+
+
+# ---------------------------------------------------------------------------------------------- the fixed block of a program (BLK-1)
+BLOCK_W = 88                                                                # the width a ribbon page leaves free at its left for the block
+LAMPS = {"failed": "#d6453d", "stale": "#c27a00", "ok": "#1fb85a"}          # red / amber / green; "off": no lamp lit
+LAMP_OFF = "#5f6b7a"
+LIGHT_TEXT = {"ok": "Up to date", "stale": "Out of date: press to update", "failed": "The last update failed", "off": "Incomplete: something it needs is missing"}
+ICON_BLUE = "#2d60c4"
+
+
+def block_icon(kind, size=20):
+    """The icons of the block, drawn here (no files): "save", "undo", "redo", "gear"."""
+    pm = QPixmap(size * 2, size * 2)
+    pm.setDevicePixelRatio(2)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    s = float(size)
+    if kind == "save":
+        p.setPen(QPen(QColor(ICON_BLUE), 1.4))
+        p.setBrush(QColor("#cfe3fb"))
+        body = QPainterPath()
+        body.moveTo(2, 2)
+        body.lineTo(s - 5, 2)
+        body.lineTo(s - 2, 5)
+        body.lineTo(s - 2, s - 2)
+        body.lineTo(2, s - 2)
+        body.closeSubpath()
+        p.drawPath(body)
+        p.setBrush(QColor(ICON_BLUE))
+        p.drawRect(QRectF(5.5, 2, s - 11, 5.5))
+        p.setBrush(QColor("#ffffff"))
+        p.drawRect(QRectF(5, s - 9.5, s - 10, 7.5))
+    elif kind in ("undo", "redo"):
+        if kind == "redo":
+            p.translate(s, 0)
+            p.scale(-1, 1)
+        pen = QPen(QColor("#2f6fed"), 2.2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        path = QPainterPath()
+        path.moveTo(s - 4, s - 4)
+        path.cubicTo(s - 3, 8.5, s - 8, 6.5, 8, 6.5)
+        p.drawPath(path)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#2f6fed"))
+        p.drawPolygon(QPolygonF([_pt(2.5, 6.5), _pt(9.5, 1.5), _pt(9.5, 11.5)]))
+    elif kind == "gear":
+        import math
+        cx = cy = s / 2
+        path = QPainterPath()
+        pts = []
+        for k in range(8):
+            a = k * math.pi / 4
+            for da, r in ((-0.30, 6.2), (-0.17, 9.0), (0.17, 9.0), (0.30, 6.2)):
+                pts.append(_pt(cx + r * math.cos(a + da), cy + r * math.sin(a + da)))
+        path.addPolygon(QPolygonF(pts))
+        path.closeSubpath()
+        p.setPen(QPen(QColor("#555f6c"), 0.8))
+        p.setBrush(QColor("#808a9c"))
+        p.drawPath(path)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+        p.setBrush(Qt.GlobalColor.black)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawEllipse(_pt(cx, cy), 3.0, 3.0)
+    p.end()
+    return QIcon(pm)
+
+
+def _pt(x, y):
+    from PyQt6.QtCore import QPointF
+    return QPointF(x, y)
+
+
+class Stoplight(QToolButton):
+    """A traffic light as a button: set_state("ok" green | "stale" amber | "failed" red | "off" no lamp), a click is the Update of the program."""
+
+    def __init__(self, parent=None, size=(26, 52)):
+        super().__init__(parent)
+        self.state = "off"
+        self.setFixedSize(*size)
+        self.setAutoRaise(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.set_state("off")
+
+    def set_state(self, state, tip=None):
+        state = state if state in ("ok", "stale", "failed") else "off"
+        self.state = state
+        self.setToolTip(tip or LIGHT_TEXT[state])
+        self.update()
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        hw = float(min(w - 4, 22))                                           # the housing: as wide as the button allows, no wider than 22
+        housing = QRectF((w - hw) / 2, 1.5, hw, h - 3)
+        hover = self.underMouse() and self.isEnabled()
+        p.setPen(QPen(QColor("#10204d" if not hover else "#2f6fed"), 1.2))
+        p.setBrush(QColor("#10204d"))
+        p.drawRoundedRect(housing, 5, 5)
+        d = min(hw - 6, (h - 3 - 6) / 3.0 - 1.5)
+        cx = w / 2
+        gap = ((h - 3) - 3 * d) / 4.0
+        for i, name in enumerate(("failed", "stale", "ok")):
+            cy = 1.5 + gap * (i + 1) + d * i + d / 2
+            lit = self.state == name
+            if lit:
+                glow = QColor(LAMPS[name])
+                glow.setAlpha(70)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(glow)
+                p.drawEllipse(_pt(cx, cy), d / 2 + 2.2, d / 2 + 2.2)
+            p.setPen(QPen(QColor("#10204d"), 0.8))
+            p.setBrush(QColor(LAMPS[name] if lit else LAMP_OFF))
+            p.drawEllipse(_pt(cx, cy), d / 2, d / 2)
+        p.end()
+
+
+class QuickBlock(QWidget):
+    """The fixed block of a program.  `owner` is the window (a Part, an Assembly, the Workbench ...); the block asks it, and the program window it sits in, to do the work:
+
+        Save ▾         the button saves (the owner's own Save), the arrow lists Save / Save As... / Save All
+        Undo, Redo     the owner's do_undo / do_redo (greyed when it has none)
+        stoplight      owner.block_update() (Update: Rebuild in a standalone Part or Assembly, Update Project in the Workbench ...), coloured by owner.block_light()
+        gear ▾         Settings... / Units... / Add-ons... of the program window
+
+    The owner calls refresh() whenever something it shows changed (its light, what can be saved or undone).  Parts the owner has no use for (undo=False) are left out."""
+
+    def __init__(self, owner, row=False, undo=True):
+        super().__init__()
+        self.owner, self.row, self.has_undo = owner, bool(row), bool(undo)
+        self.setObjectName("quickBlock")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet("#quickBlock { background:transparent; }"
+                           "#quickBlock QToolButton { border:1px solid transparent; border-radius:4px; background:transparent; padding:0; }"
+                           "#quickBlock QToolButton:hover:enabled { background:#cfe3fb; border-color:#9bb8f2; }"
+                           "#quickBlock QToolButton:pressed { background:#cfe3fb; }"
+                           "#quickBlock QToolButton::menu-button { width:11px; border-left:1px solid transparent; }"
+                           "#quickBlock QToolButton::menu-indicator { image:none; }")
+        self.save_btn = self._button("save", "Save (Ctrl+S): the arrow offers Save As... and Save All", (46, 25))
+        self.save_btn.setStyleSheet("QToolButton { border:1px solid #cbd3e0; border-radius:4px; background:#ffffff; } QToolButton:hover:enabled { background:#cfe3fb; border-color:#2f6fed; }"
+                                    "QToolButton::menu-indicator { image:none; } QToolButton::menu-button { width:11px; border:none; }")
+        self.save_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        sm = QMenu(self.save_btn)
+        self.act_save = self._act(sm, "Save\tCtrl+S", lambda: self.run("save"))
+        self.act_save_as = self._act(sm, "Save As...\tCtrl+Shift+S", lambda: self.run("save_as"))
+        self.act_save_all = self._act(sm, "Save All\tCtrl+Alt+S", lambda: self.run("save_all"))
+        self.save_btn.setMenu(sm)
+        self.save_btn.clicked.connect(lambda _c=False: self.run("save"))
+        self.undo_btn = self._button("undo", "Undo (Ctrl+Z)", (46, 25))
+        self.redo_btn = self._button("redo", "Redo (Ctrl+Y)", (46, 25))
+        self.undo_btn.clicked.connect(lambda _c=False: self.run("undo"))
+        self.redo_btn.clicked.connect(lambda _c=False: self.run("redo"))
+        self.light = Stoplight(size=(26, 36) if self.row else (30, 52))
+        self.light.clicked.connect(lambda _c=False: self.run("update"))
+        self.gear_btn = self._button("gear", "Settings, Units and Add-ons", (46, 25))
+        self.gear_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        gm = QMenu(self.gear_btn)
+        self.act_settings = self._act(gm, "Settings...", lambda: self.run("settings"))
+        self.act_units = self._act(gm, "Units...", lambda: self.run("units"))
+        self.act_addons = self._act(gm, "Add-ons...", lambda: self.run("addons"))
+        self.gear_btn.setMenu(gm)
+        self.gear_btn.setStyleSheet("QToolButton::menu-indicator { image:none; }")
+        if self.row:
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(4, 0, 4, 0)
+            lay.setSpacing(2)
+            lay.addWidget(self.save_btn)
+            lay.addWidget(self.light)
+            lay.addWidget(self.gear_btn)
+            if not self.has_undo:
+                self.undo_btn.hide()
+                self.redo_btn.hide()
+            else:
+                lay.insertWidget(1, self.undo_btn)
+                lay.insertWidget(2, self.redo_btn)
+        else:
+            g = QGridLayout(self)
+            g.setContentsMargins(4, 2, 2, 2)
+            g.setHorizontalSpacing(2)
+            g.setVerticalSpacing(1)
+            g.addWidget(self.save_btn, 0, 0)
+            g.addWidget(self.undo_btn, 1, 0)
+            g.addWidget(self.redo_btn, 2, 0)
+            g.addWidget(self.light, 0, 1, 2, 1, Qt.AlignmentFlag.AlignCenter)
+            g.addWidget(self.gear_btn, 2, 1)
+            g.setColumnMinimumWidth(1, 32)
+            self.setFixedWidth(BLOCK_W)
+        self.refresh()
+
+    def _button(self, kind, tip, size):
+        b = QToolButton()
+        b.setIcon(block_icon(kind))
+        b.setIconSize(QSize(18, 18))
+        b.setFixedSize(*size) if not self.row else b.setFixedSize(size[0] - 4, size[1])
+        b.setToolTip(tip)
+        b.setAutoRaise(True)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        return b
+
+    @staticmethod
+    def _act(menu, text, fn):
+        a = QAction(text, menu)
+        a.triggered.connect(lambda _c=False, f=fn: f())
+        menu.addAction(a)
+        return a
+
+    # ------------------------------------------------------------------ what a click does
+    def shell(self):
+        """The program window this block sits in (None in a window with no shell, as a test makes one)."""
+        w = self.owner.window() if self.owner is not None else None
+        return w if w is not None and hasattr(w, "save_now") and hasattr(w, "acts") else None
+
+    def run(self, what):
+        o, sh = self.owner, self.shell()
+        if what == "save":
+            return sh.save_now() if sh is not None else (o.save() if callable(getattr(o, "save", None)) else None)
+        if what == "save_as":
+            return sh.save_now(True) if sh is not None else (o.save(True) if callable(getattr(o, "save", None)) else None)
+        if what == "save_all":
+            return sh.save_all() if sh is not None else None
+        if what == "undo":
+            return o.do_undo() if callable(getattr(o, "do_undo", None)) else None
+        if what == "redo":
+            return o.do_redo() if callable(getattr(o, "do_redo", None)) else None
+        if what == "update":
+            r = o.block_update() if callable(getattr(o, "block_update", None)) else None
+            self.refresh()
+            return r
+        if sh is not None:
+            return {"settings": sh.settings_dialog, "units": sh.units_dialog, "addons": sh.addons_dialog}[what]()
+        return None
+
+    def refresh(self):
+        """The light and the greyed buttons follow the owner (its block_light() -> (state, text), what it can save and undo)."""
+        o = self.owner
+        can_save = callable(getattr(o, "save", None)) or self.shell() is not None
+        self.save_btn.setEnabled(bool(can_save))
+        self.act_save.setEnabled(bool(can_save))
+        self.act_save_as.setEnabled(bool(can_save))
+        self.undo_btn.setEnabled(callable(getattr(o, "do_undo", None)))
+        self.redo_btn.setEnabled(callable(getattr(o, "do_redo", None)))
+        state, tip = ("off", None)
+        fn = getattr(o, "block_light", None)
+        if callable(fn):
+            try:
+                state, tip = fn()
+            except Exception:                                                # noqa: BLE001 (a light must never break the window)
+                state, tip = "off", None
+        self.light.set_state(state, tip)
+        self.light.setEnabled(callable(getattr(o, "block_update", None)))
+
+
+class BlockRibbon(QTabWidget):
+    """A ribbon with a QuickBlock over the left of its pages: the same block, in the same place, on every tab; the tab row stays full width under it.  Everything a QTabWidget does still works
+    (addTab, setCurrentIndex ...), so the windows that drive their ribbon keep their calls; the pages leave BLOCK_W free at their left (ribbon_page(lead=...))."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.block = None
+
+    def set_block(self, block):
+        self.block = block
+        block.setParent(self)
+        block.show()
+        self.place()
+
+    def place(self):
+        b = self.block
+        if b is None:
+            return
+        tb = self.tabBar()
+        south = self.tabPosition() == QTabWidget.TabPosition.South
+        h = tb.y() if (south and tb.y() > 0) else max(0, self.height() - tb.height())
+        b.setGeometry(0, 0, BLOCK_W if not b.row else b.sizeHint().width(), max(h, 40))
+        b.raise_()
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.place()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self.place()
+        QTimer.singleShot(0, self.place)

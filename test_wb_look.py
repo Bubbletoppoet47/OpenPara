@@ -83,8 +83,10 @@ tab.project.write(path)
 tab.path = path
 tab.update_header()
 ok(tab.file_label.text() == "My Bracket.opara", f"the file name once it is saved ({tab.file_label.text()!r})")
-btns = [b.text() for b in bar.findChildren(QToolButton)]
-ok(all(any(t in b for b in btns) for t in ("New", "Open", "Save", "Refresh Project", "Update Project", "Import", "Fit", "Project Report")), f"flat text buttons ({btns})")
+btns = [b.text() for b in bar.findChildren(QToolButton) if tab.quick_block not in (b, b.parent())]
+ok(all(any(t in b for b in btns) for t in ("Refresh Project", "Import", "Fit", "Project Report")) and not any(t in btns for t in ("New", "Open...", "Save", "Update Project")),
+   f"flat text buttons ({btns}); New, Open, Save and Update Project are in the fixed block / the File menu now")
+ok(tab.quick_block.parent() is not None and bar.actions() and bar.widgetForAction(bar.actions()[1]) is tab.quick_block, "the fixed block (Save, the stoplight, the gear) is first in the bar, before the chip")
 ok(all(a.icon().isNull() for a in tab.acts.values()), "with no pictures on them")
 strip = tab.findChild(QLabel, "wbStrip")
 head = tab.findChild(QLabel, "wbToolboxHead")

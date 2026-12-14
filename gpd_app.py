@@ -454,10 +454,31 @@ class AppShell(QMainWindow):
         add(fm, "Open Project Folder...", self.open_project_folder_dialog)          # always there: it offers the add-on that opens the folder
         self.recent_menu = fm.addMenu("Open Recent")
         self.recent_menu.aboutToShow.connect(self.fill_recent_menu)
-        self.acts["save"] = add(fm, "Save", lambda: self.save_now(), "Ctrl+S")
-        self.acts["save_as"] = add(fm, "Save As...", lambda: self.save_now(True), "Ctrl+Shift+S")
-        self.acts["save_as"].setStatusTip("Save under another name, or write a STEP or STL file")
-        self.acts["save_all"] = add(fm, "Save All", self.save_all, "Ctrl+Alt+S")
+        # Save, Save As and Save All: the actions (and their shortcuts) belong to the window; a tab that has the fixed block (ui_kit.QuickBlock) has them in its Save ▾ and the File menu
+        # does not list them for it; a tab without the block still finds them in the File menu (update_window shows / hides these entries).
+        for old in getattr(self, "save_actions", []):
+            self.removeAction(old)
+        self.save_mirrors = []
+        self.save_actions = []
+        for key, text, fn, short, tip in (("save", "Save", lambda: self.save_now(), "Ctrl+S", None),
+                                          ("save_as", "Save As...", lambda: self.save_now(True), "Ctrl+Shift+S", "Save under another name, or write a STEP or STL file"),
+                                          ("save_all", "Save All", self.save_all, "Ctrl+Alt+S", None)):
+            a = QAction(text, self)
+            a.setShortcut(QKeySequence(short))
+            if tip:
+                a.setStatusTip(tip)
+            a.triggered.connect(lambda _c=False, f=fn: f())
+            self.addAction(a)
+            self.acts[key] = a
+            self.save_actions.append(a)
+            mirror = QAction(text, self)
+            mirror.setShortcut(QKeySequence(short))                       # (shown in the menu; the window's own action above is the one that answers the keys)
+            mirror.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+            if tip:
+                mirror.setStatusTip(tip)
+            mirror.triggered.connect(lambda _c=False, f=fn: f())
+            fm.addAction(mirror)
+            self.save_mirrors.append((key, mirror))
         fm.addSeparator()
         add(fm, "Import STEP...", self.import_step)
         self.addon_commands(fm, "file", add)
@@ -553,6 +574,16 @@ class AppShell(QMainWindow):
                     a.setEnabled(bool(can[name]))
             except RuntimeError:
                 pass                                      # (an entry of a menu that was rebuilt)
+        has_block = w is not None and getattr(w, "quick_block", None) is not None
+        for key, mirror in getattr(self, "save_mirrors", []):
+            try:
+                mirror.setVisible(not has_block)
+                mirror.setEnabled(bool(can.get(key, True)))
+            except RuntimeError:
+                pass
+        rb = getattr(w, "refresh_block", None)
+        if callable(rb):
+            rb()                                          # the light and the greyed buttons of the fixed block follow the tab on screen
 
     def step_tab(self, d):
         n = self.tabs.count()

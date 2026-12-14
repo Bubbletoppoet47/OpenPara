@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QWidgetAction, QApplication, QFr
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import ext
+import ui_kit
 import pm_model as pm
 import settings
 import unitctl
@@ -134,7 +135,8 @@ class MainWindow(QMainWindow):
         self.flip_act.setToolTip("Untick to reverse the mouse-wheel zoom direction")
         self.flip_act.toggled.connect(lambda on: self.nav.flip_zoom(not on) if self.nav is not None else None)
         # ---- the ribbon: Features / Sketch tabs of big buttons, greyed ones are not built yet
-        self.ribbon = QTabWidget()
+        self.page_lead = ui_kit.BLOCK_W                      # the pages leave room at the left for the fixed block (BLK-1)
+        self.ribbon = ui_kit.BlockRibbon()
         self.ribbon.setFixedHeight(104)
         self.ribbon.setDocumentMode(True)
         self.ribbon.setTabPosition(QTabWidget.TabPosition.South)
@@ -205,6 +207,8 @@ class MainWindow(QMainWindow):
         import addons
         if addons.offered("render"):                        # where this copy offers Visualize: without the add-on the button offers to install it
             self.ribbon.addTab(self.ribbon_page([("render_new", "◉", "Preview / Render", "Visualize this part: Previs, a live lit Preview, and ray-traced pictures and videos", lambda: self.add_render())]), "Visualize")
+        self.quick_block = ui_kit.QuickBlock(self)
+        self.ribbon.set_block(self.quick_block)
         self.ribbon.setCurrentIndex(0)
         # ---- the left panel: FeatureManager / PropertyManager / Equations
         self.left = QTabWidget()
@@ -402,7 +406,7 @@ class MainWindow(QMainWindow):
     def ribbon_page(self, items):
         page = QWidget()
         lay = QHBoxLayout(page)
-        lay.setContentsMargins(6, 2, 6, 2)
+        lay.setContentsMargins(6 + getattr(self, "page_lead", 0), 2, 6, 2)
         lay.setSpacing(2)
         for it in items:
             if it == "|":
@@ -1958,6 +1962,7 @@ class MainWindow(QMainWindow):
                 self.show_props()
             self.rescale_planes()
             self.ed.redraw()
+            self.refresh_block()
             return
         self.stale = False
         self.doc.rebuild()
@@ -1978,6 +1983,38 @@ class MainWindow(QMainWindow):
         elif self.doc.solid is not None:
             self.say(f"Rebuilt: {len([f for f in self.doc.features if self.doc.status.get(f['id']) == 'ok'])} features, "
                      f"volume {unitctl.volume_text(self.doc.solid.volume, 5)}")
+        self.refresh_block()
+
+    # ------------------------------------------------------------------ the fixed block (ui_kit.QuickBlock): its light and its Update
+    def block_light(self):
+        """(state, text) of the stoplight: red when a feature failed to build, amber when edits are not built yet, green when the part is built, no lamp for a part with no feature."""
+        d = self.doc
+        bad = [f for f in d.features if str(d.status.get(f["id"], "")).startswith("error")]
+        if bad:
+            return "failed", f"The last rebuild failed: {bad[0]['name']}. Press to rebuild."
+        if not d.features:
+            return "off", "Nothing to rebuild yet: the part has no feature"
+        if self.stale:
+            return "stale", "Edits are not built yet: press to rebuild (Ctrl+B)"
+        return "ok", "Up to date: the part is built"
+
+    def block_update(self):
+        """The light was pressed.  A window that belongs to a block of a Workbench project updates that block and what feeds it; a window of its own rebuilds (Ctrl+B)."""
+        wb = self.depends_on() if getattr(self, "in_block", False) and callable(getattr(self, "depends_on", None)) else None
+        nid = next((k for k, e in getattr(wb, "editors", {}).items() if e is self), None) if wb is not None else None
+        if wb is not None and nid is not None and hasattr(wb, "update_block_chain"):
+            wb.update_block_chain(nid)
+            return
+        sh = self.window()
+        if hasattr(sh, "rebuild") and hasattr(sh, "acts"):
+            sh.rebuild()
+        else:
+            (self.refresh_parts if hasattr(self, "refresh_parts") else self.update_all)()
+
+    def refresh_block(self):
+        b = getattr(self, "quick_block", None)
+        if b is not None:
+            b.refresh()
 
     def shown_solid(self):
         """The solid drawn in the view: the part (while a fillet / chamfer is selected it shows the rounded result, as a preview)."""

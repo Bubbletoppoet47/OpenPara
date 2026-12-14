@@ -216,6 +216,8 @@ class AssemblyWindow(QMainWindow):
                                       # to this assembly}, edit(win, id) -> the editor of the original, describe(win, id) -> its name, pulled(win) -> the copies were renewed
     links_on_rebuild = True           # the Rebuild button renews the linked copies without asking (coming back to the tab asks first)
     ribbon_page = pm_app.MainWindow.ribbon_page
+    block_update = pm_app.MainWindow.block_update
+    refresh_block = pm_app.MainWindow.refresh_block
     add_render = pm_app.MainWindow.add_render
     make_menu = pm_app.MainWindow.make_menu
 
@@ -278,7 +280,8 @@ class AssemblyWindow(QMainWindow):
         self.flip_act.setCheckable(True)
         self.flip_act.setChecked(True)
         self.flip_act.toggled.connect(lambda on: self.nav.flip_zoom(not on) if self.nav is not None else None)
-        self.ribbon = QTabWidget()
+        self.page_lead = ui_kit.BLOCK_W                      # the pages leave room at the left for the fixed block (BLK-1)
+        self.ribbon = ui_kit.BlockRibbon()
         self.ribbon.setFixedHeight(104)
         self.ribbon.setDocumentMode(True)
         self.ribbon.setTabPosition(QTabWidget.TabPosition.South)
@@ -306,6 +309,8 @@ class AssemblyWindow(QMainWindow):
         import addons
         if addons.offered("render"):                        # where this copy offers Visualize: without the add-on the button offers to install it
             self.ribbon.addTab(self.ribbon_page([("render_new", "◉", "Preview / Render", "Visualize this assembly: Previs, a live lit Preview, and ray-traced pictures and videos", lambda: self.add_render())]), "Visualize")
+        self.quick_block = ui_kit.QuickBlock(self)
+        self.ribbon.set_block(self.quick_block)
         self.left = QTabWidget()
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
@@ -774,6 +779,17 @@ class AssemblyWindow(QMainWindow):
         self.cfg_panel.refresh()
         self.disp_panel.refresh()
         self.refresh_globals()
+        self.refresh_block()
+
+    def block_light(self):
+        """(state, text) of the stoplight: red when a component's shape cannot be made, amber when a linked part changed, green when it is up to date, no lamp for an empty assembly."""
+        if not self.asm.components:
+            return "off", "Nothing to update yet: no component"
+        if getattr(self, "block_problems", None):
+            return "failed", "Not all of it is drawn: " + "  |  ".join(self.block_problems[:2]) + ".  Press to rebuild."
+        if getattr(self, "block_stale", None):
+            return "stale", "A linked part changed: press to bring the new version in"
+        return "ok", "Up to date"
 
     def entry_mesh(self, c):
         d = self.part_doc(c if not c.get("derived") else (self.asm.root(c) or c))
@@ -1351,6 +1367,7 @@ class AssemblyWindow(QMainWindow):
                         q.setData(0, Qt.ItemDataRole.UserRole, ("cref", c["id"], g["id"], g["kind"]))
             if c["id"] == self.sel_comp:
                 self.tree.setCurrentItem(it)
+        self.block_problems, self.block_stale = problems, bool(link_stale)
         text = "  |  ".join(problems)
         if text != getattr(self, "_shape_say", ""):                  # say it once, not at every refresh
             self._shape_say = text
