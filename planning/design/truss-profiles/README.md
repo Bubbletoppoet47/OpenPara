@@ -70,6 +70,18 @@ The three double sizes are heavier than published because a chamber with walls a
 
 **Old projects:** a T-slot saved before has a `corner` among its numbers and is drawn as it was. Opened in the profile box it shows the numbers of the nearest new size, and the first edit stores them.
 
+## Crimped ends (TRS-10)
+
+Asked for by Ian, Mon 2026-12-14 09:15, with two SolidWorks pictures: a pipe member crimped at both ends, Conform Connect at both. His sketch: a 2.00 in loft from the round pipe (about 1.25 in outside diameter) to an oval end 1.76 in wide (in the plane of the truss) and 0.55 in thick. Four pictures were drawn for him first (`11-crimped-end.png`, `12-crimped-truss-bay.png`, and the sections and the member with both ends); he said "very close" (09:27) and asked for the **short straight piece after the loft to go**: in SolidWorks it is there only to mate, because it has no conform tool; here the Conform Connect cut does that. Two ways were drawn (`13-crimp-loft-only-options.png`, `14-crimp-bay-options-A-and-B.png`) and he chose **B** at 09:33.
+
+- **B, loft only.** The oval is where the last edge of it reaches the member it sits on; the conform cut removes the loft everywhere it reaches earlier. On the vertical the cut is nearly square and the loft is whole; on the 56 degree diagonal it is full length (2.00 in) on the late side and about 0.8 in on the early side. (A kept a whole loft on both sides by moving the oval back; it was not chosen.)
+- **Shape:** ruled loft from the circle to the ellipse, hollow with the tube's wall (the inside is the same loft with each size reduced by the wall). The width lies in the plane of the sketch, the thickness out of it; Turn rolls it.
+- **Sizes:** automatic from the outside diameter, `crimp_defaults(od)`: length 1.6 od, width 1.408 od, thickness 0.44 od (the ratios of Ian's sketch; the oval's perimeter is about the tube's circumference). Each can be typed, as a number or formula; empty is automatic.
+- **Member form:** *Crimped ends*, and under it *Crimp length*, *End width*, *End thickness* (`15-crimped-ends-member-form.png`, as built, offscreen on a Linux machine). The box is there for round tube and pipe only; unticking keeps the sizes typed.
+- **Joints:** an automatic end on a round chord is Conform Connect (as for any member that meets a round one); a free end is crimped too. A miter end on a crimped member is refused, and so are a profile that is not round, a width under the thickness, an end too thin for the wall (0.2 mm of clear inside) and a member too short for its two crimps.
+- **Saved:** member field `crimp: {on, len, w, h}`; a project without it builds as before.
+- **Not exact on purpose / not seen:** the 1.25 in tube and its 0.065 in wall are read and assumed (TRS-11); a member that sits on a crimped member sits on the straight tube; not seen on Ian's Windows screen.
+
 ## What was not built (shapes drawn in the boards as "later")
 
 Oval tube, hex bar, zee, lipped channel (purlin), V-slot, strut channel, slotted angle, lumber and the Wood family, S shapes, bar tees, MC channels, HEA, 3030 in inches, alignment by a corner or the centre of gravity (the members have Center / Right / Left only), and the cut list showing the size name (it shows the kind). They need no change to what is built here, only more entries in `profile_lib.py` (shapes and sizes) and, for a new section, a drawing in `ops`.
@@ -81,3 +93,5 @@ Oval tube, hex bar, zee, lipped channel (purlin), V-slot, strut channel, slotted
 ## Pictures
 
 `5-built-tube-and-pipe.png`, `6-built-t-slot-with-detail.png`, `7-built-structural.png`: the profile box as built (offscreen, on a Linux machine). `8-t-slot-sections.png`: the eleven T-slot sections as first drawn (TRS-5); `9-t-slot-now-and-new.png`, `9-t-slot-over-the-drawings.png`, `10-t-slot-cards.png`: the parallel-web sections (TRS-9).
+
+`11-crimped-end.png`, `12-crimped-truss-bay.png`: the crimped end and a truss bay with a crimped vertical and diagonal, as shown to Ian (09:24, scratch code, inches); `13-crimp-loft-only-options.png`, `14-crimp-bay-options-A-and-B.png`: the straight piece after the loft against options A and B (09:31); `15-crimped-ends-member-form.png`: the Member form with Crimped ends ticked (offscreen, as built).
