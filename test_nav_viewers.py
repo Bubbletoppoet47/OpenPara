@@ -7,7 +7,8 @@
      member (enable_pick) still works with the empty style, the tabbed window's Flip zoom reaches the view through the tab
   4. the 3D FEA window (dev_addons/solid_fea/solid_view.py), and the 3D Thermal and 3D Fluid windows that use the same view: the same on the part (and the slice of a flow), a flow line does
      not count, a left click (no drag) still picks a face with the geometry selector, Flip zoom reaches the view through the window
-  5. Render Studio (addons_src/render/render_studio.py): the same on the bodies of the model, in Previs and in Preview (the floor, the lights and the camera marks do not count)
+  5. Render Studio (addons_src/render/render_studio.py): the same on the bodies of the model, in Previs and in Preview (the floor, the lights and the camera marks do not count); a left drag
+     moves nothing with Move off (with Move on it moves the camera, target or light under it: test_visualize_move.py)
   6. the Part Generator's preview and its Gear systems preview (addons_src/partgen): the same on the generated gear, the edge lines do not count
   7. the Simulation add-on's slice dialog (addons_src/simulation/sim_slice.py): the same on the model in its small view (the planes and the cut do not count), a left click still picks
 Real Qt events are sent to the widgets, the same way the mouse reaches them."""
@@ -544,8 +545,10 @@ for mode in ("previs", "preview"):
     ok(float(np.abs(s1 - s0).max()) < 1e-6 and not np.allclose(pl7.camera.GetPosition(), cam0), f"{mode}: it stays put on the screen while the view turns ({float(np.abs(s1 - s0).max()):.1e} px)")
     d7.release(gx7 + 48, gy7 - 18)
     cam0 = np.array(pl7.camera.GetPosition())
+    w7.move_toggled(False)       # Move on: a left drag on a camera, target, spot light or handle moves it (test_visualize_move.py); the target sits where the model is
     d7.drag(gx7, gy7, 60, 25, btn=L_)
-    ok(np.allclose(pl7.camera.GetPosition(), cam0), f"{mode}: a left drag moves nothing")
+    w7.move_toggled(True)
+    ok(np.allclose(pl7.camera.GetPosition(), cam0) and not w7.dirty, f"{mode}: a left drag moves nothing (Move off in Previs)")
     h7 = first_hit(pl7)
     gx7, gy7, hp7 = h7
     before = screen(pl7, hp7)[0]

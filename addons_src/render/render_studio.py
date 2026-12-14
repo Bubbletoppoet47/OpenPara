@@ -4,7 +4,8 @@ render_studio.py - Visualize: Previs, Preview and Render of a part or an assembl
   Previs   the simple fast view: parts, cameras, the sun and spot light.  Cameras, appearances and lights are set up here.
   Preview  a live lit view of the same scene (sky light, sun, soft shadows, ambient occlusion, PBR looks) - orbit and look through the cameras.
   The mouse is the part window's (navview.py): middle drag turns about the point, edge or face of the model nearest the cursor, Ctrl + middle drag pans, Shift + middle drag
-  zooms, the wheel zooms to the cursor; a left drag moves nothing.
+  zooms, the wheel zooms to the cursor.  A left drag moves the camera, target or spot light under the cursor, or one of the move handles
+  (vis_move.py; Move and Target lock buttons in the corner); a left drag on nothing moves nothing.  The Previs drawing is vis_glyphs.py.
   Render   the Mitsuba 3 path tracer: pictures and videos.
 Both Previs and Preview can look through a camera and scrub the video track.
 
@@ -26,8 +27,8 @@ import sys
 import tempfile
 
 import numpy as np
-from PyQt6.QtCore import QDate, QEvent, QProcess, QSize, Qt, QTime, QTimer, QUrl
-from PyQt6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPen, QPixmap
+from PyQt6.QtCore import QDate, QEvent, QPointF, QProcess, QRectF, QSize, Qt, QTime, QTimer, QUrl
+from PyQt6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDialog, QDockWidget, QDoubleSpinBox, QFileDialog,
                              QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
                              QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QButtonGroup, QScrollArea, QSizePolicy, QSlider, QSpinBox,
@@ -52,6 +53,12 @@ try:
     import navview                                         # the part window's mouse in a plain pyvista view (it is in the program folder, next to ui_kit)
 except Exception:                                          # noqa: BLE001 - without it the view keeps pyvista's own mouse
     navview = None
+
+try:
+    import vis_glyphs as vg                                # what the Previs view draws besides the model, and how it is moved with the mouse (VIS-5)
+    import vis_move as vm
+except Exception:                                          # noqa: BLE001 - without pyvista there is no 3D view at all
+    vg = vm = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_EXT = (".gpd", ".gpa")
@@ -167,123 +174,8 @@ def row(*widgets):
     return w
 
 
-# ---- the helpers of the Previs 3D view: cameras, sun and spot light.  Small, solid and simple: each says what it is and where it points.
-# Each builder returns a list of (mesh, options for add_mesh); the view adds them (never pickable).  Sizes are fractions of the model's diagonal.
-SUN_COL, SPOT_COL, CAM_COL, CAM_SEL_COL = "#f2b800", "#e08a00", "#3b6fb6", "#e8590c"
-CAM_SIZE = 0.11                  # a camera: body length about this, its view pyramid 3.2 times as long
-SUN_RADIUS, SUN_ARROW = 0.06, 0.25
-SPOT_LAMP, SPOT_BEAM = (0.11, 0.028), 0.30            # lamp length and radius; the drawn length of its light cone
-
-
-def _unit(v):
-    v = np.asarray(v, float)
-    return v / np.linalg.norm(v)
-
-
-def _placed(mesh, o, fw, rt, upv):
-    """A mesh made along +x (forward), +y (right), +z (up), put on a position and a frame."""
-    m = np.eye(4)
-    m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = fw, rt, upv, o
-    return mesh.transform(m, inplace=False)
-
-
-def _ring(c, e1, e2, r, n=48):
-    a = [c + r * (math.cos(2 * math.pi * k / n) * e1 + math.sin(2 * math.pi * k / n) * e2) for k in range(n + 1)]
-    pts = np.array(a)
-    pd = pv.PolyData(pts)
-    pd.lines = np.hstack([[len(pts)], np.arange(len(pts))])
-    return pd
-
-
-def _segments(pairs):
-    pts, lines = [], []
-    for p, q in pairs:
-        lines += [2, len(pts), len(pts) + 1]
-        pts += [p, q]
-    pd = pv.PolyData(np.array(pts, float))
-    pd.lines = np.array(lines)
-    return pd
-
-
-def marker_camera(c, aspect, diag, selected):
-    """A small camera body with its view pyramid: a faint solid pyramid from the lens to the picture frame."""
-    o, t = np.array(c["origin"], float), np.array(c["target"], float)
-    L = float(np.linalg.norm(t - o))
-    if L < 1e-9:
-        return []
-    fw = (t - o) / L
-    rt = np.cross(fw, np.array(c.get("up", [0, 0, 1]), float))
-    if np.linalg.norm(rt) < 1e-9:
-        return []
-    rt = _unit(rt)
-    upv = np.cross(rt, fw)
-    s = CAM_SIZE * diag
-    col = CAM_SEL_COL if selected else CAM_COL
-    depth = min(3.2 * s, 0.85 * L)
-    h = depth * math.tan(math.radians(c["fov"]) / 2)
-    cor = [o + fw * depth + sx * rt * h * aspect + sy * upv * h for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
-    pyramid = pv.PolyData(np.array([o] + cor), np.array([3, 0, 1, 2, 3, 0, 2, 3, 3, 0, 3, 4, 3, 0, 4, 1, 4, 1, 2, 3, 4]))
-    edges = _segments([(o, k) for k in cor] + [(cor[i], cor[(i + 1) % 4]) for i in range(4)])
-    body = _placed(pv.Box(bounds=(-1.0 * s, 0.0, -0.30 * s, 0.30 * s, -0.24 * s, 0.24 * s)), o, fw, rt, upv)
-    lens = _placed(pv.Cylinder(center=(0.06 * s, 0, 0), direction=(1, 0, 0), radius=0.19 * s, height=0.2 * s, resolution=28), o, fw, rt, upv)
-    glass = _placed(pv.Disc(center=(0.17 * s, 0, 0), inner=0, outer=0.12 * s, normal=(1, 0, 0), r_res=1, c_res=28), o, fw, rt, upv)
-    return [(pyramid, dict(color=col, opacity=0.16, lighting=False)),
-            (edges, dict(color=col, line_width=2 if selected else 1, lighting=False)),
-            (body, dict(color=col, ambient=0.5, diffuse=0.6)),
-            (lens, dict(color=ui_kit.INK, ambient=0.5, diffuse=0.6)),
-            (glass, dict(color="white", lighting=False))]
-
-
-def marker_camera_label(c, diag):
-    o, t = np.array(c["origin"], float), np.array(c["target"], float)
-    fw = _unit(t - o)
-    rt = np.cross(fw, np.array(c.get("up", [0, 0, 1]), float))
-    upv = np.cross(_unit(rt), fw) if np.linalg.norm(rt) > 1e-9 else np.array([0.0, 0.0, 1.0])
-    s = CAM_SIZE * diag
-    return o - fw * 0.5 * s + upv * 0.75 * s
-
-
-def marker_sun(cen, v, diag):
-    """The sun: a disc with a soft glow, and one arrow from it in the direction the light travels."""
-    n = -_unit(v)
-    S = cen + _unit(v) * 1.3 * diag
-    R = SUN_RADIUS * diag
-    start = S + n * 1.5 * R
-    return [(pv.Sphere(radius=R, center=S, theta_resolution=32, phi_resolution=32), dict(color=SUN_COL, lighting=False)),
-            (pv.Sphere(radius=R * 1.55, center=S, theta_resolution=24, phi_resolution=24), dict(color=SUN_COL, opacity=0.16, lighting=False)),
-            (pv.Arrow(start=start, direction=n, scale=SUN_ARROW * diag, tip_length=0.32, tip_radius=0.13, shaft_radius=0.045), dict(color=SUN_COL, lighting=False))]
-
-
-def spot_beam_length(cone, diag, dist):
-    """How long the light cone is drawn: a fixed length, shorter for a wide angle (so it stays small) and never past the target.  The angle is always right."""
-    tc = math.tan(math.radians(min(max(float(cone), 1.0), 85.0)))
-    return min(max(0.05 * diag, min(SPOT_BEAM * diag, 0.20 * diag / tc)), 0.9 * dist), tc
-
-
-def marker_spot(pos, tgt, cone, diag):
-    """The spot light: a small lamp, its light cone (drawn short) and a thin line on to what it aims at."""
-    pos, tgt = np.array(pos, float), np.array(tgt, float)
-    L = float(np.linalg.norm(tgt - pos))
-    if L < 1e-9:
-        return []
-    aim = (tgt - pos) / L
-    rt = np.cross(aim, np.array([0.0, 0.0, 1.0]))
-    if np.linalg.norm(rt) < 1e-9:
-        rt = np.cross(aim, np.array([0.0, 1.0, 0.0]))
-    rt = _unit(rt)
-    upv = np.cross(rt, aim)
-    hl, r = SPOT_LAMP[0] * diag, SPOT_LAMP[1] * diag
-    clen, tc = spot_beam_length(cone, diag, L)
-    RL = clen * tc
-    e = pos + aim * clen
-    out = [(_placed(pv.Cylinder(center=(-hl * 0.5, 0, 0), direction=(1, 0, 0), radius=r, height=hl, resolution=28), pos, aim, rt, upv), dict(color=SPOT_COL, ambient=0.8, diffuse=0.4, smooth_shading=True)),
-           (_placed(pv.Cone(center=(-0.02 * hl, 0, 0), direction=(-1, 0, 0), height=0.30 * hl, radius=1.55 * r, resolution=28, capping=True), pos, aim, rt, upv),
-            dict(color=SPOT_COL, ambient=0.8, diffuse=0.4, smooth_shading=True)),
-           (_placed(pv.Disc(center=(0.008 * hl, 0, 0), inner=0, outer=1.3 * r, normal=(1, 0, 0), r_res=1, c_res=28), pos, aim, rt, upv), dict(color="white", lighting=False)),
-           (pv.Cone(center=pos + aim * clen / 2, direction=-aim, height=clen, radius=RL, resolution=48, capping=False), dict(color=SPOT_COL, opacity=0.16, lighting=False)),
-           (_ring(e, rt, upv, RL), dict(color=SPOT_COL, line_width=1, lighting=False))]
-    out.append((_segments([(e, tgt)]), dict(color=SPOT_COL, line_width=1, lighting=False)))      # on to what it aims at (the cone never reaches past the target)
-    return out
+# ---- the helpers of the Previs 3D view (cameras, sun, spot light, ground grid, move handles) are drawn the way Blender draws them: vis_glyphs.py builds them,
+# vis_move.py moves them with the mouse.
 
 
 class KeyframeSlider(QSlider):
@@ -354,6 +246,74 @@ class FrameOverlay(QWidget):
         p.drawRect(int(x), int(y), int(w), int(h))
 
 
+class ViewOverlay(QWidget):
+    """On top of the Previs 3D view, mouse clicks pass through: Blender's axis gizmo (which way the view looks), a line of hints at the bottom, and the name of the axis
+    a move is locked to at the top."""
+
+    def __init__(self, parent, win):
+        super().__init__(parent)
+        self.win = win
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        parent.installEventFilter(self)
+        self.hide()
+
+    def eventFilter(self, obj, ev):
+        if obj is self.parent() and ev.type() == ev.Type.Resize:
+            self.setGeometry(0, 0, obj.width(), obj.height())
+        return False
+
+    def paintEvent(self, _ev):
+        win = self.win
+        if win.pl is None or vg is None:
+            return
+        W, H = self.width(), self.height()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        f = QFont(self.font())
+        f.setPointSize(9)
+        p.setFont(f)
+        p.setPen(QColor("#4b5a76"))
+        p.drawText(QRectF(14, H - 30, W - 28, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, win.hint_text())
+        note = win.axis_note
+        if note is not None:
+            col = QColor.fromRgbF(*[c * 0.72 for c in vg.AXIS_RGB[note[0]]])
+            f.setBold(True)
+            f.setPointSize(10)
+            p.setFont(f)
+            p.setPen(col)
+            p.drawText(QRectF(0, 12, W, 24), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, note[1])
+        try:
+            b = vg.Basis.of(win.pl)
+        except Exception:  # noqa: BLE001
+            return
+        cx, cy, Rr = W - 62.0, 70.0, 34.0
+        items = []
+        for i in range(3):
+            for sgn in (1, -1):
+                v = np.eye(3)[i] * sgn
+                items.append((-float(v @ b.fw), i, sgn, QPointF(cx + Rr * float(v @ b.rt), cy - Rr * float(v @ b.up))))
+        items.sort(key=lambda t: t[0])                                  # the ones behind first
+        for _d, i, sgn, pt in items:
+            col = QColor.fromRgbF(*vg.AXIS_RGB[i])
+            if sgn > 0:
+                p.setPen(QPen(col, 2.2))
+                p.drawLine(QPointF(cx, cy), pt)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(col)
+                p.drawEllipse(pt, 9.5, 9.5)
+                p.setPen(QColor("#111111"))
+                g = QFont(self.font())
+                g.setPointSize(8)
+                g.setBold(True)
+                p.setFont(g)
+                p.drawText(QRectF(pt.x() - 9, pt.y() - 9, 18, 18), Qt.AlignmentFlag.AlignCenter, vg.AXIS_NAMES[i])
+            else:
+                p.setPen(QPen(col, 1.4))
+                p.setBrush(QColor.fromRgbF(*[min(1.0, c * 0.55 + 0.35) for c in vg.AXIS_RGB[i]]))
+                p.drawEllipse(pt, 7, 7)
+
+
 class RenderStudio(QMainWindow):
     def __init__(self, path=None, shell=None, src_widget=None, gpr=None, folder=None):
         super().__init__()
@@ -393,6 +353,19 @@ class RenderStudio(QMainWindow):
         self.timer.setSingleShot(True)
         self.timer.setInterval(120)
         self.timer.timeout.connect(self.draw_scene)
+        self.sel = ("cam", 0)                                # what is selected in the 3D view: ("cam", i) a camera, ("tgt", i) its target, ("spot",) the spot light, ("spt",) its aim, ("sun",)
+        self.move_on = True                                  # the Move switch of the view: off, a drag cannot move anything
+        self.scene_info = None                               # what the helpers need from the last full draw: the middle and size of the model, the sun's direction, the ground
+        self.helper_names = []                               # the helpers (grid, cameras, lights) are named actors, so they can be drawn again alone
+        self.hot = None                                      # the part of the move handles under the mouse
+        self.axis_note = None                                # (axis, text) while a move is locked to an axis
+        self.drag_text = None                                # what a drag in progress says in the hint line
+        self.top = self.mover = self.ed = None
+        self._view_key = None
+        self.helper_timer = QTimer(self)
+        self.helper_timer.setSingleShot(True)
+        self.helper_timer.setInterval(30)
+        self.helper_timer.timeout.connect(self.refresh_helpers)
 
         self.make_view()
         self.make_menus()
@@ -622,7 +595,7 @@ class RenderStudio(QMainWindow):
                 self.pl = QtInteractor(holder)
                 w = self.pl.interactor if hasattr(self.pl, "interactor") else self.pl
                 lay.addWidget(w, 1)
-                self.pl.set_background("#f7f9fc", top="#cfd9ea")       # the soft gradient of the Part and Assembly views
+                self.pl.set_background(vg.BG_BOTTOM, top=vg.BG_TOP)    # the soft light gradient (Blender's light look)
                 if navview is not None:
                     try:                                               # the part window's mouse: middle drag turns about a feature of the model, the wheel zooms to the cursor
                         self.navview = navview.attach(self.pl, say=lambda m: self.statusBar().showMessage(str(m)[:300]))
@@ -630,6 +603,7 @@ class RenderStudio(QMainWindow):
                     except Exception:                                  # noqa: BLE001
                         self.nav = self.navview = None
                 self.overlay = FrameOverlay(w, lambda: self.proj["render"]["width"] / max(1, self.proj["render"]["height"]) if self.proj else 1.5)
+                self.make_move_tools(w)
             except Exception as ex:
                 self.pl = None
                 lay.addWidget(QLabel(f"The 3D view could not start: {ex}"))
@@ -1003,6 +977,12 @@ class RenderStudio(QMainWindow):
             self.len_labels.append((lb, text))
             fd.addRow(lb, row(*ws))
         fd.addRow("Field of view (deg)", self.cam_fov)
+        self.cam_lock = QCheckBox("Target lock (stays aimed at the target when moved)")
+        self.cam_lock.setToolTip("On: moving the camera in the 3D view swings it round its target, which stays where it is.  Off: the camera and its aim move together "
+                                 "and it keeps looking the same way.  The target is the \"Looks at\" point above.")
+        self.cam_lock.setChecked(True)
+        self.cam_lock.toggled.connect(self.lock_toggled)
+        fd.addRow(self.cam_lock)
         f.addRow(self.fold_det)
         self.steps.add_page("cameras", self.s_cam)
         # ---- animation
@@ -1217,6 +1197,15 @@ class RenderStudio(QMainWindow):
         """A step of the ribbon: its panel on the left (the way of looking, Previs or Preview, stays as it is)."""
         self.last_step = key
         self.steps.show_key(key)
+        if key == "cameras" and self.sel[0] not in ("cam", "tgt"):          # the step says what is selected in the 3D view (a click on a glyph has chosen it already)
+            self.sel = ("cam", max(0, self.cur_cam))
+        elif key == "spot" and self.sel[0] not in ("spot", "spt"):
+            self.sel = ("spot",)
+        elif key == "sun":
+            self.sel = ("sun",)
+        if self.pl is not None and self.proj is not None:
+            self.sync_tools()
+            self.helper_timer.start()
 
     def mode_clicked(self, key):
         """Previs or Preview: the 3D view changes at once.  Preview has its own settings, shown on the left (no step is lit then); Previs has none,
@@ -2129,6 +2118,7 @@ class RenderStudio(QMainWindow):
 
     def cam_selected(self, i):
         self.cur_cam = i
+        self.sel = ("tgt", i) if self.sel[0] == "tgt" else ("cam", i)
         loading = getattr(self, "loading", False)
         self.loading = True
         try:
@@ -2141,6 +2131,7 @@ class RenderStudio(QMainWindow):
                 self.cam_fov.setValue(c["fov"])
         finally:
             self.loading = loading
+        self.sync_tools()
         self.timer.start()
 
     def cam_renamed(self, item):
@@ -2241,6 +2232,7 @@ class RenderStudio(QMainWindow):
         if getattr(self, "ribbon", None) is not None:
             self.ribbon.set_mode_lit(mode)
         self.mode_lbl.setText("Previs" if mode == "previs" else "Preview")
+        self.sync_tools()
         self.draw_scene()
 
     def fill_view_combos(self):
@@ -2467,31 +2459,11 @@ class RenderStudio(QMainWindow):
                 pl.add_mesh(pv.Plane(center=c, direction=tuple(up), i_size=3.0 * diag, j_size=3.0 * diag), color=p["floor"]["color"],
                             opacity=1.0 if prev else 0.55, reset_camera=False, pickable=False, lighting=prev,
                             specular=0.3 * (1 - p["floor"].get("roughness", 0.5)) if prev else 0.0)
-            if prev:
-                pass                                         # helpers (camera glyphs, sun arrow, spot line, path) stay hidden in Preview
-            elif p["sun"]["on"]:
+            sun_v = None
+            if not prev and p["sun"]["on"]:
                 el, az = rc.sun_position(p["sun"]["lat"], p["sun"]["lon"], p["sun"]["date"], p["sun"]["time"], p["sun"]["tz"])
-                v = R.T @ rc.sun_vector(max(el, 1.0), az, p["sun"]["north"])
-                for m, kw in marker_sun(cen, v, diag):
-                    pl.add_mesh(m, reset_camera=False, pickable=False, **kw)
-            if p["spot"]["on"] and not prev:
-                for m, kw in marker_spot(p["spot"]["pos"], p["spot"]["target"], p["spot"]["cone"], diag):
-                    pl.add_mesh(m, reset_camera=False, pickable=False, **kw)
-            aspect = p["render"]["width"] / max(1, p["render"]["height"])
-            for i, c in enumerate(p["cameras"] if not prev else []):
-                ms = marker_camera(c, aspect, diag, i == self.cur_cam)
-                if not ms:
-                    continue                                 # a camera with no direction (its position is its target) has nothing to draw
-                col = CAM_SEL_COL if i == self.cur_cam else CAM_COL
-                for m, kw in ms:
-                    pl.add_mesh(m, reset_camera=False, pickable=False, **kw)
-                pl.add_point_labels([marker_camera_label(c, diag)], [c["name"]], font_size=11, text_color=col, shape=None, show_points=False, always_visible=True, reset_camera=False)
-            ac = [c for c in p["cameras"] if c.get("anim")]
-            if len(ac) >= 2 and self.an_show.isChecked() and not prev:
-                pts = rs.path_polyline(ac, p["anim"]["curved"])
-                pd = pv.PolyData(pts)
-                pd.lines = np.hstack([[len(pts)], np.arange(len(pts))])
-                pl.add_mesh(pd, color="#2f9e44", line_width=4, reset_camera=False, pickable=False, lighting=False)
+                sun_v = R.T @ rc.sun_vector(max(el, 1.0), az, p["sun"]["north"])
+            self.scene_info = dict(cen=cen, diag=diag, sun_v=sun_v, ground=self.ground_info(lo, hi))
             if keep is None:
                 pl.camera_position = "iso"
                 pl.reset_camera()
@@ -2499,6 +2471,7 @@ class RenderStudio(QMainWindow):
                 self.sync_view_ui()
             else:
                 pl.camera_position, pl.camera.view_angle = keep
+            self.draw_helpers(render=False)                  # helpers (grid, cameras, sun, spot light, handles, path) stay hidden in Preview
             pl.suppress_rendering = False
             self.passes_on()
             pl.render()
@@ -2506,11 +2479,387 @@ class RenderStudio(QMainWindow):
             pl.suppress_rendering = False
             self.statusBar().showMessage(f"(3D view: {ex})")
 
+    def ground_info(self, lo, hi):
+        """(the up axis 0-2, +1 or -1 for which way it points, the height of the ground along it): the floor when there is one, else the bottom of the model."""
+        up = self.proj.get("up", "+Z")
+        ax = rs.UP_AXES[up]
+        sign = 1.0 if up[0] == "+" else -1.0
+        level = sign * float(self.proj["floor"]["z"]) if self.proj["floor"]["on"] else float(lo[ax] if sign > 0 else hi[ax])
+        return ax, sign, level
+
+    # ================================================================ the helpers of the Previs view, and moving cameras and lights with the mouse (VIS-5)
+    MOVABLE = ("cam", "tgt", "spot", "spt")                  # what the move handles can take; the sun's place comes from the date, time and place
+
+    def say(self, msg):
+        self.statusBar().showMessage(str(msg)[:300])
+
+    def make_move_tools(self, w):
+        """The layer the handles are drawn on, the mouse hook, the hints and axis gizmo, and the Move and Target lock switches in the corner of the view."""
+        self.top = vm.TopLayer(self.pl)
+        self.ed = vm.ViewEd(self.pl)
+        self.mover = vm.MoveHook(self.pl, self)               # before the switches below, so that a click on them is not taken for a click in the view
+        self.view_overlay = ViewOverlay(w, self)
+        self.view_overlay.setGeometry(0, 0, w.width(), w.height())
+        self.view_overlay.show()
+        css = ("QPushButton { background:#ffffff; color:#2d3a52; border:1px solid #c3ccd9; border-radius:11px; padding:3px 14px; font-size:12px; }"
+               "QPushButton:hover { border-color:#0e7f86; } QPushButton:checked { background:#0e7f86; color:white; border-color:#0e7f86; }"
+               "QPushButton:disabled { color:#9aa6b8; background:#f3f5f8; }")
+        self.tool_move = QPushButton("Move", w)
+        self.tool_move.setToolTip("Drag cameras and the spot light in the view: grab the arrows, the squares or the circle of the handles, or the camera itself.  Hold X, Y or Z while "
+                                  "dragging to lock the move to that axis; Esc puts it back.  Off: the view cannot move anything.")
+        self.tool_lock = QPushButton("Target lock", w)
+        self.tool_lock.setToolTip("A camera with a target lock stays aimed at its target when you move it (it swings round the target).  Without it, the camera and its aim "
+                                  "move together.  This is the setting of the selected camera.")
+        for b in (self.tool_move, self.tool_lock):
+            b.setCheckable(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setStyleSheet(css)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.adjustSize()
+        self.tool_move.setChecked(True)
+        self.tool_move.move(10, 8)
+        self.tool_lock.move(self.tool_move.x() + self.tool_move.width() + 6, 8)
+        self.tool_move.toggled.connect(self.move_toggled)
+        self.tool_lock.toggled.connect(self.lock_toggled)
+        self.pl.camera.AddObserver("ModifiedEvent", self.view_changed)
+
+    def cur_camera(self):
+        p = self.proj
+        return p["cameras"][self.cur_cam] if p is not None and 0 <= self.cur_cam < len(p["cameras"]) else None
+
+    def sync_tools(self):
+        """The switches and the overlay follow the mode (they are only there in Previs) and the selected camera's target lock."""
+        if getattr(self, "tool_move", None) is None:
+            return
+        prev = self.mode == "preview"
+        c = self.cur_camera()
+        on = bool(c.get("lock", True)) if c is not None else True
+        self.tool_move.setVisible(not prev)
+        self.tool_lock.setVisible(not prev)
+        self.view_overlay.setVisible(not prev)
+        self.tool_lock.setEnabled(c is not None and self.sel[0] in ("cam", "tgt"))
+        for wdg in (self.tool_lock, getattr(self, "cam_lock", None)):
+            if wdg is not None:
+                wdg.blockSignals(True)
+                wdg.setChecked(on)
+                wdg.blockSignals(False)
+        self.view_overlay.update()
+
+    def move_toggled(self, on):
+        self.move_on = bool(on)
+        self.hot, self.axis_note = None, None
+        self.draw_helpers()
+
+    def lock_toggled(self, on):
+        """The selected camera's target lock: on, it swings round its target when moved; off, camera and aim move together."""
+        c = self.cur_camera()
+        if c is None or getattr(self, "loading", False):
+            return
+        c["lock"] = bool(on)
+        if not on and self.sel[0] == "tgt":
+            self.sel = ("cam", self.cur_cam)
+        self.sync_tools()
+        self.mark()
+
+    def hint_text(self):
+        k = self.sel[0]
+        if not self.move_on:
+            return "Move is off  ·  cameras and lights stay where they are"
+        c = self.cur_camera()
+        what = {"cam": "Drag the camera  ·  " + ("the target stays where it is" if c is None or c.get("lock", True) else "it keeps looking the same way"),
+                "tgt": "Drag the target  ·  the camera turns to follow it",
+                "spot": "Drag the spot light  ·  it keeps aiming at its target",
+                "spt": "Drag the aim point  ·  the spot light turns to follow it",
+                "sun": "The sun's place comes from the date, time and place on the Sun and sky page"}.get(k, "")
+        return what if k == "sun" else what + "   ·   hold X, Y or Z to lock the drag to that axis"
+
+    def view_changed(self, *_a):
+        """The view turned or zoomed: the round parts of the helpers face the viewer, so they are drawn again (a moment later, not at every step of the turn)."""
+        try:
+            pos, foc, up = self.pl.camera_position
+            key = tuple(np.round(np.array([*pos, *foc, *up, self.pl.camera.view_angle], float), 6))
+        except Exception:  # noqa: BLE001
+            return
+        if key == self._view_key:
+            return
+        self._view_key = key
+        if getattr(self, "view_overlay", None) is not None:
+            self.view_overlay.update()
+        self.helper_timer.start()
+
+    def refresh_helpers(self):
+        if self.pl is not None and self.proj is not None:
+            self.draw_helpers()
+
+    def sel_pos(self):
+        """Where the selected thing is (the handles sit there), or None when it cannot be moved with them."""
+        p, k = self.proj, self.sel[0]
+        if p is None or k not in self.MOVABLE:
+            return None
+        if k in ("cam", "tgt"):
+            i = self.sel[1]
+            if not 0 <= i < len(p["cameras"]) or i == self.view_cam:
+                return None
+            c = p["cameras"][i]
+            if k == "tgt" and not c.get("lock", True):
+                return None
+            return np.array(c["origin" if k == "cam" else "target"], float)
+        if not p["spot"]["on"]:
+            return None
+        return np.array(p["spot"]["pos" if k == "spot" else "target"], float)
+
+    def move_active(self):
+        """Can the mouse move things now?  In Previs, with Move on, in the free view (not while looking through a camera or along the video path)."""
+        return self.move_on and self.mode == "previs" and self.proj is not None and self.view_cam == -1 and self.scene_info is not None and self.pl is not None
+
+    def handles_pos(self):
+        return self.sel_pos() if self.move_active() else None
+
+    def helper_items(self):
+        """What the helpers are made of now: ([(mesh, options)] for the scene, [(position, text, colour)] for the names).  Nothing is drawn here (the tests and the
+        mock-up renderer use it as well)."""
+        p, info = self.proj, self.scene_info
+        if p is None or info is None or self.mode == "preview" or vg is None:
+            return [], []
+        cen, diag = info["cen"], info["diag"]
+        ax, sign, level = info["ground"]
+        basis = vg.Basis.of(self.pl)
+        aspect = p["render"]["width"] / max(1, p["render"]["height"])
+        up = np.zeros(3)
+        up[ax] = sign
+        items, labels = [], []
+        items += vg.grid_items(cen, diag, ax, level, sign)[0]
+        for i, c in enumerate(p["cameras"]):
+            sel = self.sel[0] in ("cam", "tgt") and self.sel[1] == i
+            g = vg.camera_glyph(c, aspect, diag, sel)
+            if not g:
+                continue                                     # a camera with no direction (its position is its target) has nothing to draw
+            items += g
+            if c.get("lock", True):
+                items += vg.target_glyph(c["origin"], c["target"], diag, sel)
+            pos, text = vg.camera_label(c, diag)
+            labels.append((pos, text, vg.SEL_TEXT if sel else vg.TEXT_COL))
+        sp = p["spot"]
+        if sp["on"]:
+            sel = self.sel[0] in ("spot", "spt")
+            items += vg.spot_glyph(sp, diag, basis, sel, ax, level)
+            if sel:
+                items += vg.target_glyph(sp["pos"], sp["target"], diag, True)
+            labels.append((np.array(sp["pos"], float) + up * 0.11 * diag, "Spot light", vg.SEL_TEXT if sel else vg.TEXT_COL))
+        if info["sun_v"] is not None:
+            sel = self.sel[0] == "sun"
+            items += vg.sun_glyph(cen, info["sun_v"], diag, basis, ax, level, sel)
+            labels.append((vg.sun_position(cen, info["sun_v"], diag) + up * 0.12 * diag, "Sun", vg.SEL_TEXT if sel else vg.TEXT_COL))
+        ac = [c for c in p["cameras"] if c.get("anim")]
+        if len(ac) >= 2 and self.an_show.isChecked():
+            items.append((vg.polyline(rs.path_polyline(ac, p["anim"]["curved"])), dict(color="#2f9e44", line_width=4, lighting=False)))
+        return items, labels
+
+    def top_items(self):
+        """The move handles (and the line of a locked axis), which are drawn on the layer above the model."""
+        pos = self.handles_pos()
+        if pos is None or vg is None:
+            return []
+        basis = vg.Basis.of(self.pl)
+        out = vg.handles_glyph(pos, vg.handle_size(basis, self.pl.camera.view_angle), basis, self.hot)
+        if self.axis_note is not None:
+            out += vg.lock_line(pos, self.axis_note[0], 1.4 * basis.dist())
+        return out
+
+    def draw_helpers(self, render=True):
+        """The ground grid, the cameras with their targets, the sun, the spot light, the video path and the move handles.  Named actors: drawn again alone (not the model)
+        when the view turns or something moves."""
+        pl = self.pl
+        if pl is None or vg is None:
+            return
+        for nm in self.helper_names:
+            try:
+                pl.remove_actor(nm, render=False)
+            except Exception:  # noqa: BLE001
+                pass
+        self.helper_names = []
+        items, labels = self.helper_items()
+        for k, (m, kw) in enumerate(items):
+            nm = f"vh{k}"
+            pl.add_mesh(m, name=nm, reset_camera=False, pickable=False, render=False, **kw)
+            self.helper_names.append(nm)
+        for k, (pos, text, col) in enumerate(labels):
+            nm = f"vl{k}"
+            pl.add_point_labels(np.array([pos], float), [text], font_size=11, text_color=col, shape=None, show_points=False, always_visible=True, reset_camera=False,
+                                name=nm, render=False)
+            self.helper_names.append(nm)
+        self.draw_top(render=False)
+        if render:
+            pl.render()
+
+    def draw_top(self, render=True):
+        if self.top is None:
+            return
+        self.top.set(self.top_items())
+        if render:
+            self.pl.render()
+
+    # ---- what is selected
+    def set_sel(self, key, show_page=True):
+        """Select a camera, a target, the spot light, its aim or the sun (a click in the view): the left panel shows its page."""
+        self.sel = key
+        k = key[0]
+        if k in ("cam", "tgt") and key[1] != self.cur_cam and 0 <= key[1] < len(self.proj["cameras"]):
+            self.cam_list.blockSignals(True)
+            self.cam_list.setCurrentRow(key[1])
+            self.cam_list.blockSignals(False)
+            self.cam_selected(key[1])
+            self.sel = key
+        if show_page:
+            self.show_step({"cam": "cameras", "tgt": "cameras", "spot": "spot", "spt": "spot", "sun": "sun"}[k])
+        self.sync_tools()
+        self.draw_helpers()
+
+    def pick_groups(self):
+        """What a click can take hold of: [(key, line segments, round parts)] of every camera, target, the spot light and the sun."""
+        p, info = self.proj, self.scene_info
+        diag = info["diag"]
+        b = vg.Basis.of(self.pl)
+        aspect = p["render"]["width"] / max(1, p["render"]["height"])
+        groups = []
+        for i, c in enumerate(p["cameras"]):
+            segs = vg.camera_segments(c, aspect, diag)
+            if not segs or i == self.view_cam:
+                continue
+            groups.append((("cam", i), segs, []))
+            if c.get("lock", True):
+                groups.append((("tgt", i), vg.target_segments(c["target"], diag), []))
+        sp = p["spot"]
+        if sp["on"]:
+            groups.append((("spot",), vg.spot_segments(sp, diag), [(np.array(sp["pos"], float), vg.spot_icon_radius(diag), b.rt)]))
+            if self.sel[0] in ("spot", "spt"):
+                groups.append((("spt",), vg.target_segments(sp["target"], diag), []))
+        if info["sun_v"] is not None:
+            groups.append((("sun",), [], [(vg.sun_position(info["cen"], info["sun_v"], diag), 0.08 * diag, b.rt)]))
+        return groups
+
+    # ---- the mouse (vis_move.MoveHook calls these)
+    def move_hover(self, x, y):
+        pos = self.handles_pos()
+        part = None
+        if pos is not None:
+            b = vg.Basis.of(self.pl)
+            part = vm.hit_handles(self.ed, pos, vg.handle_size(b, self.pl.camera.view_angle), b, x, y)
+        if part != self.hot:
+            self.hot = part
+            self.draw_top()
+
+    def move_click(self, x, y):
+        k = vm.pick_glyph(self.ed, self.pick_groups(), x, y)
+        if k is not None:
+            self.set_sel(k)
+
+    def move_begin(self, x, y, axis=None):
+        """A drag starts at pixel (x, y): on a part of the move handles it moves the selected thing that way, on a glyph it takes that thing (selecting it) and moves it
+        freely in the view plane.  Returns the drag, or None when there is nothing to take."""
+        b = vg.Basis.of(self.pl)
+        key = part = None
+        pos = self.handles_pos()
+        if pos is not None:
+            part = vm.hit_handles(self.ed, pos, vg.handle_size(b, self.pl.camera.view_angle), b, x, y)
+            if part is not None:
+                key = self.sel
+        if key is None:
+            k = vm.pick_glyph(self.ed, self.pick_groups(), x, y)
+            if k is None:
+                return None
+            self.set_sel(k)
+            if k[0] not in self.MOVABLE:
+                return None
+            key, part = k, "free"
+            pos = self.sel_pos()
+            if pos is None:
+                return None
+        mode0 = None if part in (None, "free") else part
+        st = {"key": key, "mode0": mode0, "snap": copy.deepcopy({"cameras": self.proj["cameras"], "spot": self.proj["spot"]}),
+              "grab": vm.Grab(self.ed, b.fw, pos, x, y, axis if axis is not None else mode0)}
+        self.hot = part
+        self.move_note(st["grab"])
+        return st
+
+    def move_note(self, g):
+        """Say which axis the drag is locked to (the line and the name in the view, the status line)."""
+        m = g.mode
+        self.axis_note = (m, "Move along " + vg.AXIS_NAMES[m]) if isinstance(m, int) else None
+        if isinstance(m, int):
+            self.say("Move along " + vg.AXIS_NAMES[m])
+        elif m is not None:
+            self.say("Move in the plane across " + vg.AXIS_NAMES[m[1]])
+        else:
+            self.say("Move freely  (hold X, Y or Z to lock to an axis)")
+
+    def move_drag(self, st, x, y, axis=None):
+        g = st["grab"]
+        g.set_mode(axis if axis is not None else st["mode0"], x, y)
+        self.apply_move(st["key"], g.move(x, y))
+        self.move_note(g)
+        self.fill_move_fields()
+        self.draw_helpers()
+
+    def apply_move(self, key, pos):
+        """Put the dragged thing at pos.  A camera with a target lock turns to keep looking at its target; one without moves together with its aim."""
+        p, k = self.proj, key[0]
+        pos = [float(v) for v in pos]
+        if k in ("cam", "tgt"):
+            c = p["cameras"][key[1]]
+            if k == "tgt":
+                c["target"] = pos
+            elif c.get("lock", True):
+                c["origin"] = pos
+            else:
+                d = np.array(pos) - np.array(c["origin"], float)
+                c["origin"] = pos
+                c["target"] = [float(v) for v in np.array(c["target"], float) + d]
+        elif k == "spot":
+            p["spot"]["pos"] = pos
+        elif k == "spt":
+            p["spot"]["target"] = pos
+
+    def fill_move_fields(self):
+        """The position and aim boxes of the left panel follow a move (no change signals)."""
+        loading = getattr(self, "loading", False)
+        self.loading = True
+        try:
+            c = self.cur_camera()
+            if c is not None:
+                for w, v in zip(self.cam_o, c["origin"]):
+                    w.setValue(v)
+                for w, v in zip(self.cam_t, c["target"]):
+                    w.setValue(v)
+            sp = self.proj["spot"]
+            for w, v in zip(self.sp_pos, sp["pos"]):
+                w.setValue(v)
+            for w, v in zip(self.sp_tgt, sp["target"]):
+                w.setValue(v)
+        finally:
+            self.loading = loading
+
+    def move_end(self, st):
+        self.hot, self.axis_note = None, None
+        self.fill_move_fields()
+        self.mark()
+        self.draw_helpers()
+
+    def move_cancel(self, st):
+        """Esc during a drag: everything goes back where it was."""
+        self.proj["cameras"][:] = st["snap"]["cameras"]                  # in place: whatever holds the list or the dict keeps seeing the project's own
+        self.proj["spot"].clear()
+        self.proj["spot"].update(st["snap"]["spot"])
+        self.hot, self.axis_note = None, None
+        self.fill_move_fields()
+        self.draw_helpers()
+        self.say("Move cancelled.")
+
     def preview_scene_setup(self, prev, cen, diag):
         """Lights, sky and quality of the Preview (or the plain Previs set-up)."""
         pl, p = self.pl, self.proj
         if not prev:
-            pl.set_background("#f4f6fa")
+            pl.set_background(vg.BG_BOTTOM, top=vg.BG_TOP)
             try:
                 pl.remove_all_lights()
                 pl.enable_lightkit()
