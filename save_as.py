@@ -14,13 +14,13 @@ project's parts removed, the project's own copy is left alone, and this tab stay
 Data functions (no windows):  kind_of, clean_name, file_for, folder_for, config_names, items_in, write, native_copy_text.
 Windows: ask (the file box and the options box), do_export, save_copy.  Tests replace `ask_options` (the options box) and QFileDialog.getSaveFileName."""
 import os
-import re
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QLabel, QListWidget, QListWidgetItem,
                              QMessageBox, QRadioButton, QVBoxLayout)
 
 import asm_links as al
+import cfg_model
 import exchange as ex
 import settings
 import unitctl
@@ -29,9 +29,6 @@ STEP_EXTS = (".step", ".stp")
 STL_EXTS = (".stl",)
 STEP_FILTER = "STEP, exact solid (*.step *.stp)"
 STL_FILTER = "STL, triangle mesh (*.stl)"
-
-_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
-
 
 # ------------------------------------------------------------------ names
 def is_asm(win):
@@ -51,12 +48,7 @@ def kind_of(path, selected_filter=""):
     return "step" if s.startswith("STEP") else "stl" if s.startswith("STL") else "native"
 
 
-def clean_name(text):
-    """A configuration name as part of a file name: the characters Windows does not allow become _, no trailing dots or spaces, never a device name (CON, NUL ...)."""
-    s = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(text)).strip().rstrip(". ")
-    if not s:
-        return "config"
-    return s + "_" if s.split(".")[0].upper() in _RESERVED else s
+clean_name = cfg_model.clean_name
 
 
 def file_for(path, cfg, ext=None):
@@ -89,24 +81,7 @@ def items_in(win, name):
     if name not in names:
         raise ValueError(f"There is no configuration called {name}.")
     if is_asm(win):
-        import asm_model as am
-        import asm_patterns
-        import asm_sub
-        win.sync_embedded()
-        a = am.Assembly.from_json(win.asm.to_json())
-        path = getattr(win, "path", None)
-        stack = (asm_sub._ident(path),) if path else ()
-        L = asm_sub.Loader(path, getattr(win, "shell", None), stack)
-        L.asm = a
-        L.wire(a)
-        if name != a.cfg["active"]:
-            a.cfg_apply(name)
-        try:
-            asm_patterns.rebuild_derived(L)
-            a.solve()
-            asm_patterns.rebuild_derived(L)
-        except am.MateError:
-            pass
+        L, a = cfg_model.assembly_in(win, name)
         out = []
         for c in a.components:
             if c.get("hidden") or c.get("suppressed"):
@@ -120,9 +95,7 @@ def items_in(win, name):
     base = os.path.splitext(win.title())[0]
     if name == active:
         return [(base, win.doc.solid)] if win.doc.solid is not None else []
-    d = win.doc.copy()
-    d.cfg_apply(name)
-    d.rebuild()
+    d = cfg_model.part_in(win.doc, name)
     return [(base, d.solid)] if d.solid is not None else []
 
 

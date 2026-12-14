@@ -1,7 +1,7 @@
 """
 render_scene.py - from a part / assembly file to a render scene (no Qt windows here; used by render_studio.py).
 
-  load_bodies(path)            [(name, solid, material name)] of a part (.gpd) or an assembly (.gpa; only the parts that are visible in it)
+  load_bodies(path, cfg=None)  [(name, solid, material name)] of a part (.gpd) or an assembly (.gpa; only the parts that are visible in it), in the configuration cfg ({"id", "name"}) (cfg_model.py)
   default_appearance(mat)      colour / roughness / metallic for a material name (material_look.py)
   Bodies                       the bodies list; .looks holds what the part's / component's Display tab sets (the link into Visualize)
   effective_look / set_override / clear_override / carry_looks   the look of a body: the part's look with what is set in Visualize laid over it
@@ -106,45 +106,74 @@ def carry_looks(new, old, bodies):
 
 # ---------------------------------------------------------------------------------------------- bodies
 class Bodies(list):
-    """[(name, solid, material name)] and, in .looks, {name: what the part's / component's Display tab sets} (only the keys that are set)."""
+    """[(name, solid, material name)] and, in .looks, {name: what the part's / component's Display tab sets} (only the keys that are set).
+    .configs, .shown, .applied, .gone: the configurations of the model and the one these bodies are in (tag_configs)."""
 
     def __init__(self, items=(), looks=None):
         super().__init__(items)
         self.looks = dict(looks or {})
+        self.configs, self.shown, self.applied, self.gone = [], None, None, None         # see tag_configs: the configurations of the model and which one these bodies are in
 
 
-def bodies_from_widget(w):
-    """Bodies of an open part or assembly tab (what is on screen, saved or not)."""
+def bodies_from_widget(w, cfg=None):
+    """Bodies of an open part or assembly tab (what is on screen, saved or not), in the configuration `cfg` ({"id", "name"}) when that is another than the tab's own: built from a copy,
+    the tab is not touched."""
+    import cfg_model
     if hasattr(w, "asm"):
         import asm_sub
-        return Bodies([(n, sd, (m or {}).get("name", "")) for n, sd, m in asm_sub.bodies_of(w, w.asm)], asm_sub.looks_of(w, w.asm))
-    doc = w.doc
+        name = cfg_model.resolve(w.asm, cfg)
+        L, a = (cfg_model.assembly_in(w, name) if name and name != w.asm.cfg["active"] else (w, w.asm))
+        return tag_configs(Bodies([(n, sd, (m or {}).get("name", "")) for n, sd, m in asm_sub.bodies_of(L, a)], asm_sub.looks_of(L, a)), w.asm, cfg, name)
+    name = cfg_model.resolve(w.doc, cfg)
+    doc = cfg_model.part_in(w.doc, name) if name and name != w.doc.cfg["active"] else w.doc
     if getattr(doc, "solid", None) is None:
-        return Bodies()
+        return tag_configs(Bodies(), w.doc, cfg, name)
     nm = os.path.splitext(os.path.basename(w.path))[0] if getattr(w, "path", None) else "Part"
-    return Bodies([(nm, doc.solid, (doc.material or {}).get("name", ""))], {nm: ml.explicit(doc.display)})
+    return tag_configs(Bodies([(nm, doc.solid, (doc.material or {}).get("name", ""))], {nm: ml.explicit(doc.display)}), w.doc, cfg, name)
 
 
-def load_bodies(path):
-    """Bodies of the file.  Needs a QApplication (the assembly is opened without showing it)."""
+def tag_configs(bodies, model, spec, name):
+    """What the Configuration box of Visualize needs, on the Bodies: .configs [(id, name)] of the model, .shown (the configuration the bodies are in), .applied ({"id", "name"} when the
+    project's choice `spec` was found and put in, else None), .gone (the stored choice, when the model no longer has it)."""
+    import cfg_model
+    bodies.configs, active = cfg_model.configs(model)
+    bodies.shown = name or active
+    bodies.applied = cfg_model.spec_of(model, name) if name else None
+    bodies.gone = spec if (spec and not name) else None
+    return bodies
+
+
+def load_bodies(path, cfg=None):
+    """Bodies of the file.  Needs a QApplication (the assembly is opened without showing it).  cfg: {"id", "name"} of the configuration to show (found by its id, then its name); a
+    configuration that is gone shows the model as saved (.gone says so)."""
+    import cfg_model
     low = path.lower()
     if low.endswith(".gpa"):
         import assembly
         import asm_sub
         w = assembly.AssemblyWindow(path, shell=None)
         try:
+            name = cfg_model.resolve(w.asm, cfg)
+            if name and name != w.asm.cfg["active"]:
+                w.asm.cfg_apply(name)
+                w.doc_memo.clear()
+                w.asm._cache.clear()
+                w.solve_all()
             out = Bodies([(n, s, (m or {}).get("name", "")) for n, s, m in asm_sub.bodies_of(w, w.asm)], asm_sub.looks_of(w, w.asm))
+            return tag_configs(out, w.asm, cfg, name)
         finally:
             w.deleteLater()
-        return out
     import pm_model as pm
     with open(path, "r", encoding="utf-8") as fh:
         doc = pm.Document.from_json(fh.read())
+    name = cfg_model.resolve(doc, cfg)
+    if name and name != doc.cfg["active"]:
+        doc.cfg_apply(name)
     doc.rebuild()
     if doc.solid is None:
-        return Bodies()
+        return tag_configs(Bodies(), doc, cfg, name)
     nm = os.path.splitext(os.path.basename(path))[0]
-    return Bodies([(nm, doc.solid, doc.material.get("name", ""))], {nm: ml.explicit(doc.display)})
+    return tag_configs(Bodies([(nm, doc.solid, doc.material.get("name", ""))], {nm: ml.explicit(doc.display)}), doc, cfg, name)
 
 
 def mesh_of(solid, tol=None):

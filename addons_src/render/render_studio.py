@@ -41,6 +41,7 @@ import ui_kit                                              # the program's share
 import vis_icons
 import vis_project as vp
 import render_scene as rs
+import cfg_model
 import unitctl
 
 StepPage = ui_kit.StepPage
@@ -414,6 +415,11 @@ class RenderStudio(QMainWindow):
         self.pending = None                                  # what the next redraw has to do: None (a whole scene) | "helpers" | "lights" | "scene"
         self.hold = 0                                        # above 0 while a slider is held: nothing is redrawn until it is let go
         self.queue = []                                      # what the Render button still has to do after the one that runs now
+        self.cfgs = []                                       # [(id, name)] of the configurations of the model (cfg_model.py); the box in the Scene step lists them
+        self.cfg_shown = None                                # the name of the configuration the bodies on screen are in
+        self.cfg_batch = None                                # "Render every configuration" is running: {"orig": the configuration to go back to}
+        self.cfg_prefix = ""                                 # while "Render every configuration" runs: the configuration the pictures are of (part of their file names)
+        self.cfg_gone = None                                 # the configuration the project chose that the model no longer has (said once when it is opened)
         self.helper_by_group = {}                            # group key -> the names of its actors (see draw_helpers)
         self.drag_keys = set()                               # the helper groups a drag has changed since they were last drawn
         self.drag_last = 0.0
@@ -514,9 +520,9 @@ class RenderStudio(QMainWindow):
         self.src_tab = w
         return w
 
-    def load_from_widget(self, w):
-        """The model of an open part / assembly tab as it is on screen now - saved or not."""
-        bodies = rs.bodies_from_widget(w)
+    def load_from_widget(self, w, cfg=None):
+        """The model of an open part / assembly tab as it is on screen now - saved or not (cfg: the configuration to show, see rs.load_bodies)."""
+        bodies = rs.bodies_from_widget(w, cfg)
         path = getattr(w, "path", None) or ""
         name = os.path.basename(path) if path else self.tab_name(w)
         snap = None if path else (w.asm.to_json() if hasattr(w, "asm") else w.doc.to_json())
@@ -538,7 +544,7 @@ class RenderStudio(QMainWindow):
         src = vp.source_file(folder, proj)
         if not os.path.exists(src):
             raise ValueError(f"the project's copy of the model is missing: {src}")
-        self.load_model(src)
+        self.load_model(src, proj.get("config"))
         self.orig_path = proj.get("orig") or None
         self.src_name = os.path.basename(self.orig_path or src)
         proj["source"] = src
@@ -571,7 +577,7 @@ class RenderStudio(QMainWindow):
     def merge_project(self, proj):
         base = self.proj
         for k, v in proj.items():
-            if k in ("appearance", "source_look", "look_over", "source"):
+            if k in ("appearance", "source_look", "look_over", "source", "config"):
                 continue                                      # the looks: what the part gives is read again, what was set here is carried (below)
             base[k] = {**base[k], **v} if isinstance(v, dict) and isinstance(base.get(k), dict) else v
         rs.carry_looks(base, proj, self.bodies)
@@ -604,10 +610,11 @@ class RenderStudio(QMainWindow):
         self.pull_from_controls()
         keep = (copy.deepcopy(self.proj), self.bodies, self.meshes, self.src_name, self.snapshot, self.orig_path)
         try:
+            want = keep[0].get("config")                      # the configuration chosen here stays (found by its id: a rename in the part is followed)
             if how == "tab":
-                self.load_from_widget(src)
+                self.load_from_widget(src, want)
             else:
-                self.load_model(src)
+                self.load_model(src, want)
                 self.orig_path = src
         except Exception as ex:
             self.proj, self.bodies, self.meshes, self.src_name, self.snapshot, self.orig_path = keep
@@ -619,7 +626,9 @@ class RenderStudio(QMainWindow):
         self.finish_open(keep_cam=True)
         self.dirty = True
         self.set_title()
-        self.statusBar().showMessage(f"Updated from {self.src_name}: {bodies_text(len(self.bodies))}. The looks, lights and cameras were kept.")
+        gone = self.cfg_gone
+        self.statusBar().showMessage(f"Updated from {self.src_name}: {bodies_text(len(self.bodies))}. The looks, lights and cameras were kept." + (
+            f" The configuration {gone.get('name')} is no longer in the model: it is shown as the model is." if gone else ""))
 
     @classmethod
     def open_file(cls, shell, path):
@@ -829,6 +838,8 @@ class RenderStudio(QMainWindow):
         self.a_prev = act(rm, "Still preview of the selected camera (fast)", lambda: self.start_render("preview"), "F5")
         self.a_sel = act(rm, "Render the selected camera", lambda: self.start_render("selected"), "F11")
         self.a_all = act(rm, "Render all cameras", lambda: self.start_render("all"), "F12")
+        self.a_cfgs = act(rm, "Render every configuration (the selected camera)", self.render_every_config)
+        self.a_cfgs.setEnabled(False)
         rm.addSeparator()
         self.a_vprev = act(rm, "Preview video (fast)", lambda: self.start_render("video_preview"))
         self.a_video = act(rm, "Render video", lambda: self.start_render("video"), "Ctrl+F12")
@@ -911,6 +922,14 @@ class RenderStudio(QMainWindow):
         self.src_lbl = QLabel("(nothing open)")
         self.src_lbl.setWordWrap(True)
         self.s_scene.form.addRow(self.src_lbl)
+        self.cfg_combo = QComboBox()
+        self.cfg_combo.setToolTip("Which configuration of the part or assembly is shown and rendered. It is kept in the project by the configuration's id, so a rename in the model is followed.\n"
+                                  "Update from original and the project's copy keep this choice.")
+        self.cfg_combo.activated.connect(lambda i: self.set_config(self.cfg_combo.itemText(i)))
+        self.cfg_lbl = QLabel("Configuration")
+        self.s_scene.form.addRow(self.cfg_lbl, self.cfg_combo)
+        self.cfg_lbl.hide()
+        self.cfg_combo.hide()
         self.up_combo = QComboBox()
         self.up_combo.addItems(["+Z", "-Z", "+Y", "-Y", "+X", "-X"])
         self.up_combo.setToolTip("Which direction of the model is UP.  The floor is flat, perpendicular to it.  Change it to stand the model on "
@@ -2313,16 +2332,18 @@ class RenderStudio(QMainWindow):
         self.update_scrub_info()
         self.draw_scene(reset=not keep_cam)
         self.set_title()
-        self.statusBar().showMessage(f"{self.src_name}: {bodies_text(len(self.bodies))}.")
+        gone = self.cfg_gone
+        self.statusBar().showMessage(f"{self.src_name}: {bodies_text(len(self.bodies))}." + (
+            f" The configuration {gone.get('name')} is no longer in the model: it is shown as the model is." if gone else ""))
         self.show_state()
 
-    def load_model(self, path):
+    def load_model(self, path, cfg=None):
         self.statusBar().showMessage(f"Reading {os.path.basename(path)}...")
         QApplication.processEvents()
-        self.set_bodies(rs.load_bodies(path), path)
+        self.set_bodies(rs.load_bodies(path, cfg), path)
         self.snapshot = None
 
-    def load_text_model(self, text, kind, name):
+    def load_text_model(self, text, kind, name, cfg=None):
         """The model whose JSON is `text` ("part" or "assembly", every part of an assembly inside it, as a Workbench block keeps it): it has no file and no original, so the project keeps
         the text as the model to copy."""
         ext = ".gpa" if kind == "assembly" else ".gpd"
@@ -2333,7 +2354,7 @@ class RenderStudio(QMainWindow):
                 f.write(text)
             self.statusBar().showMessage(f"Reading {name}...")
             QApplication.processEvents()
-            bodies = rs.load_bodies(p)
+            bodies = rs.load_bodies(p, cfg)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         self.set_bodies(bodies, "", name)
@@ -2364,7 +2385,8 @@ class RenderStudio(QMainWindow):
         and the spot light start again (they depend on the size and the bodies of the model); the project's copy is renewed at the next save.  -> True when it was taken."""
         self._block_loading = True
         try:
-            return self.import_model(lambda: self.load_text_model(text, kind, name), name)
+            want = (self.proj or {}).get("config")
+            return self.import_model(lambda: self.load_text_model(text, kind, name, want), name)
         finally:
             self._block_loading = False
 
@@ -2376,12 +2398,75 @@ class RenderStudio(QMainWindow):
         self.bodies, self.meshes = bodies, meshes
         self.proj = rs.new_project(bodies, meshes, path or "")
         self.proj["orig"] = path or ""
+        self.cfgs = list(getattr(bodies, "configs", []))
+        self.cfg_shown = getattr(bodies, "shown", None)
+        self.proj["config"] = getattr(bodies, "applied", None)         # the configuration chosen here ({"id", "name"}), None = the model as it is
+        self.cfg_gone = getattr(bodies, "gone", None)
         self.src_name = name or os.path.basename(path or "") or "model"
         self.refresh_source_label()
 
     def refresh_source_label(self):
         self.src_lbl.setText(f"<b>{self.src_name}</b><br>{bodies_text(len(self.bodies))}" if self.proj else "(nothing open)")
         self.refresh_bar()
+        self.refresh_cfg_box()
+
+    def refresh_cfg_box(self):
+        """The Configuration box of the Scene step: only for a model that has more than one; it shows the one the bodies on screen are in."""
+        names = [n for _i, n in self.cfgs]
+        many = self.proj is not None and len(names) > 1
+        self.cfg_combo.blockSignals(True)
+        self.cfg_combo.clear()
+        if many:
+            self.cfg_combo.addItems(names)
+            self.cfg_combo.setCurrentText(self.cfg_shown if self.cfg_shown in names else names[0])
+        self.cfg_combo.blockSignals(False)
+        self.cfg_lbl.setVisible(many)
+        self.cfg_combo.setVisible(many)
+        a = getattr(self, "a_cfgs", None)
+        if a is not None:
+            a.setEnabled(many and not self.busy)
+
+    def read_in_config(self, spec):
+        """Reads the model again from where it is shown from (the open tab, the block's text, or the project's own copy), in the configuration `spec` ({"id", "name"}; None = as the model is)."""
+        w = self.src_tab if self.alive(self.src_tab) else None
+        if w is not None:
+            self.load_from_widget(w, spec)
+        elif self.snapshot:
+            self.load_text_model(self.snapshot, "assembly" if self.snapshot_ext == ".gpa" else "part", self.src_name, spec)
+        else:
+            self.load_model(self.proj["source"], spec)
+
+    def set_config(self, name, quiet=False):
+        """Shows the model in configuration `name` (None = as the model is): the bodies are read again; the looks, lights and cameras stay, like Update from original.  The choice is
+        kept in the project by the configuration's id.  -> True when it was taken."""
+        if self.proj is None or self.busy:
+            return False
+        spec = next(({"id": i, "name": n} for i, n in self.cfgs if n == name), None) if name else None
+        if name and spec is None:
+            return False
+        if not quiet and spec is not None and spec == self.proj.get("config") and name == self.cfg_shown:
+            return True                                             # already shown, and already the project's choice
+        self.pull_from_controls()
+        keep = (copy.deepcopy(self.proj), self.bodies, self.meshes, self.src_name, self.snapshot, self.orig_path, self.src_tab, self.cfgs, self.cfg_shown, self.snapshot_ext)
+        try:
+            self.read_in_config(spec)
+        except Exception as ex:                                     # noqa: BLE001 - nothing changes
+            (self.proj, self.bodies, self.meshes, self.src_name, self.snapshot, self.orig_path, self.src_tab, self.cfgs, self.cfg_shown, self.snapshot_ext) = keep
+            self.refresh_source_label()
+            QMessageBox.warning(self, "Configuration", f"Could not show the configuration {name}: {ex}")
+            return False
+        old = keep[0]
+        self.merge_project(old)
+        for n, o in (old.get("look_over") or {}).items():           # the looks set for a body that this configuration does not have wait for the one that does
+            if o and n not in self.proj.get("look_over", {}):
+                self.proj.setdefault("look_over", {})[n] = o
+        self.src_name, self.orig_path, self.src_tab = keep[3], keep[5], keep[6]
+        self.finish_open(keep_cam=True)
+        self.dirty = True
+        self.set_title()
+        if not quiet:
+            self.statusBar().showMessage(f"{self.src_name} in the configuration {self.cfg_shown}: {bodies_text(len(self.bodies))}. The looks, lights and cameras were kept.")
+        return True
 
     def source_text(self):
         """(JSON text, original path) of the model to copy into a project: the open tab as it is now, else the file."""
@@ -2930,6 +3015,56 @@ class RenderStudio(QMainWindow):
             self.play_toggle(self.play_dir)
         else:
             self.scrub_to(u)
+
+    def run_queue(self):
+        """The next job of the queue: a render, or (mode "config") the model in another configuration, or ("done") the end of Render every configuration."""
+        while self.queue:
+            if self.cfg_batch is not None:                        # (the pictures of the render that just ended are counted before the next one clears them)
+                self.cfg_batch["pics"] = self.cfg_batch.get("pics", 0) + len(self.results_new)
+                self.results_new = []
+            mode, nm = self.queue.pop(0)
+            if mode == "config":
+                if not self.set_config(nm, quiet=True):
+                    self.queue = []
+                    self.end_batch()
+                    return
+                self.cfg_prefix = nm or ""
+                continue
+            if mode == "done":
+                n = (self.cfg_batch or {}).get("pics", 0)
+                self.end_batch()
+                self.statusBar().showMessage(f"Done: {n} picture{'s' if n != 1 else ''}, one for each configuration, saved in {self.run_folder}")
+                return
+            self.start_render(mode, nm)
+            if not self.busy:                                 # it did not start (a message said why)
+                self.queue = []
+                self.end_batch()
+            return
+
+    def end_batch(self):
+        """Render every configuration is over (or stopped): the model goes back to the configuration it was in, and the pictures' names lose the configuration."""
+        b, self.cfg_batch, self.cfg_prefix = self.cfg_batch, None, ""
+        if b is not None:
+            self.set_config(b["orig"], quiet=True)
+            self.dirty = b["dirty"]                                 # (looking at every configuration changed nothing in the project)
+            self.set_title()
+
+    def render_every_config(self):
+        """One picture from the selected camera for each configuration of the model: <name>_<configuration>_<camera>."""
+        if self.proj is None or self.busy or len(self.cfgs) < 2:
+            return
+        self.pull_from_controls()
+        if not (0 <= self.cur_cam < len(self.proj["cameras"])):
+            QMessageBox.information(self, "Render", "Select a camera in the Cameras list first: every configuration is rendered from it.")
+            return
+        cur = self.proj.get("config")
+        self.cfg_batch = {"orig": cur["name"] if cur and any(n == cur["name"] for _i, n in self.cfgs) else None, "dirty": self.dirty}
+        jobs = []
+        for _i, n in list(self.cfgs):
+            jobs += [("config", n), ("selected", None)]
+        self.queue = jobs + [("done", None)]
+        self.results_new = []
+        self.run_queue()
 
     def render_clicked(self):
         """The Render button: the pictures of the ticked cameras, then the video, as ticked under Render items."""
@@ -3633,6 +3768,8 @@ class RenderStudio(QMainWindow):
                 folder = self.out_folder()
                 if not folder:
                     return
+        if self.cfg_prefix and mode not in ("preview", "video_preview"):        # "Render every configuration": <name>_<configuration>_<camera>
+            prefix = (prefix + "_" if prefix else "") + cfg_model.clean_name(self.cfg_prefix)
         sc_dir = os.path.join(self.tmp, "scene")
         sc = rs.scene_for_render(p_use, self.bodies, self.meshes, sc_dir, over)
         sc["prefix"] = (prefix + "_") if prefix and not prefix.endswith("_") else prefix
@@ -3717,11 +3854,11 @@ class RenderStudio(QMainWindow):
         if not ok and not self.stop_asked:
             self.log.appendPlainText("(the renderer stopped; if the text above does not explain it, please report it together with this log)")
             self.log_btn.setChecked(True)                    # the reason is in the log: show it
-        if ok and not self.stop_asked and self.queue:        # the Render button had more to do (pictures, then the video): the next one starts
-            mode, nm = self.queue.pop(0)
-            QTimer.singleShot(0, lambda: self.start_render(mode, nm))
+        if ok and not self.stop_asked and self.queue:        # the Render button had more to do (pictures, then the video; the next configuration): the next one starts
+            QTimer.singleShot(0, self.run_queue)
         else:
             self.queue = []
+            self.end_batch()
 
     def stop_render(self):
         if self.proc is None:
@@ -3752,6 +3889,7 @@ class RenderStudio(QMainWindow):
         self.a_stop.setEnabled(on)
         for a in (self.a_prev, self.a_sel, self.a_all, self.a_vprev, self.a_video):
             a.setEnabled(not on)
+        self.a_cfgs.setEnabled(not on and self.proj is not None and len(self.cfgs) > 1)
 
     def add_result(self, path):
         self.results.append(path)
