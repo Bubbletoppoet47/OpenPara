@@ -56,6 +56,20 @@ Ian's words (12:23): the cameras were "just like little polygons" and the sun "j
 - **As before:** positions, aim, field of view, the selection colours, the green video path, never pickable, hidden in Preview. Nothing is drawn for a light or a camera that is switched off.
 - Option C (the same things as thin line symbols, with the sun as a disc with ray stubs) was not chosen; its builders were scratch code and are not in the repository.
 
+## The ribbon, Cameras and Render pages simplified (`VIS-4`)
+
+**Status:** approved by Ian 2026-12-13 20:45 after two rounds of mock-ups, built (`eebf385`). Ian's words (20:23): "we've overcomplicated the visualize node a little bit", no numbers and no arrows between the steps ("we should already give it that natural flow"), a button that just says what it does, "a lot of button clutter" in Cameras, and Previs and Preview as "its own ribbon buttons" so it is easy to switch between the two; at 20:45 the Render button at the bottom and no explanation under each heading ("going into the appearance ribbon gives you enough context"); at 20:49 "Render items" instead of "What to render".
+
+- **Ribbon:** Scene, Appearance, Sun and sky, Spot light, Floor, Cameras | Previs, Preview | Render. No numbers, no arrows; thin dividers between the three groups. Previs and Preview are lit (teal) while they are the mode; Preview shows its settings page, Previs leaves the side panel on the step it was.
+- **Pages:** a heading and the controls, no explanation line. Hints that tell how to do something stay.
+- **Appearance:** the last button is **Restore original**.
+- **Cameras:** list with + (From the current view, or a standard view), x, up, down, ... (Export cameras, Import cameras) beside it; under it Look through and Set from current view; Camera details (position, looks at, field of view) and Video path are folds, closed at first.
+- **Render:** Render items, video file, size, quality, samples, exposure, background, file name and folder, then the big **Render** button, the progress bar with Stop, the last picture with Open, and the log.
+- **Scope:** only Visualize loses the arrows and numbers; the other windows with a ribbon (simulation windows, Fencing Generator) keep them until Ian says otherwise.
+- **The renderer:** the render process imports mitsuba from the add-on's own `site/` folder (`render_core.use_addon_packages`). This was the "No module named 'mitsuba'" error.
+
+Where: `ui_kit.py` (`StepRibbon` `arrows`, `add_mode`, `add_gap`, `set_mode_lit`, `Fold`), `addons_src/render/` (`render_studio.py`, `render_core.py`, `vis_icons.py`, `vis_guide.py`). Tests: `test_visualize_process.py` (new), `test_visualize_studio.py`, `test_visualize_look.py`.
+
 ## Where the build is
 
 Not started. When approved it is built in steps, each with its own item (VIS-1 *Fixed when*). CPL-5 (remove the auto-turn) does not wait for this.
