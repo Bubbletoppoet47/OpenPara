@@ -95,3 +95,12 @@ Oval tube, hex bar, zee, lipped channel (purlin), V-slot, strut channel, slotted
 `5-built-tube-and-pipe.png`, `6-built-t-slot-with-detail.png`, `7-built-structural.png`: the profile box as built (offscreen, on a Linux machine). `8-t-slot-sections.png`: the eleven T-slot sections as first drawn (TRS-5); `9-t-slot-now-and-new.png`, `9-t-slot-over-the-drawings.png`, `10-t-slot-cards.png`: the parallel-web sections (TRS-9).
 
 `11-crimped-end.png`, `12-crimped-truss-bay.png`: the crimped end and a truss bay with a crimped vertical and diagonal, as shown to Ian (09:24, scratch code, inches); `13-crimp-loft-only-options.png`, `14-crimp-bay-options-A-and-B.png`: the straight piece after the loft against options A and B (09:31); `15-crimped-ends-member-form.png`: the Member form with Crimped ends ticked (offscreen, as built).
+
+## Members that survive save and reload (TRS-12)
+
+Asked for by Ian, Mon 2026-12-14 11:15 ("4 rails in the truss generator, 3 in the assembly"). A member can be valid in memory and come back from its saved BREP text with one edge that no longer fits its face; the part loader refused it and the assembly skipped the part in silence.
+
+- **Truss Generator:** every freshly built member is saved and read back once (`exchange.storable`); only if that fails it is repaired (`ShapeFix_Shape`), and kept only if the repaired copy reads back valid. Otherwise the member is red in the list with the reason and left out of the exports and the assembly.
+- **Part loader:** `run_imported` repairs a stored shape before refusing it.
+- **Assembly:** a part with no shape is marked red in the tree, a sub-assembly says "9 of 10 parts drawn" and lists the part and why under *Parts inside*, and the status bar says it (`16-trs12-assembly-says-what-it-cannot-draw.png`; the part is broken on purpose in the picture, offscreen on a Linux machine).
+- Test: `test_truss_reload.py` with `test_data/truss_four_rail` (Ian's sketch and project). Limit: TRS-13.

@@ -111,6 +111,14 @@ Where: `addons_src/render/vis_glyphs.py` (new: the geometry, no Qt), `vis_move.p
 
 Where: `addons_src/render/render_studio.py` (all six; the redraw scheduler, `PLACES`, `zone_offset`, `SharpOverlay`, the Render items queue), `render_scene.py` (new-project defaults), `vis_guide.py` (the guide text). Tests: `test_visualize_speed.py` (new; `OPARA_TEST_GL=1` under `xvfb-run` also checks the sharp picture), `test_visualize_studio.py`.
 
+## Quality: Custom, and no samples limit (`VIS-7`)
+
+Asked for by Ian, Mon 2026-12-14 10:54 and 11:31; the mock-up `14-vis7-custom-quality.png` (Quality as it is, and with the Custom entry) was shown to him first.
+
+- **Custom** is the last entry of *Quality*. It is chosen by itself when the number in *Samples per pixel* is not a preset; a preset sets the number; Custom leaves the number alone; opening a project with a non-preset number shows Custom.
+- **No limit of ours:** the box goes to 2,147,483,647 (a spin box's largest). The renderer renders passes of at most 32 samples and averages them; the quick previews keep their own 16 and 24 samples.
+- Where: `addons_src/render/render_studio.py` (`QUALITY`, `MAX_SPP`, `quality_of`, `quality_changed`, `spp_changed`), `vis_guide.py`. Test: `test_visualize_speed.py` section 8.
+
 ## Where the build is
 
 Not started. When approved it is built in steps, each with its own item (VIS-1 *Fixed when*). CPL-5 (remove the auto-turn) does not wait for this.
