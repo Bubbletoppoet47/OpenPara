@@ -70,6 +70,27 @@ Ian's words (12:23): the cameras were "just like little polygons" and the sun "j
 
 Where: `ui_kit.py` (`StepRibbon` `arrows`, `add_mode`, `add_gap`, `set_mode_lit`, `Fold`), `addons_src/render/` (`render_studio.py`, `render_core.py`, `vis_icons.py`, `vis_guide.py`). Tests: `test_visualize_process.py` (new), `test_visualize_studio.py`, `test_visualize_look.py`.
 
+## The Previs viewport in the Blender Light look, with move handles (`VIS-5`)
+
+**Status:** approved by Ian 2026-12-13 21:57 (option B, "Blender Light", with the same kind of icons as Blender) and 22:06 ("Let's go ahead and run it ... test it inside of your environment ... push to dev"). Built after the mock-ups below; the code commit is in `../../ISSUES.md`. Ian's asks (21:41): a viewport that looks and works more like Blender's, cameras and lights moved by dragging with X / Y / Z locks, a target lock (the camera swings round its target) against no lock (camera and aim move together), and no dots on the projection or the spot light's cone.
+
+| Picture | What it shows |
+|---|---|
+| `8-previs-blender-light.png` | The approved mock-up (drawn with scratch code before the build). |
+| `9-previs-built.png` | The built window: the real studio's helper drawing, drawn offscreen onto the window. |
+| `10-previs-move-and-target-lock.png` | The mock-up of a drag with handles, the X / Y / Z lock and the target lock. |
+
+- **Look:** a light grey-blue gradient background, a ground grid on the plane across the up axis (its step is 1, 2 or 5 times a power of ten, about an eighth of the model's diagonal; it fades out in four bands; the world axes are drawn in colour), and Blender's axis colours (X red, Y green, Z blue). Unselected glyphs are dark, the selected one is orange.
+- **Glyphs (as Blender's defaults, drawn from memory):** a camera is a pyramid with its frame and the up triangle (filled when selected); a light is a ring with a dot; a spot light has its cone with an end ring, a soft-edge ring, two outline lines, an axis and a dashed line to the ground; the sun is a ring with 12 rays, a direction line and a ground line; a target is a plain-axes cross with a dashed line to its camera.
+- **Dots:** `pv.PolyData(points)` gives every point a vertex cell, and the view drew those as dots on the cone and the video path. Every line mesh is now built from points and lines only (`vis_glyphs.polyline`); `test_visualize_markers.py` fails for any mesh with a vertex cell.
+- **Move:** the Move button in the corner of the view (on at first). Clicking a camera, target, spot light or sun selects it and shows its ribbon page; the handles appear on the selected one. The handles are Blender's: three arrows, three plane squares and a centre circle, drawn in a second layer over the model (so the model never hides them) and about the same size on the screen at any zoom. A left drag on an arrow moves along that axis, on a square in that plane, on the circle freely; a left drag on the glyph itself moves it freely in the view plane (and selects it). **X, Y or Z held** locks the drag to that axis while the key is held; **Esc** cancels the drag and puts everything back. A drag starts after 4 px, as in the assembly.
+- **Target lock** (the button beside Move, and a box in Camera details; one per camera, on at first and saved in the project): locked, dragging the camera swings it round its fixed target and dragging the target turns the camera; unlocked, the camera and its aim move together, no target cross is drawn and the label says "(free)". A spot light: dragging the lamp keeps its aim; its aim point is dragged when the spot light is selected. The sun can be picked but not moved: its place comes from the date, time and place.
+- **Not offered:** no handles with Move off, in Preview, while looking through a camera or the video path, or for a spot light that is switched off. The axis gizmo (top right), the hint line and the axis note are display only; a click on the gizmo does nothing.
+- **As before:** the mouse is the part window's (middle drag turns, wheel zooms); a left drag on nothing moves nothing. The render ignores the lock.
+- **Seen only headless:** the cloud has no graphics card, so the real 3D view could not draw; the window picture is the studio's own helper meshes drawn offscreen and laid over the window. The mouse code ran with synthetic Qt events, not a real mouse, and nothing was seen on Ian's Windows screen.
+
+Where: `addons_src/render/vis_glyphs.py` (new: the geometry, no Qt), `vis_move.py` (new: picking, the drag maths, the second layer and the mouse hook), `render_studio.py` (state, drawing, the window's drag methods). Tests: `test_visualize_markers.py` (rewritten for the new builders), `test_visualize_move.py` (new).
+
 ## Where the build is
 
 Not started. When approved it is built in steps, each with its own item (VIS-1 *Fixed when*). CPL-5 (remove the auto-turn) does not wait for this.
