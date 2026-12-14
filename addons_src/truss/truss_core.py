@@ -30,6 +30,7 @@ import json
 import math
 import re
 
+import cfg_ids
 import profile_lib as pl
 
 SKETCH_FILE = "sketch.gpd"
@@ -1681,6 +1682,12 @@ def export(project, source, folder, configs=None, step=True, stl=True, unit=None
     return out, written, errors
 
 
+def _config_ids(builts):
+    """{configuration name: its stable id} in the sketch the builts were made from (cfg_ids.py)."""
+    b = next(iter(builts.values()), None)
+    return cfg_ids.ids_of(b.source.doc.cfg) if b is not None else {}
+
+
 def _member_document(m, nm, configs, builts, present):
     """The part (a pm_model Document) of one member: one solid per configuration it is in, the same configurations as the truss."""
     import exchange as ex
@@ -1697,8 +1704,10 @@ def _member_document(m, nm, configs, builts, present):
     d.cfg["names"] = [configs[0]]
     d.cfg["active"] = configs[0]
     d.cfg["cells"] = {configs[0]: {}}
+    d.cfg.pop("ids", None)
     for c in configs[1:]:
         d.cfg_add(c)
+    cfg_ids.set_ids(d.cfg, _config_ids(builts))                    # the same ids as the sketch's configurations: a rename in the part is found again by them
     d.cfg["cols"] = [f"s:{fid}" for fid in fids.values()]
     for c in configs:
         d.cfg["cells"][c] = {f"s:{fids[k]}": (k != c) for k in present}      # only this configuration's solid is switched on
@@ -1729,8 +1738,10 @@ def _configured_assembly(project, builts, files, place_part):
     a.cfg["names"] = [configs[0]]
     a.cfg["active"] = configs[0]
     a.cfg["cells"] = {configs[0]: {}}
+    a.cfg.pop("ids", None)
     for c in configs[1:]:
         a.cfg_add(c)
+    cfg_ids.set_ids(a.cfg, _config_ids(builts))
     a.cfg["cols"] = []
     for mid, (comp, present) in comps.items():
         a.cfg["cols"] += [f"c:{comp['id']}", f"x:{comp['id']}"]
@@ -1817,7 +1828,8 @@ def load(folder):
 
 def reload_sketch(project, folder):
     """Read sketch.gpd again (after it was edited and saved): the members, joints and profiles stay.  Returns what changed:
-    {"new_configs": [...], "gone_configs": [...], "missing_lines": [member names whose sketch line is no longer there], "new_members": [ids of the members made for new lines]}."""
+    {"new_configs": [...], "gone_configs": [...], "missing_lines": [member names whose sketch line is no longer there], "new_members": [ids of the members made for new lines],
+    "renamed_configs": [(old name, new name)] of the configurations the part renamed: they keep their id, so they are the same configuration here}."""
     import os
     sk = project.get("sketch")
     path = os.path.join(folder, (sk or {}).get("file") or SKETCH_FILE)
@@ -1839,7 +1851,13 @@ def reload_sketch_text(project, text):
         for m in [m for m in project["members"] if any(str(m["line"]).startswith(f"s{i}_") for i in gone)]:
             remove_member(project, m["id"])
     new = SketchSource(text, sk["sid"], project_more(project), project_frame(project))
-    before = old.configs() if old else []
+    ren = cfg_ids.renames(old.doc.cfg, new.doc.cfg) if old else {}
+    for key in ("names", "place"):                                                       # a configuration the part renamed is the same configuration here
+        if ren and isinstance(project.get(key), dict):
+            moved = cfg_ids.rename_keys(project[key], ren)
+            project[key].clear()
+            project[key].update(moved)
+    before = [ren.get(c, c) for c in old.configs()] if old else []
     after = new.configs()
     missing = []
     for m in project["members"]:
@@ -1848,7 +1866,8 @@ def reload_sketch_text(project, text):
     old_ids = set(sketch_line_ids(old)) if old else set()
     sk["doc"] = text
     made = sync_members(project, new, only=set(sketch_line_ids(new)) - old_ids)          # a line that was added to the sketch is a member too
-    return {"new_configs": [c for c in after if c not in before], "gone_configs": [c for c in before if c not in after], "missing_lines": missing, "new_members": made}
+    return {"new_configs": [c for c in after if c not in before], "gone_configs": [c for c in before if c not in after], "missing_lines": missing, "new_members": made,
+            "renamed_configs": sorted(ren.items())}
 
 
 def sketch_ids(text):

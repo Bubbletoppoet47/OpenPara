@@ -20,6 +20,7 @@ import numpy as np
 from build123d import Align, Axis, Box, Compound, Edge, Face, Location, Matrix, Plane, PositionMode, Transition, Vector, Wire, extrude, loft, revolve, sweep
 from OCP.gp import gp_Trsf
 
+import cfg_ids
 import naming as nmg
 import naming_tool as nmt
 import refgeo
@@ -1846,6 +1847,10 @@ class Document:
         if name in offs:                                     # (a file from before this was kept leaves the labels where they are)
             self.apply_label_offsets(offs[name])
 
+    def cfg_ids(self):
+        """{configuration name: its stable id} (cfg_ids.py)."""
+        return cfg_ids.ids_of(self.cfg)
+
     def cfg_add(self, name, copy_of=None):
         name = name.strip()
         if not name or name in self.cfg["names"]:
@@ -1853,6 +1858,7 @@ class Document:
         self.cfg_capture()
         src = copy_of or self.cfg["active"]
         self.cfg["names"].append(name)
+        cfg_ids.add(self.cfg, name)                          # a new configuration has an id of its own (a copy of one is not the same configuration)
         self.cfg["cells"][name] = dict(self.cfg["cells"].get(src, {}))
         offs = self.cfg.setdefault("offs", {})
         offs[name] = copy.deepcopy(offs.get(src, {}))
@@ -1862,6 +1868,7 @@ class Document:
             raise ModelError("a part needs at least one configuration")
         if name == self.cfg["active"]:
             self.cfg_apply(next(n for n in self.cfg["names"] if n != name))
+        cfg_ids.drop(self.cfg, name)
         self.cfg["names"].remove(name)
         self.cfg["cells"].pop(name, None)
         self.cfg.get("offs", {}).pop(name, None)
@@ -1871,6 +1878,8 @@ class Document:
         if not new or (new in self.cfg["names"] and new != name):
             raise ModelError("that configuration name is empty or already used")
         i = self.cfg["names"].index(name)
+        if new != name:
+            cfg_ids.move(self.cfg, name, new)                # the id stays: whatever follows this configuration follows the new name
         self.cfg["names"][i] = new
         self.cfg["cells"][new] = self.cfg["cells"].pop(name, {})
         if "offs" in self.cfg:

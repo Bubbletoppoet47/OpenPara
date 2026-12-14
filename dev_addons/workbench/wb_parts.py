@@ -266,7 +266,11 @@ class AssemblyAdapter(DocAdapter):
         obj = node.data.get(self.key)
         if obj is None:
             return None
-        if al.pull(obj.get("parts") or {}, link_sources_of(tab, node)):
+        ren = {}
+        if al.pull(obj.get("parts") or {}, link_sources_of(tab, node), ren):
+            if ren:                                              # a configuration the part renamed: the components (and the table's rows) that use it keep using it
+                import asm_model as am
+                al.follow(obj.get("components") or [], obj.get("cfg") or {}, ren, lambda c: am.embed_key(c["path"]) if am.is_embedded(c.get("path", "")) else None)
             st = tab.node_state.get(node.id)
             if st and "base" in st:                              # it was opened once: its file and the state it was read at are what the data is now (else the next reading takes the old file)
                 self.materialize(tab, node)

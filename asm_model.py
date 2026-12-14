@@ -15,6 +15,7 @@ import os
 
 import numpy as np
 
+import cfg_ids
 import naming as nmg
 import refgeo
 
@@ -407,6 +408,7 @@ class Assembly:
         self.refgeo_fn = None              # function(component) -> {feature id: entity} reference planes / axes of its part
         self.part_cfg_fn = None            # function(component) -> name of the configuration its part is in now
         self.part_cfgs_fn = None           # function(component) -> [configuration names of its part]
+        self.part_cfg_ids_fn = None        # function(component) -> {configuration name: stable id} of its part (cfg_ids.py)
         self.params = {}                   # the assembly's own globals: name -> formula (lengths held in mm)
         self.param_kinds = {}              # name -> "number" / "angle" (a length when absent)
         self.values = {}                   # evaluated globals
@@ -1326,6 +1328,11 @@ def _cfg_write(self, key, val):
             c["suppressed"] = bool(val)
         else:
             c["config"] = str(val)
+            cid = (self.part_cfg_ids_fn(c) or {}).get(c["config"]) if self.part_cfg_ids_fn else None
+            if cid:                                          # the id of that configuration of the part: a rename in the part is found again by it
+                c["config_id"] = cid
+            else:
+                c.pop("config_id", None)
     elif kind in ("m", "v"):
         m = self.mate(rest)
         if m is None:
@@ -1388,6 +1395,11 @@ def _cfg_capture(self):
             row[key] = v
 
 
+def _cfg_ids(self):
+    """{configuration name: its stable id} (cfg_ids.py)."""
+    return cfg_ids.ids_of(self.cfg)
+
+
 def _cfg_snapshot(self):
     self.cfg_capture()
     return self.cfg
@@ -1410,6 +1422,7 @@ def _cfg_add(self, name, copy_of=None):
         raise MateError("that configuration name is empty or already used")
     self.cfg_capture()
     self.cfg["names"].append(name)
+    cfg_ids.add(self.cfg, name)
     self.cfg["cells"][name] = dict(self.cfg["cells"].get(copy_of or self.cfg["active"], {}))
 
 
@@ -1418,6 +1431,7 @@ def _cfg_delete(self, name):
         raise MateError("an assembly needs at least one configuration")
     if name == self.cfg["active"]:
         self.cfg_apply(next(n for n in self.cfg["names"] if n != name))
+    cfg_ids.drop(self.cfg, name)
     self.cfg["names"].remove(name)
     self.cfg["cells"].pop(name, None)
 
@@ -1426,6 +1440,8 @@ def _cfg_rename(self, name, new):
     new = new.strip()
     if not new or (new in self.cfg["names"] and new != name):
         raise MateError("that configuration name is empty or already used")
+    if new != name:
+        cfg_ids.move(self.cfg, name, new)
     self.cfg["names"][self.cfg["names"].index(name)] = new
     self.cfg["cells"][new] = self.cfg["cells"].pop(name, {})
     if self.cfg["active"] == name:
@@ -1457,6 +1473,6 @@ def _cfg_set_cell(self, name, key, val):
         self.cfg_write(key, val)
 
 
-for _f in (_cfg_read, _cfg_write, _cfg_label, _cfg_candidates, _cfg_capture, _cfg_snapshot, _cfg_apply, _cfg_add, _cfg_delete,
+for _f in (_cfg_read, _cfg_write, _cfg_label, _cfg_candidates, _cfg_capture, _cfg_ids, _cfg_snapshot, _cfg_apply, _cfg_add, _cfg_delete,
            _cfg_rename, _cfg_add_col, _cfg_del_col, _cfg_set_cell):
     setattr(Assembly, _f.__name__[1:], _f)

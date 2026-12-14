@@ -1833,7 +1833,7 @@ class TrussTab(QWidget):
             self.dirty = False
         else:
             self.touch()
-        self.config = None if rep.get("first") else self.config
+        self.config = None if rep.get("first") else dict(rep.get("renamed_configs") or []).get(self.config, self.config)
         self.load_source()
         if rep.get("first") or not self.current_member():
             self.sel_member = self.sel_line = None
@@ -1851,6 +1851,8 @@ class TrussTab(QWidget):
         bits = []
         if rep["new_configs"]:
             bits.append("new configurations: " + ", ".join(rep["new_configs"]))
+        if rep.get("renamed_configs"):
+            bits.append("renamed in the sketch: " + ", ".join(f"{a} to {b}" for a, b in rep["renamed_configs"]))
         if rep["gone_configs"]:
             bits.append("configurations no longer in the sketch: " + ", ".join(rep["gone_configs"]))
         if rep.get("new_members"):
@@ -1880,8 +1882,9 @@ class TrussTab(QWidget):
             rep = tc.reload_sketch(self.p, self.path)
         except Exception as ex:
             return self.say(f"The sketch could not be read: {ex}")
-        if rep.get("new_members"):
+        if rep.get("new_members") or rep.get("renamed_configs"):
             self.touch()
+        self.config = dict(rep.get("renamed_configs") or []).get(self.config, self.config)
         self.load_source()
         self.refresh_all()
         self.say(self.refresh_report(rep))

@@ -8,13 +8,17 @@ holds the originals gives (only the originals that are wired to this assembly: a
   linked(parts)              {key: link id} of every linked entry
   stale(parts, sources)      [key] of the linked entries whose original is not what the copy is
   lost(parts, sources)       [key] of the linked entries whose original is not in `sources` (deleted, or no longer wired)
-  pull(parts, sources)       the copies become what the originals are now; -> [key] of the entries that changed
+  pull(parts, sources, renames=None)    the copies become what the originals are now; -> [key] of the entries that changed.  renames: a dict that is filled with
+                             {key: {old configuration name: new name}} of the configurations the original renamed (they keep their id, cfg_ids.py)
+  follow(components, cfg, renames, key_of)   the configuration choices of the components follow those renames: their "config" and the "c:<component id>" cells of the table
   strip(parts)               every link removed (a file written out on its own has no use for them)
   signature(parts, sources, keys)   a short text of what the originals of `keys` are now: the same text means nothing changed
 """
 import copy
 import hashlib
 import json
+
+import cfg_ids
 
 LINK = "link"
 
@@ -40,13 +44,41 @@ def lost(parts, sources):
     return [k for k, lid in linked(parts).items() if lid not in sources]
 
 
-def pull(parts, sources):
+def pull(parts, sources, renames=None):
     out = []
     for k in stale(parts, sources):
         ent = parts[k]
-        ent[field_of(ent)] = copy.deepcopy(sources[ent[LINK]])
+        f = field_of(ent)
+        new = copy.deepcopy(sources[ent[LINK]])
+        if renames is not None:
+            ren = cfg_ids.renames((ent.get(f) or {}).get("cfg") or {}, (new or {}).get("cfg") or {})
+            if ren:
+                renames[k] = ren
+        ent[f] = new
         out.append(k)
     return out
+
+
+def follow(components, cfg, renames, key_of):
+    """The components that use a renewed part keep the configuration they were in when the part renamed it.  key_of(component) -> the key of the part entry the component uses
+    (None when it uses none).  -> the number of names changed."""
+    n = 0
+    by_comp = {}
+    for c in components:
+        ren = renames.get(key_of(c))
+        if not ren:
+            continue
+        by_comp[c["id"]] = ren
+        if c.get("config") in ren:
+            c["config"] = ren[c["config"]]
+            n += 1
+    for row in ((cfg or {}).get("cells") or {}).values():
+        for col, v in list(row.items()):
+            ren = by_comp.get(col[2:]) if col.startswith("c:") else None
+            if ren and v in ren:
+                row[col] = ren[v]
+                n += 1
+    return n
 
 
 def strip(parts):

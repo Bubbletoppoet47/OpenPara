@@ -27,6 +27,7 @@ import asm_measure
 import asm_model as am
 import asm_refs
 import asm_sub
+import cfg_ids
 import config_panels
 import material_look
 import mini_tree
@@ -474,6 +475,7 @@ class AssemblyWindow(QMainWindow):
         a.refgeo_fn = lambda c: (lambda d: d.refgeo if d is not None else {})(self.part_doc(c))
         a.part_cfg_fn = lambda c: (lambda d: d.cfg["active"] if d is not None else None)(self.part_base(c))
         a.part_cfgs_fn = lambda c: (lambda d: list(d.cfg["names"]) if d is not None else [])(self.part_base(c))
+        a.part_cfg_ids_fn = lambda c: (lambda d: cfg_ids.ids_of(d.cfg) if d is not None else {})(self.part_base(c))
 
     def embedded_base(self, c):
         """The Document of a component that lives inside the assembly file (asm_embed.py): built from the stored copy, or the live Document of the tab it is being edited in."""
@@ -539,20 +541,20 @@ class AssemblyWindow(QMainWindow):
         """The Document of a component in the configuration the component asks for."""
         if c.get("derived"):
             c = self.asm.root(c) or c
-        key = (c["path"], c.get("config"))
+        key = (c["path"], c.get("config"), c.get("config_id"))
         if key in self.doc_memo:
             return self.doc_memo[key]
         if c["path"].lower().endswith(".gpa") and am.is_embedded(c["path"]):
             ent = self.asm.parts.get(am.embed_key(c["path"]))
             try:
-                doc = asm_sub.sub_doc(self, c["path"], c.get("config"), text=json.dumps(ent["asm"])) if ent is not None else None
+                doc = asm_sub.sub_doc(self, c["path"], c.get("config"), text=json.dumps(ent["asm"]), cfg_id=c.get("config_id")) if ent is not None else None
             except asm_sub.SubLoop:
                 doc = None
             self.doc_memo[key] = doc
             return doc
         if c["path"].lower().endswith(".gpa"):
             try:
-                doc = asm_sub.sub_doc(self, self.abs(c["path"]), c.get("config"))
+                doc = asm_sub.sub_doc(self, self.abs(c["path"]), c.get("config"), cfg_id=c.get("config_id"))
             except asm_sub.SubLoop:
                 if hasattr(self, "stack"):
                     raise
@@ -562,6 +564,8 @@ class AssemblyWindow(QMainWindow):
         base = self.part_base(c)
         doc = base
         cfg = c.get("config")
+        if base is not None:                                 # the configuration is found by its id first (a rename in the part leaves the id), then by its name
+            cfg = cfg_ids.name_of(base.cfg, c.get("config_id")) or cfg
         if base is not None and cfg and cfg in base.cfg["names"] and cfg != base.cfg["active"]:
             try:
                 doc = base.copy()
@@ -1887,7 +1891,10 @@ class AssemblyWindow(QMainWindow):
                 self._link_declined = sig
                 return False
         self.snapshot()
-        done = al.pull(parts, src)
+        ren = {}
+        done = al.pull(parts, src, ren)
+        if ren:                                                  # a configuration the part renamed: the components (and the rows of the table) that use it keep using it
+            al.follow(self.asm.components, self.asm.cfg, ren, lambda c: am.embed_key(c["path"]) if am.is_embedded(c.get("path", "")) else None)
         self._link_declined = None
         self.doc_memo.clear()
         self.mesh_cache.clear()

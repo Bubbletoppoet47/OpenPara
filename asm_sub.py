@@ -12,6 +12,7 @@ import numpy as np
 from build123d import Compound, Location, Plane
 
 import asm_model as am
+import cfg_ids
 import evaluate
 import naming as nmg
 import pm_model as pm
@@ -201,7 +202,7 @@ def no_shape_reason(d):
     return None
 
 
-def sub_doc(ctx, p, cfg=None, text=None):
+def sub_doc(ctx, p, cfg=None, text=None, cfg_id=None):
     """The SubDoc of the assembly file p in configuration cfg (None = as saved).  None when it cannot be loaded (missing, or a loop).
     text: the assembly's JSON when it is not in a file but embedded in the assembly that uses it (p is then its "embedded:<key>/<name>.gpa" path)."""
     virtual = am.is_embedded(p)
@@ -215,7 +216,7 @@ def sub_doc(ctx, p, cfg=None, text=None):
     if text is None:
         return None
     cache = ctx.__dict__.setdefault("sub_cache", {})
-    key = (p, cfg, hash(text))
+    key = (p, cfg, cfg_id, hash(text))
     if key in cache:
         return cache[key]
     import asm_patterns
@@ -224,6 +225,7 @@ def sub_doc(ctx, p, cfg=None, text=None):
     a = am.Assembly.from_json(text)
     L.asm = a
     L.wire(a)
+    cfg = cfg_ids.name_of(a.cfg, cfg_id) or cfg                       # the configuration is found by its id first (a rename leaves it), then by its name
     if cfg and cfg in a.cfg["names"] and cfg != a.cfg["active"]:
         a.cfg_apply(cfg)
     try:
@@ -263,6 +265,8 @@ def sub_doc(ctx, p, cfg=None, text=None):
     doc = SubDoc()
     doc.sub_path = p
     doc.cfg = {"active": a.cfg["active"], "names": list(a.cfg["names"]), "cols": [], "cells": {}}
+    if a.cfg.get("ids"):
+        doc.cfg["ids"] = dict(a.cfg["ids"])
     doc.leaf_names = names
     doc.total, doc.missing = total, missing
     doc.solid = nmg.union(solids, Compound(solids)) if solids else None
