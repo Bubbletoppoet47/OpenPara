@@ -11,7 +11,7 @@ holds the originals gives (only the originals that are wired to this assembly: a
   pull(parts, sources, renames=None)    the copies become what the originals are now; -> [key] of the entries that changed.  renames: a dict that is filled with
                              {key: {old configuration name: new name}} of the configurations the original renamed (they keep their id, cfg_ids.py)
   follow(components, cfg, renames, key_of)   the configuration choices of the components follow those renames: their "config" and the "c:<component id>" cells of the table
-  strip(parts)               every link removed (a file written out on its own has no use for them)
+  strip(parts)               every link removed, also in the sub-assemblies inside (a file written out on its own has no use for them)
   signature(parts, sources, keys)   a short text of what the originals of `keys` are now: the same text means nothing changed
 """
 import copy
@@ -82,10 +82,15 @@ def follow(components, cfg, renames, key_of):
 
 
 def strip(parts):
+    """Every link removed, also inside the sub-assemblies a file carries (their own parts were linked to the project the sub-assembly came from).  -> the number removed."""
     n = 0
     for v in parts.values():
-        if isinstance(v, dict) and v.pop(LINK, None) is not None:
+        if not isinstance(v, dict):
+            continue
+        if v.pop(LINK, None) is not None:
             n += 1
+        if isinstance(v.get("asm"), dict):
+            n += strip(v["asm"].get("parts") or {})
     return n
 
 

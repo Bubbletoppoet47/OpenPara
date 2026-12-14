@@ -121,12 +121,12 @@ shell.show_error_log(); assert shown[-1][0] is None
 s3 = gpd_app.AppShell()
 A = s3.acts
 assert s3.windowTitle() == gpd_app.channel.title()
-off = [k for k in ("save", "save_as", "save_all", "export", "close", "close_all", "next", "prev", "reopen", "undo", "redo", "rebuild", "zoom_fit") if A[k].isEnabled()]
+off = [k for k in ("save", "save_as", "save_all", "close", "close_all", "next", "prev", "reopen", "undo", "redo", "rebuild", "zoom_fit") if A[k].isEnabled()]
 assert off == [], f"with no document these do nothing, so they are greyed out: {off}"
 a = s3.new_part(); b = s3.new_part()
 assert s3.windowTitle().startswith("Part") or " - " in s3.windowTitle(), s3.windowTitle()
 assert s3.windowTitle() == f"{s3.tabs.tabText(s3.tabs.currentIndex())} - {gpd_app.channel.title()}", s3.windowTitle()
-assert all(A[k].isEnabled() for k in ("save", "save_as", "save_all", "export", "close", "close_all", "next", "prev", "undo", "redo", "rebuild"))
+assert all(A[k].isEnabled() for k in ("save", "save_as", "save_all", "close", "close_all", "next", "prev", "undo", "redo", "rebuild"))
 assert not A["reopen"].isEnabled()
 demo = s3.new_addon_tab("demo")                                  # a tab that cannot undo or save
 assert not A["undo"].isEnabled() and not A["save"].isEnabled() and A["save_all"].isEnabled() and A["close"].isEnabled()

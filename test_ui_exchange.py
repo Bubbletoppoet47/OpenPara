@@ -1,4 +1,4 @@
-"""File > Import STEP / Export in the real program window (the file dialogs are replaced by fixed answers).  python test_ui_exchange.py"""
+"""File > Import STEP and Save As (STEP, STL) in the real program window (the file dialogs are replaced by fixed answers).  python test_ui_exchange.py"""
 import faulthandler; faulthandler.dump_traceback_later(600, exit=True)
 import os
 import struct
@@ -11,6 +11,7 @@ from build123d import Box, Cylinder, Pos
 import exchange as ex
 import exchange_dialog as xd
 import gpd_app
+import save_as
 
 
 def ok(c, m):
@@ -23,7 +24,7 @@ vol = lambda s: sum(x.volume for x in s.solids())
 plate = Box(40, 30, 10) - Pos(10, 0, 0) * Cylinder(4, 10)
 sh = gpd_app.AppShell([])
 acts = [a.text() for a in sh.menuBar().actions()[0].menu().actions()]
-ok("Import STEP..." in acts and "Export (STEP, STL)..." in acts, "File menu has Import STEP... and Export")
+ok("Import STEP..." in acts and "Save As..." in acts and not any("Export" in t for t in acts), "File menu has Import STEP... and Save As... (Export is part of Save As)")
 
 # ---- import one solid
 step = os.path.join(tmp, "plate.step")
@@ -36,21 +37,19 @@ ok(sh.tabs.count() == n0 + 1 and abs(vol(w.doc.solid) - vol(plate)) < 1e-6 * vol
 ok(w.doc.features[0]["kind"] == "imported", "its first feature is the imported body")
 ok(w.is_dirty(), "the new part is unsaved (closing it asks)")
 
-# ---- export that part as STEP and STL through the dialog code, with the dialog and file chooser answered
+# ---- save that part as STEP and STL through Save As, with the options box and the file chooser answered
 out_step, out_stl = os.path.join(tmp, "o.step"), os.path.join(tmp, "o.stl")
-class Fake(xd.ExportDialog):
-    mode = "step"
-    def exec(self):
-        self.fmt.setCurrentIndex(0 if Fake.mode == "step" else 1)
-        return 1
-xd.ExportDialog = Fake
-QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: ((out_step if Fake.mode == "step" else out_stl), ""))
-sh.export_file()
-ok(abs(vol(ex.read_step(out_step)[0][1]) - vol(plate)) < 1e-6 * vol(plate), "File > Export, STEP, of a part: the file holds the same solid")
-Fake.mode = "stl"
-sh.export_file()
+class Mode:
+    step = True
+save_as.ask_options = lambda win, step: {"step": step, "fuse": False, "each": False, "tol": 0.02, "ang": 0.2, "configs": None}
+QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: ((out_step, "STEP, exact solid (*.step *.stp)") if Mode.step else (out_stl, "STL, triangle mesh (*.stl)")))
+sh.save_now(True)
+ok(abs(vol(ex.read_step(out_step)[0][1]) - vol(plate)) < 1e-6 * vol(plate), "File > Save As, STEP, of a part: the file holds the same solid")
+Mode.step = False
+sh.save_now(True)
 n = struct.unpack("<I", open(out_stl, "rb").read()[80:84])[0]
-ok(n > 50 and os.path.getsize(out_stl) == 84 + 50 * n, f"File > Export, STL, of a part: a valid binary STL with {n} triangles")
+ok(n > 50 and os.path.getsize(out_stl) == 84 + 50 * n, f"File > Save As, STL, of a part: a valid binary STL with {n} triangles")
+ok(not getattr(sh.cur(), "path", None), "an export does not give the part a file name")
 
 # ---- a STEP with two solids -> one assembly in a folder
 two = os.path.join(tmp, "two.step")
@@ -75,10 +74,9 @@ ok(is_asm and len(items) == 2, "export items of the assembly tab: two placed sol
 zs = sorted(round(s.bounding_box().center().Z, 2) for _n, s in items)
 ok(zs == [0.0, 10.0], f"they keep their positions in the original file (centres z = {zs})")
 out_asm = os.path.join(tmp, "asm_out.step")
-Fake.mode = "step"
-QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (out_asm, ""))
-sh.export_file()
+QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (out_asm, "STEP, exact solid (*.step *.stp)"))
+sh.save_now(True)
 back = ex.read_step(out_asm)
-ok(len(back) == 2 and abs(sum(vol(s) for _n, s in back) - (20 * 20 * 5 + np.pi * 9 * 15)) < 1.0, "File > Export of the assembly: two solids, total volume kept")
+ok(len(back) == 2 and abs(sum(vol(s) for _n, s in back) - (20 * 20 * 5 + np.pi * 9 * 15)) < 1.0, "File > Save As, STEP, of the assembly: two solids, total volume kept")
 print("ALL OK")
 os._exit(0)

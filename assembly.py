@@ -658,13 +658,20 @@ class AssemblyWindow(QMainWindow):
             pass
 
     def save(self, as_new=False):
+        """Save (the file the assembly has), or Save As: an assembly file, a STEP file or an STL file of one, several or all configurations (save_as.py).  In the editor of a Workbench
+        block the project keeps the assembly: Save As writes a copy with no links to the project, this tab stays on the block's file."""
+        import save_as
         import sim_links
+        if as_new and getattr(self, "in_block", False):
+            return save_as.save_copy(self, self.path or "assembly.gpa")
         old_base = sim_links.base_dir(self)
         if as_new or not self.path:
-            p, _ = QFileDialog.getSaveFileName(self, "Save assembly", "assembly.gpa", "Assembly (*.gpa)")
-            if not p:
+            r = save_as.ask(self, as_new, self.path or "assembly.gpa")
+            if r is None:
                 return False
-            self.path = p if p.endswith(".gpa") else p + ".gpa"
+            if r["export"]:
+                return save_as.do_export(self, r)
+            self.path = r["path"]
         sim_links.rebase(self, old_base)
         self.sync_embedded()
         base = os.path.dirname(self.path)

@@ -699,15 +699,21 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Open", str(ex))
 
     def save(self, as_new=False):
+        """Save (the file the part has), or Save As: a part file, a STEP file or an STL file of one, several or all configurations (save_as.py).  In the editor of a Workbench block the
+        project keeps the part: Save As writes a copy, this tab stays on the block's file."""
         self.ensure_built()
+        import save_as
         import sim_links
+        if as_new and getattr(self, "in_block", False):
+            return save_as.save_copy(self, self.path or "part.gpd")
         old_base = sim_links.base_dir(self)
         if as_new or not self.path:
-            p, _ = QFileDialog.getSaveFileName(self, "Save part", self.path or "part.gpd", "Part (*.gpd)")
-            if not p:
+            r = save_as.ask(self, as_new, self.path or "part.gpd")
+            if r is None:
                 return False
-            self.path = p if p.endswith(".gpd") else p + ".gpd"
-        import sim_links
+            if r["export"]:
+                return save_as.do_export(self, r)
+            self.path = r["path"]
         sim_links.rebase(self, old_base)
         import fileio
         text = self.doc.to_json()                        # (once: the file and "what was saved" are the same text)

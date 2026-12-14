@@ -1,70 +1,11 @@
-"""The File > Export dialog, and the File > Import STEP flow (Qt side of exchange.py).  The same flow opens a .step / .stp file chosen in File > Open,
+"""The items a STEP / STL export writes (export_items; the Save As dialog itself is save_as.py), and the File > Import STEP flow (Qt side of exchange.py).  The same flow opens a .step / .stp file chosen in File > Open,
 dropped on the window or given on the command line: run_import(shell, path)."""
 import contextlib
 import os
 
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QLabel, QMessageBox, QVBoxLayout)
+from PyQt6.QtWidgets import QFileDialog, QMessageBox
 
 import exchange as ex
-import settings
-import unitctl
-
-
-class ExportDialog(QDialog):
-    def __init__(self, parent, is_asm):
-        super().__init__(parent)
-        self.setWindowTitle("Export")
-        lay = QVBoxLayout(self)
-        form = QFormLayout()
-        lay.addLayout(form)
-        self.fmt = QComboBox()
-        self.fmt.addItems(["STEP (exact solid, .step)", "STL (triangle mesh, .stl)"])
-        form.addRow("Format", self.fmt)
-        self.fuse = QCheckBox("Fuse everything into one solid")
-        self.each = QCheckBox("One STL file per component (into a folder)")
-        self.tol = QDoubleSpinBox()
-        self.tol.setDecimals(5)
-        self.tol.setRange(unitctl.to_disp(0.0005), unitctl.to_disp(5.0))            # shown in the program's unit (File > Units); the exporter gets mm
-        self.tol.setSingleStep(unitctl.to_disp(0.005))
-        self.tol.setValue(unitctl.to_disp(float(settings.get("surf_gap")) / 2.5 if settings.get("surf_gap") else 0.02))
-        self.tol.setSuffix(" " + unitctl.length_unit())
-        self.tol.setToolTip("How far the mesh may lie from the true surface. Smaller = finer mesh, bigger file.")
-        self.ang = QDoubleSpinBox()
-        self.ang.setDecimals(2)
-        self.ang.setRange(0.02, 1.0)
-        self.ang.setSingleStep(0.05)
-        self.ang.setValue(0.2)
-        self.ang.setSuffix(" rad")
-        self.ang.setToolTip("The largest turn between neighbouring facets of a curved surface.")
-        if is_asm:
-            form.addRow(self.fuse)
-            form.addRow(self.each)
-        form.addRow("STL: surface tolerance", self.tol)
-        form.addRow("STL: angle between facets", self.ang)
-        self.note = QLabel("")
-        self.note.setWordWrap(True)
-        lay.addWidget(self.note)
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
-        self.fmt.currentIndexChanged.connect(self.sync)
-        self.sync()
-        if not is_asm:
-            self.fuse.hide()
-            self.each.hide()
-
-    def sync(self, *_a):
-        step = self.fmt.currentIndex() == 0
-        self.fuse.setEnabled(step)
-        self.each.setEnabled(not step)
-        self.tol.setEnabled(not step)
-        self.ang.setEnabled(not step)
-        self.note.setText("STEP keeps the exact geometry; an assembly is written as separate named solids in their assembled positions." if step
-                          else "STL is a mesh in mm; an assembly is written as one combined mesh in its assembled pose.")
-
-    def values(self):
-        return {"step": self.fmt.currentIndex() == 0, "fuse": self.fuse.isChecked(), "each": self.each.isChecked(), "tol": unitctl.from_disp(self.tol.value()), "ang": self.ang.value()}
 
 
 def export_items(win):
@@ -84,52 +25,6 @@ def export_items(win):
     if hasattr(win, "doc") and hasattr(win.doc, "solid"):
         return [(os.path.splitext(win.title())[0], win.doc.solid)], False, os.path.splitext(win.title())[0]
     return None, False, ""
-
-
-def run_export(parent, win):
-    items, is_asm, base = export_items(win)
-    if items is None:
-        QMessageBox.information(parent, "Export", "Open a part or an assembly tab first.")
-        return
-    if not items:
-        QMessageBox.information(parent, "Export", "There is nothing to export yet (no solid).")
-        return
-    dlg = ExportDialog(parent, is_asm)
-    if not dlg.exec():
-        return
-    v = dlg.values()
-    try:
-        if v["step"]:
-            p, _ = QFileDialog.getSaveFileName(parent, "Export STEP", base + ".step", "STEP (*.step *.stp)")
-            if not p:
-                return
-            if not p.lower().endswith((".step", ".stp")):
-                p += ".step"
-            ex.export_step(p, items, v["fuse"])
-            msg = f"Exported {p}"
-        elif is_asm and v["each"]:
-            d = QFileDialog.getExistingDirectory(parent, "Folder for the STL files (one per component)")
-            if not d:
-                return
-            ps = ex.export_stl_each(d, items, v["tol"], v["ang"])
-            msg = f"Exported {len(ps)} STL files into {d}"
-        else:
-            p, _ = QFileDialog.getSaveFileName(parent, "Export STL", base + ".stl", "STL (*.stl)")
-            if not p:
-                return
-            if not p.lower().endswith(".stl"):
-                p += ".stl"
-            from build123d import Compound
-            shape = items[0][1] if len(items) == 1 else Compound([s for _n, s in items])
-            ex.export_stl(p, shape, v["tol"], v["ang"])
-            msg = f"Exported {p}"
-    except Exception as e:
-        QMessageBox.warning(parent, "Export", f"The export failed: {e}")
-        return
-    try:
-        win.say(msg)
-    except Exception:
-        parent.statusBar().showMessage(msg) if hasattr(parent, "statusBar") else None
 
 
 def import_doc(name, solid, source):

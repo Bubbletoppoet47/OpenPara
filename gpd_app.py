@@ -456,10 +456,10 @@ class AppShell(QMainWindow):
         self.recent_menu.aboutToShow.connect(self.fill_recent_menu)
         self.acts["save"] = add(fm, "Save", lambda: self.save_now(), "Ctrl+S")
         self.acts["save_as"] = add(fm, "Save As...", lambda: self.save_now(True), "Ctrl+Shift+S")
+        self.acts["save_as"].setStatusTip("Save under another name, or write a STEP or STL file")
         self.acts["save_all"] = add(fm, "Save All", self.save_all, "Ctrl+Alt+S")
         fm.addSeparator()
         add(fm, "Import STEP...", self.import_step)
-        self.acts["export"] = add(fm, "Export (STEP, STL)...", self.export_file)
         self.addon_commands(fm, "file", add)
         fm.addSeparator()
         add(fm, "Add-ons...", self.addons_dialog)
@@ -543,7 +543,7 @@ class AppShell(QMainWindow):
             self.setWindowTitle(title)
         n = self.tabs.count()
         can = {"save": callable(getattr(w, "save", None)), "save_as": callable(getattr(w, "save", None)), "save_all": any(self.saveable(self.tabs.widget(k)) for k in range(n)),
-               "export": w is not None, "close": n > 0, "close_all": n > 0, "next": n > 1, "prev": n > 1, "reopen": bool(self.closed),
+               "close": n > 0, "close_all": n > 0, "next": n > 1, "prev": n > 1, "reopen": bool(self.closed),
                "undo": callable(getattr(w, "do_undo", None)), "redo": callable(getattr(w, "do_redo", None)),
                "rebuild": w is not None and (hasattr(w, "refresh_parts") or hasattr(w, "update_all")),
                "zoom_fit": w is not None and getattr(w, "plotter", None) is not None}
@@ -835,6 +835,7 @@ class AppShell(QMainWindow):
     def save_widget(self, w, as_new=False):
         """Save one tab (asks for a name when it has none).  True when it was saved.  The text beside the AutoSave switch says "Saved 1:52:07 PM" (or why not)."""
         had_path = bool(getattr(w, "path", None))
+        w.__dict__.pop("_copy_only", None)
         try:
             ok = w.save(as_new) if as_new else w.save()
         except Exception as ex:
@@ -842,6 +843,8 @@ class AppShell(QMainWindow):
             self.autosave.note_failed(w, str(ex) or type(ex).__name__)
             return False
         self.refresh_titles()
+        if w.__dict__.pop("_copy_only", False):
+            return ok is not False                         # a STEP / STL file, or a copy from a block's editor: the document itself was not saved, so AutoSave has nothing to note
         if ok is not False and getattr(w, "path", None):
             self.autosave.note_saved(w)
         elif ok is False and had_path and not as_new:
@@ -1197,10 +1200,6 @@ class AppShell(QMainWindow):
     def import_step(self):
         import exchange_dialog
         exchange_dialog.run_import(self)
-
-    def export_file(self):
-        import exchange_dialog
-        exchange_dialog.run_export(self, self.tabs.currentWidget())
 
     def open_filter(self):
         """The file-type filter of File > Open: parts, assemblies, STEP files (they open as a new part, like File > Import STEP), what the active add-ons open themselves, and the files of add-ons the program
