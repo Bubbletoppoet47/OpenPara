@@ -1,0 +1,34 @@
+# Configurations: part, truss, assembly, and the programs that use them
+
+**Status:** asked for by Ian 2026-12-14 (13:10 to 14:19). The plan was shown as a document (five parts, seven pushes), he said "This looks good. Go ahead, test locally for more cores, push to dev. Do each seperately with full suite testing" at 14:19. Each push below has its own issue number in `../../ISSUES.md` (section CFG).
+
+Pictures for the toolbar block (Part 5) were approved earlier the same day: `mock3_file_menu`, `mock4_save_as`, `mock6_ribbon_tabs`, `mock7_part_window_top`, `mock8_light_states`, `mock9_workbench_assembly` (shown in the chat; the finished window gets its own picture here when it is built).
+
+## What Ian asked for
+
+- A configuration made in the part file should create the matching configuration in the truss and in the assembly by itself, because the pipeline (part, truss, assembly) is the same one ("Does that make sense?").
+- In the assembly, "save as" an assembly file of the assembly plus its configurations, separate from the chain; a file saved on its own is unlinked from everything before it.
+- Save and Save As in each program, Export folded into Save As, a fixed block at the left of the ribbon (Save, Undo, Redo, the stoplight as Update, the gear).
+- Stable configuration ids, STEP and STL export of single configurations, configuration choice in Visualize, Fence and Drawing, and ordinary parts (not from the pipeline) handled the same way.
+
+## The pushes
+
+| Push | Issue | What it is |
+|---|---|---|
+| 1 | CFG-1 | Stable configuration ids. A configuration keeps its id when it is renamed, so a rename in the part is followed by the truss, the assembly's table and the components. |
+| 2 | CFG-2 | The assembly's configuration table follows its parts: a row per configuration of each part or truss, added on insert and on Refresh Project, also when the assembly is closed. |
+| 3 | CFG-3 | Save As takes over Export; an unlinked copy from a block; STEP and STL per configuration (current, a ticked list, or all). |
+| 4 | CFG-4 | Visualize chooses the configuration (a Configuration box, "Render every configuration"). |
+| 5 | CFG-5 | Fence and Drawing choose the configuration. |
+| 6 | BLK-1 | The fixed toolbar block on the Part, Assembly and Workbench windows. |
+| 7 | BLK-2 | The block on the other programs. |
+
+Analyses (FEA and the rest) stay out of this update.
+
+## CFG-1: how the ids work
+
+- Every configuration has an id. A configuration made before ids existed has the id `legacy:<name>` (the same in every copy of the old file, so an old file is not changed by opening it). Only a new configuration (a random `c` and 10 hex digits) or a renamed old one stores an id, under `cfg["ids"]`.
+- A copy of a configuration is a new configuration with its own id. Deleting one and adding another with the same name is a new configuration.
+- Part and assembly tables rename in one step (`cfg_rename`, already there); what is new is that other copies of the same part see the rename by the id: `asm_links.pull` reports `{old: new}`, `asm_links.follow` renames the component's `config` and the cells of its `c:<id>` column, the truss re-keys its part names and placements, and the Workbench does the same on a closed assembly.
+- A component remembers `config_id` next to `config`; if its name is not found, the id finds the configuration.
+- Test: `test_cfg_ids.py`.
