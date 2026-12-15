@@ -32,3 +32,13 @@ Analyses (FEA and the rest) stay out of this update.
 - Part and assembly tables rename in one step (`cfg_rename`, already there); what is new is that other copies of the same part see the rename by the id: `asm_links.pull` reports `{old: new}`, `asm_links.follow` renames the component's `config` and the cells of its `c:<id>` column, the truss re-keys its part names and placements, and the Workbench does the same on a closed assembly.
 - A component remembers `config_id` next to `config`; if its name is not found, the id finds the configuration.
 - Test: `test_cfg_ids.py`.
+
+## CFG-2: how the rows follow
+
+- `asm_cfg_follow.py` (pure data): for each component with a `c:<id>` column, one row per configuration of its part, the row's cell is the part's configuration name. `cfg["follow"]` remembers, per row and component, which part configuration (by id) the row follows, so a rename in the part renames the row unless the row was renamed by hand (then only its cell follows).
+- Nothing is ever overwritten: a row made by hand, a cell edited by hand, a row deleted by hand (it is not made again).
+- A configuration the part loses leaves its row, marked "(no longer in the part)" in the tree.
+- Linked parts and trusses follow on Refresh Project; a part from a file gets its rows when it is inserted and from the "Add Rows for Parts" button, and never follows by itself.
+- Test: `test_asm_config_follow.py`.
+
+`2-assembly-rows-follow.png`: the Configuration(s) panel of an assembly: Default (follows the part), Mine (made by hand, kept as it is) and Broad (a row for a configuration the part has lost, marked "(no longer in the part)" in the tree and in italics in the table).
