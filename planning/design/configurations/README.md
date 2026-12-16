@@ -42,3 +42,11 @@ Analyses (FEA and the rest) stay out of this update.
 - Test: `test_asm_config_follow.py`.
 
 `2-assembly-rows-follow.png`: the Configuration(s) panel of an assembly: Default (follows the part), Mine (made by hand, kept as it is) and Broad (a row for a configuration the part has lost, marked "(no longer in the part)" in the tree and in italics in the table).
+
+## CFG-3: Save As takes over Export
+
+- File > Save As... offers the document's own type, **STEP and STL**. File > Export is gone (the Save As entry in the block, and Ctrl+Shift+S, reach the same dialog).
+- A STEP or STL file asks its options after the file is named: fuse the solids, one STL per component, tolerance and angle. When the document has more than one configuration it also asks **which**: the one on screen, the ticked ones, or all. Each configuration is one file, named `<name>_<configuration>`; characters a file name cannot hold are cleaned. It is built from a copy, so the window and the file stay as they were. A configuration without a solid is left out and the dialog says which.
+- In the editor of a Workbench block, Save As writes a **copy with no links to the project** (also inside sub-assemblies) and leaves the block alone.
+- **Differs from `mock4_save_as`:** the mock-up had the options in the file dialog. The system file dialog cannot hold them, so they are in a second small box (`3-save-as-options.png`, the STEP and the STL box).
+- Test: `test_save_as_types.py`.
