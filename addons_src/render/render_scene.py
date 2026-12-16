@@ -5,6 +5,7 @@ render_scene.py - from a part / assembly file to a render scene (no Qt windows h
   default_appearance(mat)      colour / roughness / metallic for a material name (material_look.py)
   Bodies                       the bodies list; .looks holds what the part's / component's Display tab sets (the link into Visualize)
   effective_look / set_override / clear_override / carry_looks   the look of a body: the part's look with what is set in Visualize laid over it
+  look groups (make_group, add_to_group, take_out, dissolve, auto_groups ...)   bodies that share one colour / metallic / roughness: change one, the rest follow
   mesh_of(solid)               (vertices, normals, triangles): per face, so edges stay sharp and curved faces are smooth
   new_project(bodies, source)  the starting render project (cameras, sun, floor, ...): a transparent background and no floor, so a picture is the part alone
   scene_for_render(proj, bodies, folder)   the scene dict that render_core.py reads (meshes written to folder as .npz), model turned so
@@ -13,6 +14,7 @@ render_scene.py - from a part / assembly file to a render scene (no Qt windows h
 import json
 import math
 import os
+import re
 
 import numpy as np
 
@@ -35,29 +37,49 @@ def default_appearance(material_name):
     return ml.look_of(material_name)
 
 
-def effective_look(proj, name):
-    """The look drawn for a body: the source look with what was set in Visualize over it."""
+def effective_look(proj, name, gmap=None):
+    """The look drawn for a body: the source look with what was set in Visualize over it.  A body in a look group takes the group's look instead of
+    its own (what the group sets, key by key, over the source look)."""
     src = (proj.get("source_look") or {}).get(name) or (proj.get("appearance") or {}).get(name) or ml.look_of("")
+    g = (gmap if gmap is not None else group_map(proj)).get(name)
+    if g is not None:
+        return ml.combine(src, g.get("look"))
     return ml.combine(src, (proj.get("look_over") or {}).get(name))
 
 
 def refresh_appearance(proj):
-    """Works proj["appearance"] out again from the source looks and the overrides."""
-    proj["appearance"] = {n: effective_look(proj, n) for n in (proj.get("source_look") or proj.get("appearance") or {})}
+    """Works proj["appearance"] out again from the source looks, the look groups and the overrides."""
+    gmap = group_map(proj)
+    proj["appearance"] = {n: effective_look(proj, n, gmap) for n in (proj.get("source_look") or proj.get("appearance") or {})}
 
 
 def set_override(proj, name, key, value):
-    """Sets one key of a body's look in Visualize (colour: [r, g, b]; metallic / roughness: 0..1).  A value that is not valid is ignored."""
+    """Sets one key of a body's look in Visualize (colour: [r, g, b]; metallic / roughness: 0..1).  A value that is not valid is ignored.
+    For a body in a look group the group is set (so every member follows)."""
     v = ml.colour(value) if key == "color" else ml.number(value)
     if key not in LOOK_KEYS or v is None:
         return False
+    g = group_map(proj).get(name)
+    if g is not None:
+        g.setdefault("look", {})[key] = v
+        refresh_appearance(proj)
+        return True
     proj.setdefault("look_over", {}).setdefault(name, {})[key] = v
     refresh_appearance(proj)
     return True
 
 
 def clear_override(proj, name, key=None):
-    """Back to the part's look: one key, or (key None) all of the body's."""
+    """Back to the part's look: one key, or (key None) all of the body's.  For a body in a look group the group's look is cleared (every member
+    goes back to its part's look, and stays in the group)."""
+    g = group_map(proj).get(name)
+    if g is not None:
+        if key is None:
+            g["look"] = {}
+        else:
+            (g.get("look") or {}).pop(key, None)
+        refresh_appearance(proj)
+        return
     o = (proj.get("look_over") or {}).get(name)
     if o:
         if key is None:
@@ -70,9 +92,213 @@ def clear_override(proj, name, key=None):
 
 
 def overridden(proj, name):
-    """The keys of a body's look that are set in Visualize, in the order colour, metallic, roughness."""
-    o = (proj.get("look_over") or {}).get(name) or {}
+    """The keys of a body's look that are set in Visualize (for a body in a look group: set in its group), in the order colour, metallic, roughness."""
+    g = group_map(proj).get(name)
+    o = (g.get("look") if g is not None else (proj.get("look_over") or {}).get(name)) or {}
     return [k for k in ("color", "metallic", "roughness") if k in o]
+
+
+# ---------------------------------------------------------------------------------------------- look groups
+# proj["look_groups"] = [{"id": "G1", "name": "...", "members": [body names], "look": {only the keys the group sets}}]: the bodies of a group share what
+# "look" sets (colour, metallic, roughness - not transparency, not visibility); a key the group does not set comes from each body's part, as before.
+# A body is in at most one group.  Members that the shown configuration does not have stay in the group (they wait for the configuration that has them).
+# proj["look_seen"] = the names of every body the project has met, so that a body that is new (a part inserted later) can join the group of its copies
+# while a body that was taken out of its group on purpose does not go back by itself.
+def groups(proj):
+    return proj.get("look_groups") or []
+
+
+def group_map(proj):
+    """{body name: its group dict} for every member of every look group."""
+    out = {}
+    for g in groups(proj):
+        for n in g.get("members", ()):
+            out[n] = g
+    return out
+
+
+def group_by_id(proj, gid):
+    for g in groups(proj):
+        if g.get("id") == gid:
+            return g
+    return None
+
+
+def part_key(name):
+    """What identifies the part a body is a copy of, from its name: the path with the instance numbers and a pattern's tag taken off, so
+    'Plug<2>' and 'Plug<3>[Pattern21]' are copies of 'Plug', and 'Frame<1>/Rail<2>' and 'Frame<2>/Rail<1>' are copies of 'Frame/Rail'."""
+    segs = []
+    for seg in str(name).split("/"):
+        seg = re.sub(r"\[[^\]]*\]$", "", seg)
+        seg = re.sub(r"<\d+>$", "", seg)
+        segs.append(seg.strip())
+    return "/".join(segs)
+
+
+def part_base(name):
+    """The last part of part_key: the name of the part itself."""
+    return part_key(name).rsplit("/", 1)[-1]
+
+
+def _new_group_id(proj):
+    n = 0
+    for g in groups(proj):
+        try:
+            n = max(n, int(str(g.get("id", ""))[1:]))
+        except ValueError:
+            pass
+    return "G%d" % (n + 1)
+
+
+def _free_group_name(proj, want):
+    taken = {g.get("name") for g in groups(proj)}
+    if want not in taken:
+        return want
+    k = 2
+    while "%s %d" % (want, k) in taken:
+        k += 1
+    return "%s %d" % (want, k)
+
+
+def _leave(proj, name):
+    """Takes body `name` out of its group.  It keeps the look it had: what the group set is written into its own overrides.  A group left with fewer than
+    two members is dissolved (its last member keeps the look too).  Returns True when the body was in a group."""
+    g = group_map(proj).get(name)
+    if g is None:
+        return False
+    g["members"] = [m for m in g["members"] if m != name]
+    keep = {k: (list(v) if k == "color" else v) for k, v in (g.get("look") or {}).items()}
+    if keep:
+        proj.setdefault("look_over", {}).setdefault(name, {}).update(keep)
+    if len(g["members"]) < 2:
+        proj["look_groups"] = [x for x in groups(proj) if x is not g]
+        for m in g["members"]:
+            if keep:
+                proj.setdefault("look_over", {}).setdefault(m, {}).update(keep)
+    return True
+
+
+def make_group(proj, names, name=None):
+    """A new look group of the bodies `names` (two or more, in the order given).  Its look is the look the FIRST of them has now (colour, metallic and
+    roughness), so the others take it at once; what the others had of their own is dropped.  A body that was in another group leaves it.
+    Returns the group's id, or None when fewer than two bodies were given."""
+    names = [n for n in dict.fromkeys(names) if n in (proj.get("source_look") or proj.get("appearance") or {})]
+    if len(names) < 2:
+        return None
+    first = effective_look(proj, names[0])
+    for n in names:
+        _leave(proj, n)
+        (proj.get("look_over") or {}).pop(n, None)
+    gid = _new_group_id(proj)
+    bases = {part_base(n) for n in names}
+    parents = {part_key(n).rsplit("/", 1)[0] if "/" in part_key(n) else "" for n in names}
+    nm = name or (bases.pop() if len(bases) == 1 else (parents.pop().rsplit("/", 1)[-1] if len(parents) == 1 and "" not in parents else "Group"))
+    nm = _free_group_name(proj, nm)
+    proj.setdefault("look_groups", []).append({"id": gid, "name": nm, "members": list(names),
+                                               "look": {k: (list(first[k]) if k == "color" else first[k]) for k in LOOK_KEYS if k in first}})
+    refresh_appearance(proj)
+    return gid
+
+
+def add_to_group(proj, gid, names):
+    """Bodies `names` join group `gid`: they take its look (what they had of their own is dropped); one that was in another group leaves that one."""
+    g = group_by_id(proj, gid)
+    if g is None:
+        return False
+    known = proj.get("source_look") or proj.get("appearance") or {}
+    for n in names:
+        if n not in known or n in g["members"]:
+            continue
+        _leave(proj, n)
+        (proj.get("look_over") or {}).pop(n, None)
+        g = group_by_id(proj, gid)
+        g["members"].append(n)
+    refresh_appearance(proj)
+    return True
+
+
+def take_out(proj, names):
+    """Bodies `names` leave their look groups and keep the look they had.  Returns how many were in a group."""
+    n_out = sum(1 for n in dict.fromkeys(names) if _leave(proj, n))
+    refresh_appearance(proj)
+    return n_out
+
+
+def dissolve(proj, gid):
+    """Group `gid` is taken apart: every member keeps the look it had."""
+    g = group_by_id(proj, gid)
+    if g is None:
+        return False
+    for n in list(g["members"]):
+        if group_by_id(proj, gid) is None:
+            break
+        _leave(proj, n)
+    proj["look_groups"] = [x for x in groups(proj) if x.get("id") != gid]
+    refresh_appearance(proj)
+    return True
+
+
+def rename_group(proj, gid, name):
+    g = group_by_id(proj, gid)
+    name = str(name).strip()
+    if g is None or not name:
+        return False
+    g["name"] = name
+    return True
+
+
+def auto_groups(bodies, skip=()):
+    """The look groups a project starts with: the copies of one part (two or more bodies with the same part_key) form one group each, with no look of
+    their own yet (so nothing changes on the screen).  Bodies named in `skip` are left out."""
+    by = {}
+    for n, _s, _m in bodies:
+        if n not in skip:
+            by.setdefault(part_key(n), []).append(n)
+    out, used = [], set()
+    for key, ms in by.items():
+        if len(ms) >= 2:
+            nm = part_base(ms[0]) or "Group"
+            k, base = 2, nm
+            while nm in used:
+                nm = "%s %d" % (base, k)
+                k += 1
+            used.add(nm)
+            out.append({"id": "G%d" % (len(out) + 1), "name": nm, "members": list(ms), "look": {}})
+    return out
+
+
+def carry_groups(new, old, bodies, over=None):
+    """The look groups of project `old` carried into `new` (the same model read again, or another configuration of it).  Groups stay as they were, members that
+    are not in these bodies included (they wait).  A body that is new (never met by the project) joins the group of its copies; two or more copies that are
+    all without a group form one.  An `old` made before look groups existed gets the groups a new project starts with (bodies that have a look of their own set
+    in Visualize stay out of them)."""
+    names = [n for n, _s, _m in bodies]
+    over = old.get("look_over") if over is None else over
+    if "look_groups" not in old:
+        new["look_groups"] = auto_groups(bodies, skip={n for n, o in (over or {}).items() if o})
+        new["look_seen"] = list(names)
+        return
+    new["look_groups"] = [{"id": g["id"], "name": g["name"], "members": list(g.get("members", ())), "look": dict(g.get("look") or {})} for g in groups(old)]
+    seen = set(old.get("look_seen") or ())
+    gm = group_map(new)
+    fresh = [n for n in names if n not in seen]
+    for n in fresh:
+        if n in gm:
+            continue
+        key = part_key(n)
+        host = next((g for g in groups(new) if any(part_key(m) == key for m in g["members"])), None)
+        if host is not None:
+            host["members"].append(n)
+            gm[n] = host
+            continue
+        mates = [m for m in names if m != n and part_key(m) == key and m not in gm and not (new.get("look_over") or {}).get(m)]
+        if mates and not (new.get("look_over") or {}).get(n):
+            gid = _new_group_id(new)
+            g = {"id": gid, "name": _free_group_name(new, part_base(n) or "Group"), "members": [m for m in names if m in mates or m == n], "look": {}}
+            new["look_groups"].append(g)
+            for m in g["members"]:
+                gm[m] = g
+    new["look_seen"] = list(dict.fromkeys(list(old.get("look_seen") or ()) + names))
 
 
 def legacy_overrides(appearance, bodies):
@@ -101,6 +327,9 @@ def carry_looks(new, old, bodies):
     if over is None:
         over = legacy_overrides(old.get("appearance"), bodies)
     new["look_over"] = {n: dict(o) for n, o in over.items() if n in new.get("source_look", {}) and o}
+    carry_groups(new, old, bodies, over)
+    for n in group_map(new):                                       # a member has no look of its own: the group's is drawn
+        new["look_over"].pop(n, None)
     refresh_appearance(new)
 
 
@@ -330,6 +559,7 @@ def new_project(bodies, meshes, source=""):
     return {
         "version": 1, "source": source, "up": "+Z",
         "source_look": src_look, "look_over": {}, "appearance": {n: dict(v) for n, v in src_look.items()},
+        "look_groups": auto_groups(bodies), "look_seen": [n for n, _s, _m in bodies],
         "cameras": [iso, dict(view_camera(lo, hi, PRESET_VIEWS["Front"], name="Front"), pic=False)],
         "sun": {"on": True, "shadows": True, "date": "2026-06-21", "time": "16:00", "tz": -7.0, "lat": 33.415, "lon": -111.832, "north": 0.0,
                 "turbidity": 3.0, "intensity": 1.0},

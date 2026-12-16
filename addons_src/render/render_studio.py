@@ -32,7 +32,7 @@ import numpy as np
 from PyQt6.QtCore import QDate, QEvent, QPointF, QProcess, QRectF, QSize, Qt, QTime, QTimer, QUrl
 from PyQt6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDialog, QDockWidget, QDoubleSpinBox, QFileDialog,
-                             QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
+                             QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
                              QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QButtonGroup, QScrollArea, QSizePolicy, QSlider, QSpinBox,
                              QStackedWidget, QTextBrowser, QTimeEdit, QToolBar, QToolButton, QVBoxLayout, QWidget, QDialogButtonBox)
 
@@ -126,6 +126,38 @@ def note_label(text):
     n.setWordWrap(True)
     n.setStyleSheet("color:#53647c; font-size:11px; padding:0 4px;")
     return n
+
+
+class ElidedLabel(QLabel):
+    """One line of text that is cut with ... when the panel is narrower than it (the whole text is the tooltip).  It never asks for the width of its text,
+    so a long part name (one word, nothing to wrap at) cannot make the Properties panel wider."""
+
+    def __init__(self, text="", mode=Qt.TextElideMode.ElideMiddle, bold=False, css=""):
+        super().__init__()
+        self._full, self._mode = str(text), mode
+        self.setToolTip(self._full)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        if bold:
+            f = self.font()
+            f.setBold(True)
+            self.setFont(f)
+        if css:
+            self.setStyleSheet(css)
+
+    def full_text(self):
+        return self._full
+
+    def sizeHint(self):
+        return QSize(60, self.fontMetrics().height() + 4)
+
+    def minimumSizeHint(self):
+        return QSize(0, self.fontMetrics().height() + 4)
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        p.setFont(self.font())
+        p.setPen(self.palette().color(self.foregroundRole()))
+        p.drawText(self.rect(), int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), self.fontMetrics().elidedText(self._full, self._mode, self.width()))
 
 
 def bodies_text(n):
@@ -577,7 +609,7 @@ class RenderStudio(QMainWindow):
     def merge_project(self, proj):
         base = self.proj
         for k, v in proj.items():
-            if k in ("appearance", "source_look", "look_over", "source", "config"):
+            if k in ("appearance", "source_look", "look_over", "look_groups", "look_seen", "source", "config"):
                 continue                                      # the looks: what the part gives is read again, what was set here is carried (below)
             base[k] = {**base[k], **v} if isinstance(v, dict) and isinstance(base.get(k), dict) else v
         rs.carry_looks(base, proj, self.bodies)
@@ -2567,39 +2599,225 @@ class RenderStudio(QMainWindow):
 
     # ================================================================ appearance
     def fill_appearance(self):
+        """The Appearance step: the list of bodies (to link several into a look group), then a box for each look group and for each body that is in none."""
+        keep_sel = set(self.app_selected()) if getattr(self, "app_list", None) is not None else set()
+        try:
+            keep_find = self.app_find.text() if getattr(self, "app_find", None) is not None else ""
+        except RuntimeError:
+            keep_find = ""
         while self.app_lay.count():
             it = self.app_lay.takeAt(0)
-            if it.widget() is not None:
-                it.widget().deleteLater()
+            wd = it.widget()
+            if wd is not None:
+                wd.setParent(None)
+                wd.deleteLater()
         self.app_ctrl = {}
-        for name, _s, mat in self.bodies:
+        self.app_boxes = {}
+        gm = rs.group_map(self.proj)
+        names = [n for n, _s, _m in self.bodies]
+        mats = {n: m for n, _s, m in self.bodies}
+        # ---- link several bodies: pick them in the list, then Link
+        self.app_lay.addWidget(note_label("Bodies in a group share colour, metallic and roughness: change one and the rest follow. Pick two or more bodies below "
+                                          "(Ctrl or Shift click), then Link selected."))
+        self.app_find = QLineEdit()
+        self.app_find.setPlaceholderText("Find a body by name")
+        self.app_find.setClearButtonEnabled(True)
+        self.app_find.blockSignals(True)
+        self.app_find.setText(keep_find)
+        self.app_find.blockSignals(False)
+        self.app_find.textChanged.connect(self.app_filter_changed)
+        self.app_lay.addWidget(self.app_find)
+        self.app_list = QListWidget()
+        self.app_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        self.app_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.app_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.app_list.setWordWrap(False)
+        self.app_list.setUniformItemSizes(True)
+        for n in names:
+            it = QListWidgetItem(n)
+            it.setData(Qt.ItemDataRole.UserRole, n)
+            self.app_list.addItem(it)
+        rowh = max(18, self.app_list.fontMetrics().height() + 6)
+        self.app_list.setFixedHeight(min(max(len(names), 3), 8) * rowh + 8)
+        self.app_lay.addWidget(self.app_list)
+        for i in range(self.app_list.count()):
+            it = self.app_list.item(i)
+            if it.data(Qt.ItemDataRole.UserRole) in keep_sel:
+                it.setSelected(True)
+        self.b_sel_shown = QPushButton("Select shown")
+        self.b_sel_shown.setToolTip("Selects every body in the list that the search leaves in it.")
+        self.b_link = QPushButton("Link selected")
+        self.b_link.setToolTip("Puts the selected bodies in one new group. The group takes the look of the first one selected (in the list's order).")
+        self.b_add = QPushButton("Add to group")
+        self.b_add.setToolTip("Puts the selected bodies in a group that is already there. They take its look.")
+        self.b_out = QPushButton("Take out")
+        self.b_out.setToolTip("Takes the selected bodies out of their groups. Each keeps the look it has now.")
+        self.b_sel_shown.clicked.connect(self.app_select_shown)
+        self.b_link.clicked.connect(self.link_selected)
+        self.b_out.clicked.connect(self.take_out_selected)
+        grid = QWidget()
+        gl = QFormLayout(grid)
+        gl.setContentsMargins(0, 0, 0, 0)
+        gl.addRow(row(self.b_sel_shown, self.b_link))
+        gl.addRow(row(self.b_add, self.b_out))
+        self.app_lay.addWidget(grid)
+        self.app_list.itemSelectionChanged.connect(self.app_buttons)
+        self.app_filter_changed(keep_find)
+        self.refresh_app_list()
+        # ---- a box for each group
+        for g in rs.groups(self.proj):
+            present = [m for m in g["members"] if m in self.proj["appearance"]]
+            if not present:
+                continue                                           # all its members belong to another configuration: it waits
+            rep = present[0]
+            ap = self.proj["appearance"][rep]
+            box = QFrame()
+            box.setFrameShape(QFrame.Shape.StyledPanel)
+            f = QFormLayout(box)
+            f.setContentsMargins(6, 4, 6, 4)
+            gname = QLineEdit(g["name"])
+            gname.setToolTip("The name of this group (type to rename it).")
+            gname.editingFinished.connect(lambda gid=g["id"], w=gname: self.rename_group(gid, w.text()))
+            f.addRow("Group", gname)
+            shown = ", ".join(present[:3]) + (f" and {len(present) - 3} more" if len(present) > 3 else "")
+            f.addRow(ElidedLabel(f"{bodies_text(len(present))}: {shown}", Qt.TextElideMode.ElideRight, css="color:#53647c; font-size:11px; padding:0 4px;"))
+            f.itemAt(f.rowCount() - 1, QFormLayout.ItemRole.SpanningRole).widget().setToolTip(", ".join(present))
+            ctl = self.look_rows(f, rep, ap, "this group")
+            ungroup = QPushButton("Ungroup")
+            ungroup.setToolTip("Takes the group apart. Every body keeps the look it has now.")
+            ungroup.clicked.connect(lambda _=False, gid=g["id"]: self.ungroup(gid))
+            ctl["ungroup"] = ungroup
+            f.addRow(ungroup)
+            self.app_lay.addWidget(box)
+            self.app_boxes[g["id"]] = box
+            for m in present:
+                self.app_ctrl[m] = ctl
+            self.show_source_note(rep)
+        # ---- a box for each body that is in no group
+        for name in names:
+            if name in gm:
+                continue
             ap = self.proj["appearance"][name]
             box = QFrame()
             box.setFrameShape(QFrame.Shape.StyledPanel)
-            g = QFormLayout(box)
-            g.setContentsMargins(6, 4, 6, 4)
-            title = QLabel(f"<b>{name}</b>  <span style='color:#667'>({mat or 'no material'})</span>")
-            g.addRow(title)
-            cb = color_button(ap["color"])
-            cb.setToolTip("Colour of this body (right-click: back to the part's colour)")
-            cb.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-            cb.customContextMenuRequested.connect(lambda _p, n=name: self.reset_body(n, "color"))
-            cb.clicked.connect(lambda _=False, n=name, b=cb: self.pick_body_color(n, b))
-            rough = self.look_box(name, "roughness", ap["roughness"], "0 = a mirror, 1 = completely matt.")
-            met = self.look_box(name, "metallic", ap["metallic"], "0 = paint or plastic, 1 = bare metal.")
-            reset = QPushButton("Restore original")
-            reset.setToolTip("Takes away what was set here for this body: it looks as the part (or the assembly) says again - its Display tab, "
-                             "else its material.")
-            reset.clicked.connect(lambda _=False, n=name: self.reset_body(n))
-            where = note_label("")
-            g.addRow("Colour", cb)
-            g.addRow("Metallic", met)
-            g.addRow("Roughness", rough)
-            g.addRow(where)
-            g.addRow(reset)
+            f = QFormLayout(box)
+            f.setContentsMargins(6, 4, 6, 4)
+            f.addRow(ElidedLabel(name, bold=True))
+            f.addRow(note_label(mats.get(name) or "no material"))
+            self.app_ctrl[name] = self.look_rows(f, name, ap, "this body")
             self.app_lay.addWidget(box)
-            self.app_ctrl[name] = {"color": cb, "roughness": rough, "metallic": met, "where": where, "reset": reset}
             self.show_source_note(name)
+        self.app_buttons()
+        if getattr(self, "app_focus", None) is not None:
+            QTimer.singleShot(0, self.app_scroll_to_group)
+
+    def app_scroll_to_group(self):
+        """After Link or Add to group the panel is scrolled to the group's boxes (they are below the list), where its colour is set."""
+        gid, self.app_focus = getattr(self, "app_focus", None), None
+        box = self.app_boxes.get(gid)
+        sc = self.props_dock.widget() if getattr(self, "props_dock", None) is not None else None
+        if box is None or not isinstance(sc, QScrollArea):
+            return
+        try:
+            sc.ensureWidgetVisible(box, 0, 12)
+        except RuntimeError:                                       # the boxes were made again in the meantime
+            pass
+
+    def look_rows(self, f, name, ap, what):
+        """Colour, Metallic, Roughness, the note on where the look comes from and Restore original, added to form `f` for body `name` (for a look group:
+        its first member, since a change to any member is a change to the group). Returns the controls."""
+        cb = color_button(ap["color"])
+        cb.setToolTip(f"Colour of {what} (right-click: back to the part's colour)")
+        cb.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        cb.customContextMenuRequested.connect(lambda _p, n=name: self.reset_body(n, "color"))
+        cb.clicked.connect(lambda _=False, n=name, b=cb: self.pick_body_color(n, b))
+        rough = self.look_box(name, "roughness", ap["roughness"], "0 = a mirror, 1 = completely matt.")
+        met = self.look_box(name, "metallic", ap["metallic"], "0 = paint or plastic, 1 = bare metal.")
+        reset = QPushButton("Restore original")
+        reset.setToolTip(f"Takes away what was set here for {what}: it looks as the part (or the assembly) says again - its Display tab, else its material.")
+        reset.clicked.connect(lambda _=False, n=name: self.reset_body(n))
+        where = note_label("")
+        f.addRow("Colour", cb)
+        f.addRow("Metallic", met)
+        f.addRow("Roughness", rough)
+        f.addRow(where)
+        f.addRow(reset)
+        return {"color": cb, "roughness": rough, "metallic": met, "where": where, "reset": reset}
+
+    # ---- the look groups
+    def app_selected(self):
+        """The names of the bodies selected (and shown) in the Appearance list, in the list's order."""
+        lst = getattr(self, "app_list", None)
+        if lst is None:
+            return []
+        try:
+            return [lst.item(i).data(Qt.ItemDataRole.UserRole) for i in range(lst.count()) if lst.item(i).isSelected() and not lst.item(i).isHidden()]
+        except RuntimeError:                                       # the list was deleted with the boxes
+            return []
+
+    def refresh_app_list(self):
+        gm = rs.group_map(self.proj)
+        for i in range(self.app_list.count()):
+            it = self.app_list.item(i)
+            n = it.data(Qt.ItemDataRole.UserRole)
+            g = gm.get(n)
+            it.setText(f"{n}    [{g['name']}]" if g is not None else n)
+            it.setToolTip(n if g is None else f"{n}: in the group {g['name']}")
+
+    def app_filter_changed(self, text):
+        t = str(text).strip().lower()
+        for i in range(self.app_list.count()):
+            it = self.app_list.item(i)
+            it.setHidden(bool(t) and t not in str(it.data(Qt.ItemDataRole.UserRole)).lower())
+        self.app_buttons()
+
+    def app_select_shown(self):
+        for i in range(self.app_list.count()):
+            it = self.app_list.item(i)
+            it.setSelected(not it.isHidden())
+
+    def app_buttons(self):
+        sel = self.app_selected()
+        gm = rs.group_map(self.proj)
+        self.b_link.setEnabled(len(sel) >= 2)
+        self.b_out.setEnabled(any(n in gm for n in sel))
+        gs = rs.groups(self.proj)
+        self.b_add.setEnabled(bool(sel) and bool(gs))
+        menu = QMenu(self.b_add)
+        for g in gs:
+            act = menu.addAction(g["name"])
+            act.triggered.connect(lambda _=False, gid=g["id"]: self.add_selected_to(gid))
+        self.b_add.setMenu(menu)
+
+    def app_changed(self):
+        """A group was made, changed or taken apart: the boxes are made again and the whole scene is drawn again."""
+        self.fill_appearance()
+        self.mark()
+
+    def link_selected(self):
+        gid = rs.make_group(self.proj, self.app_selected())
+        if gid is not None:
+            self.app_focus = gid
+            self.app_changed()
+
+    def add_selected_to(self, gid):
+        if rs.add_to_group(self.proj, gid, self.app_selected()):
+            self.app_focus = gid
+            self.app_changed()
+
+    def take_out_selected(self):
+        if rs.take_out(self.proj, self.app_selected()):
+            self.app_changed()
+
+    def ungroup(self, gid):
+        if rs.dissolve(self.proj, gid):
+            self.app_changed()
+
+    def rename_group(self, gid, text):
+        g = rs.group_by_id(self.proj, gid)
+        if g is not None and text.strip() and text.strip() != g["name"] and rs.rename_group(self.proj, gid, text):
+            self.refresh_app_list()
+            self.mark("none")
 
     def look_box(self, name, key, value, tip):
         """A typed number 0 to 1 (not a slider) for Metallic or Roughness; right-click: back to the part's value."""
@@ -2617,8 +2835,11 @@ class RenderStudio(QMainWindow):
             return
         over = rs.overridden(self.proj, name)
         names = {"color": "colour", "metallic": "metallic", "roughness": "roughness"}
-        c["where"].setText("Set here: " + ", ".join(names[k] for k in over) + ". The rest comes from the part." if over else
-                           "All from the part: its Display tab, else its material.")
+        grp = name in rs.group_map(self.proj)
+        c["where"].setText(("Set for the group: " + ", ".join(names[k] for k in over) + ". The rest comes from each part." if over else
+                            "All from each part: its Display tab, else its material.") if grp else
+                           ("Set here: " + ", ".join(names[k] for k in over) + ". The rest comes from the part." if over else
+                            "All from the part: its Display tab, else its material."))
         c["reset"].setEnabled(bool(over))
 
     def pick_body_color(self, name, btn):
