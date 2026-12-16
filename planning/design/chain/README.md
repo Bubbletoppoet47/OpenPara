@@ -69,6 +69,14 @@ Why not only a thread: OpenCascade keeps Python's lock while it works, so a plai
 
 **Limits.** Seen only headless on Linux, not on Ian's Windows computer. The window can still **pause for a moment** while the input loads (the pauses above). If that is noticeable on Windows, the next step is a separate process for the load (CHN-7). The icon of the block and the tab is still open (CHN-6): three options were drawn and Ian has not picked.
 
+## The icon (CHN-6)
+
+![The Chain Generator icon, before and after](6-chain-icon.png)
+
+Ian did not want the first three options (a diagonal of three links, a chain between two posts, a chain from a bar), nor a second drawing of flat rings whose links only touched. He gave a photo of a three-link coupling set as the reference ("make sure that the chain links are connected"). The icon is made from **three real 3D links**: a round wire swept round an oval, the middle one flat and the outer two hanging down as in the photo, each threaded through the next (the centre lines of the wires never come closer than one wire's width, so they touch and never cross). They are seen from the front and above and turned on the diagonal so that three links fill the 24-unit grid, and drawn in the icon kit's own look (navy line, the middle link in the teal of assembly structure). At every crossing of two wires the one nearer the camera is drawn over the other with a small gap round it, which is what makes the links read as joined.
+
+One drawing, `tab_chain` in `icon_set.py`. The tab of kind `chain` uses it (before, the tab had no icon) and the Workbench block takes it through `TWIN` in `wb_kit.py`. The ribbon icons inside the window are unchanged (CHN-8). Test: `test_icon_kit.py`.
+
 ## What the tests say (and what they do not)
 
 `test_chain_core.py`, run on the cloud machine (2 cores, 230 s):
