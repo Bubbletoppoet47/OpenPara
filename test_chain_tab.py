@@ -1,4 +1,4 @@
-"""The Chain Generator window (dev_addons/chain/chain_tab.py, chain_view.py): the ribbon (Input, Path, Link, Pins, Solve, Output) and the panel of each step, the path as a table and as
+"""The Chain Generator window (addons_src/chain/chain_tab.py, chain_view.py): the ribbon (Input, Path, Link, Pins, Solve, Output) and the panel of each step, the path as a table and as
 clicks in the view, the link's fields and what they say about the chain, the pins, the input and what the chain touches, solving on a thread of its own with a progress bar and Cancel,
 locking and the lock going out of date, the output assembly saved as a file, the project folder saved and opened again, the units, and the hook of a Workbench block.
 The 3D view cannot be drawn without OpenGL (offscreen), so a click in it is made by calling view_picked(); set OPARA_SHOTS=<folder> to have a picture of every step written there.
@@ -14,7 +14,7 @@ import time
 faulthandler.dump_traceback_later(280, exit=True)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, "dev_addons", "chain"))
+sys.path.insert(0, os.path.join(HERE, "addons_src", "chain"))
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ.setdefault("OPARA_NO_UPDATE", "1")
 
@@ -100,10 +100,10 @@ def small_chain(tab):
 
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the add-on file
-ad = json.load(open(os.path.join(HERE, "dev_addons", "chain", "addon.json")))
+ad = json.load(open(os.path.join(HERE, "addons_src", "chain", "addon.json")))
 tb = ad["tabs"][0]
-ok(ad["name"] == "Chain Generator" and ad["status"] == "workshopping" and tb["kind"] == "chain" and tb["module"] == "chain_tab" and tb["file_types"] == [".chain"]
-   and tb["project_folder"] == {"marker": "project.json", "format": "openpara-chain"}, "addon.json: a Chain Generator tab of kind chain for .chain project folders, workshopping")
+ok(ad["id"] == "chain" and ad["name"] == "Chain Generator" and tb["kind"] == "chain" and tb["module"] == "chain_tab" and tb["file_types"] == [".chain"]
+   and tb["project_folder"] == {"marker": "project.json", "format": "openpara-chain"}, "addon.json: a Chain Generator add-on (id chain) with a tab of kind chain for .chain project folders")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the window
 tab = ct.make_tab()
@@ -315,6 +315,7 @@ tab.chk_polish.setChecked(True)
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the example: input, contacts, output
 tab.load_example(confirm=False)
+tab.wait_input()                                                         # (the input is loaded on a thread of its own)
 settle()
 ok(tab.scene is not None and len(tab.scene.bodies) == 3 and "Posts and bar" in tab.lbl_input.text(), f"the example has its input ('{tab.lbl_input.text()}')")
 ok(tab.lst_bodies.count() == 3 and all(tab.lst_bodies.item(i).checkState() == Qt.CheckState.Checked for i in range(3)), "the three parts are listed, all ticked")
@@ -367,6 +368,7 @@ QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (folder, ""))
 ok(tab.is_dirty() and tab.save(True) and os.path.isfile(os.path.join(folder, "project.json")) and not tab.is_dirty(), "Save writes the .chain folder and the window is clean")
 ok(tab.title() == "Example one", f"the window is titled after the folder ({tab.title()})")
 tab2 = ct.make_tab(None, folder)
+tab2.wait_input()
 settle()
 ok(tab2.p["lock"] is not None and "Locked" in tab2.lbl_lock.text() and tab2.scene is not None and len(tab2.scene.bodies) == 3, "opened again it is locked, with its input")
 ok(tab2.shown_links() == tab.shown_links() and tab2.shown_locked(), "with the same links")
@@ -417,7 +419,9 @@ ok(tab3.p["source"] is None and not tab3.refresh_from_wired(), "nothing wired: n
 tab3.input_menu()
 ok("Nothing to import" in tab3.msg.text(), f"Import with nothing wired says what to wire ('{tab3.msg.text()[:50]}')")
 hk.got = (cc.example_assembly(), "Posts and bar", "assembly")
-ok(tab3.refresh_from_wired() and tab3.scene is not None and len(tab3.scene.bodies) == 3, "a wired assembly is read: the scene has its three bodies")
+got3 = tab3.refresh_from_wired()
+tab3.wait_input()
+ok(got3 and tab3.scene is not None and len(tab3.scene.bodies) == 3, "a wired assembly is read: the scene has its three bodies")
 ok(not tab3.refresh_from_wired(), "read again it is the same: nothing changes")
 tab3.input_menu()
 ok("already the input" in tab3.msg.text(), "Import again says it is already the input")

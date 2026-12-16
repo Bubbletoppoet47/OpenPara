@@ -16,10 +16,12 @@ which an assembly, a Drawing or Visualize takes like any other.
                   "lock": None or {"sig", "inputs", "links": [{"pos", "rv"}], "check", "count", "when"},
                   "output": {"chain_only": false}}
 All lengths are mm."""
+import collections
 import hashlib
 import json
 import math
 import os
+import threading
 import time
 
 import numpy as np
@@ -142,6 +144,7 @@ class Body:
         self.T = np.array(T, float)
         self.R, self.t = self.T[:3, :3], self.T[:3, 3]
         self._mesh = None
+        self._size = None
 
     def to_world(self, pts):
         return np.asarray(pts, float).reshape(-1, 3) @ self.R.T + self.t
@@ -152,9 +155,9 @@ class Body:
             return self._mesh
         from build123d import Vector
         V, F, off = [], [], 0
+        tol = max(0.05, float(self.size()) / 400.0)                          # once per body: the bounding box of a solid is the slow part of the whole load
         for i, f in enumerate(self.solid.faces()):
             try:
-                tol = max(0.05, float(self.size()) / 400.0)
                 v, t = f.tessellate(tol, 0.35)
             except Exception:                                                # noqa: BLE001
                 continue
@@ -181,11 +184,14 @@ class Body:
         return self._mesh
 
     def size(self):
-        try:
-            bb = self.solid.bounding_box()
-            return max(bb.size.X, bb.size.Y, bb.size.Z)
-        except Exception:                                                    # noqa: BLE001
-            return 100.0
+        """The longest side of the solid's bounding box, measured once (the bounding box of a solid is the slow part of the whole load)."""
+        if self._size is None:
+            try:
+                bb = self.solid.bounding_box()
+                self._size = float(max(bb.size.X, bb.size.Y, bb.size.Z))
+            except Exception:                                                # noqa: BLE001
+                self._size = 100.0
+        return self._size
 
 
 class Scene:
@@ -209,6 +215,7 @@ class Scene:
         except Exception as ex:                                              # noqa: BLE001
             raise ChainError(f"the input assembly could not be loaded: {ex}")
         self.L, self.asm = L, L.asm
+        self.load_secs = 0.0
         self.bodies, self.errors = [], []
         for c in self.asm.components:
             if c.get("hidden") or c.get("suppressed"):
@@ -225,6 +232,12 @@ class Scene:
                 continue
             self.bodies.append(Body(c, d, self.asm.T4(c)))
 
+    def prepare_meshes(self):
+        """Make the mesh of every body now (what the window draws), so that drawing is quick; this is the other slow part of a load, and the part a thread does."""
+        for b in self.bodies:
+            b.mesh()
+        return self
+
     def body(self, cid):
         return next((b for b in self.bodies if b.id == cid), None)
 
@@ -239,6 +252,55 @@ class Scene:
 
 def digest(text):
     return hashlib.sha1((text or "").encode("utf-8")).hexdigest()[:16]
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ the loaded inputs (kept for the next time)
+# Loading an input assembly (every part rebuilt, every face meshed) takes seconds for a big input, and the same input is loaded again and again: the window is opened again, a wire is
+# refreshed, a second chain takes the same assembly.  The last few are kept, by the digest of the input text.  A Scene is never changed after it is made (the window only reads it), so
+# windows can share one.
+CACHE_SIZE = 3
+_CACHE = collections.OrderedDict()
+_CACHE_LOCK = threading.Lock()
+
+
+def cached_scene(text):
+    """The Scene kept for this input text, or None."""
+    key = digest(text)
+    with _CACHE_LOCK:
+        sc = _CACHE.get(key)
+        if sc is not None:
+            _CACHE.move_to_end(key)
+        return sc
+
+
+def clear_cache():
+    with _CACHE_LOCK:
+        _CACHE.clear()
+
+
+def warm():
+    """Import what a load needs.  Called on the main thread before a load starts on another, so that nothing is imported on the thread."""
+    import assembly                                                          # noqa: F401
+    import asm_model                                                         # noqa: F401
+    import asm_patterns                                                      # noqa: F401
+    import asm_sub                                                           # noqa: F401
+    import exchange                                                          # noqa: F401
+
+
+def load_scene(text, cache=True):
+    """The Scene of an input assembly with its meshes made, from the cache when this input was loaded before (ChainError when it cannot be loaded).  Safe on any thread."""
+    sc = cached_scene(text) if cache else None
+    if sc is not None:
+        return sc
+    t0 = time.time()
+    sc = Scene(text).prepare_meshes()
+    sc.load_secs = time.time() - t0
+    if cache:
+        with _CACHE_LOCK:
+            _CACHE[digest(text)] = sc
+            while len(_CACHE) > CACHE_SIZE:
+                _CACHE.popitem(last=False)
+    return sc
 
 
 # ------------------------------------------------------------------------------------------------------------------------------------ what the project means

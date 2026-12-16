@@ -19,8 +19,7 @@ open(os.path.join(UD, "addons.json"), "w").write('{"removed": ["partgen", "annot
 os.environ["OPARA_NO_UPDATE"] = "1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEV = tempfile.mkdtemp(prefix="opara_dev_")
-for name in ("workbench", "chain"):
-    shutil.copytree(os.path.join(HERE, "dev_addons", name), os.path.join(DEV, name), ignore=shutil.ignore_patterns("__pycache__"))
+shutil.copytree(os.path.join(HERE, "dev_addons", "workbench"), os.path.join(DEV, "workbench"), ignore=shutil.ignore_patterns("__pycache__"))
 os.environ["OPARA_DEV_ADDONS"] = DEV
 sys.path.insert(0, HERE)
 
@@ -31,6 +30,7 @@ QMessageBox.warning = staticmethod(lambda *a, **k: MSGS.append(a[2] if len(a) > 
 QMessageBox.information = staticmethod(lambda *a, **k: MSGS.append(a[2] if len(a) > 2 else ""))
 import addons
 import ext
+addons.NOT_RELEASED = ()                       # the Chain Generator is not in a normal OpenPara yet (see addons.NOT_RELEASED); startup() installs it from addons_src/
 addons.startup()
 addons.register_extensions(ext)
 
@@ -128,6 +128,7 @@ ok(wb_tools.VisualizeAdapter.model_item(wb_nodes.adapter_for("visualize"), W, nV
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the window: the input is the wired part; a chain is laid, solved and locked
 cw = W.open_cell(nC.id, "document")
+cw.wait_input()                                                          # (the input is loaded on a thread of its own)
 ok(cw is not None and cw.wb is not None and cw.scene is not None and len(cw.scene.bodies) == 1, "the chain window of the block has the Workbench hook and the input")
 ok("Plate" in cw.lbl_input.text() and cw.btn_input.text() == "Import" and cw.btn_new.isHidden(), f"it says what the input is ('{cw.lbl_input.text()}') and Input... is Import")
 cw.p["path"] = {"mode": "line", "points": [[-120, 0, 60], [120, 0, 60]]}
@@ -183,6 +184,7 @@ P.touch(nP.id, "geometry")
 ok(P.status(nC.id, "source") == wp.REFRESH, "the chain says refresh")
 done, failed = W.refresh_project()
 ok(not failed and P.status(nC.id, "source") == wp.OK, f"Refresh Project ({done} steps, {failed})")
+cw.wait_input()
 ok(cw.p["path"]["points"] and cw.p["lock"] is not None and len(cw.scene.bodies) == 1, "the path, the pins and the lock stayed")
 ok("out of date" in cw.lbl_lock.text() and "input assembly" in cw.lbl_lock.text(), f"and the lock says it is out of date ('{cw.lbl_lock.text()}')")
 ok(wb_tools.chain_assembly(W, nC) is not None and len(wb_tools.chain_assembly(W, nC)["components"]) == 1 + n, "(the locked position is still what the block gives until it is solved again)")
@@ -236,6 +238,7 @@ ok(W.scene.make_link(nC.id, "document", nC2.id, "source") is not None, "(the sec
 done, failed = W.refresh_project()
 ok(not failed, f"Refresh Project ({failed})")
 t2 = W.open_cell(nC2.id, "document")
+t2.wait_input()
 ok(t2 is not None and len(t2.scene.bodies) == 1 + n and t2.p["source"]["origin"] == "assembly", f"its input is the plate and the links of the first ({len(t2.scene.bodies)} bodies)")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the file; links lost and found

@@ -1,4 +1,4 @@
-"""The Chain Generator's engine (dev_addons/chain: chain_solver.py, chain_scenes.py, chain_core.py).  No window.
+"""The Chain Generator's engine (addons_src/chain: chain_solver.py, chain_scenes.py, chain_core.py).  No window.
 
   1. the solver on the named scenes (a level hang, a hang over a bar, rough starting paths, a stud link ...): it must come to rest with the wires clear of each other, the pins reached, the
      joints within their bend limit, nothing inside an obstacle; the level hang must match the catenary
@@ -25,7 +25,7 @@ import time
 faulthandler.dump_traceback_later(1500, exit=True)
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, "dev_addons", "chain"))
+sys.path.insert(0, os.path.join(HERE, "addons_src", "chain"))
 os.environ.setdefault("OPARA_NO_UPDATE", "1")
 
 import numpy as np

@@ -12,9 +12,9 @@ import os
 import time
 
 import numpy as np
-from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QEventLoop, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
-from PyQt6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
+from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
                              QMessageBox, QProgressBar, QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 import chain_core as cc
@@ -96,6 +96,25 @@ class SolveJob(QThread):
             self.done.emit(None, str(ex) or ex.__class__.__name__)
 
 
+class LoadJob(QThread):
+    """The input assembly loaded (every part rebuilt, every face meshed) on a thread of its own, so that the window is there at once.  done(generation, scene, kind, text): kind is "" when
+    the scene is made, "chain" when the input cannot be loaded (text says why), "other" when the thread itself failed (the window then loads it on its own thread, the slow way)."""
+    done = pyqtSignal(int, object, str, str)
+
+    def __init__(self, text, gen):
+        super().__init__()
+        self.text, self.gen = text, gen
+
+    def run(self):
+        try:
+            sc = cc.load_scene(self.text)
+            self.done.emit(self.gen, sc, "", "")
+        except cc.ChainError as ex:
+            self.done.emit(self.gen, None, "chain", str(ex))
+        except Exception as ex:                                              # noqa: BLE001
+            self.done.emit(self.gen, None, "other", f"{type(ex).__name__}: {ex}")
+
+
 class ChainTab(QWidget):
     KIND = "chain"
 
@@ -109,6 +128,9 @@ class ChainTab(QWidget):
         self.path = None
         self.p = cc.new_project("Chain")
         self.scene = None
+        self.loader = None                                       # the LoadJob of the input that is being loaded (None when nothing is loading)
+        self.gen = 0                                             # counts the loads: an answer of an older load is not used
+        self.old_loaders = []                                    # loads that are not wanted any more but still running (the window waits for them when it closes)
         self.step = "input"
         self.pick = None                                         # None / "path" / "pin": what a click in the view takes
         self.dirty = False
@@ -453,6 +475,7 @@ class ChainTab(QWidget):
         self.say("New chain.  Lay the path in the Path step, or load the example.")
 
     def reset_state(self):
+        self.drop_loader()
         self.scene, self.result, self.result_sig, self.pick, self.cancelled = None, None, None, None, False
 
     def save_copy(self):
@@ -638,18 +661,104 @@ class ChainTab(QWidget):
         self.refresh_all(fit=True)
         return True
 
-    def load_scene(self):
-        """Load the input assembly (without a window)."""
+    def load_scene(self, wait=False):
+        """Load the input assembly (without a window).  An input that was loaded before (this window or another, the last few) is there at once; a new one is loaded on a thread of its own and the
+        window says so until it is there (load_done); wait=True waits for it (see wait_input).  Where a thread cannot be used the input is loaded here, which only takes longer."""
         src = self.p.get("source")
+        self.drop_loader()
         self.scene = None
-        if src and src.get("asm"):
+        text = src.get("asm") if src else None
+        if not text:
+            return
+        sc = cc.cached_scene(text)
+        if sc is not None:
+            self.scene = sc
+            self.scene_ready()
+            return
+        if os.environ.get("OPARA_CHAIN_SYNC_LOAD") or not self.start_loader(text):
+            self.load_here(text)
+            return
+        self.update_readouts()
+        if wait:
+            self.wait_input()
+
+    def start_loader(self, text):
+        try:
+            cc.warm()                                            # (imported here, not on the thread)
+            j = LoadJob(text, self.gen)
+            j.done.connect(self.load_done)
+            j.finished.connect(lambda j=j: self.loader_finished(j))
+            self.loader = j
+            j.start()
+            return True
+        except Exception:                                                    # noqa: BLE001
+            self.loader = None
+            return False
+
+    def load_here(self, text):
+        """The input loaded on this thread (no thread to use, or the thread failed)."""
+        try:
+            self.scene = cc.load_scene(text)
+        except cc.ChainError as ex:
+            self.say(str(ex), True)
+            return
+        self.scene_ready()
+
+    def scene_ready(self):
+        ids = {b.id for b in self.scene.bodies}
+        self.p["contacts"]["ignore"] = [i for i in self.p["contacts"].get("ignore", []) if i in ids]
+
+    def load_done(self, gen, scene, kind, text):
+        """The thread is done (on this thread again).  An answer for an input that is not the input any more is not used."""
+        if gen != self.gen:
+            return
+        self.loader = None
+        if scene is not None:
+            self.scene = scene
+            self.scene_ready()
+        elif kind == "other":
+            src = self.p.get("source")
+            self.load_here(src["asm"] if src else "")
+        else:
+            self.say(text, True)
+        self.refresh_all(fit=True)
+
+    def loader_finished(self, j):
+        if j in self.old_loaders:
+            self.old_loaders.remove(j)
+        if j is not self.loader:
+            j.deleteLater()
+
+    def drop_loader(self):
+        """The input that is loading (if any) is not wanted any more: its answer will not be used, and the window keeps the thread until it ends."""
+        self.gen += 1
+        j, self.loader = self.loader, None
+        if j is not None and j.isRunning():
+            self.old_loaders.append(j)
+
+    def wait_input(self, msec=120000):
+        """Wait until the input is loaded (the window keeps working).  True when it is (or there is no input).  For scripts and the tests; a person just waits."""
+        t0 = time.time()
+        while self.loader is not None and (time.time() - t0) * 1000 < msec:
+            j = self.loader
+            j.wait(20)
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
+        return self.loader is None
+
+    def shutdown(self):
+        """The window is closed: the threads end first (a thread that is deleted while it runs ends the program)."""
+        self.timer.stop()
+        self.gen += 1
+        if self.job is not None:
+            self.job.stop = True
+            self.job.wait(15000)
+        for j in ([self.loader] if self.loader is not None else []) + list(self.old_loaders):
             try:
-                self.scene = cc.Scene(src["asm"])
-            except cc.ChainError as ex:
-                self.say(str(ex), True)
-        if self.scene is not None:
-            ids = {b.id for b in self.scene.bodies}
-            self.p["contacts"]["ignore"] = [i for i in self.p["contacts"].get("ignore", []) if i in ids]
+                j.done.disconnect()
+            except TypeError:
+                pass
+            j.wait(120000)
+        self.loader, self.old_loaders = None, []
 
     # ------------------------------------------------------------------ the steps
     def step_clicked(self, key):
@@ -810,7 +919,10 @@ class ChainTab(QWidget):
         else:
             n = len(self.scene.bodies) if self.scene is not None else 0
             bad = f"  ({len(self.scene.errors)} could not be built)" if self.scene is not None and self.scene.errors else ""
-            self.lbl_input.setText(f"Input: {src['name']} ({src.get('origin', 'assembly')}, {n} part{'s' if n != 1 else ''}){bad}")
+            if self.loader is not None:
+                self.lbl_input.setText(f"Input: {src['name']} ({src.get('origin', 'assembly')}) - loading the parts...")
+            else:
+                self.lbl_input.setText(f"Input: {src['name']} ({src.get('origin', 'assembly')}, {n} part{'s' if n != 1 else ''}){bad}")
             self.lbl_input.setToolTip("\n".join(self.scene.errors) if self.scene is not None else "")
 
     def update_readouts(self):
@@ -823,7 +935,8 @@ class ChainTab(QWidget):
         self.btn_unlock.setEnabled(st != "none")
         have = self.fresh_result() is not None
         self.btn_lock.setEnabled(have and self.job is None)
-        self.btn_solve.setEnabled(self.job is None)
+        self.btn_solve.setEnabled(self.job is None and self.loader is None)
+        self.btn_solve.setToolTip("Let the chain hang from the path until it is at rest" if self.loader is None else "The input is still loading")
         self.btn_cancel.setEnabled(self.job is not None)
         self.btn_del_pt.setEnabled(self.tbl_path.currentRow() >= 0)
         self.btn_del_pin.setEnabled(self.tbl_pins.currentRow() >= 0)
@@ -1149,7 +1262,10 @@ class ChainTab(QWidget):
             self.say("Not ready: " + "; ".join(bad), True)
             return None
         if self.p.get("source") and self.scene is None:
-            self.load_scene()
+            if self.loader is not None:
+                self.wait_input()
+            else:
+                self.load_scene(wait=True)
         try:
             return cc.prepare(self.p, self.scene)
         except cc.ChainError as ex:

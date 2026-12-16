@@ -39,7 +39,7 @@ REPO = "Bubbletoppoet47/OpenPara"
 # Add-ons that are in addons_src/ (so the Playground builds and offers them) but are NOT part of a normal OpenPara yet.  A normal OpenPara -
 # and the Playground in Testing mode, which shows exactly what the next release is - does not know them: no menu, no ribbon tab, no download.
 # The Playground in Full dev mode offers them like any other add-on.  To release one, take its id out of this list.
-NOT_RELEASED = ("render", "motor", "remote", "gimble_link", "autotune", "slicer")
+NOT_RELEASED = ("render", "motor", "remote", "gimble_link", "autotune", "slicer", "chain")
 
 # what the dialog and the "install it?" questions show before anything is downloaded (tests keep it equal to addons_src/*/addon.json)
 CATALOG = {
@@ -54,6 +54,10 @@ CATALOG = {
               "name": "Fencing Generator",
               "description": "Wire mesh fencing (chicken wire, welded mesh, chain link) laid over the parts of an assembly: it takes an assembly (a part, an assembly or a truss) and gives back an "
                              "assembly with the frame and the fence together. Opens .fence project folders."},
+    "chain": {"project_marker": {"marker": "project.json", "format": "openpara-chain"},
+              "name": "Chain Generator",
+              "description": "Chains of links that hang the way a real chain does: lay a rough path (a straight line, a 3D spline, points picked in the view), pin the ends or any link, and let the chain hang under gravity over an input assembly and a floor until it is at rest, then lock that position. "
+                             "It takes an assembly (optional) and gives back an assembly with the input and the links together, which the Visualize block shows. Opens .chain project folders."},
     "annotator": {"project_marker": {"marker": "manifest.json"},
                   "name": "General Classification Annotator",
                   "description": "Draw boxes on photos and video frames, pick LiDAR distances, pre-label with YOLO models downloaded from GitHub, hand a "

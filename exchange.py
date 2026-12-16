@@ -14,6 +14,7 @@ import base64
 import os
 import re
 import tempfile
+import threading
 import zlib
 
 import numpy as np
@@ -191,18 +192,21 @@ def solid_from_mesh(P, T, tol=None):
 
 
 _MESH_SOLIDS = {}
+_MESH_LOCK = threading.Lock()                                             # (an input is loaded on a thread of its own, while the window can rebuild a part)
 
 
 def mesh_solid(text):
     """The solid of a mesh body kept as text (pack_mesh).  Making it takes a while, so the last three are kept for the next time (a part is rebuilt again and again)."""
     key = hash(text)
-    s = _MESH_SOLIDS.get(key)
+    with _MESH_LOCK:
+        s = _MESH_SOLIDS.get(key)
     if s is None:
         P, T = unpack_mesh(text)
         s = solid_from_mesh(P, T)
-        _MESH_SOLIDS[key] = s
-        while len(_MESH_SOLIDS) > 3:
-            _MESH_SOLIDS.pop(next(iter(_MESH_SOLIDS)))
+        with _MESH_LOCK:
+            _MESH_SOLIDS[key] = s
+            while len(_MESH_SOLIDS) > 3:
+                _MESH_SOLIDS.pop(next(iter(_MESH_SOLIDS)), None)
     return s
 
 

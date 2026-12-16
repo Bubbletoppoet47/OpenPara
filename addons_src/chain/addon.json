@@ -1,8 +1,9 @@
 {
+ "id": "chain",
  "name": "Chain Generator",
- "order": 10,
- "status": "workshopping",
+ "version": "0.8.6",
  "description": "Chains of links that hang the way a real chain does: lay a rough path (a straight line, a 3D spline, points picked in the view), pin the ends or any link, and let the chain hang under gravity over an input assembly and a floor until it is at rest, then lock that position. It takes an assembly (optional) and gives back an assembly with the input and the links together, which the Visualize block shows. Opens .chain project folders.",
+ "requires": [],
  "tabs": [
   {
    "kind": "chain",
