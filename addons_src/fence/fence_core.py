@@ -220,6 +220,14 @@ class Body:
         self.T = np.array(T, float)
         self.R, self.t = self.T[:3, :3], self.T[:3, 3]
         self._world = None
+        self._next = None
+
+    def neighbours(self, face):
+        """The faces that share an edge with a face of this body (found once for the body)."""
+        import naming
+        if self._next is None:
+            self._next = naming.face_neighbours(self.solid)
+        return self._next.get(face, set())
 
     def world(self):
         """The solid where the assembly puts it."""
@@ -354,6 +362,33 @@ def plane_of(scene, spec):
     return W.Frame(b.R @ _v(face.center()) + b.t, b.R @ _v(face.normal_at()), None)
 
 
+CRIMP_REACH = 4.0                       # a crimped end reaches at most this many tube widths past the round part
+CRIMP_ROUND = ("PLANE", "CYLINDER")
+
+
+def _tube_reach(body, face, p, d, r, lo, hi):
+    """(lo, hi): where the middle line of a tube runs from and to along its axis (p, d), in the world.  A round face ends where the crimp begins (the Truss
+    Generator's "Crimped ends" loft the pipe to an oval), so the line made from it alone stops a hand short of the tube it joins and the middle lines never
+    meet.  The faces that join the round face (curved, not flat and not round) belong to the crimped end: the line runs to the far end of them.  It only
+    ever grows, and a face that is not close to the tube (a blend, a fillet far off) is left out."""
+    cap = CRIMP_REACH * 2.0 * r
+    a, b = lo, hi
+    for nf in body.neighbours(face):
+        if nf.geom_type.name in CRIMP_ROUND:
+            continue
+        vs, _t = nf.tessellate(0.5, 0.5)
+        q = body.to_world([[v.X, v.Y, v.Z] for v in vs])
+        s = (q - p) @ d
+        off = np.linalg.norm((q - p) - np.outer(s, d), axis=1)
+        if not len(s) or float(off.max()) > 3.0 * r:
+            continue
+        if float(s.max()) > hi and float(s.max()) - hi <= cap:
+            b = max(b, float(s.max()))
+        if float(s.min()) < lo and lo - float(s.min()) <= cap:
+            a = min(a, float(s.min()))
+    return a, b
+
+
 def _centre_of_face(body, face, fr):
     """([(a, b, width)], [closed middle line]) in uv for a picked tube face (see the Part Generator's old wire mesh: a flat face lying along the plane, a round face, or a ring)."""
     g = face.geom_type.name
@@ -376,9 +411,11 @@ def _centre_of_face(body, face, fr):
         p, d = body.R @ np.asarray(ent["p"], float) + body.t, body.R @ np.asarray(ent["d"], float)
         if abs(float(d @ fr.n)) > 0.9:
             raise FenceError("a tube that points straight at the plane has no middle line on it")
+        r = float(ent["r"])
         pts = body.to_world(np.concatenate(_face_polylines(face, True)))
         s = (pts - p) @ d
-        return [(fr.uv(p + d * s.min())[0], fr.uv(p + d * s.max())[0], 2.0 * float(ent["r"]))], []
+        lo, hi = _tube_reach(body, face, p, d, r, float(s.min()), float(s.max()))
+        return [(fr.uv(p + d * lo)[0], fr.uv(p + d * hi)[0], 2.0 * r)], []
     raise FenceError("a tube is picked by a flat face or a round (cylindrical) face")
 
 
