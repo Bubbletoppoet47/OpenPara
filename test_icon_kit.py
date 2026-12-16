@@ -177,8 +177,22 @@ assert icon_kit._SHAPES["a2_relation"] == icon_set.PICKS["mate"]
 assert wb_kit.ready()
 for w, tb in wb_kit.TWIN.items():
     assert icon_kit._SHAPES[w] == icon_set.PICKS[tb], w
-for kind in ("motor", "trainer", "study", "truss", "annotator", "mesh"):
+for kind in ("motor", "trainer", "study", "truss", "annotator", "mesh", "chain"):
     assert icon_kit._SHAPES[wb_kit.KIND[kind]] == icon_set.PICKS["tab_" + kind if kind != "study" else "tab_study"], kind
+# the Chain Generator's block and tab (CHN-6): one picture of three links that interlock, drawn from 3D links with the nearer one over at each crossing
+assert wb_kit.KIND["chain"] == "wb_chain" and icon_set.TAB_KIND["chain"] == "tab_chain" and icon_set.for_tab("chain") is not None
+chain_svg = icon_set.PICKS["tab_chain"][0]
+assert icon_kit._SHAPES["wb_chain"] == icon_set.PICKS["tab_chain"] and icon_set.PICKS["tab_chain"][1] == "asm"
+assert chain_svg.count('class="l"') >= 4 and chain_svg.count('class="n"') >= 2 and 'class="p" style="stroke:none"' in chain_svg, "three rings, the middle one in the accent, and the pieces that pass over"
+for px in (16, 20, 24, 32, 96):
+    im = icon_kit.pixmap("tab_chain", px, 1).toImage()
+    n = sum(1 for x in range(im.width()) for y in range(im.height()) if (im.pixel(x, y) >> 24) > 0)
+    assert n > 0.12 * px * px, (px, n)                                   # it draws something real, not a few specks
+    edge = [im.pixel(x, y) >> 24 for x in range(im.width()) for y in range(im.height()) if x in (0, im.width() - 1) or y in (0, im.height() - 1)]
+    if px >= 20:                                                         # (at 16 px every line is at least one whole pixel wide, which thickens the links: they touch the edge there)
+        assert max(edge) == 0, (px, "the links stay inside the grid (nothing is cut off at the edge)")
+    else:
+        assert sum(1 for a in edge if a) <= 8, (px, "the links only touch the edge")
 assert icon_kit._SHAPES["panel_equations"] == icon_set.PICKS["equations"]
 # Documents draws its shared pictures with the kit, the rest with QPainter; every one of them gives a picture
 for k in dc_icons.keys():

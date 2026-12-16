@@ -57,6 +57,18 @@ PICKS.update({
     'tab_voxel': ('<rect class="b" x="4" y="4" width="16" height="16" rx="1"/><path class="n" d="M4 12h16M12 4v16"/>', 'ana'),
     'tab_solid': ('<path class="b" d="M12 3l8 4.500v9L12 21l-8-4.500v-9z"/><path class="n" d="M4 7.500l8 4.500 8-4.500M12 12v9M4 16.500l8-4.500 8 4.500"/>', 'ana'),
     'tab_fence': ('<path class="b" d="M3 5h18v14H3z"/><path class="n" d="M12 5l9 7-9 7-9-7z"/><path class="l" d="M3 5l9 7 9-7M3 19l9-7 9 7"/>', 'feat'),
+    # three links of a chain that really interlock (drawn from 3D links: at every crossing the nearer one passes over, with a gap round it), turned on the diagonal
+    'tab_chain': ('<path class="l" stroke-width="2.55" d="M6.65 19.16L8.97 15.74L9.23 15.26L9.44 14.66L9.53 14.17L9.54 13.80L9.50 13.45L9.36 13.06L9.20 12.79L8.99 12.56L8.67 12.36L8.37 12.25L8.04 12.21L7.69 12.22L6.96 12.43L6.23 12.85L5.58 13.45L5.24 13.89L2.82 17.50L2.48 18.28L2.35 19.06L2.44 19.76L2.57 20.06L2.74 20.32L2.96 20.53L3.23 20.69L3.53 20.79L3.86 20.84L4.20 20.82L4.66 20.72L5.39 20.38L6.08 19.84z"/>'
+                 '<path class="l" stroke-width="2.55" d="M16.02 9.72L19.62 8.10L20.23 7.67L20.77 7.11L21.10 6.65L21.35 6.17L21.53 5.68L21.64 5.09L21.64 4.63L21.55 4.21L21.38 3.84L21.07 3.50L20.67 3.27L20.20 3.16L19.76 3.18L19.21 3.32L15.52 4.96L14.81 5.44L14.27 6.00L13.74 6.84L13.46 7.64L13.40 8.40L13.55 9.06L13.71 9.34L13.92 9.57L14.16 9.75L14.53 9.90L14.93 9.95L15.29 9.93z"/>'
+                 '<path class="n" stroke-width="2.55" d="M11.42 13.30L14.50 10.64L14.94 10.17L15.21 9.74L15.40 9.30L15.49 8.95L15.51 8.60L15.47 8.28L15.37 7.97L15.16 7.64L14.93 7.41L14.65 7.23L13.97 7.00L13.18 6.99L12.34 7.18L11.54 7.56L11.00 7.96L7.83 10.69L7.30 11.34L6.99 12.05L6.92 12.40L6.92 12.82L6.99 13.14L7.12 13.43L7.31 13.68L7.55 13.90L7.84 14.07L8.17 14.20L8.93 14.29L9.76 14.18L10.58 13.86z"/>'
+                 '<path class="p" style="stroke:none" d="M9.59 11.33L8.93 11.01L8.27 10.87L7.55 10.88L6.85 11.03L6.18 11.30L5.53 11.69L4.89 12.22L4.33 12.85L6.46 14.50L6.87 14.07L7.32 13.75L7.82 13.57L8.13 13.60z"/>'
+                 '<path class="l" stroke-width="2.55" d="M8.86 12.47L8.44 12.27L8.04 12.21L7.60 12.24L7.14 12.35L6.68 12.56L6.23 12.85L5.82 13.20L5.40 13.67"/>'
+                 '<path class="p" style="stroke:none" d="M6.85 15.06L7.42 15.36L8.06 15.56L8.68 15.64L9.40 15.61L10.12 15.48L10.81 15.24L11.47 14.91L12.13 14.46L10.45 12.35L9.90 12.69L9.29 12.90L8.75 12.93L8.33 12.80L8.36 12.84z"/>'
+                 '<path class="n" stroke-width="2.55" d="M7.60 13.93L7.92 14.11L8.35 14.24L8.83 14.29L9.34 14.26L9.86 14.15L10.38 13.96L10.88 13.70L11.29 13.41"/>'
+                 '<path class="p" style="stroke:none" d="M14.17 8.55L14.13 8.51L14.16 8.68L14.11 8.92L13.87 9.35L13.59 9.65L12.83 10.31L14.59 12.35L15.72 11.34L16.08 10.89L16.39 10.40L16.63 9.88L16.79 9.32L16.86 8.83L16.84 8.31L16.64 7.50z"/>'
+                 '<path class="n" stroke-width="2.55" d="M13.71 11.33L14.73 10.41L15.06 10.00L15.26 9.65L15.43 9.21L15.51 8.77L15.49 8.36L15.40 8.03"/>'
+                 '<path class="p" style="stroke:none" d="M13.98 4.38L13.42 4.92L12.95 5.52L12.58 6.15L12.29 6.81L12.11 7.51L12.04 8.18L12.09 8.80L12.23 9.37L14.75 8.46L14.79 8.51L14.76 8.03L14.93 7.49L15.27 6.91L15.72 6.45z"/>'
+                 '<path class="l" stroke-width="2.55" d="M14.85 5.42L14.49 5.75L14.14 6.18L13.84 6.65L13.61 7.14L13.46 7.64L13.40 8.12L13.42 8.58L13.50 8.91"/>', 'asm'),
     'tab_mesh': ('<path class="b" d="M3 19L8 6l8 3 5 10z"/><path class="n" d="M8 6l4 13M16 9l-4 10M3 19l13-10"/>', 'cfg'),
     'tab_annotator': ('<rect class="b" x="2.500" y="4" width="19" height="16" rx="1.500"/><rect class="n" x="7" y="8.500" width="10" height="7.500"/>'
                       '<circle class="a" cx="7" cy="8.500" r="1.300"/><circle class="a" cx="17" cy="8.500" r="1.300"/><circle class="a" cx="7" cy="16" r="1.300"/>'
@@ -70,7 +82,7 @@ PICKS.update({
                    '<path class="a" d="M10 7.500l5.500 3.800-2.500.500-1.100 2.400z"/>', 'cfg'),
 })
 # the kind of a document tab (its manifest "kind"; "part" / "assembly" for the program's own) -> icon key.  A manifest may name another with "icon".
-TAB_KIND = {"part": "tab_part", "assembly": "assembly", "truss": "tab_truss", "fence": "tab_fence", "visualize": "render", "render": "render", "beam": "tab_beam", "fea": "tab_fea",
+TAB_KIND = {"part": "tab_part", "assembly": "assembly", "truss": "tab_truss", "fence": "tab_fence", "chain": "tab_chain", "visualize": "render", "render": "render", "beam": "tab_beam", "fea": "tab_fea",
             "cfd": "tab_cfd", "study": "tab_study", "tet": "tab_tet", "voxel": "tab_voxel", "solid": "tab_solid", "mesh": "tab_mesh",
             "annotator": "tab_annotator", "trainer": "tab_trainer", "motor": "tab_motor", "remote": "tab_remote", "autotune": "tab_autotune"}
 

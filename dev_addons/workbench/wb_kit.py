@@ -34,7 +34,6 @@ SHAPES = {
     "wb_controls": ('<rect class="b" x="2.500" y="7" width="7" height="8"/><rect class="b" x="14.500" y="7" width="7" height="8"/><path class="n" stroke-width="2" d="M9.500 11h5M12.500 9l2 2-2 2"/>'
                     '<path class="l" d="M18 15v4.500H6V15"/>', "ana"),
     "wb_circuits": ('<path class="n" stroke-width="2" d="M2 12h4l2-5 3.500 10 3-10 2 5h5.500"/><circle class="d" cx="3" cy="12" r="1.600"/><circle class="d" cx="21" cy="12" r="1.600"/>', "asm"),
-    "wb_chain": ('<path class="p" d="M3 14.500a3.600 2.300 0 1 1 7.200 0a3.600 2.300 0 1 1-7.200 0z"/><path class="a" d="M8.400 10.200a2.300 3.600 0 1 1 4.600 0a2.300 3.600 0 1 1-4.600 0z" transform="translate(1 1.500)"/><path class="p" d="M12.600 14.500a3.600 2.300 0 1 1 7.200 0a3.600 2.300 0 1 1-7.200 0z" transform="translate(1.500 1)"/>', "asm"),
     "wb_visualize": ('<path class="p" d="M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7z"/><circle class="a" cx="12" cy="12" r="3.600"/><circle class="k" cx="12" cy="12" r="1.300"/>', "ana"),
     "wb_trained_models": ('<rect class="p" x="3" y="3.500" width="18" height="5"/><rect class="p" x="3" y="9.500" width="18" height="5"/><rect class="p" x="3" y="15.500" width="18" height="5"/>'
                           '<circle class="a" cx="6.200" cy="6" r="1.400"/><circle class="a" cx="6.200" cy="12" r="1.400"/><circle class="a" cx="6.200" cy="18" r="1.400"/><path class="l" d="M10 6h8M10 12h8M10 18h8"/>', "ai"),
@@ -56,7 +55,7 @@ SHAPES = {
     "wb_failed": ('<circle class="p" cx="12" cy="12" r="9"/><path class="n" stroke-width="2.800" d="M8.500 8.500l7 7M15.500 8.500l-7 7"/>', "cut"),
 }
 # a kind of block has the picture of the tab of its kind (icon_set.py): the Trainer, the Motor, the Study ... look the same on the workbench and in the tab strip
-TWIN = {"wb_motor": "tab_motor", "wb_trainer": "tab_trainer", "wb_truss": "tab_truss", "wb_fence": "tab_fence", "wb_annotator": "tab_annotator", "wb_mesh": "tab_mesh", "wb_params": "tab_study"}
+TWIN = {"wb_motor": "tab_motor", "wb_trainer": "tab_trainer", "wb_truss": "tab_truss", "wb_fence": "tab_fence", "wb_chain": "tab_chain", "wb_annotator": "tab_annotator", "wb_mesh": "tab_mesh", "wb_params": "tab_study"}
 try:
     import icon_set
     SHAPES.update({k: icon_set.PICKS[v] for k, v in TWIN.items()})
