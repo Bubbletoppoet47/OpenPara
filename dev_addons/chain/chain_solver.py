@@ -1,0 +1,654 @@
+"""chain_solver.py - settles a chain of round-wire links the way it would hang in steady state.  No window in it (numpy and scipy only).
+
+THE MODEL.  A link is a stadium of round wire (a long loop: two straight sides, two half circles).  The chain is a list of N link CENTRES (particles) that are pulled down by gravity and
+held by rules that are solved over and over until nothing moves any more (position based dynamics, red-black Gauss-Seidel):
+
+    pin       the centre of the link a pin holds stays within  Li/2 - peg  of the pin point (the peg is inside the link, free to slide along its opening)
+    pitch     two neighbours are  0.75 Li  to  Li cos(bend)  apart (a link cannot be pulled further than its opening, and cannot be pushed into its neighbour)
+    bend      the bend between two neighbouring links stays below the limit of the style (the 90 degree turn from link to link lets the real chain bend that much each way)
+    self      links that are not neighbours stay apart (a centre distance, so that the wires of the loops do not cross)
+    contact   a link stays out of the obstacles: a plane (floor, wall), a bar (a capsule) or the triangles of a body of the input assembly.  How close the CENTRE may come depends on
+              how the link lies: its support function  h(n) = (s/2)|n.a| + r |n in the plane of the link| + d/2  along the direction n away from the surface (a link lying flat on a
+              floor is d/2 above it, a link standing on its edge r + d/2).  A surface rubs: part of the speed along it is taken away each step.
+
+Everything inside is in wire diameters (d = 1); the callers give and get millimetres (settle() scales).  The link frames are the ones the output uses: the axis along the chain (from the chords),
+the width turned 90 degrees from link to link, the normal (the peg direction).
+
+HONEST LIMITS.  The links are points with a support function, not rigid bodies: two wires can still cross where the rules do not see it (a tight loop in a heap).  verify() therefore measures the
+real wire distance of every pair of links, the pins, the bend, the pitch and the contacts of the result and says what holds; clean_up() moves the links apart where wires cross and is kept only
+when it makes the numbers better.  The result is `ok` only when all of it holds."""
+import math
+import time
+
+import numpy as np
+
+# name -> (label, inner length / d, inner width / d, bend limit in degrees between neighbours, stud)
+STYLES = {"short": ("Short link", 2.6, 1.35, 10.0, False), "standard": ("Standard link", 3.5, 1.5, 20.0, False), "long": ("Long link", 5.0, 1.6, 20.0, False),
+          "stud": ("Stud link", 6.0, 3.4, 55.0, True)}
+PEG = 0.55                                   # the radius of a pin's peg plus what it needs to move (in d): the centre of a held link is at most Li/2 - PEG from the pin
+OK_CLEAR = 0.94                              # wires closer than this (in d, 1 = touching) count as crossing
+OK_PEN = 0.12                                # a link may be this far into an obstacle (in d) and still count as touching it
+OK_PIN = 0.35                                # a pin's peg may be this far from where it should be (in d)
+
+
+class ChainError(ValueError):
+    """A problem with the chain, in words for the person who sees it."""
+
+
+def unit(v):
+    v = np.asarray(v, float)
+    n = np.linalg.norm(v, axis=-1, keepdims=True)
+    return v / np.where(n < 1e-12, 1.0, n)
+
+
+class Geometry:
+    """The link in wire diameters: li, wi are the inner length and width, r the half width of the centreline (and the radius of its ends), s the length of the straight part."""
+
+    def __init__(self, li, wi, bend=20.0, stud=False):
+        self.li, self.wi, self.bend, self.stud = float(li), float(wi), float(bend), bool(stud)
+        self.r = (self.wi + 1.0) / 2
+        self.s = self.li - 2 * self.r + 1.0
+        if self.s < -1e-9:
+            raise ChainError("the inner length of a link must be at least its inner width plus a wire diameter (the loop is a long stadium, not a round ring)")
+        self.s = max(self.s, 0.0)
+        self.off = self.li / 2 - PEG
+        self.reach = self.li / 2 + 2.0
+
+    def support(self, n, a, z):
+        """h(n): how far from its centre a link reaches along the unit direction n (n, a, z: (k, 3); a the axis of the link, z its normal)."""
+        nz = np.clip((n * z).sum(1), -1, 1)
+        return 0.5 * self.s * np.abs((n * a).sum(1)) + self.r * np.sqrt(np.maximum(0.0, 1.0 - nz * nz)) + 0.5
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ obstacles
+class Plane:
+    """A half-space: the free side is where  n . x > n . point.  A floor or a wall."""
+
+    def __init__(self, point, normal, mu=0.5, name="plane"):
+        self.n = unit(normal)
+        self.p = np.asarray(point, float)
+        self.mu, self.name = mu, name
+
+    def scaled(self, k):
+        return Plane(self.p * k, self.n, self.mu, self.name)
+
+    def near(self, X, reach):
+        return (X - self.p) @ self.n < reach
+
+    def query(self, X):
+        d = (X - self.p) @ self.n
+        return d, np.tile(self.n, (len(X), 1)), X - d[:, None] * self.n
+
+
+class Bar:
+    """A round bar (a capsule): the segment a-b with radius R; links stay outside it.  A bar longer than the scene is simply a long segment."""
+
+    def __init__(self, a, b, radius, mu=0.4, name="bar"):
+        self.a, self.b, self.R, self.mu, self.name = np.asarray(a, float), np.asarray(b, float), float(radius), mu, name
+        self.ab = self.b - self.a
+        self.l2 = max(float(self.ab @ self.ab), 1e-12)
+
+    def scaled(self, k):
+        return Bar(self.a * k, self.b * k, self.R * k, self.mu, self.name)
+
+    def near(self, X, reach):
+        t = np.clip(((X - self.a) @ self.ab) / self.l2, 0.0, 1.0)
+        return np.linalg.norm(X - (self.a + t[:, None] * self.ab), axis=1) < self.R + reach
+
+    def query(self, X):
+        t = np.clip(((X - self.a) @ self.ab) / self.l2, 0.0, 1.0)
+        c = self.a + t[:, None] * self.ab
+        v = X - c
+        dist = np.linalg.norm(v, axis=1)
+        n = np.where(dist[:, None] > 1e-9, v / np.maximum(dist, 1e-9)[:, None], np.array([0.0, 0.0, 1.0]))
+        return dist - self.R, n, c + n * self.R
+
+
+def _closest_on_triangles(P, A, B, C):
+    """The point of each triangle (A[i], B[i], C[i]) that is closest to P[i] (Ericson, Real-Time Collision Detection 5.1.5), all arrays (k, 3)."""
+    ab, ac, ap = B - A, C - A, P - A
+    d1, d2 = (ab * ap).sum(1), (ac * ap).sum(1)
+    bp = P - B
+    d3, d4 = (ab * bp).sum(1), (ac * bp).sum(1)
+    cp = P - C
+    d5, d6 = (ab * cp).sum(1), (ac * cp).sum(1)
+    vc, vb, va = d1 * d4 - d3 * d2, d5 * d2 - d1 * d6, d3 * d6 - d5 * d4
+    out = np.empty_like(P)
+    done = np.zeros(len(P), bool)
+
+    def put(mask, pts):
+        m = mask & ~done
+        out[m] = pts[m]
+        done[m] = True
+    put((d1 <= 0) & (d2 <= 0), A)                                                       # vertex A
+    put((d3 >= 0) & (d4 <= d3), B)                                                      # vertex B
+    put((d6 >= 0) & (d5 <= d6), C)                                                      # vertex C
+    with np.errstate(divide="ignore", invalid="ignore"):
+        v = d1 / (d1 - d3)
+        put((vc <= 0) & (d1 >= 0) & (d3 <= 0), A + v[:, None] * ab)                     # edge AB
+        w = d2 / (d2 - d6)
+        put((vb <= 0) & (d2 >= 0) & (d6 <= 0), A + w[:, None] * ac)                     # edge AC
+        u = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+        put((va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0), B + u[:, None] * (C - B))  # edge BC
+        den = 1.0 / (va + vb + vc)
+        vv, ww = vb * den, vc * den
+    put(np.ones(len(P), bool), A + ab * vv[:, None] + ac * ww[:, None])                 # inside the face
+    return out
+
+
+class Mesh:
+    """The triangles of a body (a closed surface with the triangles turned outwards, or a shell: the side a link comes from is its free side).  V (n, 3), F (m, 3).
+    A grid of cells keeps the triangles near a point, so a big floor slab costs no more than a small bracket."""
+
+    def __init__(self, V, F, mu=0.5, name="body"):
+        self.V = np.asarray(V, float)
+        self.F = np.asarray(F, np.int64)
+        self.mu, self.name = mu, name
+        A, B, C = self.V[self.F[:, 0]], self.V[self.F[:, 1]], self.V[self.F[:, 2]]
+        self.A, self.B, self.C = A, B, C
+        nn = np.cross(B - A, C - A)
+        self.N = unit(nn)
+        self.lo, self.hi = np.minimum(np.minimum(A, B), C), np.maximum(np.maximum(A, B), C)
+        self.grid = None
+        self.cell = None
+
+    def scaled(self, k):
+        return Mesh(self.V * k, self.F, self.mu, self.name)
+
+    def bounds(self):
+        return (self.lo.min(0), self.hi.max(0)) if len(self.F) else (np.zeros(3), np.zeros(3))
+
+    def build_grid(self, reach):
+        lo, hi = self.bounds()
+        cell = max(3.0 * reach, float(np.max(hi - lo)) / 48.0, 1e-6)
+        self.cell, self.o = cell, lo - reach
+        g = {}
+        i0 = np.floor((self.lo - self.o) / cell).astype(int)
+        i1 = np.floor((self.hi - self.o) / cell).astype(int)
+        for t in range(len(self.F)):
+            for x in range(i0[t, 0], i1[t, 0] + 1):
+                for y in range(i0[t, 1], i1[t, 1] + 1):
+                    for z in range(i0[t, 2], i1[t, 2] + 1):
+                        g.setdefault((x, y, z), []).append(t)
+        self.grid = {k: np.array(v, np.int64) for k, v in g.items()}
+        self.reach = reach
+        dims = np.maximum(np.floor((hi + reach - self.o) / cell).astype(int) + 2, 1)
+        occ = np.zeros(tuple(dims), bool)                                                 # the cells that have a triangle in them or next to them: a point elsewhere is far from the body
+        for (x, y, z) in g:
+            occ[max(x - 1, 0):x + 2, max(y - 1, 0):y + 2, max(z - 1, 0):z + 2] = True
+        self.occ = occ
+
+    def candidates(self, p, reach):
+        if self.grid is None or reach > self.reach + 1e-9:
+            self.build_grid(max(reach, getattr(self, "reach", 0.0)))
+        a = np.floor((p - reach - self.o) / self.cell).astype(int)
+        b = np.floor((p + reach - self.o) / self.cell).astype(int)
+        got = []
+        for x in range(a[0], b[0] + 1):
+            for y in range(a[1], b[1] + 1):
+                for z in range(a[2], b[2] + 1):
+                    t = self.grid.get((x, y, z))
+                    if t is not None:
+                        got.append(t)
+        return np.concatenate(got) if got else None
+
+    def near(self, X, reach):
+        if self.grid is None or reach > self.reach + 1e-9:
+            self.build_grid(max(reach, getattr(self, "reach", 0.0)))
+        i = np.floor((X - self.o) / self.cell).astype(int)
+        ok = np.all((i >= 0) & (i < np.array(self.occ.shape)), axis=1)
+        out = np.zeros(len(X), bool)
+        j = i[ok]
+        out[ok] = self.occ[j[:, 0], j[:, 1], j[:, 2]]
+        return out
+
+    def query(self, X, reach=3.0):
+        k = len(X)
+        delta, n, foot = np.full(k, 1e9), np.tile([0.0, 0.0, 1.0], (k, 1)), X.copy()
+        lists, owner = [], []
+        for i in range(k):
+            t = self.candidates(X[i], reach)
+            if t is not None:
+                lists.append(t)
+                owner.append(np.full(len(t), i))
+        if not lists:
+            return delta, n, foot
+        T, own = np.concatenate(lists), np.concatenate(owner)
+        P = X[own]
+        q = _closest_on_triangles(P, self.A[T], self.B[T], self.C[T])                      # every (point, triangle) pair of the pass in one go
+        dist = np.linalg.norm(P - q, axis=1)
+        order = np.lexsort((dist, own))
+        first = order[np.r_[True, own[order][1:] != own[order][:-1]]]
+        i = own[first]
+        v = X[i] - q[first]
+        dd = dist[first]
+        sgn = np.where((v * self.N[T[first]]).sum(1) >= -1e-12, 1.0, -1.0)
+        delta[i] = sgn * dd
+        n[i] = np.where((dd > 1e-9)[:, None], sgn[:, None] * v / np.maximum(dd, 1e-9)[:, None], self.N[T[first]])
+        foot[i] = q[first]
+        return delta, n, foot
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ frames
+def centres_axes(x, pins=()):
+    """The axes of the links from the chords (the neighbours on each side), and for a link held by a pin at an end the direction from the pin."""
+    A = np.zeros_like(x)
+    A[1:-1] = x[2:] - x[:-2]
+    A[0] = x[1] - x[0]
+    A[-1] = x[-1] - x[-2]
+    return unit(A)
+
+
+def width_ref(x, up=(0.0, 0.0, 1.0)):
+    """The direction link 0's width is measured from, fixed once for the whole job: `up`, unless the first link points along it (then the world axis that is most across it).  Taking it
+    from the start keeps the frames steady while the chain moves (a link that hangs straight down has no width of its own to follow `up`)."""
+    a = unit(x[1] - x[0]) if len(x) > 1 else np.array([1.0, 0.0, 0.0])
+    u = np.asarray(up, float)
+    if abs(float(unit(u) @ a)) > 0.8:
+        u = np.eye(3)[int(np.argmin(np.abs(a)))]
+    return unit(u)
+
+
+def frames(x, up=(0.0, 0.0, 1.0), axis0=None):
+    """(A, Wd, Z): the axis, the width and the normal of every link.  The width is carried along the chain and turned 90 degrees from link to link; link 0 has the width `up`
+    (a fixed direction, see width_ref), or, when a pin gives the direction of its peg `axis0`, the width that puts the normal of link 0 along the peg."""
+    A = centres_axes(x)
+    N = len(x)
+    Wd = np.zeros_like(A)
+    if axis0 is not None:
+        p = np.asarray(axis0, float)
+        u = np.cross(p, A[0])
+    else:
+        u = np.asarray(up, float)
+    for i in range(N):
+        a = A[i]
+        u = u - (u @ a) * a
+        nu = np.linalg.norm(u)
+        if nu < 1e-6:
+            u = np.cross(a, [1.0, 0.0, 0.3])
+            nu = np.linalg.norm(u)
+        u = u / nu
+        Wd[i] = u if i % 2 == 0 else np.cross(a, u)
+    Z = unit(np.cross(A, Wd))
+    return A, Wd, Z
+
+
+def rotation(a, w, z):
+    """(k, 3, 3) rotation matrices with the columns a, w, z."""
+    return np.stack([a, w, z], axis=2)
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ the solver
+class Settings:
+    """What the solver is told besides the geometry: pins [(link index, point (3,), peg direction or None)], obstacles, gravity, how long to try."""
+
+    def __init__(self, pins=(), obstacles=(), gravity=(0.0, 0.0, -1.0), up=(0.0, 0.0, 1.0), steps=6000, seconds=60.0, g=0.012, damp=0.975, tol=3e-4, hold=60, every=3, wires=True, rounds=12):
+        self.pins, self.obstacles = list(pins), list(obstacles)
+        self.gravity, self.up = unit(gravity), np.asarray(up, float)
+        self.steps, self.seconds, self.g, self.damp, self.tol, self.hold, self.every, self.wires, self.rounds = steps, seconds, g, damp, tol, hold, every, wires, rounds
+
+
+def resample(poly, n):
+    """n points spaced evenly along the arc length of the polyline."""
+    poly = np.asarray(poly, float)
+    d = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(poly, axis=0), axis=1))]
+    if d[-1] < 1e-12:
+        return np.tile(poly[0], (n, 1))
+    s = np.linspace(0.0, d[-1], n)
+    return np.stack([np.interp(s, d, poly[:, k]) for k in range(3)], axis=1)
+
+
+def path_length(poly):
+    return float(np.linalg.norm(np.diff(np.asarray(poly, float), axis=0), axis=1).sum())
+
+
+def _pin_axis(pins, k):
+    for idx, _p, ax in pins:
+        if idx == k and ax is not None:
+            return ax
+    return None
+
+
+def contacts(geo, x, obstacles, fr, mu_out=None, heavy=True):
+    """One pass of the contact rule: links pushed out of every obstacle.  Returns the flags of the links that touch something and the normal they touch with (for friction)."""
+    touch = np.zeros(len(x), bool)
+    nrm = np.zeros_like(x)
+    A, _W, Z = fr
+    for ob in obstacles:
+        if not heavy and isinstance(ob, Mesh):                                           # (a body's triangles cost more: they are looked at on some of the passes only)
+            continue
+        m = ob.near(x, geo.reach + 1.0)
+        idx = np.nonzero(m)[0]
+        if not len(idx):
+            continue
+        delta, n, foot = ob.query(x[idx]) if not isinstance(ob, Mesh) else ob.query(x[idx], geo.reach + 1.0)
+        h = geo.support(n, A[idx], Z[idx])
+        pen = delta - h
+        bad = pen < 0
+        if bad.any():
+            x[idx[bad]] += n[bad] * (-pen[bad])[:, None]
+        on = pen < 0.03
+        touch[idx[on]] = True
+        nrm[idx[on]] = n[on]
+        if mu_out is not None:
+            mu_out[idx[on]] = ob.mu
+    return touch, nrm
+
+
+def settle(x0, geo, cfg, progress=None):
+    """Lets the link centres x0 (N, 3), in wire diameters, hang until they rest.  Returns {"x", "steps", "settled", "residual", "seconds", "note"}."""
+    t0 = time.time()
+    x = np.array(x0, float)
+    N = len(x)
+    xp = x.copy()
+    pins = [(int(k) % N, np.asarray(p, float), ax) for k, p, ax in cfg.pins]
+    for k, p, _ax in pins:
+        d = x[k] - p
+        dl = np.linalg.norm(d)
+        if dl > geo.off:
+            x[k] = p + d * (geo.off / dl)
+    xp = x.copy()
+    pmax_f, pmin = 0.995, 0.75 * geo.li
+    cb = math.cos(math.radians(geo.bend) / 2)
+    gv = cfg.gravity * cfg.g
+    I, J = np.triu_indices(N, 2)
+    far = (J - I) >= 3
+    mind = np.where(far, 0.97 * geo.li, 0.6 * geo.li)
+    lat = max(0.0, (geo.wi - 1.0) / 2) * 1.0                                                      # how far across its opening a neighbour's wire can be from the centre of a link
+    obs = cfg.obstacles
+    ev, od = np.arange(0, N - 1, 2), np.arange(1, N - 1, 2)
+    colour = [np.arange(c, N - 1, 3) for c in (1, 2, 3)]                                        # bend triplets (i-1, i, i+1) that do not share a link
+    axis0 = _pin_axis(pins, 0)
+    cfg.up = width_ref(x, cfg.up)
+    fr = frames(x, cfg.up, axis0)
+    calm, used, res, hist, creep, rounds = 0, cfg.steps, 1.0, [], False, 0
+    for it in range(cfg.steps):
+        v = (x - xp) * cfg.damp
+        xp = x.copy()
+        x = x + v + gv
+        if it % cfg.every == 0:
+            fr = frames(x, cfg.up, axis0)
+        ch = np.diff(x, axis=0)
+        ang = np.arccos(np.clip((fr[0][1:] * fr[0][:-1]).sum(1), -1, 1))
+        pm = geo.li * np.cos(np.minimum(ang, math.radians(35))) * pmax_f
+        for _ in range(10):
+            for k, p, _ax in pins:
+                d = x[k] - p
+                dl = np.linalg.norm(d)
+                if dl > geo.off:
+                    x[k] = p + d * (geo.off / dl)
+            for e in (ev, od):
+                if not len(e):
+                    continue
+                d = x[e + 1] - x[e]
+                dl = np.linalg.norm(d, axis=1) + 1e-12
+                cor = np.where(dl > pm[e], dl - pm[e], np.where(dl < pmin, dl - pmin, 0.0))
+                c = (cor / dl * 0.5)[:, None] * d
+                x[e] += c
+                x[e + 1] -= c
+            if lat > 0 and N > 1:
+                Ax, Wd = fr[0], fr[1]
+                for e in (ev, od):
+                    if not len(e):
+                        continue
+                    hook = 0.5 * geo.li * (Ax[e] + Ax[e + 1])                                      # where the two end wires meet: the tips of the links
+                    for w in (Wd[e], Wd[e + 1]):                                                   # the end wire of one link lies in the opening of the other: across it the tips differ by at most half the room
+                        d = x[e + 1] - x[e] - hook
+                        off_ = (d * w).sum(1)
+                        ex = np.sign(off_) * np.maximum(np.abs(off_) - lat, 0.0)
+                        c = (ex * 0.5)[:, None] * w
+                        x[e] += c
+                        x[e + 1] -= c
+            for ic in colour:
+                ic = ic[(ic >= 1) & (ic <= N - 2)]
+                if not len(ic):
+                    continue
+                a, b = x[ic] - x[ic - 1], x[ic + 1] - x[ic]
+                need = cb * (np.linalg.norm(a, axis=1) + np.linalg.norm(b, axis=1))
+                d = x[ic + 1] - x[ic - 1]
+                dl = np.linalg.norm(d, axis=1) + 1e-12
+                cor = np.maximum(need - dl, 0.0)
+                c = (cor / dl * 0.5)[:, None] * d
+                np.add.at(x, ic - 1, -c)
+                np.add.at(x, ic + 1, c)
+            if len(I):
+                D = x[I] - x[J]
+                dl = np.linalg.norm(D, axis=1) + 1e-12
+                bad = dl < mind
+                if bad.any():
+                    c = ((mind - dl)[bad] / dl[bad] * 0.25)[:, None] * D[bad]
+                    np.add.at(x, I[bad], c)
+                    np.add.at(x, J[bad], -c)
+            if obs:
+                contacts(geo, x, obs, fr, None, _ % 4 == 3)
+        if obs:                                                                                  # rubbing: part of the speed along the surface is lost
+            mu = np.zeros(N)
+            touch, nrm = contacts(geo, x, obs, fr, mu)
+            if touch.any():
+                vel = x - xp
+                vn = (vel * nrm).sum(1)[:, None] * nrm
+                vt = vel - vn
+                xp[touch] = (x - (vn + (1.0 - mu[:, None]) * vt))[touch]
+        res = float(np.abs(x - xp).max())
+        calm = calm + 1 if res < cfg.tol else 0
+        if calm >= cfg.hold:
+            if cfg.wires and rounds < cfg.rounds:                                       # at rest: where wires cross they are pushed apart, and it settles again (the rules carry the rest of the chain along)
+                fr = frames(x, cfg.up, axis0)
+                corr, n = wire_corrections(geo, x, fr, 0.975, 0.6)
+                if n:
+                    rounds += 1
+                    x += corr
+                    xp = x.copy()
+                    calm = 0
+                    continue
+            used = it
+            break
+        if it % 200 == 0:
+            if progress is not None and progress(it, cfg.steps) is False:
+                used = it
+                break
+            if time.time() - t0 > cfg.seconds:
+                used = it
+                break
+            hist.append(res)
+            if len(hist) > 6 and res < 3e-3 and res > 0.7 * hist[-6]:                          # it moves less than 3/1000 of a wire per step and has stopped getting calmer: it creeps, it will not rest
+                used, creep = it, True
+                break
+    return {"x": x, "steps": used, "settled": calm >= cfg.hold, "residual": res, "seconds": time.time() - t0, "creep": creep, "rounds": rounds}
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ checks
+_CL = {}
+
+
+def centreline(geo, n_arc=40, n_str=16):
+    """Points on the centreline of one link in its own frame (x along the chain, y the width, z the normal)."""
+    key = (round(geo.s, 6), round(geo.r, 6), n_arc, n_str)
+    hit = _CL.get(key)
+    if hit is None:
+        s, r = geo.s, geo.r
+        pts = []
+        for t in np.linspace(-np.pi / 2, np.pi / 2, n_arc, endpoint=False):
+            pts.append((s / 2 + r * np.cos(t), r * np.sin(t)))
+        for xx in np.linspace(s / 2, -s / 2, n_str, endpoint=False):
+            pts.append((xx, r))
+        for t in np.linspace(np.pi / 2, 3 * np.pi / 2, n_arc, endpoint=False):
+            pts.append((-s / 2 + r * np.cos(t), r * np.sin(t)))
+        for xx in np.linspace(-s / 2, s / 2, n_str, endpoint=False):
+            pts.append((xx, -r))
+        hit = _CL[key] = np.c_[np.array(pts), np.zeros(len(pts))]
+    return hit
+
+
+def wire_points(geo, x, fr):
+    R = rotation(*fr)
+    return np.einsum("kij,pj->kpi", R, centreline(geo)) + x[:, None, :]
+
+
+def near_pairs(x, cutoff):
+    """The pairs (i, j), i < j, whose centres are closer than cutoff."""
+    from scipy.spatial import cKDTree
+    pr = cKDTree(x).query_pairs(cutoff, output_type="ndarray")
+    if not len(pr):
+        return pr.reshape(0, 2)
+    pr.sort(axis=1)
+    return pr[np.lexsort((pr[:, 1], pr[:, 0]))]
+
+
+def wire_clearance(geo, x, fr, cutoff=None, W=None):
+    """(smallest centreline distance between two links, in wire diameters, (i, j), how many pairs are below OK_CLEAR, {(i, j): distance of the pairs below OK_CLEAR})."""
+    from scipy.spatial.distance import cdist
+    cutoff = cutoff or (2.6 * geo.li + 1.0)
+    W = wire_points(geo, x, fr) if W is None else W
+    best, who, bad, pairs = 1e9, None, 0, {}
+    for i, j in near_pairs(x, cutoff):
+        m = float(cdist(W[i], W[j]).min())
+        if m < OK_CLEAR:
+            bad += 1
+            pairs[(int(i), int(j))] = m
+        if m < best:
+            best, who = m, (int(i), int(j))
+    return best, who, bad, pairs
+
+
+def wire_corrections(geo, x, fr, target=0.99, gain=0.35):
+    """How the link centres would move to push crossing wires apart: {a displacement for every link, how many pairs are below target}.  Neighbours are drawn apart along the line between their
+    centres, other pairs along the line between their closest wire points."""
+    from scipy.spatial.distance import cdist
+    W = wire_points(geo, x, fr)
+    corr = np.zeros_like(x)
+    n = 0
+    for i, j in near_pairs(x, 2.6 * geo.li + 1.0):
+        M = cdist(W[i], W[j])
+        k = np.unravel_index(M.argmin(), M.shape)
+        m = M[k]
+        if m >= target:
+            continue
+        n += 1
+        dv = unit(x[j] - x[i]) if j - i == 1 else unit(W[i][k[0]] - W[j][k[1]])
+        c = dv * (target - m) * gain
+        corr[i] += c
+        corr[j] -= c
+    return corr, n
+
+
+def max_bend(x):
+    if len(x) < 3:
+        return 0.0
+    v = unit(np.diff(x, axis=0))
+    return math.degrees(float(np.arccos(np.clip((v[1:] * v[:-1]).sum(1), -1, 1)).max()))
+
+
+def verify(geo, x, cfg, res=None, fr=None):
+    """The numbers that say whether the result can be trusted, and a list of what does not hold.  All lengths in wire diameters."""
+    fr = fr or frames(x, cfg.up, _pin_axis([(int(k) % len(x), p, ax) for k, p, ax in cfg.pins], 0))
+    N = len(x)
+    out = {"links": N, "problems": [], "warnings": []}
+    clear, who, bad, pairs = wire_clearance(geo, x, fr)
+    out["clearance"], out["clearance_pair"], out["crossing_pairs"] = clear, who, bad
+    out["bend"] = max_bend(x)
+    pitch = np.linalg.norm(np.diff(x, axis=0), axis=1) / geo.li
+    out["pitch_min"], out["pitch_max"] = float(pitch.min()) if len(pitch) else 1.0, float(pitch.max()) if len(pitch) else 1.0
+    miss = 0.0
+    held = []
+    for k, p, ax in cfg.pins:
+        k = int(k) % N
+        m = max(0.0, float(np.linalg.norm(x[k] - np.asarray(p, float))) - geo.off)
+        held.append(m)
+        miss = max(miss, m)
+        if ax is not None:
+            c = abs(float(fr[2][k] @ unit(ax)))
+            if c < 0.98:
+                out["warnings"].append(f"the link on pin {len(held)} does not lie square on its peg ({math.degrees(math.acos(min(1.0, c))):.0f} degrees off): the count of links may need to be one more or less")
+    out["pin_miss"], out["pins"] = miss, held
+    pen = 0.0
+    if cfg.obstacles:
+        A, _W, Z = fr
+        for ob in cfg.obstacles:
+            idx = np.nonzero(ob.near(x, geo.reach + 1.0))[0]
+            if not len(idx):
+                continue
+            delta, n, _f = ob.query(x[idx]) if not isinstance(ob, Mesh) else ob.query(x[idx], geo.reach + 1.0)
+            pen = max(pen, float((geo.support(n, A[idx], Z[idx]) - delta).max()))
+    out["penetration"] = max(pen, 0.0)
+    if res is not None:
+        out["settled"], out["residual"], out["steps"] = bool(res["settled"]), float(res["residual"]), int(res["steps"])
+    P = out["problems"]
+    if res is not None and not res["settled"]:
+        (P if res["residual"] > 3e-3 else out["warnings"]).append(f"it did not quite come to rest (still creeping {res['residual']:.1e} wire diameters per step after {res['steps']} steps)")
+    if clear < OK_CLEAR:
+        P.append(f"{bad} pair(s) of links have wires that cross (closest {clear:.2f} wire diameters, 1 is touching)")
+    if miss > OK_PIN:
+        P.append(f"a pin is missed by {miss:.2f} wire diameters: the chain does not reach it (too few links, or the pins are too far apart)")
+    if out["bend"] > geo.bend * 1.25 + 1.0:
+        P.append(f"a joint bends {out['bend']:.0f} degrees; this link allows {geo.bend:.0f}")
+    elif out["bend"] > geo.bend + 1.0:
+        out["warnings"].append(f"a joint bends {out['bend']:.0f} degrees; this link allows {geo.bend:.0f}")
+    if out["penetration"] > OK_PEN:
+        P.append(f"a link is {out['penetration']:.2f} wire diameters into an obstacle")
+    if out["pitch_max"] > 1.02:
+        P.append(f"two links are pulled {out['pitch_max']:.2f} link lengths apart: the chain is stretched")
+    out["ok"] = not P
+    return out
+
+
+def score(v):
+    """One number for comparing two results of the same chain: lower is better."""
+    return (len(v["problems"]) * 100.0 + max(0.0, OK_CLEAR - v["clearance"]) * 60.0 + max(0.0, v["bend"] - 20.0) * 0.2 + v["pin_miss"] * 20.0 + v["penetration"] * 20.0)
+
+
+def clean_up(geo, x, cfg, iters=80, target=0.985):
+    """Moves links apart where their wires cross, keeping the pins and the obstacles, and gives back the best positions it saw (never worse than the ones it was given)."""
+    best_x = x.copy()
+    best_v = verify(geo, best_x, cfg)
+    if best_v["clearance"] >= target:
+        return best_x, best_v, 0
+    pins = [(int(k) % len(x), np.asarray(p, float), ax) for k, p, ax in cfg.pins]
+    axis0 = _pin_axis(pins, 0)
+    cur = x.copy()
+    used = 0
+    for it in range(iters):
+        fr = frames(cur, cfg.up, axis0)
+        corr, n = wire_corrections(geo, cur, fr, target + 0.005, 0.5)
+        if not n:
+            break
+        used = it + 1
+        cur = cur + corr
+        for k, p, _ax in pins:
+            d = cur[k] - p
+            dl = np.linalg.norm(d)
+            if dl > geo.off:
+                cur[k] = p + d * (geo.off / dl)
+        if cfg.obstacles:
+            contacts(geo, cur, cfg.obstacles, frames(cur, cfg.up, axis0))
+        v = verify(geo, cur, cfg)
+        if score(v) < score(best_v):
+            best_x, best_v = cur.copy(), v
+        if best_v["clearance"] >= target:
+            break
+    return best_x, best_v, used
+
+
+def hang(path_mm, d, li, wi, bend, count, pins_mm, obstacles_mm=(), gravity=(0, 0, -1), up=(0, 0, 1), steps=6000, seconds=60.0, polish=True, progress=None, stud=False):
+    """The whole job in millimetres: link centres from the rough path (spaced evenly along it), settled, cleaned up when wires cross, and checked.
+    path_mm (k, 3) a polyline; d the wire diameter, li / wi the inner length and width of a link (mm); pins_mm [(link index or -1, point, peg direction or None)];
+    obstacles_mm [Plane / Bar / Mesh in mm].  Returns {"x" (mm), "frames" (A, W, Z), "check", "raw_check", "cleaned", ...}."""
+    geo = Geometry(li / d, wi / d, bend, stud)
+    obs = [o.scaled(1.0 / d) for o in obstacles_mm]
+    pins = [(k, np.asarray(p, float) / d, None if ax is None else unit(ax)) for k, p, ax in pins_mm]
+    cfg = Settings(pins, obs, gravity, up, steps, seconds)
+    x0 = resample(np.asarray(path_mm, float) / d, count)
+    r = settle(x0, geo, cfg, progress)
+    x = r["x"]
+    v = verify(geo, x, cfg, r)
+    out = {"geo": geo, "cfg": cfg, "raw_check": v, "cleaned": False, "settle": r}
+    if polish and v["clearance"] < 0.985 and (r["settled"] or r["residual"] < 3e-3):
+        x2, v2, used = clean_up(geo, x, cfg)
+        v2.update({k: v[k] for k in ("settled", "residual", "steps") if k in v})
+        if score(v2) < score(v):
+            x, v, out["cleaned"] = x2, v2, True
+        else:
+            v["warnings"].append("the clean-up of crossing wires made it no better and was dropped")
+    fr = frames(x, cfg.up, _pin_axis(pins, 0))
+    out.update({"x": x * d, "frames": fr, "check": v})
+    return out

@@ -1,0 +1,615 @@
+"""chain_core.py - the Chain Generator's engine: a chain of round-wire links that hangs the way it would in steady state, from a rough path in 3D.  No window in it.
+
+The input is an ASSEMBLY (what the chain touches: posts, bars, a floor, a wall; optional).  You give the rough path (control points in 3D, joined by straight lines or a smooth spline), the pins
+(where the chain is held: a link at the start or at the end, or any link) and the link (style, wire diameter, size).  SOLVE lets the links hang under gravity, like a motion study, and checks the
+result (chain_solver.py).  LOCK keeps the positions of the links in the project: opening the file does not solve again, and the lock says when the path, the pins, the link, the contacts or the input
+changed since ("out of date").  The output is an ASSEMBLY again: the input as it is plus one component for each link, all of them instances of ONE link part (so Visualize looks at them as one group),
+which an assembly, a Drawing or Visualize takes like any other.
+
+  project dict   {"format": "openpara-chain", "version": 1, "name", "source": {"name", "origin", "asm": the input assembly's JSON text} or None,
+                  "path": {"mode": "spline" | "line", "points": [[x, y, z], ...]},                         mm
+                  "link": {"style", "wire", "inner_len", "inner_wid", "bend"}                               mm and degrees; "" = from the style
+                  "count": {"mode": "fit" | "fixed", "n"},
+                  "pins": [{"link": "start" | "end" | an index, "point": [x, y, z] or None (= the end of the path), "axis": [x, y, z] or None (the peg)}],
+                  "contacts": {"assembly": true, "ignore": [component ids], "floor": {"on": false, "z": 0}, "friction": 0.5},
+                  "gravity": [0, 0, -1], "solve": {"steps", "seconds"},
+                  "lock": None or {"sig", "inputs", "links": [{"pos", "rv"}], "check", "count", "when"},
+                  "output": {"chain_only": false}}
+All lengths are mm."""
+import hashlib
+import json
+import math
+import os
+import time
+
+import numpy as np
+
+import chain_solver as cs
+
+FORMAT = "openpara-chain"
+SOURCE_FILE = "source.gpa"
+STYLE_KEYS = tuple(cs.STYLES)
+
+
+class ChainError(ValueError):
+    """A problem with the chain, in words for the person who sees it."""
+
+
+def new_project(name="Chain"):
+    return {"format": FORMAT, "version": 1, "name": name, "source": None,
+            "path": {"mode": "spline", "points": []},
+            "link": {"style": "standard", "wire": 5.0, "inner_len": "", "inner_wid": "", "bend": ""},
+            "count": {"mode": "fit", "n": 30},
+            "pins": [{"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}],
+            "contacts": {"assembly": True, "ignore": [], "floor": {"on": False, "z": 0.0}, "friction": 0.5},
+            "gravity": [0.0, 0.0, -1.0], "solve": {"steps": 6000, "seconds": 90.0}, "lock": None, "output": {"chain_only": False}}
+
+
+def to_json(p):
+    return json.dumps(p, indent=1)
+
+
+def from_json(text):
+    p = json.loads(text)
+    if p.get("format") != FORMAT:
+        raise ChainError("this is not a chain project")
+    base = new_project(p.get("name", "Chain"))
+    for k, v in p.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            base[k].update(v)
+        else:
+            base[k] = v
+    base["contacts"]["floor"] = {**new_project()["contacts"]["floor"], **(p.get("contacts", {}).get("floor") or {})}
+    return base
+
+
+def save(p, folder):
+    """project.json and source.gpa (the one copy of the input assembly) in the project folder."""
+    os.makedirs(folder, exist_ok=True)
+    import fileio
+    slim = dict(p)
+    src = p.get("source")
+    if src and src.get("asm"):
+        fileio.write_text(os.path.join(folder, SOURCE_FILE), src["asm"])
+        slim["source"] = {"name": src["name"], "origin": src.get("origin", "assembly"), "file": SOURCE_FILE, "from": src.get("from")}
+    fileio.write_text(os.path.join(folder, "project.json"), to_json(slim))
+    return os.path.join(folder, "project.json")
+
+
+def load(folder):
+    if not os.path.isdir(folder):
+        folder = os.path.dirname(folder)
+    with open(os.path.join(folder, "project.json"), encoding="utf-8") as f:
+        p = from_json(f.read())
+    src = p.get("source")
+    if src and not src.get("asm"):
+        path = os.path.join(folder, src.get("file") or SOURCE_FILE)
+        try:
+            with open(path, encoding="utf-8") as f:
+                src["asm"] = f.read()
+        except OSError:
+            raise ChainError(f"the input file {os.path.basename(path)} is missing from the project folder")
+    return p
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ the input assembly
+def wrap_part(text, name):
+    """A part file's text as an assembly of one component (the part is kept inside it)."""
+    import asm_model as am
+    try:
+        obj = json.loads(text)
+    except ValueError as ex:
+        raise ChainError(f"{name} is not a part file: {ex}")
+    a = am.Assembly()
+    path = a.embed_part(name, "part", obj)
+    a.add_component(path, name, fixed=True)
+    return a.to_json()
+
+
+def source_from_text(text, name, origin):
+    """origin "part": a part's JSON text (wrapped into an assembly); "assembly" / "truss" / "fence" / "chain": an assembly's JSON text with its parts inside it."""
+    asm = wrap_part(text, name) if origin == "part" else text
+    try:
+        import asm_model as am
+        am.Assembly.from_json(asm)
+    except Exception as ex:                                                  # noqa: BLE001
+        raise ChainError(f"{name} could not be read as an assembly: {ex}")
+    return {"name": name, "origin": origin, "asm": asm, "from": digest(text)}
+
+
+def source_from_file(path):
+    name = os.path.splitext(os.path.basename(path))[0]
+    low = path.lower()
+    try:
+        if low.endswith(".gpa"):
+            import asm_embed
+            text, _warns = asm_embed.self_contained_text(path)
+            return source_from_text(text, name, "assembly")
+        with open(path, encoding="utf-8") as f:
+            return source_from_text(f.read(), name, "part")
+    except ChainError:
+        raise
+    except Exception as ex:                                                  # noqa: BLE001
+        raise ChainError(f"{os.path.basename(path)} could not be read: {ex}")
+
+
+class Body:
+    """A component of the input: its part's solid in the part's own coordinates, and where the assembly puts it."""
+
+    def __init__(self, comp, doc, T):
+        self.id, self.name, self.comp, self.doc = comp["id"], comp["name"], comp, doc
+        self.solid = doc.solid
+        self.T = np.array(T, float)
+        self.R, self.t = self.T[:3, :3], self.T[:3, 3]
+        self._mesh = None
+
+    def to_world(self, pts):
+        return np.asarray(pts, float).reshape(-1, 3) @ self.R.T + self.t
+
+    def mesh(self):
+        """(V, F) in the assembly's frame, the triangles turned outwards (each face is checked against the normal the solid gives it)."""
+        if self._mesh is not None:
+            return self._mesh
+        from build123d import Vector
+        V, F, off = [], [], 0
+        for i, f in enumerate(self.solid.faces()):
+            try:
+                tol = max(0.05, float(self.size()) / 400.0)
+                v, t = f.tessellate(tol, 0.35)
+            except Exception:                                                # noqa: BLE001
+                continue
+            if not v or not t:
+                continue
+            P = np.array([[q.X, q.Y, q.Z] for q in v])
+            T = np.array(t, dtype=np.int64)
+            n = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+            c = P[T].mean(1)
+            k = int(np.argmax(np.linalg.norm(n, axis=1)))
+            try:
+                want = f.normal_at(Vector(*c[k]))
+                if float(np.dot(n[k], [want.X, want.Y, want.Z])) < 0:
+                    T = T[:, ::-1]
+            except Exception:                                                # noqa: BLE001
+                pass
+            V.append(P)
+            F.append(T + off)
+            off += len(P)
+        if not V:
+            self._mesh = (np.zeros((0, 3)), np.zeros((0, 3), np.int64))
+        else:
+            self._mesh = (self.to_world(np.vstack(V)), np.vstack(F))
+        return self._mesh
+
+    def size(self):
+        try:
+            bb = self.solid.bounding_box()
+            return max(bb.size.X, bb.size.Y, bb.size.Z)
+        except Exception:                                                    # noqa: BLE001
+            return 100.0
+
+
+class Scene:
+    """The input assembly loaded without a window: .bodies (visible components that have a solid), .errors (what could not be built)."""
+
+    def __init__(self, text, cfg=None):
+        import assembly                                                      # noqa: F401 - installs the loader's methods (part_doc, ...)
+        import asm_model as am
+        import asm_patterns
+        import asm_sub
+        L = asm_sub.Loader("chain-input", None, ())
+        try:
+            L.asm = am.Assembly.from_json(text)
+            L.wire(L.asm)
+            try:
+                asm_patterns.rebuild_derived(L)
+                L.asm.solve()
+                asm_patterns.rebuild_derived(L)
+            except am.MateError:
+                pass
+        except Exception as ex:                                              # noqa: BLE001
+            raise ChainError(f"the input assembly could not be loaded: {ex}")
+        self.L, self.asm = L, L.asm
+        self.bodies, self.errors = [], []
+        for c in self.asm.components:
+            if c.get("hidden") or c.get("suppressed"):
+                continue
+            src = (self.asm.root(c) or c) if c.get("derived") else c
+            try:
+                d = L.part_doc(src) if src is not None else None
+            except Exception as ex:                                          # noqa: BLE001
+                d = None
+                self.errors.append(f"{c['name']}: {ex}")
+            if d is None or d.solid is None:
+                if d is None:
+                    self.errors.append(f"{c['name']}: its part could not be loaded")
+                continue
+            self.bodies.append(Body(c, d, self.asm.T4(c)))
+
+    def body(self, cid):
+        return next((b for b in self.bodies if b.id == cid), None)
+
+    def bounds(self):
+        lo, hi = np.full(3, 1e30), np.full(3, -1e30)
+        for b in self.bodies:
+            V, _F = b.mesh()
+            if len(V):
+                lo, hi = np.minimum(lo, V.min(0)), np.maximum(hi, V.max(0))
+        return (lo, hi) if len(self.bodies) and lo[0] < 1e29 else (np.zeros(3), np.zeros(3))
+
+
+def digest(text):
+    return hashlib.sha1((text or "").encode("utf-8")).hexdigest()[:16]
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ what the project means
+def link_params(p):
+    """The link as numbers (mm): {"d", "li", "wi", "bend", "stud", "style"}.  An empty field is the style's own value (in wire diameters)."""
+    L = p["link"]
+    style = L.get("style", "standard")
+    if style not in cs.STYLES:
+        raise ChainError(f"unknown link style '{style}'")
+    _lbl, li, wi, bend, stud = cs.STYLES[style]
+    d = _num(L.get("wire"), "the wire diameter", 5.0)
+    if d <= 0:
+        raise ChainError("the wire diameter must be more than zero")
+    li_mm = _num(L.get("inner_len"), "the inner length", li * d) if str(L.get("inner_len", "")).strip() else li * d
+    wi_mm = _num(L.get("inner_wid"), "the inner width", wi * d) if str(L.get("inner_wid", "")).strip() else wi * d
+    bd = _num(L.get("bend"), "the bend limit", bend) if str(L.get("bend", "")).strip() else bend
+    if li_mm < wi_mm + d:
+        raise ChainError("the inner length of a link must be at least its inner width plus a wire diameter")
+    return {"d": d, "li": li_mm, "wi": wi_mm, "bend": bd, "stud": stud, "style": style}
+
+
+def _num(v, what, default=None):
+    if v is None or (isinstance(v, str) and not v.strip()):
+        if default is None:
+            raise ChainError(f"{what} is empty")
+        return float(default)
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        raise ChainError(f"{what}: '{v}' is not a number")
+
+
+def path_polyline(p, n=500):
+    """The rough path as a dense polyline (n, 3) mm: straight pieces between the control points, or a smooth spline through them."""
+    pts = np.array(p["path"]["points"], float).reshape(-1, 3)
+    if len(pts) < 2:
+        raise ChainError("the path needs at least two points")
+    keep = [0] + [i for i in range(1, len(pts)) if np.linalg.norm(pts[i] - pts[i - 1]) > 1e-6]
+    pts = pts[keep]
+    if len(pts) < 2:
+        raise ChainError("the path needs at least two different points")
+    if p["path"].get("mode", "spline") == "line" or len(pts) == 2:
+        return pts
+    from scipy.interpolate import splprep, splev
+    d = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
+    tck, _u = splprep(pts.T, u=d / d[-1], k=min(3, len(pts) - 1), s=0)
+    return np.array(splev(np.linspace(0, 1, n), tck)).T
+
+
+def link_count(p, poly=None, lk=None):
+    c = p["count"]
+    if c.get("mode") == "fixed":
+        n = int(_num(c.get("n"), "the number of links", 30))
+    else:
+        lk = lk or link_params(p)
+        poly = path_polyline(p) if poly is None else poly
+        n = int(round(cs.path_length(poly) / (0.93 * lk["li"]))) + 1
+    if n < 3:
+        raise ChainError("a chain needs at least 3 links")
+    if n > 800:
+        raise ChainError(f"{n} links is more than the solver is meant for (800): use a larger link or a shorter path")
+    return n
+
+
+def pins_mm(p, n=None):
+    """[(link index, point (3,), peg direction or None)]: "start" is link 0, "end" the last, a number a link of the chain.  A pin without a point is held at the start / end of the path."""
+    pts = np.array(p["path"]["points"], float).reshape(-1, 3)
+    out = []
+    for i, pin in enumerate(p.get("pins") or []):
+        where = pin.get("link", "start")
+        idx = 0 if where == "start" else -1 if where == "end" else int(where)
+        pt = pin.get("point")
+        if pt is None:
+            if not len(pts):
+                raise ChainError("a pin has no point and the path has none either")
+            pt = pts[0] if where == "start" else pts[-1] if where == "end" else None
+            if pt is None:
+                raise ChainError(f"pin {i + 1} holds link {where} but has no point")
+        pt = np.array([_num(c, f"the point of pin {i + 1}") for c in pt], float)
+        if n is not None and not (-n <= idx < n):
+            raise ChainError(f"pin {i + 1} holds link {idx}, but the chain has {n}")
+        ax = pin.get("axis")
+        out.append((idx, pt, None if not ax else np.array([_num(c, f"the peg of pin {i + 1}") for c in ax], float)))
+    return out
+
+
+def obstacles(p, scene=None):
+    """The obstacles of the project in mm: the floor, then the bodies of the input assembly (the ones not on the ignore list)."""
+    C = p["contacts"]
+    out = []
+    mu = float(C.get("friction", 0.5))
+    if C.get("floor", {}).get("on"):
+        out.append(cs.Plane((0, 0, float(C["floor"].get("z", 0.0))), (0, 0, 1), mu, "floor"))
+    if scene is not None and C.get("assembly", True):
+        skip = set(C.get("ignore") or [])
+        for b in scene.bodies:
+            if b.id in skip:
+                continue
+            V, F = b.mesh()
+            if len(F):
+                out.append(cs.Mesh(V, F, mu, b.name))
+    return out
+
+
+def inputs_of(p):
+    """The parts of the project the solution depends on, each as a short digest: when one changes the lock is out of date."""
+    def canon(o):
+        """Numbers as floats (a typed 90 and a stored 90.0 are the same chain), everything else as it is."""
+        if isinstance(o, bool) or o is None or isinstance(o, str):
+            return o
+        if isinstance(o, (int, float, np.integer, np.floating)):
+            return round(float(o), 6)
+        if isinstance(o, dict):
+            return {k: canon(v) for k, v in o.items()}
+        if isinstance(o, (list, tuple, np.ndarray)):
+            return [canon(v) for v in (o.tolist() if isinstance(o, np.ndarray) else o)]
+        return o
+
+    def h(o):
+        return hashlib.sha1(json.dumps(canon(o), sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    src = p.get("source")
+    return {"path": h(p["path"]), "link": h([p["link"], p["count"]]), "pins": h(p["pins"]), "contacts": h(p["contacts"]), "gravity": h(p.get("gravity")),
+            "input": digest(src["asm"]) if src and src.get("asm") else ""}
+
+
+def signature(p):
+    return hashlib.sha1(json.dumps(inputs_of(p), sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+WHAT = {"path": "the path", "link": "the link or the number of links", "pins": "the pins", "contacts": "the contacts", "gravity": "gravity", "input": "the input assembly"}
+
+
+def status(p):
+    """("none" | "locked" | "stale", text): whether the chain is locked, and when it is, whether what it was solved from has changed since."""
+    lk = p.get("lock")
+    if not lk:
+        return "none", "Not locked: solve the chain, then lock it."
+    now = inputs_of(p)
+    changed = [WHAT[k] for k in now if lk.get("inputs", {}).get(k, "") != now[k]]
+    if changed:
+        return "stale", "Locked, but out of date: " + ", ".join(changed) + " changed since it was solved."
+    return "locked", f"Locked: {lk['count']} links in place."
+
+
+def problems_of(p):
+    """What is missing before it can be solved: [] or a list of sentences."""
+    out = []
+    try:
+        path_polyline(p)
+    except ChainError as ex:
+        out.append(str(ex))
+    try:
+        link_params(p)
+    except ChainError as ex:
+        out.append(str(ex))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ solve and lock
+def prepare(p, scene=None):
+    """Everything the solver needs, read from the project on the calling thread (the meshes of the input are made here): a job for run_job, which can then run on another thread."""
+    poly = path_polyline(p)
+    lk = link_params(p)
+    n = link_count(p, poly, lk)
+    return {"poly": poly, "lk": lk, "n": n, "pins": pins_mm(p, n), "obs": obstacles(p, scene), "gravity": tuple(p.get("gravity", (0, 0, -1))), "S": dict(p.get("solve", {}))}
+
+
+def run_job(job, progress=None, polish=True):
+    """Hangs the chain of a prepare() job.  Returns chain_solver.hang's answer plus {"links": [{"pos", "rv"}], "count"}; raises ChainError when the input cannot be used."""
+    lk, S = job["lk"], job["S"]
+    try:
+        res = cs.hang(job["poly"], lk["d"], lk["li"], lk["wi"], lk["bend"], job["n"], job["pins"], job["obs"], gravity=job["gravity"], steps=int(S.get("steps", 6000)),
+                      seconds=float(S.get("seconds", 90.0)), polish=polish, progress=progress, stud=lk["stud"])
+    except cs.ChainError as ex:
+        raise ChainError(str(ex))
+    res["links"] = placements(res)
+    res["count"] = job["n"]
+    return res
+
+
+def solve(p, scene=None, progress=None, polish=True):
+    """prepare + run_job: hangs the chain of the project."""
+    return run_job(prepare(p, scene), progress, polish)
+
+
+def placements(res):
+    """[{"pos": [x, y, z] mm, "rv": rotation vector}] of the links of a result (the link part lies along x with its width along y and its normal along z)."""
+    import asm_model as am
+    x = res["x"]
+    A, W, Z = res["frames"]
+    out = []
+    for i in range(len(x)):
+        R = np.stack([A[i], W[i], Z[i]], axis=1)
+        out.append({"pos": [round(float(v), 4) for v in x[i]], "rv": [round(float(v), 7) for v in am.rotvec(R)]})
+    return out
+
+
+def check_summary(v):
+    """The part of a verify() answer that is kept in the lock (plain numbers and words)."""
+    keys = ("ok", "links", "clearance", "crossing_pairs", "bend", "pitch_min", "pitch_max", "pin_miss", "penetration", "settled", "residual", "steps")
+    out = {k: (float(v[k]) if isinstance(v.get(k), (float, np.floating)) else (bool(v[k]) if isinstance(v.get(k), (bool, np.bool_)) else v[k])) for k in keys if k in v}
+    out["problems"], out["warnings"] = list(v.get("problems", [])), list(v.get("warnings", []))
+    return out
+
+
+def lock(p, res, force=False):
+    """Keeps the result in the project.  Refused (ChainError) when the checks say it is not good, unless force."""
+    v = res["check"]
+    if not v["ok"] and not force:
+        raise ChainError("the chain has problems: " + "; ".join(v["problems"]) + " (lock it anyway to keep it as it is)")
+    p["lock"] = {"sig": signature(p), "inputs": inputs_of(p), "links": res["links"], "check": check_summary(v), "count": len(res["links"]), "when": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    return p["lock"]
+
+
+def unlock(p):
+    p["lock"] = None
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ the link part and the output
+def link_solid(d, li, wi, stud=False):
+    """The solid of one link: round wire swept round a stadium (x along the chain, y across, z the normal), centred at the origin."""
+    from build123d import BuildLine, CenterArc, Circle, Cylinder, Line, Plane, sweep
+    r = (wi + d) / 2
+    s = max(li - 2 * r + d, 0.0)
+    with BuildLine() as ln:
+        Line((-s / 2, -r), (s / 2, -r))
+        CenterArc((s / 2, 0), r, -90, 180)
+        Line((s / 2, r), (-s / 2, r))
+        CenterArc((-s / 2, 0), r, 90, 180)
+    path = ln.wire()
+    prof = Plane(origin=(-s / 2, -r, 0), x_dir=(0, 0, 1), z_dir=(1, 0, 0)) * Circle(d / 2)
+    solid = sweep(prof, path)
+    if stud:
+        solid = solid + Cylinder(0.42 * d, 2 * r, rotation=(90, 0, 0))
+    return solid
+
+
+def link_part(p):
+    """The part file (JSON object) of the link: one imported solid."""
+    import exchange
+    import pm_model as pm
+    lk = link_params(p)
+    doc = pm.Document()
+    f = pm.new_feature("imported", brep=exchange.pack(link_solid(lk["d"], lk["li"], lk["wi"], lk["stud"])), source="link.step")
+    doc.add(f)
+    obj = json.loads(doc.to_json())
+    return obj
+
+
+def make_output(p, scene=None):
+    """The output assembly (a JSON-able dict) and {what: why} for what is not in it.  The input as it is (unless the project asks for the chain only) plus one component for each locked link, all
+    instances of ONE link part.  (None, errors) when the chain is not locked."""
+    import asm_model as am
+    errors = {}
+    lk = p.get("lock")
+    if not lk or not lk.get("links"):
+        return None, {"chain": "it is not locked yet: solve the chain and lock it"}
+    src = p.get("source")
+    chain_only = p["output"].get("chain_only") or not (src and src.get("asm"))
+    asm = am.Assembly() if chain_only else am.Assembly.from_json(src["asm"])
+    try:
+        part = link_part(p)
+    except Exception as ex:                                                  # noqa: BLE001
+        return None, {"link": f"the link could not be made: {ex}"}
+    path = asm.embed_part("Link", "part", part)
+    for i, k in enumerate(lk["links"], 1):
+        c = asm.add_component(path, f"Link {i}", pos=k["pos"], fixed=True)
+        c["rv"] = list(map(float, k["rv"]))
+    return json.loads(asm.to_json()), errors
+
+
+def output_name(p):
+    return (p.get("name") or "Chain").strip() or "Chain"
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ the built-in example
+def example_assembly():
+    """The input of the built-in example: two posts and a round bar between them, as an assembly (parts kept inside it).  Lengths in mm; the posts' tops are at z = 0."""
+    import json as _json
+    import asm_model as am
+    import exchange
+    import pm_model as pm
+    from build123d import Box, Cylinder, Pos
+
+    def part(solid):
+        d = pm.Document()
+        d.add(pm.new_feature("imported", brep=exchange.pack(solid), source="x.step"))
+        return _json.loads(d.to_json())
+    a = am.Assembly()
+    post = part(Pos(0, 0, -300) * Box(40, 40, 600))
+    bar = part(Pos(0, 0, 0) * Cylinder(25, 260, rotation=(90, 0, 0)))
+    for nm, x in (("Post 1", -260), ("Post 2", 260)):
+        path = a.embed_part(nm, "part", post)
+        a.add_component(path, nm, pos=(x, 0, 0), fixed=True)
+    path = a.embed_part("Bar", "part", bar)
+    a.add_component(path, "Bar", pos=(0, -30, -250), fixed=True)
+    return a.to_json()
+
+
+def example_project(name="Chain example"):
+    """Two posts, a bar between them lower down, and a chain pinned to the tops of the posts that hangs over the bar: it shows the path, the pins, the contact with an assembly and the output."""
+    p = new_project(name)
+    p["source"] = source_from_text(example_assembly(), "Posts and bar", "assembly")
+    p["path"] = {"mode": "spline", "points": [[-240, 0, 25], [-120, 0, -60], [0, -30, -230], [120, 0, -60], [240, 0, 25]]}
+    p["pins"] = [{"link": "start", "point": [-240, 0, 25], "axis": None}, {"link": "end", "point": [240, 0, 25], "axis": None}]
+    p["link"]["wire"] = 8.0
+    p["count"] = {"mode": "fit", "n": 30}
+    return p
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ the picture of a link (for the windows)
+_LM = {}
+
+
+def link_triangles(d, li, wi, stud=False, nphi=10, n_arc=14, n_str=4):
+    """(V, F) of a link as a tube round the stadium (x along the chain, y across, z the normal), centred at the origin: what the window draws.  The solids the output holds are link_solid()."""
+    key = (round(d, 6), round(li, 6), round(wi, 6), bool(stud), nphi, n_arc, n_str)
+    hit = _LM.get(key)
+    if hit is not None:
+        return hit
+    r = (wi + d) / 2
+    s = max(li - 2 * r + d, 0.0)
+    pts = []
+    for t in np.linspace(-np.pi / 2, np.pi / 2, n_arc, endpoint=False):
+        pts.append((s / 2 + r * np.cos(t), r * np.sin(t)))
+    for x in np.linspace(s / 2, -s / 2, n_str, endpoint=False):
+        pts.append((x, r))
+    for t in np.linspace(np.pi / 2, 3 * np.pi / 2, n_arc, endpoint=False):
+        pts.append((-s / 2 + r * np.cos(t), r * np.sin(t)))
+    for x in np.linspace(-s / 2, s / 2, n_str, endpoint=False):
+        pts.append((x, -r))
+    P = np.c_[np.array(pts), np.zeros(len(pts))]
+    T = np.roll(P, -1, 0) - np.roll(P, 1, 0)
+    T /= np.linalg.norm(T, axis=1)[:, None]
+    N = np.c_[T[:, 1], -T[:, 0], np.zeros(len(P))]
+    ph = np.linspace(0, 2 * np.pi, nphi, endpoint=False)
+    nrm = np.cos(ph)[None, :, None] * N[:, None, :] + np.sin(ph)[None, :, None] * np.array([0, 0, 1.0])
+    V = (P[:, None, :] + d / 2 * nrm).reshape(-1, 3)
+    n = len(P)
+    F = []
+    for i in range(n):
+        for j in range(nphi):
+            a, b, c, e = (i % n) * nphi + j, ((i + 1) % n) * nphi + j, ((i + 1) % n) * nphi + (j + 1) % nphi, (i % n) * nphi + (j + 1) % nphi
+            F += [(a, b, c), (a, c, e)]
+    F = np.array(F, np.int64)
+    if stud:
+        m = 6
+        Vs, Fs = [], []
+        for y in np.linspace(-r, r, m):
+            for q in ph:
+                Vs.append((0.42 * d * np.cos(q), y, 0.42 * d * np.sin(q)))
+        for i in range(m - 1):
+            for j in range(nphi):
+                a, b, c, e = i * nphi + j, (i + 1) * nphi + j, (i + 1) * nphi + (j + 1) % nphi, i * nphi + (j + 1) % nphi
+                Fs += [(a, b, c), (a, c, e)]
+        F = np.vstack([F, np.array(Fs, np.int64) + len(V)])
+        V = np.vstack([V, np.array(Vs)])
+    _LM[key] = (V, F)
+    return V, F
+
+
+def chain_mesh(p, links):
+    """(V, F) of every link of `links` ([{"pos", "rv"}]) merged into one mesh, from the link of the project."""
+    import asm_model as am
+    lk = link_params(p)
+    V0, F0 = link_triangles(lk["d"], lk["li"], lk["wi"], lk["stud"])
+    Vs, Fs = [], []
+    for i, k in enumerate(links):
+        R = am.rodrigues(k["rv"])
+        Vs.append(V0 @ R.T + np.array(k["pos"], float))
+        Fs.append(F0 + i * len(V0))
+    if not Vs:
+        return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
+    return np.vstack(Vs), np.vstack(Fs)

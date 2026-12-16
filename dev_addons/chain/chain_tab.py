@@ -1,0 +1,1322 @@
+"""chain_tab.py - the Chain Generator window: an input assembly in the 3D view, a chain laid along a rough path, hung under gravity until it is at rest, and locked in that position.
+
+A ribbon across the top has the steps in the order they are done - Input, Path, Link, Pins, Solve, Output - and the step that is lit has its panel on the left.  Right: the 3D view
+(chain_view.py) with the input faded, the path and its points, the pins and the links.  The Path and Pins steps take clicks in the view (a point on the surface of the input, or on the floor).
+Solve runs on another thread with a progress bar and Cancel; Lock keeps the position in the project (and makes it out of date when the path, the link, the pins, the contacts, gravity or the
+input change afterwards).  The Output step saves an assembly of the input and the locked links, which is also what the Workbench block gives to the next block.
+
+The engine is chain_core.py (the project, the input assembly, the output) over chain_solver.py (position based dynamics on the link centres).  Nothing here is needed to run them: the window
+has a synchronous solve_now() / lock_now() the tests use."""
+import json
+import os
+import time
+
+import numpy as np
+from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtGui import QKeySequence, QShortcut
+from PyQt6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
+                             QMessageBox, QProgressBar, QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+
+import chain_core as cc
+import chain_icons
+import chain_solver as cs
+import chain_view as cv
+import ui_kit as K
+import unitctl
+
+SEG_CSS = (f"QPushButton {{ padding:4px 10px; border:1px solid {K.LINE}; background:white; color:{K.INK}; }}"
+           f"QPushButton:checked {{ background:{K.TEAL}; color:white; border-color:{K.TEAL}; font-weight:600; }}"
+           f"QPushButton:hover:!checked {{ background:{K.BG}; }}")
+# the steps of the ribbon: key, name, what it is for
+STEPS = [("input", "Input", "The assembly the chain hangs in (optional), what it may touch, and the floor."),
+         ("path", "Path", "The rough line the chain starts along: points in the view, or typed.  The solver lets it hang from there."),
+         ("link", "Link", "The kind of link, the wire, and how many links the chain has."),
+         ("pins", "Pins", "Where the chain is held: its two ends, or any link."),
+         ("solve", "Solve", "Let the chain hang until it is at rest, look at the checks, then lock that position."),
+         ("output", "Output", "The assembly of the input and the locked chain: saved as a file, or given on to the next block.")]
+GRAVITY = [("Down (-Z)", (0.0, 0.0, -1.0)), ("Up (+Z)", (0.0, 0.0, 1.0)), ("Toward -Y", (0.0, -1.0, 0.0)), ("Toward +Y", (0.0, 1.0, 0.0)), ("Toward -X", (-1.0, 0.0, 0.0)),
+           ("Toward +X", (1.0, 0.0, 0.0))]
+
+
+def fmt(mm):
+    """A length held in mm as text in the current unit (File > Units)."""
+    return unitctl.num(unitctl.to_disp(float(mm)), 6)
+
+
+def read_len(text):
+    """Text in the current unit -> mm; ValueError when it is not a number."""
+    return unitctl.from_disp(float(str(text).strip().replace(",", ".")))
+
+
+def seg(options, current, on_pick):
+    """A row of buttons of which one is on: options [(value, text)]."""
+    w = QWidget()
+    h = QHBoxLayout(w)
+    h.setContentsMargins(0, 0, 0, 0)
+    h.setSpacing(0)
+    grp = QButtonGroup(w)
+    grp.setExclusive(True)
+    for v, text in options:
+        b = QPushButton(text)
+        b.setCheckable(True)
+        b.setChecked(v == current)
+        b.setStyleSheet(SEG_CSS)
+        b.setCursor(Qt.CursorShape.PointingHandCursor)
+        b.setProperty("value", v)
+        b.clicked.connect(lambda _c=False, v=v: on_pick(v))
+        grp.addButton(b)
+        h.addWidget(b, 1)
+    w.group = grp
+    return w
+
+
+def seg_set(w, value):
+    for b in w.group.buttons():
+        b.setChecked(b.property("value") == value)
+
+
+class SolveJob(QThread):
+    """The solver on a thread of its own.  progress() is called by the solver; it returns False after stop is set, which makes the solver finish at once with what it has."""
+    done = pyqtSignal(object, str)
+
+    def __init__(self, job, polish):
+        super().__init__()
+        self.job, self.polish = job, polish
+        self.it, self.total, self.stop = 0, 1, False
+
+    def progress(self, it, total):
+        self.it, self.total = it, total
+        return not self.stop
+
+    def run(self):
+        try:
+            res = cc.run_job(self.job, self.progress, self.polish)
+            self.done.emit(res, "")
+        except Exception as ex:                                              # noqa: BLE001
+            self.done.emit(None, str(ex) or ex.__class__.__name__)
+
+
+class ChainTab(QWidget):
+    KIND = "chain"
+
+    @property
+    def nav(self):
+        return getattr(getattr(self, "view", None), "nav", None)
+
+    def __init__(self, host=None, path=None):
+        super().__init__()
+        self.host = host
+        self.path = None
+        self.p = cc.new_project("Chain")
+        self.scene = None
+        self.step = "input"
+        self.pick = None                                         # None / "path" / "pin": what a click in the view takes
+        self.dirty = False
+        self.busy = False
+        self.wb = None
+        self.last_output = None
+        self.last_view_error = None
+        self.result = None                                       # the last Solve (not kept in the project; the lock is)
+        self.result_sig = None
+        self.cancelled = False
+        self.job = None
+        self.last_key = None
+        self.sig_at_start = None
+        self.t0 = 0.0
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        # ---- the ribbon
+        self.ribbon = K.StepRibbon()
+        for i, (key, name, tip) in enumerate(STEPS, 1):
+            self.ribbon.add(key, name, chain_icons.icon(key), tip, i)
+        self.ribbon.picked.connect(self.step_clicked)
+        root.addWidget(self.ribbon)
+        sp = QSplitter(Qt.Orientation.Horizontal)
+        root.addWidget(sp, 1)
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(6, 6, 6, 6)
+        self.lbl_input = QLabel("No input assembly (optional)")
+        self.lbl_input.setWordWrap(True)
+        self.lbl_input.setStyleSheet(f"color:{K.MUTED};")
+        ll.addWidget(self.lbl_input)
+        self.lbl_lock = QLabel("")
+        self.lbl_lock.setWordWrap(True)
+        ll.addWidget(self.lbl_lock)
+        self.msg = QLabel("")
+        self.msg.setWordWrap(True)
+        self.msg.setStyleSheet(f"color:{K.WARN};")
+        ll.addWidget(self.msg)
+        # ---- the panels of the steps
+        self.pages = {}
+        self.stack = K.StepStack()
+        for i, (key, name, tip) in enumerate(STEPS, 1):
+            pg = K.StepPage(name, i, tip)
+            self.pages[key] = pg
+            self.stack.add_page(key, pg)
+        self.build_input()
+        self.build_path()
+        self.build_link()
+        self.build_pins()
+        self.build_solve()
+        self.build_output()
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setWidget(self.stack)
+        ll.addWidget(self.scroll, 1)
+        sp.addWidget(left)
+        self.view = cv.ChainView(self)
+        sp.addWidget(self.view)
+        sp.setSizes([430, 700])
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self.escape).setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.timer = QTimer(self)
+        self.timer.setInterval(150)
+        self.timer.timeout.connect(self.tick)
+        unitctl.on_change(self.units_changed)
+        self.destroyed.connect(lambda *a: unitctl.off_change(self.units_changed))
+        if path:
+            self.open_path(path)
+        self.refresh_all(fit=True)
+
+    # ------------------------------------------------------------------ small helpers
+    def title(self):
+        if self.path:
+            return os.path.splitext(os.path.basename(self.path.rstrip("/\\")))[0]
+        return self.p.get("name") or "Chain"
+
+    def is_dirty(self):
+        return self.dirty
+
+    def say(self, text, bad=False):
+        """A line under the input label: what just happened; red (bad) for what could not be done."""
+        self.msg.setStyleSheet(f"color:{K.BAD if bad else K.WARN};")
+        self.msg.setText(text)
+
+    def touch(self):
+        self.dirty = True
+
+    def edit(self, key, text="", width=None, tip=""):
+        e = QLineEdit(text)
+        e.setProperty("key", key)
+        if tip:
+            e.setToolTip(tip)
+        if width:
+            e.setMaximumWidth(width)
+        return e
+
+    def button(self, text, slot, tip="", key=None):
+        b = QPushButton(text)
+        if tip:
+            b.setToolTip(tip)
+        if key:
+            b.setProperty("key", key)
+        b.clicked.connect(lambda _c=False: slot())
+        return b
+
+    def table(self, headers, height=150):
+        t = QTableWidget(0, len(headers))
+        t.setHorizontalHeaderLabels(headers)
+        t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        t.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        t.verticalHeader().setDefaultSectionSize(22)
+        t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        t.setMinimumHeight(height)
+        t.setMaximumHeight(height + 60)
+        return t
+
+    # ------------------------------------------------------------------ building the steps
+    def build_input(self):
+        pg = self.pages["input"]
+        self.btn_input = self.button("Input...", self.input_menu, "The assembly the chain hangs in: a part or assembly that is open in a tab, or a part / assembly file.  A copy is kept in the project's folder.")
+        self.btn_new = self.button("New project...", self.new_project, "Make the chain's own .chain folder first.")
+        self.btn_example = self.button("Load example", lambda: self.load_example(), "Two posts, a bar between them and a chain hung from the tops of the posts over the bar: to see what each step does.")
+        row = QHBoxLayout()
+        row.addWidget(self.btn_input)
+        row.addWidget(self.btn_new)
+        row.addWidget(self.btn_example)
+        row.addStretch(1)
+        pg.lay.insertLayout(3, row)
+        f = pg.form
+        self.chk_contact = QCheckBox("The chain touches the assembly")
+        self.chk_contact.setToolTip("Off: the chain ignores the input completely (it is only drawn).")
+        self.chk_contact.toggled.connect(self.contact_toggled)
+        f.addRow(self.chk_contact)
+        self.lst_bodies = QListWidget()
+        self.lst_bodies.setToolTip("Tick the parts the chain can rest on or hang over; the others are ignored.")
+        self.lst_bodies.setMinimumHeight(70)
+        self.lst_bodies.setMaximumHeight(140)
+        self.lst_bodies.itemChanged.connect(self.body_toggled)
+        f.addRow("Parts it touches", self.lst_bodies)
+        self.chk_floor = QCheckBox("A floor")
+        self.chk_floor.setToolTip("A flat plane the chain can rest on.")
+        self.chk_floor.toggled.connect(self.floor_changed)
+        self.ed_floor = self.edit("floor_z", width=90, tip="Height of the floor (Z)")
+        self.ed_floor.editingFinished.connect(self.floor_changed)
+        fr = QHBoxLayout()
+        fr.addWidget(self.chk_floor)
+        fr.addWidget(QLabel("at Z ="))
+        fr.addWidget(self.ed_floor)
+        self.lbl_unit_floor = QLabel("")
+        fr.addWidget(self.lbl_unit_floor)
+        fr.addStretch(1)
+        f.addRow(fr)
+        self.ed_fric = self.edit("friction", width=70, tip="0 = ice, 0.5 = ordinary, 1 = very rough")
+        self.ed_fric.editingFinished.connect(self.friction_changed)
+        f.addRow("Friction", self.ed_fric)
+
+    def build_path(self):
+        pg = self.pages["path"]
+        self.seg_mode = seg([("spline", "Smooth curve"), ("line", "Straight pieces")], "spline", self.mode_picked)
+        pg.form.addRow("Through the points", self.seg_mode)
+        self.tbl_path = self.table(["X", "Y", "Z"], 170)
+        self.tbl_path.itemChanged.connect(self.path_edited)
+        pg.form.addRow(self.tbl_path)
+        self.btn_pick_path = self.button("Add points in the view", self.toggle_pick_path, "Click in the view to add a point on the surface under the cursor (or on the floor); Esc stops.")
+        self.btn_pick_path.setCheckable(True)
+        self.btn_add_pt = self.button("Add a point", self.add_point, "A point after the last, to type over")
+        self.btn_del_pt = self.button("Remove", self.remove_point, "Remove the picked point")
+        self.btn_clear_pt = self.button("Clear", self.clear_points, "Remove all the points")
+        r1 = QHBoxLayout()
+        r1.addWidget(self.btn_pick_path)
+        r1.addStretch(1)
+        r2 = QHBoxLayout()
+        for b in (self.btn_add_pt, self.btn_del_pt, self.btn_clear_pt):
+            r2.addWidget(b)
+        r2.addStretch(1)
+        pg.form.addRow(r1)
+        pg.form.addRow(r2)
+        self.lbl_path = QLabel("")
+        self.lbl_path.setWordWrap(True)
+        self.lbl_path.setStyleSheet(f"color:{K.MUTED};")
+        pg.form.addRow(self.lbl_path)
+        self.lbl_path_unit = QLabel("")
+
+    def build_link(self):
+        pg = self.pages["link"]
+        f = pg.form
+        self.cmb_style = QComboBox()
+        for k, (label, li, wi, bend, stud) in cs.STYLES.items():
+            self.cmb_style.addItem(label, k)
+        self.cmb_style.setToolTip("Short, standard and long links differ in the length of the opening and in how far a joint may bend; a stud link has a bar across it.")
+        self.cmb_style.currentIndexChanged.connect(self.style_changed)
+        f.addRow("Link", self.cmb_style)
+        self.ed_wire = self.edit("wire", width=90, tip="The diameter of the wire")
+        self.ed_wire.editingFinished.connect(lambda: self.link_edited("wire"))
+        self.lbl_wire_unit = QLabel("")
+        wr = QHBoxLayout()
+        wr.addWidget(self.ed_wire)
+        wr.addWidget(self.lbl_wire_unit)
+        wr.addStretch(1)
+        f.addRow("Wire diameter", wr)
+        self.ed_inner_len = self.edit("inner_len", width=90, tip="Empty: the style's own (in wire diameters)")
+        self.ed_inner_len.editingFinished.connect(lambda: self.link_edited("inner_len"))
+        self.ed_inner_wid = self.edit("inner_wid", width=90, tip="Empty: the style's own")
+        self.ed_inner_wid.editingFinished.connect(lambda: self.link_edited("inner_wid"))
+        self.ed_bend = self.edit("bend", width=90, tip="The largest angle between two links, in degrees.  Empty: the style's own")
+        self.ed_bend.editingFinished.connect(lambda: self.link_edited("bend"))
+        f.addRow("Inner length", self.ed_inner_len)
+        f.addRow("Inner width", self.ed_inner_wid)
+        f.addRow("Bend limit (deg)", self.ed_bend)
+        self.seg_count = seg([("fit", "As many as fit the path"), ("fixed", "A number")], "fit", self.count_mode_picked)
+        f.addRow("Links", self.seg_count)
+        self.ed_n = self.edit("n", "30", width=70, tip="The number of links")
+        self.ed_n.editingFinished.connect(lambda: self.link_edited("n"))
+        f.addRow("Number of links", self.ed_n)
+        self.lbl_link = QLabel("")
+        self.lbl_link.setWordWrap(True)
+        self.lbl_link.setStyleSheet(f"color:{K.MUTED};")
+        f.addRow(self.lbl_link)
+        self.err_link = QLabel("")
+        self.err_link.setWordWrap(True)
+        self.err_link.setStyleSheet(f"color:{K.BAD};")
+        f.addRow(self.err_link)
+
+    def build_pins(self):
+        pg = self.pages["pins"]
+        f = pg.form
+        self.tbl_pins = self.table(["Link", "X", "Y", "Z", "Peg"], 110)
+        self.tbl_pins.itemChanged.connect(self.pin_edited)
+        f.addRow(self.tbl_pins)
+        self.btn_pick_pin = self.button("Pick the point in the view", self.toggle_pick_pin, "Click in the view: the picked pin goes to the point under the cursor.")
+        self.btn_pick_pin.setCheckable(True)
+        self.btn_add_pin = self.button("Add a pin", self.add_pin, "Hold one more link (a number from 1) in place")
+        self.btn_del_pin = self.button("Remove", self.remove_pin, "Remove the picked pin")
+        self.btn_reset_pin = self.button("Ends of the path", self.reset_pins, "Hold the first and the last link at the two ends of the path")
+        r1 = QHBoxLayout()
+        r1.addWidget(self.btn_pick_pin)
+        r1.addStretch(1)
+        r2 = QHBoxLayout()
+        for b in (self.btn_add_pin, self.btn_del_pin, self.btn_reset_pin):
+            r2.addWidget(b)
+        r2.addStretch(1)
+        f.addRow(r1)
+        f.addRow(r2)
+        note = K.note("Link: start, end, or the number of a link (1 is the first).  A pin with no point is held at the start or the end of the path.  Peg: the direction of the pin "
+                      "(x y z, optional): the held link then lies square on it.")
+        note.setWordWrap(True)
+        f.addRow(note)
+
+    def build_solve(self):
+        pg = self.pages["solve"]
+        f = pg.form
+        self.cmb_gravity = QComboBox()
+        for label, _v in GRAVITY:
+            self.cmb_gravity.addItem(label)
+        self.cmb_gravity.currentIndexChanged.connect(self.gravity_changed)
+        f.addRow("Gravity", self.cmb_gravity)
+        self.chk_polish = QCheckBox("Move crossing wires apart afterwards")
+        self.chk_polish.setChecked(True)
+        self.chk_polish.setToolTip("After the chain is at rest, links whose wires pass through each other are pushed apart and it settles again.")
+        f.addRow(self.chk_polish)
+        self.ed_seconds = self.edit("seconds", "90", width=70, tip="The longest the solver may run")
+        self.ed_seconds.editingFinished.connect(self.solve_settings_edited)
+        self.ed_steps = self.edit("steps", "6000", width=70, tip="The most steps the solver may take")
+        self.ed_steps.editingFinished.connect(self.solve_settings_edited)
+        f.addRow("Time limit (s)", self.ed_seconds)
+        f.addRow("Step limit", self.ed_steps)
+        self.btn_solve = self.button("Solve", self.start_solve, "Let the chain hang from the path until it is at rest")
+        self.btn_cancel = self.button("Cancel", self.cancel_solve, "Stop now and keep what it has")
+        self.btn_cancel.setEnabled(False)
+        row = QHBoxLayout()
+        row.addWidget(self.btn_solve)
+        row.addWidget(self.btn_cancel)
+        row.addStretch(1)
+        f.addRow(row)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setValue(0)
+        self.bar.setTextVisible(False)
+        self.bar.setMaximumHeight(8)
+        f.addRow(self.bar)
+        self.lbl_result = QLabel("")
+        self.lbl_result.setWordWrap(True)
+        self.lbl_result.setTextFormat(Qt.TextFormat.RichText)
+        f.addRow(self.lbl_result)
+        self.btn_lock = self.button("Lock this position", self.lock_clicked, "Keep the links where they are now.  They stay until you unlock or lock again.")
+        self.btn_unlock = self.button("Unlock", self.unlock_clicked, "Forget the locked position")
+        row2 = QHBoxLayout()
+        row2.addWidget(self.btn_lock)
+        row2.addWidget(self.btn_unlock)
+        row2.addStretch(1)
+        f.addRow(row2)
+
+    def build_output(self):
+        pg = self.pages["output"]
+        f = pg.form
+        self.chk_only = QCheckBox("The chain alone (leave the input out)")
+        self.chk_only.toggled.connect(self.only_toggled)
+        f.addRow(self.chk_only)
+        self.btn_save_asm = self.button("Save assembly...", lambda: self.save_assembly(), "Write the output - the input and the locked links - as an assembly file, with its parts inside it")
+        row = QHBoxLayout()
+        row.addWidget(self.btn_save_asm)
+        row.addStretch(1)
+        f.addRow(row)
+        self.lbl_output = QLabel("")
+        self.lbl_output.setWordWrap(True)
+        self.lbl_output.setStyleSheet(f"color:{K.MUTED};")
+        f.addRow(self.lbl_output)
+
+    # ------------------------------------------------------------------ the project file
+    def need_folder(self, why):
+        if self.path:
+            return True
+        QMessageBox.information(self, "Save the chain first", f"{why}\n\nA chain is kept in its own .chain folder.  Choose where to save it.")
+        return bool(self.save())
+
+    def new_project(self):
+        if self.dirty and (self.p["path"]["points"] or self.p.get("source") or self.p.get("lock")):
+            ans = QMessageBox.question(self, "New project", "The current chain has changes that are not saved.  Save them first?",
+                                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel)
+            if ans == QMessageBox.StandardButton.Cancel:
+                return
+            if ans == QMessageBox.StandardButton.Yes and not self.save():
+                return
+        start = os.path.join(os.path.dirname(self.path) if self.path else "", "Chain.chain")
+        path, _ = QFileDialog.getSaveFileName(self, "New chain project (a folder)", start, "Chain project (*.chain)")
+        if not path:
+            return
+        if not path.lower().endswith(".chain"):
+            path += ".chain"
+        if os.path.isfile(os.path.join(path, "project.json")):
+            self.open_path(path)
+            self.refresh_all(fit=True)
+            self.say("That folder already holds a chain: it is open.")
+            return
+        self.p = cc.new_project(os.path.splitext(os.path.basename(path.rstrip("/\\")))[0] or "Chain")
+        self.reset_state()
+        cc.save(self.p, path)
+        self.path = path
+        self.dirty = False
+        self.step = "input"
+        self.refresh_all(fit=True)
+        self.say("New chain.  Lay the path in the Path step, or load the example.")
+
+    def reset_state(self):
+        self.scene, self.result, self.result_sig, self.pick, self.cancelled = None, None, None, None, False
+
+    def save_copy(self):
+        """Save As in a Workbench block: a copy goes into a .chain folder the person picks; the block keeps its own chain and this tab stays on it."""
+        path, _ = QFileDialog.getSaveFileName(self, "Save a copy of the chain (a folder; the block stays as it is)", self.p["name"] + ".chain", "Chain project (*.chain)")
+        if not path:
+            return False
+        if not path.lower().endswith(".chain"):
+            path += ".chain"
+        cc.save(self.p, path)
+        self.say(f"A copy of the chain was saved to {path}.  The project keeps its own chain.")
+        return True
+
+    def save(self, as_new=False):
+        if as_new and self.wb is not None:
+            return self.save_copy()
+        path = self.path
+        if as_new or not path:
+            start = self.path or (self.p["name"] + ".chain")
+            path, _ = QFileDialog.getSaveFileName(self, "Save chain project (a folder)", start, "Chain project (*.chain)")
+            if not path:
+                return False
+            if not path.lower().endswith(".chain"):
+                path += ".chain"
+        cc.save(self.p, path)
+        self.path = path
+        self.dirty = False
+        return True
+
+    def open_path(self, path):
+        folder = os.path.dirname(path) if path.lower().endswith("project.json") else path
+        try:
+            self.p = cc.load(folder)
+        except (cc.ChainError, OSError, ValueError) as ex:
+            QMessageBox.warning(self, "Open chain", f"The chain could not be opened: {ex}")
+            return
+        self.path = folder
+        self.reset_state()
+        self.load_scene()
+        self.step = "solve" if self.p.get("lock") else "path" if not self.p["path"]["points"] else "solve"
+        self.dirty = False
+
+    def load_example(self, confirm=True):
+        """The built-in example: two posts, a bar, a spline path and the pins on the tops of the posts.  Replaces the chain of this window."""
+        if confirm and (self.p["path"]["points"] or self.p.get("source")):
+            if QMessageBox.question(self, "Load example", "The example replaces the path, the input and the lock of this chain.  Go on?") != QMessageBox.StandardButton.Yes:
+                return False
+        keep = self.p.get("name") if self.path else None
+        self.p = cc.example_project()
+        if keep:
+            self.p["name"] = keep
+        self.reset_state()
+        self.touch()
+        self.load_scene()
+        self.set_step("path", refresh=False)
+        self.refresh_all(fit=True)
+        self.say("The example: two posts with a bar between them, and a chain pinned to the tops of the posts.  Go to Solve to hang it.")
+        return True
+
+    # ------------------------------------------------------------------ the Workbench block
+    def attach_workbench(self, hook):
+        """The tab of a Chain Generator block in a Workbench project.  `hook` answers source() -> (assembly JSON text, name, origin) of what is wired into the block's Source cell (or None) and
+        export_file(start) -> the file the person chose for Save assembly (or "")."""
+        self.wb = hook
+        self.btn_input.setText("Import")
+        self.btn_input.setToolTip("Take the assembly wired into this block's Source cell (a part, an assembly, a truss, a fence or another chain), or read it again.")
+        self.refresh_from_wired()
+        self.fill_all()
+
+    def import_linked(self):
+        try:
+            got = self.wb.source()
+        except Exception as ex:                                              # noqa: BLE001
+            self.say(f"The wired input could not be read: {ex}", True)
+            return False
+        if not got:
+            self.say("Nothing to import: wire a Part, an Assembly, a Truss, a Fence or another Chain Generator block into this block's Source cell, then press Import.")
+            return False
+        if self.refresh_from_wired():
+            self.say(f"{got[1]} imported as the input.")
+            return True
+        self.say(f"{got[1]} is already the input: nothing changed.")
+        return False
+
+    def refresh_from_wired(self):
+        """Read the input again from what is wired into the block.  True when it changed."""
+        if self.wb is None:
+            return False
+        try:
+            got = self.wb.source()
+        except Exception as ex:                                              # noqa: BLE001
+            self.say(f"The wired input could not be read: {ex}", True)
+            return False
+        if not got:
+            return False
+        text, name, origin = got
+        if (self.p.get("source") or {}).get("from") == cc.digest(text):
+            return False
+        try:
+            self.set_source(cc.source_from_text(text, name, origin))
+        except cc.ChainError as ex:
+            self.say(str(ex), True)
+            return False
+        return True
+
+    # ------------------------------------------------------------------ the input
+    def open_inputs(self):
+        """[(label, text, name, origin)] of the parts and assemblies open in the program's tabs."""
+        out = []
+        tabs = getattr(self.host, "tabs", None)
+        if tabs is None:
+            return out
+        for i in range(tabs.count()):
+            w = tabs.widget(i)
+            t = tabs.tabText(i)
+            t = t[:-2] if t.endswith(" *") else t
+            try:
+                if hasattr(w, "asm") and hasattr(w.asm, "components"):
+                    import asm_embed
+                    import asm_model as am
+                    a = am.Assembly.from_json(w.asm.to_json())
+                    base = os.path.dirname(os.path.abspath(getattr(w, "path", None) or ".")) if getattr(w, "path", None) else os.getcwd()
+                    asm_embed.embed_references(a, base)
+                    out.append((f"Assembly: {t}", a.to_json(), t, "assembly"))
+                elif getattr(getattr(w, "doc", None), "features", None) and callable(getattr(w.doc, "to_json", None)):
+                    out.append((f"Part: {t}", w.doc.to_json(), t, "part"))
+            except Exception:                                                # noqa: BLE001
+                continue
+        return out
+
+    def input_menu(self):
+        if self.wb is not None:
+            self.import_linked()
+            return
+        m = QMenu(self)
+        opened = self.open_inputs()
+        for label, text, name, origin in opened:
+            m.addAction(label, lambda _c=False, text=text, name=name, origin=origin: self.set_source_text(text, name, origin))
+        if opened:
+            m.addSeparator()
+        m.addAction("A part or assembly file...", self.input_file)
+        if self.p.get("source"):
+            m.addSeparator()
+            m.addAction("Remove the input", self.remove_source)
+        m.exec(self.btn_input.mapToGlobal(self.btn_input.rect().bottomLeft()))
+
+    def input_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Input of the chain", "", "Part or assembly (*.gpd *.gpa)")
+        if path:
+            self.set_source_file(path)
+
+    def set_source_file(self, path):
+        try:
+            src = cc.source_from_file(path)
+        except cc.ChainError as ex:
+            QMessageBox.warning(self, "Input", str(ex))
+            return False
+        return self.set_source(src)
+
+    def set_source_text(self, text, name, origin):
+        try:
+            src = cc.source_from_text(text, name, origin)
+        except cc.ChainError as ex:
+            QMessageBox.warning(self, "Input", str(ex))
+            return False
+        return self.set_source(src)
+
+    def remove_source(self):
+        self.p["source"] = None
+        self.p["contacts"]["ignore"] = []
+        self.touch()
+        self.load_scene()
+        self.refresh_all()
+
+    def set_source(self, src):
+        """A new input: the path, the pins and the lock stay (the lock becomes out of date: the input changed)."""
+        self.p["source"] = src
+        self.touch()
+        if self.path:
+            cc.save(self.p, self.path)
+            self.dirty = False
+        self.load_scene()
+        self.refresh_all(fit=True)
+        return True
+
+    def load_scene(self):
+        """Load the input assembly (without a window)."""
+        src = self.p.get("source")
+        self.scene = None
+        if src and src.get("asm"):
+            try:
+                self.scene = cc.Scene(src["asm"])
+            except cc.ChainError as ex:
+                self.say(str(ex), True)
+        if self.scene is not None:
+            ids = {b.id for b in self.scene.bodies}
+            self.p["contacts"]["ignore"] = [i for i in self.p["contacts"].get("ignore", []) if i in ids]
+
+    # ------------------------------------------------------------------ the steps
+    def step_clicked(self, key):
+        self.say("")
+        self.set_step(key)
+
+    def set_step(self, key, refresh=True):
+        if key not in self.pages:
+            return
+        if key != self.step:
+            self.pick = None
+        self.step = key
+        self.ribbon.select(key, emit=False)
+        self.stack.show_key(key)
+        if refresh:
+            self.fill_all()
+            self.refresh_view(fit=False)
+        self.arm()
+
+    def arm(self):
+        """The view takes clicks while the Path or Pins step waits for one."""
+        for b, k in ((self.btn_pick_path, "path"), (self.btn_pick_pin, "pin")):
+            b.setChecked(self.pick == k)
+        hint = {"path": "Click to add a path point", "pin": "Click the point for the pin"}.get(self.pick, "")
+        self.view.set_mode(self.pick, hint)
+
+    def escape(self):
+        if self.pick:
+            self.pick = None
+            self.say("Picking stopped.")
+            self.arm()
+
+    # ------------------------------------------------------------------ what the window shows
+    def refresh_all(self, fit=False):
+        self.ribbon.select(self.step, emit=False)
+        self.stack.show_key(self.step)
+        self.fill_all()
+        self.refresh_view(fit=fit)
+        self.arm()
+
+    def fill_all(self):
+        """Every widget of every step from the project (the pages are made once and filled again from the data)."""
+        self.last_key = self.state_key()
+        self.busy = True
+        try:
+            self.fill_input()
+            self.fill_path()
+            self.fill_link()
+            self.fill_pins()
+            self.fill_solve()
+            self.fill_output()
+        finally:
+            self.busy = False
+        self.update_readouts()
+        for pg in self.pages.values():
+            pg.body.layout().invalidate()
+        self.stack.updateGeometry()
+
+    def fill_input(self):
+        C = self.p["contacts"]
+        self.chk_contact.setChecked(bool(C.get("assembly", True)))
+        self.lst_bodies.clear()
+        if self.scene is not None:
+            skip = set(C.get("ignore") or [])
+            for b in self.scene.bodies:
+                it = QListWidgetItem(b.name)
+                it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                it.setCheckState(Qt.CheckState.Unchecked if b.id in skip else Qt.CheckState.Checked)
+                it.setData(Qt.ItemDataRole.UserRole, b.id)
+                self.lst_bodies.addItem(it)
+        self.lst_bodies.setEnabled(bool(C.get("assembly", True)) and self.scene is not None)
+        fl = C.get("floor", {})
+        self.chk_floor.setChecked(bool(fl.get("on")))
+        self.ed_floor.setText(fmt(fl.get("z", 0.0)))
+        self.ed_floor.setEnabled(bool(fl.get("on")))
+        self.lbl_unit_floor.setText(unitctl.length_unit())
+        self.ed_fric.setText(unitctl.num(C.get("friction", 0.5), 3))
+        self.btn_new.setVisible(self.wb is None)
+        self.btn_example.setVisible(True)
+
+    def fill_path(self):
+        pts = self.p["path"]["points"]
+        seg_set(self.seg_mode, self.p["path"].get("mode", "spline"))
+        t = self.tbl_path
+        sel = t.currentRow()
+        t.blockSignals(True)
+        t.setRowCount(len(pts))
+        t.setHorizontalHeaderLabels([f"X ({unitctl.length_unit()})", f"Y ({unitctl.length_unit()})", f"Z ({unitctl.length_unit()})"])
+        for r, pt in enumerate(pts):
+            for c in range(3):
+                t.setItem(r, c, QTableWidgetItem(fmt(pt[c])))
+        t.blockSignals(False)
+        if 0 <= sel < len(pts):
+            t.selectRow(sel)
+
+    def fill_link(self):
+        L, N = self.p["link"], self.p["count"]
+        i = self.cmb_style.findData(L.get("style", "standard"))
+        self.cmb_style.setCurrentIndex(max(i, 0))
+        self.ed_wire.setText(fmt(L.get("wire", 5.0)))
+        self.lbl_wire_unit.setText(unitctl.length_unit())
+        for key, ed in (("inner_len", self.ed_inner_len), ("inner_wid", self.ed_inner_wid)):
+            v = str(L.get(key, "")).strip()
+            ed.setText(fmt(float(v)) if v else "")
+        self.ed_bend.setText(str(L.get("bend", "")))
+        seg_set(self.seg_count, N.get("mode", "fit"))
+        self.ed_n.setText(str(N.get("n", 30)))
+        self.ed_n.setEnabled(N.get("mode") == "fixed")
+        try:
+            lk = cc.link_params(self.p)
+            u = unitctl.length_unit()
+            self.ed_inner_len.setPlaceholderText(f"{fmt(cs.STYLES[lk['style']][1] * lk['d'])} {u}")
+            self.ed_inner_wid.setPlaceholderText(f"{fmt(cs.STYLES[lk['style']][2] * lk['d'])} {u}")
+            self.ed_bend.setPlaceholderText(f"{cs.STYLES[lk['style']][3]:g}")
+        except cc.ChainError:
+            pass
+
+    def pin_row(self, pin):
+        where = pin.get("link", "start")
+        link = where if where in ("start", "end") else str(int(where) + 1)
+        pt = pin.get("point")
+        ax = pin.get("axis")
+        return [link] + ([fmt(v) for v in pt] if pt else ["", "", ""]) + [" ".join(unitctl.num(v, 4) for v in ax) if ax else ""]
+
+    def fill_pins(self):
+        t = self.tbl_pins
+        pins = self.p.get("pins") or []
+        sel = t.currentRow()
+        t.blockSignals(True)
+        t.setRowCount(len(pins))
+        u = unitctl.length_unit()
+        t.setHorizontalHeaderLabels(["Link", f"X ({u})", f"Y ({u})", f"Z ({u})", "Peg"])
+        for r, pin in enumerate(pins):
+            for c, text in enumerate(self.pin_row(pin)):
+                t.setItem(r, c, QTableWidgetItem(text))
+        t.blockSignals(False)
+        if 0 <= sel < len(pins):
+            t.selectRow(sel)
+
+    def fill_solve(self):
+        g = tuple(float(v) for v in self.p.get("gravity", (0, 0, -1)))
+        k = next((i for i, (_l, v) in enumerate(GRAVITY) if np.allclose(v, g)), 0)
+        self.cmb_gravity.setCurrentIndex(k)
+        S = self.p.get("solve", {})
+        self.ed_seconds.setText(unitctl.num(S.get("seconds", 90.0), 6))
+        self.ed_steps.setText(str(int(S.get("steps", 6000))))
+
+    def fill_output(self):
+        self.chk_only.setChecked(bool(self.p["output"].get("chain_only")))
+        self.chk_only.setEnabled(bool(self.p.get("source")))
+
+    def refresh_input(self):
+        src = self.p.get("source")
+        if not src and self.wb is not None:
+            self.lbl_input.setText("No input assembly (optional).  Wire a Part, Assembly, Truss or Fence block into this block's Source cell and press Import in the Input step.")
+        elif not src:
+            self.lbl_input.setText("No input assembly (optional).  The chain can also hang free: lay a path and solve.")
+        else:
+            n = len(self.scene.bodies) if self.scene is not None else 0
+            bad = f"  ({len(self.scene.errors)} could not be built)" if self.scene is not None and self.scene.errors else ""
+            self.lbl_input.setText(f"Input: {src['name']} ({src.get('origin', 'assembly')}, {n} part{'s' if n != 1 else ''}){bad}")
+            self.lbl_input.setToolTip("\n".join(self.scene.errors) if self.scene is not None else "")
+
+    def update_readouts(self):
+        """The things that follow from the data: the labels, the enabled buttons."""
+        self.refresh_input()
+        st, text = cc.status(self.p)
+        col = {"none": K.MUTED, "locked": K.GOOD, "stale": K.WARN}[st]
+        self.lbl_lock.setStyleSheet(f"color:{col}; font-weight:600;")
+        self.lbl_lock.setText(text)
+        self.btn_unlock.setEnabled(st != "none")
+        have = self.fresh_result() is not None
+        self.btn_lock.setEnabled(have and self.job is None)
+        self.btn_solve.setEnabled(self.job is None)
+        self.btn_cancel.setEnabled(self.job is not None)
+        self.btn_del_pt.setEnabled(self.tbl_path.currentRow() >= 0)
+        self.btn_del_pin.setEnabled(self.tbl_pins.currentRow() >= 0)
+        self.btn_clear_pt.setEnabled(bool(self.p["path"]["points"]))
+        # the path
+        try:
+            poly = cc.path_polyline(self.p)
+            ln = cs.path_length(poly)
+            self.lbl_path.setText(f"{len(self.p['path']['points'])} points, {cc.link_count(self.p, poly)} links along {unitctl.length_text(ln, 5)}.")
+            self.lbl_path.setStyleSheet(f"color:{K.MUTED};")
+        except cc.ChainError as ex:
+            self.lbl_path.setText(str(ex))
+            self.lbl_path.setStyleSheet(f"color:{K.WARN};")
+        # the link
+        try:
+            lk = cc.link_params(self.p)
+            n = cc.link_count(self.p)
+            u = unitctl.length_unit()
+            self.lbl_link.setText(f"Opening {fmt(lk['li'])} x {fmt(lk['wi'])} {u}, wire {fmt(lk['d'])} {u}, bends up to {lk['bend']:g} degrees; {n} links, about {unitctl.length_text(n * lk['li'], 4)} of chain.")
+            self.err_link.setText("")
+        except cc.ChainError as ex:
+            self.lbl_link.setText("")
+            self.err_link.setText(str(ex))
+        self.lbl_result.setText(self.result_html())
+        lk = self.p.get("lock")
+        n = len(lk["links"]) if lk else 0
+        alone = self.p["output"].get("chain_only") or not self.p.get("source")
+        self.lbl_output.setText(f"The output is {'the chain alone' if alone else 'the input assembly and the chain'}: {n} links, all of one link part." if n
+                                else "Nothing to give on yet: solve the chain and lock it.")
+        self.btn_save_asm.setEnabled(n > 0)
+
+    def units_changed(self, *a):
+        if getattr(self, "busy", False):
+            return
+        self.fill_all()
+
+    def refresh_view(self, fit=False):
+        if self.view.plotter is None:
+            return
+        self.view.draw(fit)
+
+    # ------------------------------------------------------------------ what the view shows
+    def fresh_result(self):
+        """The last Solve when it is of the chain as it is now (nothing it depends on was changed since), else None."""
+        if self.result is not None and self.result_sig == cc.signature(self.p):
+            return self.result
+        return None
+
+    def shown_links(self):
+        r = self.fresh_result()
+        if r is not None:
+            return r["links"]
+        lk = self.p.get("lock")
+        return lk["links"] if lk else []
+
+    def shown_locked(self):
+        return self.fresh_result() is None and bool(self.p.get("lock"))
+
+    # ------------------------------------------------------------------ editing the input and contacts
+    def state_key(self):
+        """What the person edits, as text (to tell an edit from a field that was only visited)."""
+        p = self.p
+        return json.dumps([p["path"], p["link"], p["count"], p["pins"], p["contacts"], p.get("gravity"), p.get("solve"), p["output"], p.get("name")], sort_keys=True, default=str)
+
+    def changed(self, view=True):
+        """Something of the project changed: it is not saved, the lock may be out of date, the picture and the readouts follow."""
+        key = self.state_key()
+        if key == self.last_key:
+            return
+        self.last_key = key
+        self.touch()
+        self.update_readouts()
+        if view:
+            self.refresh_view(fit=False)
+
+    def contact_toggled(self, on):
+        if self.busy:
+            return
+        self.p["contacts"]["assembly"] = bool(on)
+        self.lst_bodies.setEnabled(bool(on) and self.scene is not None)
+        self.changed()
+
+    def body_toggled(self, item):
+        if self.busy:
+            return
+        skip = set(self.p["contacts"].get("ignore") or [])
+        bid = item.data(Qt.ItemDataRole.UserRole)
+        (skip.discard if item.checkState() == Qt.CheckState.Checked else skip.add)(bid)
+        self.p["contacts"]["ignore"] = sorted(skip)
+        self.changed()
+
+    def floor_changed(self, *a):
+        if self.busy:
+            return
+        fl = self.p["contacts"]["floor"]
+        fl["on"] = self.chk_floor.isChecked()
+        try:
+            fl["z"] = read_len(self.ed_floor.text())
+        except ValueError:
+            self.say("The height of the floor is not a number.", True)
+        self.ed_floor.setEnabled(fl["on"])
+        self.ed_floor.setText(fmt(fl["z"]))
+        self.changed()
+
+    def friction_changed(self):
+        if self.busy:
+            return
+        try:
+            v = float(self.ed_fric.text().replace(",", "."))
+            if not 0 <= v <= 2:
+                raise ValueError
+            self.p["contacts"]["friction"] = v
+        except ValueError:
+            self.say("Friction is a number from 0 to 2.", True)
+        self.ed_fric.setText(unitctl.num(self.p["contacts"]["friction"], 3))
+        self.changed(view=False)
+
+    # ------------------------------------------------------------------ the path
+    def mode_picked(self, v):
+        if self.busy:
+            return
+        self.p["path"]["mode"] = v
+        self.changed()
+
+    def path_edited(self, item):
+        if self.busy:
+            return
+        r, c = item.row(), item.column()
+        pts = self.p["path"]["points"]
+        try:
+            pts[r][c] = round(read_len(item.text()), 6)
+        except ValueError:
+            self.say("A coordinate is a number.", True)
+        self.busy = True
+        item.setText(fmt(pts[r][c]))
+        self.busy = False
+        self.changed()
+
+    def toggle_pick_path(self):
+        self.pick = "path" if self.btn_pick_path.isChecked() else None
+        self.say("Click in the view to add points along the path.  Esc when done." if self.pick else "")
+        self.arm()
+
+    def add_point(self):
+        pts = self.p["path"]["points"]
+        try:
+            step = cc.link_params(self.p)["li"] * 2
+        except cc.ChainError:
+            step = 20.0
+        pts.append([0.0, 0.0, 0.0] if not pts else [round(pts[-1][0] + step, 6), pts[-1][1], pts[-1][2]])
+        self.fill_path()
+        self.tbl_path.selectRow(len(pts) - 1)
+        self.changed()
+
+    def remove_point(self):
+        r = self.tbl_path.currentRow()
+        if 0 <= r < len(self.p["path"]["points"]):
+            del self.p["path"]["points"][r]
+            self.fill_path()
+            self.changed()
+
+    def clear_points(self):
+        self.p["path"]["points"] = []
+        self.fill_path()
+        self.changed()
+
+    # ------------------------------------------------------------------ the link
+    def style_changed(self, *a):
+        if self.busy:
+            return
+        self.p["link"]["style"] = self.cmb_style.currentData()
+        self.fill_link()
+        self.changed()
+
+    def count_mode_picked(self, v):
+        if self.busy:
+            return
+        self.p["count"]["mode"] = v
+        self.ed_n.setEnabled(v == "fixed")
+        self.changed()
+
+    def link_edited(self, key):
+        if self.busy:
+            return
+        L = self.p["link"]
+        try:
+            if key == "wire":
+                v = read_len(self.ed_wire.text())
+                if v <= 0:
+                    raise ValueError
+                L["wire"] = v
+            elif key in ("inner_len", "inner_wid"):
+                t = (self.ed_inner_len if key == "inner_len" else self.ed_inner_wid).text().strip()
+                L[key] = "" if not t else read_len(t)
+            elif key == "bend":
+                t = self.ed_bend.text().strip()
+                L["bend"] = "" if not t else float(t.replace(",", "."))
+            elif key == "n":
+                v = int(float(self.ed_n.text()))
+                if v < 3:
+                    raise ValueError
+                self.p["count"]["n"] = v
+        except ValueError:
+            self.say("That is not a usable number.", True)
+        self.busy = True
+        self.fill_link()
+        self.busy = False
+        self.changed()
+
+    # ------------------------------------------------------------------ the pins
+    def pin_edited(self, item):
+        if self.busy:
+            return
+        r, c = item.row(), item.column()
+        pins = self.p["pins"]
+        pin = pins[r]
+        text = item.text().strip()
+        try:
+            if c == 0:
+                low = text.lower()
+                if low in ("start", "end"):
+                    pin["link"] = low
+                else:
+                    k = int(text)
+                    if k < 1:
+                        raise ValueError
+                    pin["link"] = k - 1
+            elif c in (1, 2, 3):
+                cells = [self.tbl_pins.item(r, k).text().strip() for k in (1, 2, 3)]
+                if all(not x for x in cells):
+                    pin["point"] = None
+                else:
+                    pin["point"] = [round(read_len(x or "0"), 6) for x in cells]
+            else:
+                if not text:
+                    pin["axis"] = None
+                else:
+                    ax = [float(x) for x in text.replace(",", " ").split()]
+                    if len(ax) != 3 or not any(ax):
+                        raise ValueError
+                    pin["axis"] = ax
+        except ValueError:
+            self.say("A pin's link is start, end or a number; a point has three numbers; a peg is x y z.", True)
+        self.busy = True
+        self.fill_pins()
+        self.busy = False
+        self.changed()
+
+    def add_pin(self):
+        n = 3
+        try:
+            n = cc.link_count(self.p)
+        except cc.ChainError:
+            pass
+        k = len(self.p["pins"])
+        self.p["pins"].append({"link": max(n // 2, 1) if k >= 2 else "end", "point": None, "axis": None})
+        self.fill_pins()
+        self.tbl_pins.selectRow(len(self.p["pins"]) - 1)
+        self.changed()
+
+    def remove_pin(self):
+        r = self.tbl_pins.currentRow()
+        if 0 <= r < len(self.p["pins"]):
+            del self.p["pins"][r]
+            self.fill_pins()
+            self.changed()
+
+    def reset_pins(self):
+        self.p["pins"] = [{"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}]
+        self.fill_pins()
+        self.changed()
+
+    def toggle_pick_pin(self):
+        if self.btn_pick_pin.isChecked() and self.tbl_pins.currentRow() < 0:
+            self.btn_pick_pin.setChecked(False)
+            self.say("Pick a pin in the list first.")
+            return
+        self.pick = "pin" if self.btn_pick_pin.isChecked() else None
+        self.say("Click in the view for the point of the picked pin." if self.pick else "")
+        self.arm()
+
+    def view_picked(self, mode, pt):
+        """A click in the view took this point (mm)."""
+        pt = [round(float(v), 3) for v in pt]
+        if mode == "path":
+            self.p["path"]["points"].append(pt)
+            self.fill_path()
+            self.changed()
+            self.say(f"Point {len(self.p['path']['points'])} added.")
+        elif mode == "pin":
+            r = self.tbl_pins.currentRow()
+            if 0 <= r < len(self.p["pins"]):
+                self.p["pins"][r]["point"] = pt
+                self.pick = None
+                self.fill_pins()
+                self.changed()
+                self.arm()
+                self.say(f"Pin {r + 1} moved to the picked point.")
+
+    # ------------------------------------------------------------------ solving
+    def gravity_changed(self, *a):
+        if self.busy:
+            return
+        self.p["gravity"] = list(GRAVITY[self.cmb_gravity.currentIndex()][1])
+        self.changed()
+
+    def solve_settings_edited(self):
+        if self.busy:
+            return
+        S = self.p["solve"]
+        try:
+            S["seconds"] = max(float(self.ed_seconds.text().replace(",", ".")), 1.0)
+            S["steps"] = max(int(float(self.ed_steps.text())), 100)
+        except ValueError:
+            self.say("The limits are numbers.", True)
+        self.fill_solve()
+        self.touch()
+
+    def make_job(self):
+        """The job for the solver (read on this thread), or None with the reason said."""
+        bad = cc.problems_of(self.p)
+        if bad:
+            self.say("Not ready: " + "; ".join(bad), True)
+            return None
+        if self.p.get("source") and self.scene is None:
+            self.load_scene()
+        try:
+            return cc.prepare(self.p, self.scene)
+        except cc.ChainError as ex:
+            self.say(str(ex), True)
+            return None
+
+    def start_solve(self):
+        if self.job is not None:
+            return
+        job = self.make_job()
+        if job is None:
+            return
+        self.pick = None
+        self.arm()
+        self.cancelled = False
+        self.sig_at_start = cc.signature(self.p)
+        self.t0 = time.time()
+        self.job = SolveJob(job, self.chk_polish.isChecked())
+        self.job.done.connect(self.solve_done)
+        self.bar.setRange(0, 100)
+        self.bar.setValue(0)
+        self.say(f"Solving {job['n']} links...")
+        self.update_readouts()
+        self.job.start()
+        self.timer.start()
+
+    def tick(self):
+        j = self.job
+        if j is None:
+            self.timer.stop()
+            return
+        self.bar.setValue(int(100 * min(j.it / max(j.total, 1), 1.0)))
+
+    def cancel_solve(self):
+        if self.job is not None:
+            self.job.stop = True
+            self.cancelled = True
+            self.say("Stopping...")
+
+    def solve_done(self, res, err):
+        j, self.job = self.job, None
+        self.timer.stop()
+        if j is not None:
+            j.wait()
+            j.deleteLater()
+        self.bar.setValue(100 if res is not None else 0)
+        if res is None:
+            self.say(f"The chain could not be solved: {err}", True)
+            self.update_readouts()
+            return
+        if self.sig_at_start != cc.signature(self.p):
+            self.say("The chain was changed while it was solving: the result is not used.  Solve again.", True)
+            self.update_readouts()
+            return
+        self.apply_result(res)
+        self.say(("Stopped early.  " if self.cancelled else "") + f"Solved in {time.time() - self.t0:.0f} s.")
+
+    def apply_result(self, res):
+        self.result, self.result_sig = res, cc.signature(self.p)
+        self.update_readouts()
+        self.refresh_view(fit=False)
+
+    def solve_now(self, polish=True):
+        """Solve on this thread (for the tests and for scripts).  Returns the result, or None when it could not be solved."""
+        job = self.make_job()
+        if job is None:
+            return None
+        self.cancelled = False
+        try:
+            res = cc.run_job(job, None, polish)
+        except cc.ChainError as ex:
+            self.say(f"The chain could not be solved: {ex}", True)
+            return None
+        self.apply_result(res)
+        return res
+
+    def result_html(self):
+        r = self.fresh_result()
+        if r is None:
+            if self.result is not None:
+                return f"<span style='color:{K.WARN}'>The last result is out of date: something it was solved from has changed.  Solve again.</span>"
+            return f"<span style='color:{K.MUTED}'>Not solved yet.</span>"
+        v = r["check"]
+        head = (f"<b style='color:{K.GOOD}'>The chain is at rest and the checks pass.</b>" if v["ok"] else f"<b style='color:{K.BAD}'>The checks found problems:</b>")
+        lines = [head]
+        if not v["ok"]:
+            lines += [f"&bull; {x}" for x in v["problems"]]
+        lines += [f"<span style='color:{K.WARN}'>&bull; {x}</span>" for x in v.get("warnings", [])]
+        u = unitctl.length_unit()
+        lines.append(f"<span style='color:{K.MUTED}'>{v['links']} links; wires clear each other by {v['clearance']:.2f} (1 = touching, under {cs.OK_CLEAR:g} is crossing); the sharpest joint bends {v['bend']:.0f} deg; "
+                     f"pins {v['pin_miss']:.2f} wire diameters off; {v['penetration']:.2f} wire diameters into an obstacle; {v.get('steps', 0)} steps"
+                     + (", crossing wires pushed apart" if r.get("cleaned") else "") + f".  Lowest link at {fmt(float(np.min(r['x'][:, 2])))} {u} (Z).</span>")
+        return "<br>".join(lines)
+
+    # ------------------------------------------------------------------ lock
+    def lock_now(self, force=False):
+        """Keep the last result as the locked position.  False (and a line saying why) when there is none, or it has problems and force is off."""
+        r = self.fresh_result()
+        if r is None:
+            self.say("Solve the chain first: there is no up-to-date result to lock.", True)
+            return False
+        try:
+            cc.lock(self.p, r, force=force)
+        except cc.ChainError as ex:
+            self.say(str(ex), True)
+            return False
+        self.result, self.result_sig = None, None
+        self.touch()
+        self.update_readouts()
+        self.refresh_view(fit=False)
+        self.say(f"Locked: {len(self.p['lock']['links'])} links keep this position.")
+        return True
+
+    def lock_clicked(self):
+        r = self.fresh_result()
+        if r is None:
+            self.say("Solve the chain first: there is no up-to-date result to lock.", True)
+            return
+        if not r["check"]["ok"]:
+            ans = QMessageBox.question(self, "Lock with problems", "The checks found problems:\n\n- " + "\n- ".join(r["check"]["problems"]) + "\n\nLock this position anyway?")
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+            self.lock_now(force=True)
+            return
+        self.lock_now()
+
+    def unlock_clicked(self):
+        cc.unlock(self.p)
+        self.touch()
+        self.update_readouts()
+        self.refresh_view(fit=False)
+        self.say("Unlocked: the chain has no position kept.")
+
+    # ------------------------------------------------------------------ the output
+    def only_toggled(self, on):
+        if self.busy:
+            return
+        self.p["output"]["chain_only"] = bool(on)
+        self.touch()
+        self.update_readouts()
+
+    def output_assembly(self):
+        """The output assembly (dict) and {what: why it is not in it}."""
+        return cc.make_output(self.p, self.scene)
+
+    def save_assembly(self, path=None):
+        out, errs = self.output_assembly()
+        if out is None:
+            self.say("Nothing to save yet: " + "; ".join(f"{k}: {v}" for k, v in errs.items()), True)
+            return False
+        if not path:
+            start = os.path.join(os.path.dirname(self.path) if self.path else "", cc.output_name(self.p) + ".gpa")
+            if self.wb is not None:
+                path = self.wb.export_file(start)
+            else:
+                path, _ = QFileDialog.getSaveFileName(self, "Save the output assembly", start, "Assembly (*.gpa)")
+            if not path:
+                return False
+        if not path.lower().endswith(".gpa"):
+            path += ".gpa"
+        import fileio
+        fileio.write_text(path, json.dumps(out, indent=1))
+        self.last_output = path
+        self.say(f"Saved {os.path.basename(path)}: {len(out['components'])} components, everything inside it.")
+        return True
+
+
+def make_tab(host=None, path=None):
+    p = path if path and (path.lower().endswith(".chain") or path.lower().endswith("project.json") or os.path.isfile(os.path.join(path, "project.json"))) else None
+    return ChainTab(host, p)

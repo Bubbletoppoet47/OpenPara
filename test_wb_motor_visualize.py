@@ -161,7 +161,7 @@ print("--- Visualize")
 sp = wp.spec_of("visualize")
 mc = sp.cell("model") if sp is not None else None
 ok(sp is not None and sp.group == "Component Tools" and sp.standalone == "folder" and [c.key for c in sp.cells] == ["model", "document"], "Visualize has a Model cell above its document")
-ok(mc is not None and mc.role == "import" and mc.accepts == ("geometry",) and mc.needs_link and not mc.many and not mc.optional, "the Model cell takes geometry, ONE wire, and is incomplete without it")
+ok(mc is not None and mc.role == "import" and mc.accepts == ("geometry", "chain") and mc.needs_link and not mc.many and not mc.optional, "the Model cell takes geometry (and a locked Chain Generator), ONE wire, and is incomplete without it")
 ad = wb_nodes.adapter_for("visualize")
 ok(ad is not None and ad.folder and "visualize" not in wb_nodes.check_kinds() and wb_nodes.availability(W, "visualize")[0], "it has an adapter, is not 'not wired', and the toolbox offers it")
 

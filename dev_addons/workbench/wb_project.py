@@ -102,12 +102,12 @@ register("part", "Part", "Geometry", [("geometry", "Part", "data", ("geometry", 
 # An assembly takes the Parts and Assemblies wired into its Parts cell (any number, none is fine).  The wire does not put them in: it OFFERS them to Insert Components, which inserts them
 # as LINKED components that follow the part (a copy inside the assembly that is renewed when the part changed: Rebuild).  Anything else inserted is a plain copy.
 register("assembly", "Assembly", "Geometry",
-         [CellSpec("parts", "Parts", "import", (), ("geometry", "truss", "fence"), False, True, (), True), ("geometry", "Assembly", "data", ("geometry",))],
+         [CellSpec("parts", "Parts", "import", (), ("geometry", "truss", "fence", "chain"), False, True, (), True), ("geometry", "Assembly", "data", ("geometry",))],
          "Parts put together with mates; the parts wired into it can be inserted as linked components that follow the part, anything else is its own copy", ".gpa")
 # A 2D Assembly wires like the Assembly above: its Parts cell only OFFERS the Parts, Assemblies and Trusses wired into it to Insert Component (inserted linked: they follow their block), anything
 # else inserted is a plain copy; its Assembly cell gives a real 3D assembly (every body a component, put where the 2D layout puts it) to a Drawing, an analysis, a Slicer or another assembly.
 register("assembly2d", "2D Assembly", "Geometry",
-         [CellSpec("parts", "Parts", "import", (), ("geometry", "truss", "fence"), False, True, (), True), ("geometry", "Assembly", "data", ("geometry",))],
+         [CellSpec("parts", "Parts", "import", (), ("geometry", "truss", "fence", "chain"), False, True, (), True), ("geometry", "Assembly", "data", ("geometry",))],
          "Parts and assemblies laid out flat from one side, moved, fixed and tied together with relations; what it gives is a 3D assembly that follows the layout", ".op2da")
 # Analysis systems: the first cell takes the geometry (a link, or imported inside the analysis), then the setup, the solution and the results.
 # The geometry of an analysis comes ONLY from a wire (needs_link): without one the cell says incomplete and the window is empty.  A 1D Beam / Truss also takes any number of Parts
@@ -142,7 +142,7 @@ for _k, _l, _tip, _st in (
 # Visualize shows ONE Part or Assembly wired into its Model cell (without a wire there is nothing to show: the cell says incomplete).  The block keeps its own copy of the model in its project
 # (a .gpv folder: the looks, lights, floor and cameras and the copy; the pictures and videos it renders are NOT in the project file), and a change in the wired block is a Refresh of the cell.
 register("visualize", "Visualize", "Component Tools",
-         [CellSpec("model", "Model", "import", (), ("geometry",), True, False), ("document", "Visualize", "data")],
+         [CellSpec("model", "Model", "import", (), ("geometry", "chain"), True, False), ("document", "Visualize", "data")],
          "Ray-traced pictures and videos of the part or assembly wired into it, with sun, lights, floor and cameras; the block keeps its own copy of the model", "folder")
 # The Truss Generator takes ONE Part (its sketch, the lines that become the members; the Sketch cell is optional: a sketch can still be imported in its own window) and gives ONE thing:
 # the truss as a sub-assembly (its members, every configuration of the sketch in it), which an assembly takes in its Parts cell like a part.  Exporting is the window's own: it asks
@@ -155,6 +155,12 @@ register("truss", "Truss Generator", "Component Tools",
 register("fence", "Fencing Generator", "Component Tools",
          [CellSpec("source", "Assembly", "import", (), ("geometry", "truss", "fence"), False, False, (), True), ("document", "Fencing Generator", "data", ("fence",))],
          "Wire mesh fences (chicken wire, welded mesh, chain link) laid over the parts of the assembly wired into it; it gives an assembly with the frame and the fence together", ".fence")
+# Chain Generator takes ONE assembly (the Source cell: what the chain touches, a Part, an Assembly, a 2D Assembly, a Truss Generator, a Fencing Generator or another Chain Generator block wired into it;
+# optional: the window can also open a file) and gives ONE thing: an assembly with the input and the LOCKED links (all instances of one link part), which an assembly takes in its Parts cell and
+# Visualize takes in its Model cell.  Solving and locking are the window's own: the block gives its assembly once the chain is locked.
+register("chain", "Chain Generator", "Component Tools",
+         [CellSpec("source", "Assembly", "import", (), ("geometry", "truss", "fence", "chain"), False, False, (), True), ("document", "Chain Generator", "data", ("chain",))],
+         "A chain of round-wire links that hangs the way it would in steady state, from a rough path in 3D; it gives an assembly with the input and the links, which Visualize takes", ".chain")
 # Annotator and Trainer.  The Annotator's project folder is kept as a link (a dataset is far too big for a project file); its Dataset cell (the annotated pictures with their boxes) and
 # its Distances cell (the LiDAR distance picked for each box) can be wired into a Trainer, ONE Annotator for each Trainer.  The Trainer's two import cells take them (Refresh copies the
 # dataset into the Trainer's own training project; pictures are never stored in the project file).  Its Training cell is "data", not "compute": Update Project never starts a training,

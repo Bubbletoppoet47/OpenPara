@@ -268,6 +268,16 @@ def _g_fence(p):
         p.drawLine(QPointF(*a), QPointF(*b))
 
 
+def _g_chain(p):
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(_pen(NAVY, 1.5))
+    p.drawRoundedRect(QRectF(2.5, 11, 9, 6), 3, 3)
+    p.setPen(_pen(BLUE, 1.5))
+    p.drawRoundedRect(QRectF(8, 5.5, 6, 9), 3, 3)
+    p.setPen(_pen(NAVY, 1.5))
+    p.drawRoundedRect(QRectF(12.5, 11, 9, 6), 3, 3)
+
+
 def _g_study(p):
     p.setPen(_pen(GREY, 1.6))
     for y, x in ((7, 8), (12, 15), (17, 10)):
@@ -329,7 +339,7 @@ def _g_mesh(p):
 
 KIND_GLYPH = {"coupled": _g_coupled, "part": _g_part, "assembly": _g_assembly, "assembly2d": _g_assembly2d, "solid": _g_solid, "thermal3d": _g_thermal3d, "fluid3d": _g_fluid3d, "fea": _g_fea, "thermal": _g_thermal, "cfd": _g_cfd,
               "beam": _g_beam, "sheets": _g_sheets, "pdf": _g_pdf, "controls": _g_controls, "circuits": _g_circuits, "visualize": _g_visualize, "motor": _g_motor,
-              "trainer": _g_trainer, "trained_models": _g_trained_models, "model_test": _g_model_test, "annotator": _g_annotator, "truss": _g_truss, "fence": _g_fence, "study": _g_study, "drawing": _g_drawing, "slicer": _g_slicer, "document": _g_document, "scan_map": _g_scan_map, "mesh": _g_mesh}
+              "trainer": _g_trainer, "trained_models": _g_trained_models, "model_test": _g_model_test, "annotator": _g_annotator, "truss": _g_truss, "fence": _g_fence, "chain": _g_chain, "study": _g_study, "drawing": _g_drawing, "slicer": _g_slicer, "document": _g_document, "scan_map": _g_scan_map, "mesh": _g_mesh}
 
 
 def _g_unknown(p):

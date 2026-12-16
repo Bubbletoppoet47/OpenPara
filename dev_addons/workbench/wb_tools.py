@@ -15,6 +15,7 @@ LINK to the project folder (a folder with manifest.json) that the annotator wind
 folder once the project is saved.  dataset_folder() gives that folder: it is what a Trainer block will be wired to later.
 """
 import hashlib
+import importlib
 import json
 import os
 import shutil
@@ -27,7 +28,7 @@ import wb_project as wp
 # (block kind, tab kind of the add-on, extension, add-on, the document is a folder)
 TOOLS = (("sheets", "sheets", ".opsheet", "Sheets", False), ("document", "documents", ".opdoc", "Documents", False), ("drawing", "drawing", ".opdraw", "Drawings", False), ("controls", "controls", ".opctl", "Systems and Controls", False), ("circuits", "circuits", ".opcirc", "Circuits", False),
          ("truss", "truss", ".truss", "Truss Generator", True), ("fence", "fence", ".fence", "Fencing Generator", True), ("assembly2d", "assembly2d", ".op2da", "2D Assembly", False),
-         ("motor", "motor", ".motor", "Motor Control", True))
+         ("motor", "motor", ".motor", "Motor Control", True), ("chain", "chain", ".chain", "Chain Generator", True))
 
 
 def fingerprint(path):
@@ -504,6 +505,8 @@ def fence_assembly(tab, node):
 
 
 class FenceAdapter(FileToolAdapter):
+    core = "fence_core"                                          # the module of the tool's engine (the Chain Generator takes the same wire with its own)
+    noun = "fence"
     """Fencing Generator: ONE optional input, the Source cell, that takes the assembly wired into it (Refresh reads it again: the panels stay and so do the picks that still find their faces), and ONE
     output, the frame and the fence as one assembly that another assembly takes in its Parts cell (linked: it follows the fence).  Exporting is the window's own."""
 
@@ -533,10 +536,10 @@ class FenceAdapter(FileToolAdapter):
     def refresh_closed(self, tab, node, got):
         """The input of a fence that is not open is taken from the wired block, and the block keeps the result."""
         try:
-            import fence_core as fc
+            fc = importlib.import_module(self.core)
         except ImportError:
-            return "The Fencing Generator add-on is not available here: the assembly was not taken."
-        folder = os.path.join(nodes.workspace_of(tab, node), "refresh.fence")
+            return f"The {self.addon} add-on is not available here: the assembly was not taken."
+        folder = os.path.join(nodes.workspace_of(tab, node), "refresh" + self.ext)
         shutil.rmtree(folder, ignore_errors=True)
         try:
             if node.data.get(self.slot):
@@ -556,6 +559,46 @@ class FenceAdapter(FileToolAdapter):
         tab.project.set_ready(node.id, self.first_cell, True)
         tab.note(f"{node.label} {node.title}: the assembly '{name}' was taken from the wired block.")
         return None
+
+
+def chain_assembly(tab, node):
+    """The output of a Chain Generator block as ONE assembly (the input and the links, all of them instances of one link part): the JSON-able dict an assembly takes as a linked component, and
+    Visualize takes as its model.  Built once for the same content (kept in the block's state).  None when the chain is not locked, or the add-on is missing."""
+    files = node.data.get("files")
+    if not files:
+        return None
+    sig = hashlib.md5(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
+    st = tab.node_state.setdefault(node.id, {})
+    c = st.get("asm_cache")
+    if c and c[0] == sig:
+        return c[1]
+    obj, why = None, ""
+    folder = os.path.join(nodes.workspace_of(tab, node), "build.chain")
+    shutil.rmtree(folder, ignore_errors=True)
+    try:
+        import chain_core as cc
+        wp.unpack_folder(files, folder)
+        p = cc.load(folder)
+        if p.get("lock"):
+            obj, errs = cc.make_output(p)
+            if errs:
+                why = "; ".join(f"{k}: {v}" for k, v in list(errs.items())[:3])
+        else:
+            why = "the chain is not locked yet"
+    except Exception as ex:                                      # noqa: BLE001
+        why = f"{type(ex).__name__}: {ex}"
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    st["asm_cache"] = (sig, obj)
+    st["asm_why"] = why
+    return obj
+
+
+class ChainAdapter(FenceAdapter):
+    """Chain Generator: ONE optional input, the Source cell (the assembly the chain touches), and ONE output, the input and the locked links as one assembly that another assembly takes in its Parts
+    cell and Visualize takes in its Model cell.  It works as the Fencing Generator does (the same wire, the same Refresh); the window is chain_tab.py."""
+    core = "chain_core"
+    noun = "chain"
 
 
 class StudySource:
@@ -945,15 +988,29 @@ class VisualizeAdapter(FileToolAdapter):
     def hash_of(data):
         return hashlib.sha1(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def chain_wired(tab, node):
+        """The Chain Generator block wired into the Model cell, or None."""
+        k = tab.project.incoming(node.id, "model")
+        n = tab.project.nodes.get(k.a) if k is not None else None
+        return n if n is not None and n.kind == "chain" else None
+
+    def empty_why(self, tab, node):
+        """Why the Model cell has nothing to show."""
+        n = self.chain_wired(tab, node)
+        if n is not None:
+            return f"the Chain Generator '{n.title}' wired into the Model cell is not locked yet: open it, solve the chain and lock it"
+        return "there is no part or assembly with something in it wired into the Model cell"
+
     def model_item(self, tab, node):
-        """{"src": block id, "name", "kind": "part" | "assembly", "data", "hash"} of the Part or Assembly wired into the Model cell that has something in it (the open editors are read back first),
-        else None."""
+        """{"src": block id, "name", "kind": "part" | "assembly", "data", "hash"} of the Part, Assembly or locked Chain Generator wired into the Model cell that has something in it (the open
+        editors are read back first), else None."""
         tab.sync_editors()
         k = tab.project.incoming(node.id, "model")
         n = tab.project.nodes.get(k.a) if k is not None else None
-        if n is None or (n.kind != "part" and not nodes.is_assembly(n.kind)):
+        if n is None or (n.kind not in ("part", "chain") and not nodes.is_assembly(n.kind)):
             return None
-        data = n.data.get("doc" if n.kind == "part" else "asm")
+        data = chain_assembly(tab, n) if n.kind == "chain" else n.data.get("doc" if n.kind == "part" else "asm")      # a chain gives its input and its locked links as one assembly
         if not data:
             return None
         return {"src": n.id, "name": n.title, "kind": "part" if n.kind == "part" else "assembly", "data": data, "hash": self.hash_of(data)}
@@ -993,7 +1050,7 @@ class VisualizeAdapter(FileToolAdapter):
         had_tab = tab.editor_of(node.id) is not None
         item = self.model_item(tab, node)
         if not had_tab and not node.data.get(self.slot) and item is None:
-            tab.say(f"'{node.title}' shows a part or an assembly: wire one that has something in it into its Model cell first.")
+            tab.say(f"'{node.title}' shows a part or an assembly: " + (self.empty_why(tab, node) if self.chain_wired(tab, node) else "wire one that has something in it into its Model cell first."))
             return None
         old, f = self.state(tab, node).get("file"), self.file_of(tab, node)
         if not had_tab and old and old != f and os.path.isdir(os.path.join(old, "output")):      # the block was renamed: its pictures follow the name
@@ -1096,7 +1153,7 @@ class VisualizeAdapter(FileToolAdapter):
             return None
         item = self.model_item(tab, node)
         if item is None:
-            return "there is no part or assembly with something in it wired into the Model cell"
+            return self.empty_why(tab, node)
         w = tab.editor_of(node.id)
         if w is not None and hasattr(w, "replace_block_model"):
             if (node.data.get("model") or {}).get("hash") == item["hash"]:
@@ -1356,7 +1413,7 @@ class AnnotatorAdapter(nodes.Adapter):
 
 for _k, _t, _e, _a, _f in TOOLS:
     nodes.register(SheetsAdapter(_k, _t, _e, _a, _f) if _k == "sheets" else DrawingAdapter(_k, _t, _e, _a, _f) if _k == "drawing" else TrussAdapter(_k, _t, _e, _a, _f) if _k == "truss" else FenceAdapter(_k, _t, _e, _a, _f) if _k == "fence"
-                   else Assembly2DAdapter(_k, _t, _e, _a, _f) if _k == "assembly2d" else DocumentAdapter(_k, _t, _e, _a, _f) if _k == "document" else FileToolAdapter(_k, _t, _e, _a, _f))
+                   else ChainAdapter(_k, _t, _e, _a, _f) if _k == "chain" else Assembly2DAdapter(_k, _t, _e, _a, _f) if _k == "assembly2d" else DocumentAdapter(_k, _t, _e, _a, _f) if _k == "document" else FileToolAdapter(_k, _t, _e, _a, _f))
 nodes.register(PdfEditorAdapter())
 nodes.register(VisualizeAdapter())
 nodes.register(AnnotatorAdapter())
