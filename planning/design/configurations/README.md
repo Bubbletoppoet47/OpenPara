@@ -58,3 +58,9 @@ Analyses (FEA and the rest) stay out of this update.
 - `cfg_model.py` builds a part or an assembly in one of its configurations (found by id, then by name) from a copy, so neither the window nor the file is touched. Save As (CFG-3) uses it too.
 - **Not seen with a render:** there is no Mitsuba on the cloud machine, so no picture was rendered; the window was checked headless.
 - Test: `test_cfg_pick.py`.
+
+## CFG-5: Fence and Drawing pick the configuration
+
+- **Fence:** the Input step has a **Configuration** box when the input has more than one. `fence_core.Scene(text, cfg)` applies the configuration (by id, then name; one that is gone is shown as the input is) before the input is solved, and the output assembly gets the configuration the panels were made on. The choice is kept in `project["source"]["config"]`, kept by a Workbench refresh, and reported when it is gone.
+- **Drawing:** every model has its own choice (`m["config"]`, by id). The Model View panel has a Configuration box for the model that is picked; changing it is one undo step and projects the views again. The drawing stays as it was when the model cannot be built in that configuration. A Workbench change keeps the choice, follows a rename and reports a configuration that is gone.
+- Test: `test_cfg_pick.py` (Fence and Drawing sections).
