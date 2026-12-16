@@ -340,7 +340,7 @@ class IdPicture:
         cam.focal_point = tuple(camera.focal_point)
         cam.up = tuple(camera.up)
         cam.view_angle = float(camera.view_angle)
-        cam.parallel_projection = bool(camera.parallel_projection)
+        cam.parallel_projection = bool(camera.GetParallelProjection())
         if cam.parallel_projection:
             cam.parallel_scale = float(camera.parallel_scale)
         pl.renderer.ResetCameraClippingRange()
