@@ -7,7 +7,7 @@ Asked for by Ian, Wed 2026-12-16 09:39 ("a chain generator ... in many parametri
 - 10:35: "the chain node would be able to input an assembly, so the chain is a finishing touch. The output should also be an assembly so then the final render would be the visualize node."
 - 10:54: "I think that this should be good for initial testing. Lets go ahead and make the node, create the tests so that I can test them locally, then I will confirm with you after the tests and push to dev."
 
-Built the same day on the local branch `chain` (commit `0b23a73`). **Not in `dev`.** Ian runs the tests on his own computer (`Run candidate tests.bat`, label `chain1-0b23a73`) and confirms before it is pushed.
+Built the same day on the local branch `chain` (commit `0b23a73`), run on Ian's computer (479 jobs: no chain test fails on Windows) and **pushed to `dev` at his go (12:35)**. Then, 13:05 to 13:25, Ian said that wiring the block "buffers and is slow to open", that it "is also not an addon like the other optional node options", and asked for the load to happen "on a different thread" and for the chain generator to be an add-on: see **The add-on and the load** below (CHN-4, CHN-5; local branch `chain2`, commit `096633f`, **not in `dev` until Ian has run the tests and confirms**).
 
 ## The workflow
 
@@ -37,6 +37,38 @@ Position-based dynamics on the **link centres**, in wire diameters (d = 1), red-
 
 Thresholds: clearance 0.94 (1.0 = wires touching), penetration 0.12 d, pin miss 0.35 d.
 
+## The add-on and the load (CHN-4, CHN-5)
+
+**An add-on like the others.** The Chain Generator lives in `addons_src/chain/` (it was in `dev_addons/chain/`). `addon.json` has the `id` chain and the program's version, `addons.CATALOG["chain"]` says the same as the manifest (a test keeps them equal), and `chain` is in **`addons.NOT_RELEASED`** like Motor Control: a normal OpenPara and the Playground in Testing mode do not know it, a release does not carry it (`release.yml` checks that `addon-chain.zip` is not in it), and the Playground in Full dev mode offers it (`playground.yml` installs it in its smoke test). To release it, take `chain` out of that list. Where it is not installed the Workbench block says "needs the add-on 'Chain Generator'".
+
+**Why opening was slow.** The window loads the input assembly without a window: every part is rebuilt, and every face of every part is meshed for the 3D view. `Body.mesh()` measured the bounding box of the **whole solid again for every face** (to choose the mesh tolerance): about 78 % of the time. A wired Fence panel (a welded or chain link panel is hundreds of faces) took 1.4 to 2.7 s, every time the window was opened again.
+
+**What changed.**
+
+1. The bounding box is measured **once per body**; the meshes are made when the input is loaded.
+2. The **last three loaded inputs are kept**, by the digest of the input text: opening again, refreshing a wire or a second chain on the same input is instant (0.02 s).
+3. A new input is loaded on a **thread of its own** (`LoadJob`, like the solver's `SolveJob`). The window is there at once; the Input step says "loading the parts..."; Solve is off until the input is there. If the input is replaced while it loads, the old answer is not used (a generation counter). Closing the window waits for the thread (`shutdown()`, which the program already calls). A script that asks for a job while the input loads waits for it (`wait_input()`).
+4. **Where a thread cannot be used** (`OPARA_CHAIN_SYNC_LOAD=1`, a thread that cannot start, or one that fails with an error that is not "the input is broken") the window loads the input itself, which only takes longer.
+5. `exchange.mesh_solid` has a lock now: two threads can rebuild parts.
+
+Why not only a thread: OpenCascade keeps Python's lock while it works, so a plain thread does not keep the window smooth (measured: the longest pause of the window was 0.45 to 0.5 s with a thread alone). The bounding box fix and the cache come first; the thread then takes what is left off the window's own thread.
+
+![The window while the input loads, and a moment later](4-chain-loading.png)
+
+**Measured** (cloud machine, 2 cores, headless; the same input assemblies before and after; Windows numbers will differ):
+
+| Input | Window stuck, before (first open) | Longest pause now | Input there and drawn, now | Opened again, before / now |
+|---|---|---|---|---|
+| 4 Rail Combo Panel (4 parts) | 0.81 s | 0.05 s | 0.53 s | 0.77 s / 0.02 s |
+| Welded mesh panel, 50 mm | 1.42 s | 0.17 s | 0.40 s | 1.38 s / 0.02 s |
+| Chain link panel, 50 mm | 2.69 s | 0.23 s | 0.69 s | 2.67 s / 0.02 s |
+
+![Before and after](5-chain-load-times.png)
+
+**Tests.** `test_chain_load.py` (new, 39 checks: the add-on and its catalog entry, the release and Playground zips, the bounding box asked for once, the cache of three, the window's call coming back at once while a 150-face plate loads, the label and the Solve button, the result equal to a load on one thread, a replaced input not used, a broken input, the three fallbacks, a job asked for while loading, closing during a load); `test_chain_core.py`, `test_chain_tab.py`, `test_wb_chain_link.py` follow the new folder and wait for the input where they read it.
+
+**Limits.** Seen only headless on Linux, not on Ian's Windows computer. The window can still **pause for a moment** while the input loads (the pauses above). If that is noticeable on Windows, the next step is a separate process for the load (CHN-7). The icon of the block and the tab is still open (CHN-6): three options were drawn and Ian has not picked.
+
 ## What the tests say (and what they do not)
 
 `test_chain_core.py`, run on the cloud machine (2 cores, 230 s):
@@ -54,6 +86,6 @@ Thresholds: clearance 0.94 (1.0 = wires touching), penetration 0.12 d, pin miss 
 
 ## Where
 
-`dev_addons/chain/` (`addon.json`, `chain_solver.py`, `chain_scenes.py`, `chain_core.py`, `chain_tab.py`, `chain_view.py`, `chain_icons.py`); the Workbench side in `dev_addons/workbench/wb_tools.py` (`ChainAdapter`, `chain_assembly`, Visualize's Model cell), `wb_project.py`, `wb_parts.py`, `wb_import.py`, `wb_kit.py`, `wb_icons.py`. Tests: `test_chain_core.py`, `test_chain_tab.py`, `test_wb_chain_link.py` (and `test_wb_motor_visualize.py`, whose Model cell now takes `("geometry", "chain")`).
+`addons_src/chain/` (`addon.json`, `chain_solver.py`, `chain_scenes.py`, `chain_core.py`, `chain_tab.py`, `chain_view.py`, `chain_icons.py`; `addons.py` has its catalog entry and `NOT_RELEASED`; `exchange.py` the lock); the Workbench side in `dev_addons/workbench/wb_tools.py` (`ChainAdapter`, `chain_assembly`, Visualize's Model cell), `wb_project.py`, `wb_parts.py`, `wb_import.py`, `wb_kit.py`, `wb_icons.py`. Tests: `test_chain_core.py`, `test_chain_tab.py`, `test_wb_chain_link.py`, `test_chain_load.py` (and `test_wb_motor_visualize.py`, whose Model cell now takes `("geometry", "chain")`).
 
-Word record with the pictures: `CHN-1-work-record.docx`.
+Word records with the pictures: `CHN-1-work-record.docx` (the node) and `CHN-4-5-work-record.docx` (the add-on and the load).
