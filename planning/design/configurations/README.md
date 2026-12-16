@@ -50,3 +50,11 @@ Analyses (FEA and the rest) stay out of this update.
 - In the editor of a Workbench block, Save As writes a **copy with no links to the project** (also inside sub-assemblies) and leaves the block alone.
 - **Differs from `mock4_save_as`:** the mock-up had the options in the file dialog. The system file dialog cannot hold them, so they are in a second small box (`3-save-as-options.png`, the STEP and the STL box).
 - Test: `test_save_as_types.py`.
+
+## CFG-4: Visualize picks the configuration
+
+- The Scene step has a **Configuration** box when the model has more than one configuration (`4-visualize-configuration.png`). The choice is kept in the project (`visualize.json`, key `config`: the id and the name), is followed through a rename in the part, survives "Update from original" and a Workbench block's Refresh, and falls back to the model as it is, with a line in the status bar, when the configuration is gone. The project's own copy of the model keeps every configuration.
+- **Render > Render every configuration** takes one picture from the selected camera for each configuration, named `<name>_<configuration>_<camera>`, and puts the model back where it was, also when stopped.
+- `cfg_model.py` builds a part or an assembly in one of its configurations (found by id, then by name) from a copy, so neither the window nor the file is touched. Save As (CFG-3) uses it too.
+- **Not seen with a render:** there is no Mitsuba on the cloud machine, so no picture was rendered; the window was checked headless.
+- Test: `test_cfg_pick.py`.
