@@ -57,6 +57,16 @@ Kind `fence` ("Fencing Generator", group Component Tools, saved on its own as `.
 
 `addons_src/fence/`: `addon.json`, `wiremesh.py` (the geometry, moved from the Part Generator; per-edge offsets, openings and the twist profile added by FNC-4 to FNC-6), `fence_core.py` (project, input, picks, panels, wires as solids, output; no Qt), `fence_ext.py` (the `fencemesh` feature, *Add > Fencing Generator*), `fence_tab.py` (the window: ribbon, side panel, prompt, slots), `fence_view.py` (the 3D view: Show bar, hover, plane picking), `fence_icons.py` (the ribbon icons). Tests: `test_fence_mesh.py` (the geometry), `test_fence_core.py`, `test_fence_tab.py`, `test_wb_fence_link.py`, `test_partgen.py` (the moved mesh), `test_addon_ext.py`.
 
+## Tubes with crimped ends (FNC-8)
+
+![A rail with crimped ends meets a post: the middle line before and after](8-crimped-ends.png)
+
+In tube mode ("Tube centre") the boundary is the middle lines of the picked tubes. A tube picked by its round face gave a line from the face's own vertices, so with the Truss Generator's **Crimped ends** (TRS-10: the pipe is lofted to an oval at each end, curved faces) the line stopped where the round part stops, about 70 mm short of the post it joins on the 4 Rail Combo Panel. The run-on past each end (one tube width) did not reach the post's middle line (a 38 mm gap) and the fence said the lines "do not close up around an area".
+
+`fence_core._tube_reach` now looks at the faces that share an edge with the picked round face (`naming.face_neighbours`, found once per body). A neighbour that is not flat and not round (the crimp's loft) and lies within 3 tube radii of the axis moves the end of the line to its own far end, if that is not more than 4 tube widths past the round part (`CRIMP_REACH`). The line only grows. The existing run-on then crosses the post's middle line and the part of it past the crossing is dropped when the area is found, as it always was. A plain tube, flat ends, a mitre or a cope are unchanged.
+
+Tube mode picks: the round face of every tube of the outline. Not changed: the curved face of the crimp itself is still refused as a pick. Test: `test_fence_crimp.py`. Issue entries: FNC-8 (done), FNC-9 (limit).
+
 ## Not done (`FNC-2`)
 
 See `../../ISSUES.md` (`FNC-2`, `FNC-7`): not seen on Ian's screen, picks tested by projected pixel and not by a mouse, the old mesh features are inert, the 20,000-wire limit, prism wires, a chain link that is a straight-wire diamond lattice, per-edge offsets only on outline edges and faces (refused where a side is moved past its neighbours), and what the fence does not do yet (no clamps or posts, no gates, the wires are not tied to the frame by mates).
