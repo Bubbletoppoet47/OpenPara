@@ -127,6 +127,16 @@ Asked for by Ian, Mon 2026-12-14 12:05; the mock-up (Camera details now and with
 - A camera moved by its boxes or dragged keeps its roll; looking through a camera, a typed roll turns the 3D view; the video path turns the roll smoothly (the short way) from one checked camera to the next.
 - Where: `addons_src/render/render_scene.py` (`camera_frame`, `camera_roll`, `set_camera_roll`, `path_cameras`), `render_studio.py`, `vis_guide.py`. Test: `test_visualize_roll.py`.
 
+## Look groups (`VIS-10`)
+
+Asked for by Ian, Wed 2026-12-16 08:36 ("it is rare for parts to be different colors ... group/link colors together so that changing one changes them all"); Visualize chosen at 08:39. Built the same morning on the local branch `vis10`; Ian runs the tests on his own computer and confirms before it goes to `dev`. The picture `16-vis10-look-groups.png` is the real Appearance step on Ian's `4 Rail Combo Panel.gpa` (150 % scale, headless Linux): search `Member_`, Select shown, Link selected, then one colour box turns all ten rails.
+
+- **A group holds colour, metallic and roughness.** Transparency and shown/hidden stay per body. Editing any member edits the group; the rest of a member's look still comes from its part (Display tab, else material).
+- **Making groups.** Search box and a list of all bodies; Select shown picks everything the search left; Link selected makes a group from the picked bodies (the first one's look is the group's, the others' own looks are replaced: there is no undo in Visualize, Take out is the way back and keeps the look). Add to group, Take out, Ungroup, Restore original, rename.
+- **Starting groups are copies of one part, not bodies of one material.** Ian's fence is all "Steel (generic)" with ten different rail parts, so a material rule would put everything in one group. Copies of one part (`<1>`, `<2>`, `[pattern]` stripped from the path) start grouped with no look set, so nothing changes at first.
+- **Stored in `visualize.json`:** `look_groups` (id, name, members, the keys the group sets) and `look_seen` (every body name met, so a body taken out on purpose does not rejoin). Old projects open with the automatic groups. Update from original / configurations keep groups; a member that is absent waits for its configuration; a new body joins the group of its copies.
+- **Where:** `addons_src/render/render_scene.py` (group functions and the group-aware `effective_look`, `set_override`, `carry_looks`), `render_studio.py` (`fill_appearance` and the group buttons, `ElidedLabel`). Test: `test_visualize_groups.py`.
+
 ## Where the build is
 
 Not started. When approved it is built in steps, each with its own item (VIS-1 *Fixed when*). CPL-5 (remove the auto-turn) does not wait for this.
