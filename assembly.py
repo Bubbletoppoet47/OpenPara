@@ -2893,6 +2893,13 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         st = {"cid": cid, "kind": kind or ("rotate" if self.mode == "rotate" else "move"), "x": x, "y": y, "hit": hit, "R": R, "t": t,
                 "lhit": R.T @ (hit - t), "cur": (R, t), "lock": None, "p0": np.array(hit, float), "s0": 0.0, "d": d, "right": right, "up": up,
                 "cluster": self.asm.cluster(cid), "lc": lc}
+        st["branch"] = None
+        if settings.get("drag_solver") == "branch":          # Settings > Assembly: the experimental solver follows the mouse (asm_branch.py); read once per drag
+            try:
+                import asm_branch
+                st["branch"] = asm_branch.BranchDrag(self.asm, cid, st["cluster"], st["lhit"])
+            except Exception:                                # noqa: BLE001  (whatever the reason, the current solver does the drag)
+                st["branch"] = None
         self.show_axis_lock(st)
         return st
 
@@ -2955,7 +2962,10 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
             R = Rd @ st["R"]
             t = c0 - R @ st["lc"]
         st["cur"] = (R, t)
-        self.asm.solve(drag={st["cid"]: (R, t)}, limit=st["cluster"], grab={st["cid"]: st["lhit"]})
+        if st.get("branch") is not None:
+            st["branch"].step(R, t)                          # hub first, then the parts outward; hands the move to the current solver when it cannot follow
+        else:
+            self.asm.solve(drag={st["cid"]: (R, t)}, limit=st["cluster"], grab={st["cid"]: st["lhit"]})
         self.refresh_derived()
         self.update_poses()
 
@@ -2991,6 +3001,11 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         self.refresh_tree()
         self.update_poses()
         self.show_comp_props()
+        b = st.get("branch") if isinstance(st, dict) else None
+        if b is not None:
+            self.last_drag_stats = dict(b.stats, mode=b.mode)
+            if b.stats["moves"]:
+                self.say(b.summary())
 
     def drag_cancel(self, st):
         """Esc during a drag: the component goes back where it was (the undo step the drag started is taken back and forgotten)."""

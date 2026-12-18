@@ -20,6 +20,7 @@ SETTINGS_FILE = "settings.json"
 ARROW_STYLES = {"open": "Open arrow", "filled": "Filled arrow", "closed": "Closed arrow", "dot": "Solid dot", "hollow_dot": "Empty dot",
                 "tick": "Tick (slash)", "none": "None"}
 LINE_STYLES = {"solid": "Solid", "dashed": "Dashed", "dotted": "Dotted", "dashdot": "Dash-dot"}
+DRAG_SOLVERS = {"current": "Current", "branch": "Experimental (branch by branch)"}      # asm_branch.py is the experimental one
 
 # How far (in pixels' worth of depth) the old line actors, which show only while the view moves and for the highlights, are drawn toward the viewer so
 # they win the depth test against their own surface.  Not a setting any more (VW-10): the outlines you see while the view is still come from the picture.
@@ -60,6 +61,7 @@ SPEC = {
     "autosave_s": (60.0, 5.0, 86400.0, "AutoSave every"),                    # seconds; the dialog shows minutes:seconds
     "cores": (0, 0, 512, "Cores OpenPara may use"),                          # 0 = Auto (all but one core for calculations); see perf.py
     "slow_log": (False, False, True, "Record slow moments of the window"),   # perf.SlowWatch writes slow.log in the user's data folder
+    "drag_solver": ("current", None, DRAG_SOLVERS, "Assembly drag solver"),          # assembly.py drag_begin: which solver follows the mouse while a component is dragged
     "reopen_tabs": (True, False, True, "Reopen my tabs after an update"),     # session.py: the documents that were open come back after an update / restart
 }
 FINE_EDGE, FINE_SURF = 0.004, 0.02          # below these a big model gets slow: the dialog warns

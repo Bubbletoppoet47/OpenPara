@@ -209,6 +209,7 @@ class DimPreview(Preview):
 HINTS = {
     "autosave_s": "How often tabs with AutoSave on are saved, if changed. Min:sec, from 0:05.",
     "cores": "Auto, or the cores OpenPara may use; calculations use one less.",
+    "drag_solver": "How parts follow the mouse in an assembly. Applies from the next drag.",
     "edge_gap": "Largest gap between a drawn line and the true curve.",
     "surf_gap": "Largest gap between shaded facets and the true surface.",
     "line_px": "Thickness of outlines.",
@@ -443,6 +444,14 @@ class SettingsDialog(QDialog):
         self.section("3D View", [("part_color", None), ("hover_color", None), ("select_color", None), ("pivot_color", None)], extra=look_extra)
         self.section("Picking && Snapping", [("pick3d_px", None), ("pick_point_px", None), ("pick_edge_px", None), ("snap_px", None), ("pick_px", None), ("label_px", None)])
         self.section("Navigation", [("zoom_pct", None)])
+        solver_note = QLabel("Current is the solver used until now.\n"
+                             "Experimental (branch by branch) puts the dragged part on the mouse first, then places the parts mated to it one at a time, "
+                             "nearest first, and leaves alone any part whose mates still hold. A drag it cannot follow is handed to the current solver "
+                             "for that move.\n"
+                             "Adding or editing a mate, and the end of every drag, always use the current solver.")
+        solver_note.setStyleSheet("color:#506080;")
+        solver_note.setWordWrap(True)
+        self.section("Assembly", [("drag_solver", None)], extra=solver_note)
         self.slow = QCheckBox("Record the moments when the window stops answering (slow.log in OpenPara's data folder)")
         self.slow.setChecked(bool(settings.get("slow_log")))
         self.slow.setToolTip("Each entry says when, for how long, and which lines of the program the window was in. For finding what makes it freeze.")

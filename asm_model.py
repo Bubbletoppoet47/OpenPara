@@ -928,6 +928,8 @@ class Assembly:
         fl = [c for c in self.floating() if limit is None or c["id"] in limit]
         idx = {c["id"]: i for i, c in enumerate(fl)}
         mates = self.active_mates() + list(extra or [])
+        if self._skip_mates:                                    # asm_branch.py: mates left out of this one call (never saved; empty otherwise)
+            mates = [m for m in mates if m["id"] not in self._skip_mates]
         if limit is not None:
             mates = [m for m in mates if self.drv_ids(m) & set(limit)]
         x = np.concatenate([np.concatenate([c["pos"], c["rv"]]) for c in fl]) if fl else np.zeros(0)
@@ -1034,6 +1036,17 @@ class Assembly:
             R, t = self.pose(c)
             c["pos"] = list(map(float, Rd @ (t - pivot) + pivot + shift))
             c["rv"] = list(map(float, rotvec(Rd @ R)))
+
+    _skip_mates = frozenset()
+
+    def fit_component(self, comp, mates, iters=40):
+        """asm_branch.py: move ONLY this component so that the given mates hold (every other component stays where it is).  True when they all do.
+        No other starting poses are tried (a drag must stay quick), and nothing but the component's own pose is written."""
+        was, self._in_drag = self._in_drag, True
+        try:
+            return bool(self._fit([comp], list(mates), iters))
+        finally:
+            self._in_drag = was
 
     RESTARTS = 8                    # how many other starting poses _fit may try when the first one does not end on the mates (not while dragging)
     _in_drag = False

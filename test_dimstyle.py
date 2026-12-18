@@ -87,8 +87,8 @@ settings.reset()
 
 # ---- the settings window
 dlg = settings_dialog.SettingsDialog()
-assert dlg.sections.count() == 8 and [dlg.sections.item(i).text() for i in range(8)] == ["General", "Curves & Surfaces", "Outlines", "Dimensions", "3D View", "Picking & Snapping", "Navigation", "Performance"]
-assert dlg.pages.count() == 8
+assert dlg.sections.count() == 9 and [dlg.sections.item(i).text() for i in range(9)] == ["General", "Curves & Surfaces", "Outlines", "Dimensions", "3D View", "Picking & Snapping", "Navigation", "Assembly", "Performance"]
+assert dlg.pages.count() == 9
 imgs = {}
 for st in settings.ARROW_STYLES:
     dlg.fields["arrow_style"].set_value(st)
