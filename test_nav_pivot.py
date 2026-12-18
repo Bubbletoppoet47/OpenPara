@@ -45,6 +45,13 @@ def ok(cond, what):
         FAILS.append(what)
 
 
+def stops_at(dist, size):
+    """The camera stopped where the zoom stops: NEAR_STOP of the model size from the surface, within 0.01 % of it.  The size is read from what is drawn, and the outlines are
+    pulled towards the viewer by an amount that follows the camera distance, so the size (and the stop with it) moves by a few thousandths of a mm while zooming in (AUD scene)."""
+    stop = NP.NEAR_STOP * size
+    return abs(dist - stop) <= 1e-4 * stop + 1e-9
+
+
 M_ = Qt.MouseButton.MiddleButton
 NOMOD = Qt.KeyboardModifier.NoModifier
 rng = np.random.default_rng(7)
@@ -460,7 +467,7 @@ for i in range(150):
     drift = max(drift, float(np.linalg.norm(project(w.plotter, hit0)[0] - sp0)))
 steps = -np.diff(dists)
 ok(drift < 1e-4, f"150 notches in: the spot stays under the cursor (drift {drift:.1e} px)")
-ok(dists[-1] >= NP.NEAR_STOP * size_ - 1e-9 and abs(dists[-1] - NP.NEAR_STOP * size_) < 1e-6, f"the camera stops {dists[-1]:.3f} mm from the face (model size {size_:.0f})")
+ok(stops_at(dists[-1], size_), f"the camera stops {dists[-1]:.3f} mm from the face (model size {size_:.0f})")
 mv = steps[steps > 1e-9]
 ok(len(mv) > 20 and mv[:-1].min() >= (1 - 1 / settings.zoom_factor()) * NP.ZOOM_FLOOR * size_ - 1e-9, f"no notch is smaller than the floor on the way in (smallest {mv[:-1].min():.3f} mm, the first {mv[0]:.1f} mm)")
 old = size_ * 0.6 * (1 / settings.zoom_factor()) ** 150
@@ -628,7 +635,7 @@ for i in range(120):
     wheel(aw, -120, cx_, cy_)
     drift = max(drift, float(np.linalg.norm(project(aw.plotter, hit)[0] - sp0)))
     d_last = float(np.linalg.norm(np.array(cam.GetPosition()) - hit))
-ok(drift < 1e-3 and abs(d_last - NP.NEAR_STOP * size_) < 1e-6, f"assembly: 120 notches in, the spot stays under the cursor (drift {drift:.1e}) and the camera stops {d_last:.2f} from it")
+ok(drift < 1e-3 and stops_at(d_last, size_), f"assembly: 120 notches in, the spot stays under the cursor (drift {drift:.1e}) and the camera stops {d_last:.2f} from it")
 
 # a quick look: the near clipping plane does not cut the surface we stopped at
 aw.plotter.render()
