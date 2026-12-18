@@ -1,4 +1,5 @@
-build123d
+# build123d 0.15.0 no longer installs the OCP package the program imports (GEN-13): raise this limit only after the program runs on the newer one
+build123d>=0.14,<0.15
 pyvista
 pyvistaqt
 PyQt6
