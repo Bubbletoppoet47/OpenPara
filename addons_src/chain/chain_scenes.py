@@ -133,6 +133,101 @@ def random_case(kind, seed):
     return base(f"{kind}{seed}", f"random case {kind}{seed}", spline(ctrl), pins, N, obstacles, 9000)
 
 
+# ------------------------------------------------------------------------------------------------------------------------------------ thin parts with holes
+# A thin wall (a plate standing between the two ends of the chain) with a hole the chain passes through, and a thin plate with holes the chain is dropped on.  The chain may cross the
+# wall only inside the hole, and may not end below the plate (inside its footprint) unless it hangs in one of its holes.  These are not part of the 40 cases of SUITE: THIN has its own.
+def _tessellate(solid):
+    """(V, F) of a build123d solid, the triangles turned outwards (as chain_core.Body.mesh does it)."""
+    from build123d import Vector
+    V, F, off = [], [], 0
+    for f in solid.faces():
+        v, t = f.tessellate(0.05, 0.35)
+        if not v or not t:
+            continue
+        P = np.array([[q.X, q.Y, q.Z] for q in v])
+        T = np.array(t, dtype=np.int64)
+        n = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+        c = P[T].mean(1)
+        k = int(np.argmax(np.linalg.norm(n, axis=1)))
+        want = f.normal_at(Vector(*c[k]))
+        if float(np.dot(n[k], [want.X, want.Y, want.Z])) < 0:
+            T = T[:, ::-1]
+        V.append(P)
+        F.append(T + off)
+        off += len(P)
+    return np.vstack(V), np.vstack(F)
+
+
+def thin_wall(t, R, hc, size=2000.0, mu=0.5):
+    """A wall t mm thick standing in the plane x = 0 (size x size mm, centred on the hole) with a round hole of radius R at hc = (0, y, z): a Mesh in mm."""
+    from build123d import Box, Cylinder, Pos, Rot
+    s = Pos(0, hc[1], hc[2]) * Box(t, size, size)
+    s = s - Pos(0, hc[1], hc[2]) * Rot(0, 90, 0) * Cylinder(R, 4 * t)
+    return cs.Mesh(*_tessellate(s), mu, "wall")
+
+
+def thin_plate(t, holes, L=300.0, W=200.0, mu=0.5):
+    """A plate t mm thick, its top at z = 0, L x W mm, with round holes [(x, y, radius)] (all in mm): a Mesh."""
+    from build123d import Box, Cylinder, Pos
+    s = Pos(0, 0, -t / 2) * Box(L, W, t)
+    for (x, y, r) in holes:
+        s = s - Pos(x, y, 0) * Cylinder(r, 4 * t)
+    return cs.Mesh(*_tessellate(s), mu, "plate")
+
+
+def thin_case(kind, seed):
+    """kind "F": two pins on the two sides of a thin wall, the chain goes through the hole in it (and hangs slack).  "G": a free chain dropped on a thin plate with holes.
+    Returns (scene, info) where info is what thin_problems needs."""
+    r = np.random.default_rng(7000 + 100 * ord(kind) + seed)
+    if kind == "F":
+        t, R = float(r.uniform(1.0, 4.0)), float(r.choice([12.0, 15.0, 18.0, 22.0]))
+        hc = (0.0, 0.0, 60.0)
+        off = r.uniform(-1, 1, 2) * max(R - 9.0, 0.0) * 0.6                      # the straight line between the pins goes through the hole here
+        a = np.array([-110.0, r.uniform(-30, 30), 60 + r.uniform(-25, 25)])
+        b = np.array([110.0, r.uniform(-30, 30), 60 + r.uniform(-25, 25)])
+        mid = np.array([0.0, off[0], hc[2] + off[1]])
+        path = np.vstack([line(a, mid, 30), line(mid, b, 30)[1:]])
+        sc_ = base(f"F{seed}", "a chain through the hole of a thin wall", path, [(0, a, None), (-1, b, None)], 29, [thin_wall(t, R, hc)], 6000)
+        return sc_, {"kind": "F", "hc": hc, "R": R, "t": t}
+    t, hr = float(r.uniform(1.0, 3.0)), float(r.choice([4.0, 7.0]))
+    holes = [(float(r.uniform(-120, 120)), float(r.uniform(-70, 70)), hr) for _ in range(6)]
+    ctrl = [r.uniform([-80, -40, 25], [80, 40, 70]) for _ in range(4)]
+    sc_ = base(f"G{seed}", "a free chain dropped on a thin plate with holes", spline(ctrl), [], 29, [thin_plate(t, holes)], 6000)
+    return sc_, {"kind": "G", "holes": holes, "t": t, "L": 300.0, "W": 200.0}
+
+
+def thin_problems(x, info):
+    """What went wrong with the chain x (mm, (N, 3)) in a thin_case: a list of text (empty = nothing).  The chain may cross the wall only inside its hole; no link may be below the plate
+    inside its footprint unless it hangs in a hole."""
+    bad = []
+    if info["kind"] == "F":
+        hc, R = info["hc"], info["R"]
+        for k in range(len(x) - 1):
+            p, q = x[k], x[k + 1]
+            if p[0] * q[0] < 0:
+                c = p + (q - p) * (p[0] / (p[0] - q[0]))
+                d = float(np.hypot(c[1] - hc[1], c[2] - hc[2]))
+                if d > R + 1.0:
+                    bad.append(f"links {k} and {k + 1} are on the two sides of the wall and the joint crosses it {d:.0f} mm from the hole's axis (the hole's radius is {R:.0f})")
+    else:
+        for k, p in enumerate(x):
+            if abs(p[0]) < info["L"] / 2 - 12 and abs(p[1]) < info["W"] / 2 - 12 and p[2] < 3.0:
+                if not any((p[0] - hx) ** 2 + (p[1] - hy) ** 2 < (hr + 8.0) ** 2 for hx, hy, hr in info["holes"]):
+                    bad.append(f"link {k} is below the plate (z = {p[2]:.1f} mm) where there is no hole")
+    return bad
+
+
+def run_thin(args):
+    """For multiprocessing.Pool: (kind, seed) -> (kind, seed, problems, summary)."""
+    kind, seed = args
+    scene, info = thin_case(kind, seed)
+    res = run(scene, polish=True, seconds=45.0)
+    return kind, seed, thin_problems(res["x"], info), summary(res)
+
+
+THIN = [("F", s) for s in range(8)] + [("G", s) for s in range(6)]
+
+
 SUITE = [(k, s) for k in "ABCDE" for s in range(8)]
 
 

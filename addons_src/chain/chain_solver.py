@@ -136,6 +136,24 @@ def _closest_on_triangles(P, A, B, C):
     return out
 
 
+def seg_tri(P0, P1, A, B, C):
+    """The segments P0[i] -> P1[i] against the triangles (A[i], B[i], C[i]), all arrays (k, 3) (Moller-Trumbore, from both sides).  Returns (hit (k,), t (k,) the place along the
+    segment from 0 to 1, n (k, 3) the unit normal of each triangle)."""
+    e1, e2 = B - A, C - A
+    d = P1 - P0
+    h = np.cross(d, e2)
+    a = (e1 * h).sum(1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        f = 1.0 / a
+        sv = P0 - A
+        u = f * (sv * h).sum(1)
+        q = np.cross(sv, e1)
+        v = f * (d * q).sum(1)
+        t = f * (e2 * q).sum(1)
+        hit = (np.abs(a) > 1e-12) & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) & (t >= 0.0) & (t <= 1.0)
+    return hit, np.where(hit, t, 1.0), unit(np.cross(e1, e2))
+
+
 class Mesh:
     """The triangles of a body (a closed surface with the triangles turned outwards, or a shell: the side a link comes from is its free side).  V (n, 3), F (m, 3).
     A grid of cells keeps the triangles near a point, so a big floor slab costs no more than a small bracket."""
@@ -227,6 +245,35 @@ class Mesh:
         n[i] = np.where((dd > 1e-9)[:, None], sgn[:, None] * v / np.maximum(dd, 1e-9)[:, None], self.N[T[first]])
         foot[i] = q[first]
         return delta, n, foot
+
+    def first_hits(self, P0, P1):
+        """For each segment P0[i] -> P1[i] (m, 3) the first triangle of this body it goes through.  Returns (hit (m,), t (m,) 0..1 along the segment, n (m, 3) the triangle's unit
+        normal, tri (m,) the triangle's index, -1 where there is none).  A segment through a hole in the body hits nothing."""
+        P0, P1 = np.asarray(P0, float).reshape(-1, 3), np.asarray(P1, float).reshape(-1, 3)
+        m = len(P0)
+        hit, tt, nn, tri = np.zeros(m, bool), np.ones(m), np.zeros((m, 3)), np.full(m, -1, np.int64)
+        if not m or not len(self.F):
+            return hit, tt, nn, tri
+        mid = (P0 + P1) / 2
+        half = np.abs(P1 - P0).max(1) / 2 + 0.05
+        lists, owner = [], []
+        for i in range(m):
+            c = self.candidates(mid[i], float(half[i]))
+            if c is not None:
+                lists.append(c)
+                owner.append(np.full(len(c), i))
+        if not lists:
+            return hit, tt, nn, tri
+        T, own = np.concatenate(lists), np.concatenate(owner)
+        h, t, _n = seg_tri(P0[own], P1[own], self.A[T], self.B[T], self.C[T])
+        if not h.any():
+            return hit, tt, nn, tri
+        T, own, t = T[h], own[h], t[h]
+        order = np.lexsort((t, own))
+        first = order[np.r_[True, own[order][1:] != own[order][:-1]]]
+        i = own[first]
+        hit[i], tt[i], tri[i], nn[i] = True, t[first], T[first], self.N[T[first]]
+        return hit, tt, nn, tri
 
 
 # ------------------------------------------------------------------------------------------------------------------------------------ frames
@@ -335,6 +382,85 @@ def contacts(geo, x, obstacles, fr, mu_out=None, heavy=True):
     return touch, nrm
 
 
+def through_pairs(x, obstacles, reach):
+    """How many joints (the piece between two neighbouring link centres) go through the triangles of a body: a thin wall or plate between two links.  Planes and bars are skipped."""
+    crossed = np.zeros(max(len(x) - 1, 0), bool)
+    for ob in obstacles:
+        if not isinstance(ob, Mesh) or len(x) < 2:
+            continue
+        near = ob.near(x, reach)
+        j = np.nonzero(near[:-1] | near[1:])[0]
+        if len(j):
+            crossed[j[ob.first_hits(x[j], x[j + 1])[0]]] = True
+    return int(crossed.sum())
+
+
+def keep_out(x, xp, obstacles, reach, margin=0.3, rounds=6):
+    """A chain may not go through the triangles of a body, and a link only looks at its own distance from them, so a thin part can slip BETWEEN two centres.  x is where the links are
+    now, xp where they were a step ago (that state is clean).  (1) A centre that went through a triangle in this step is put on the side it came from and slides along the surface
+    (its speed across the surface is kept).  (2) A joint (the piece between two neighbouring centres) that lies through a triangle was clear a moment ago: the time when it started to
+    cross is found by halving the step, and the joint is pushed along the surface back to where it crossed then (the rim of a hole pushes it back into the hole), both ends in
+    proportion, and the two ends stand still.  Returns how many links moved."""
+    moved = 0
+    for ob in obstacles:
+        if not isinstance(ob, Mesh) or len(x) < 2:
+            continue
+        near = ob.near(x, reach) | ob.near(xp, reach)
+        idx = np.nonzero(near)[0]
+        if len(idx):
+            hit, _t, n, tri = ob.first_hits(xp[idx], x[idx])
+            if hit.any():
+                w = np.nonzero(hit)[0]
+                k, nk, a0 = idx[w], n[w], ob.A[tri[w]]
+                sd = np.sign(((xp[k] - a0) * nk).sum(1))
+                sd = np.where(sd == 0, 1.0, sd)
+                dist = ((x[k] - a0) * nk).sum(1)
+                new = x[k] + nk * (sd * margin - dist)[:, None]
+                v = x[k] - xp[k]
+                vt = v - (v * nk).sum(1)[:, None] * nk
+                x[k], xp[k] = new, new - vt
+                moved += len(k)
+        for r in range(rounds):
+            j = np.nonzero(near[:-1] | near[1:])[0]
+            if not len(j):
+                break
+            hit, t, n, tri = ob.first_hits(x[j], x[j + 1])
+            if not hit.any():
+                break
+            j, t, n, tri = j[hit], t[hit], n[hit], tri[hit]
+            clean0 = ~ob.first_hits(xp[j], xp[j + 1])[0]                                  # it can be put back only when it was clear before
+            j, t, n, tri = j[clean0], t[clean0], n[clean0], tri[clean0]
+            if not len(j):
+                break
+            lo, hi = np.zeros(len(j)), np.ones(len(j))
+            for _ in range(10):
+                m = (lo + hi) / 2
+                a_ = xp[j] + (x[j] - xp[j]) * m[:, None]
+                b_ = xp[j + 1] + (x[j + 1] - xp[j + 1]) * m[:, None]
+                h = ob.first_hits(a_, b_)[0]
+                hi, lo = np.where(h, m, hi), np.where(h, lo, m)
+            a_ = xp[j] + (x[j] - xp[j]) * lo[:, None]
+            b_ = xp[j + 1] + (x[j + 1] - xp[j + 1]) * lo[:, None]
+            a0 = ob.A[tri]
+            den = ((b_ - a_) * n).sum(1)
+            ok = np.abs(den) > 1e-9
+            sc_ = np.where(ok, ((a0 - a_) * n).sum(1) / np.where(ok, den, 1.0), 0.0)
+            c_ok = a_ + (b_ - a_) * np.clip(sc_, 0.0, 1.0)[:, None]                         # where the joint crossed the surface when it was last clear
+            c_now = x[j] + (x[j + 1] - x[j]) * t[:, None]
+            dlt = c_ok - c_now
+            dl = np.linalg.norm(dlt, axis=1)
+            dlt = dlt + dlt / np.maximum(dl, 1e-9)[:, None] * (0.1 * (r + 1))                # and a little further into the clear
+            w1 = t[:, None]
+            w0 = 1.0 - w1
+            den2 = w0 * w0 + w1 * w1
+            np.add.at(x, j, dlt * w0 / den2)
+            np.add.at(x, j + 1, dlt * w1 / den2)
+            for e in (j, j + 1):
+                xp[e] = x[e]
+            moved += 2 * len(j)
+    return moved
+
+
 def settle(x0, geo, cfg, progress=None):
     """Lets the link centres x0 (N, 3), in wire diameters, hang until they rest.  Returns {"x", "steps", "settled", "residual", "seconds", "note"}."""
     t0 = time.time()
@@ -356,6 +482,7 @@ def settle(x0, geo, cfg, progress=None):
     mind = np.where(far, 0.97 * geo.li, 0.6 * geo.li)
     lat = max(0.0, (geo.wi - 1.0) / 2) * 1.0                                                      # how far across its opening a neighbour's wire can be from the centre of a link
     obs = cfg.obstacles
+    bodies = any(isinstance(o, Mesh) for o in obs)
     ev, od = np.arange(0, N - 1, 2), np.arange(1, N - 1, 2)
     colour = [np.arange(c, N - 1, 3) for c in (1, 2, 3)]                                        # bend triplets (i-1, i, i+1) that do not share a link
     axis0 = _pin_axis(pins, 0)
@@ -421,6 +548,8 @@ def settle(x0, geo, cfg, progress=None):
                     np.add.at(x, J[bad], -c)
             if obs:
                 contacts(geo, x, obs, fr, None, _ % 4 == 3)
+        if bodies:
+            keep_out(x, xp, obs, geo.reach + 1.0)                                                # a thin part between two centres, or a centre that jumped through one
         if obs:                                                                                  # rubbing: part of the speed along the surface is lost
             mu = np.zeros(N)
             touch, nrm = contacts(geo, x, obs, fr, mu)
@@ -571,6 +700,7 @@ def verify(geo, x, cfg, res=None, fr=None):
             delta, n, _f = ob.query(x[idx]) if not isinstance(ob, Mesh) else ob.query(x[idx], geo.reach + 1.0)
             pen = max(pen, float((geo.support(n, A[idx], Z[idx]) - delta).max()))
     out["penetration"] = max(pen, 0.0)
+    out["through"] = through_pairs(x, cfg.obstacles, geo.reach + 1.0) if cfg.obstacles else 0
     if res is not None:
         out["settled"], out["residual"], out["steps"] = bool(res["settled"]), float(res["residual"]), int(res["steps"])
     P = out["problems"]
@@ -586,6 +716,8 @@ def verify(geo, x, cfg, res=None, fr=None):
         out["warnings"].append(f"a joint bends {out['bend']:.0f} degrees; this link allows {geo.bend:.0f}")
     if out["penetration"] > OK_PEN:
         P.append(f"a link is {out['penetration']:.2f} wire diameters into an obstacle")
+    if out["through"]:
+        P.append(f"{out['through']} joint(s) between two links pass through a thin part or a wall (the chain is on both sides of it where there is no hole)")
     if out["pitch_max"] > 1.02:
         P.append(f"two links are pulled {out['pitch_max']:.2f} link lengths apart: the chain is stretched")
     out["ok"] = not P
@@ -594,7 +726,7 @@ def verify(geo, x, cfg, res=None, fr=None):
 
 def score(v):
     """One number for comparing two results of the same chain: lower is better."""
-    return (len(v["problems"]) * 100.0 + max(0.0, OK_CLEAR - v["clearance"]) * 60.0 + max(0.0, v["bend"] - 20.0) * 0.2 + v["pin_miss"] * 20.0 + v["penetration"] * 20.0)
+    return (len(v["problems"]) * 100.0 + max(0.0, OK_CLEAR - v["clearance"]) * 60.0 + max(0.0, v["bend"] - 20.0) * 0.2 + v["pin_miss"] * 20.0 + v["penetration"] * 20.0 + v.get("through", 0) * 30.0)
 
 
 def clean_up(geo, x, cfg, iters=80, target=0.985):
