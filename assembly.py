@@ -210,7 +210,7 @@ class DragHook(QObject):
         return False
 
 
-class AssemblyWindow(QMainWindow):
+class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
     embed = False                     # True (the Workbench sets it): a component that is inserted is COPIED into the assembly, and an old file with paths is read as copies
     link_hook = None                  # the place that holds the originals of linked copies (the Workbench sets it; asm_links.py): sources(win, fresh) -> {id: JSON of the original wired
                                       # to this assembly}, edit(win, id) -> the editor of the original, describe(win, id) -> its name, pulled(win) -> the copies were renewed
@@ -270,9 +270,8 @@ class AssemblyWindow(QMainWindow):
         self.menu_btns = {}
         self.plotter = None
         self.build_ui()
-        if path and os.path.exists(path):
-            self.open_file(path)
-        self.update_all(fit=True)
+        if not (path and os.path.exists(path) and self.open_file(path)):             # (open_file draws and fits what it opened)
+            self.update_all(fit=True)
 
     # ------------------------------------------------------------------ window
     def build_ui(self):
@@ -651,8 +650,11 @@ class AssemblyWindow(QMainWindow):
             self.solve_all()
             self.stamp_names()
             self.saved_json = self.asm.to_json()
+            self.update_all(fit=True)                        # opened: drawn and fitted (a window that was made empty and given its file afterwards, as the Workbench does, kept the view of its empty scene: AUD-5)
+            return True
         except Exception as ex:
             QMessageBox.warning(self, "Open", str(ex))
+            return False
 
     def stamp_names(self):
         """A file made before persistent names (naming.py): the faces, edges and points its mates point at get their names now (once its parts are built), so the first edit of a part
@@ -934,6 +936,7 @@ class AssemblyWindow(QMainWindow):
             self._pull_obs = None
         self.pull_edges()
 
+    @view3d.one_draw                                     # drawn once at the end: it was drawn after each added piece, so a rebuild took time with the square of the number of components (AUD-2)
     def rebuild_scene(self, fit=False):
         pl = self.plotter
         if pl is None:
@@ -1008,7 +1011,7 @@ class AssemblyWindow(QMainWindow):
             pl.camera_position = self.cam
         elif self.entries:
             pl.camera_position = "iso"
-            pl.reset_camera()
+            self.fit_model()
         else:
             pl.camera_position = "iso"
             pl.reset_camera()
@@ -1016,6 +1019,22 @@ class AssemblyWindow(QMainWindow):
             pl.render()
         except Exception:
             pass
+
+    def fit_model(self):
+        """The view fitted to the components, from the direction it looks now - not to the planes and axes round the origin (AUD-8)."""
+        pl = self.plotter
+        b = asm_refs.model_bounds(self)
+        if b is None:
+            pl.reset_camera()
+            return
+        view3d.fit_box(pl, b[0], b[1], 1.25)                # (the same fit as the Part window's Zoom to Fit, with a bit more room round the components)
+        self.note_fit()
+
+    def zoom_fit(self):
+        """Zoom to Fit (F): the components fill the view."""
+        if self.plotter is not None:
+            self.fit_model()
+            self.plotter.render()
 
     def update_shadow(self):
         """The soft floor shadow under the components (drawn again when the scene is rebuilt, not while a component is being dragged)."""

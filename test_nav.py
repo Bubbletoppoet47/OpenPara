@@ -1,12 +1,13 @@
 import faulthandler; faulthandler.dump_traceback_later(120, exit=True)
-import os
+import os, tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ.setdefault("OPARA_USER_DIR", tempfile.mkdtemp(prefix="opara_ud_"))      # (the choices it saves, Lock view, go in this folder, not in the person's own)
 import numpy as np
 from PyQt6.QtCore import QEvent, QPointF, Qt
 from PyQt6.QtGui import QWheelEvent, QMouseEvent
 from PyQt6.QtWidgets import QApplication
 app = QApplication([])
-import pm_app, nav, sk_tools as sk
+import paths, pm_app, nav, sk_tools as sk
 w = pm_app.MainWindow(); ed = w.ed; ed.size_fn = lambda: (1000.0, 700.0)
 nv = w.nav; cube = nv.cube
 print("cube:", cube is not None, "box", cube.box)
@@ -78,7 +79,7 @@ def middle_press(mods):
 NO, CT, SH = Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
 nv.set_lock(False); assert middle_press(NO) == "rotate" and middle_press(CT) == "pan" and middle_press(SH) == "zoom"
 w.lock_cb.setChecked(True); assert nv.lock and middle_press(NO) == "pan" and middle_press(CT) == "pan" and middle_press(SH) == "zoom"
-assert QSettings("GenParametricDesigner", "Modeller").value("lock_view") == "1"
+assert paths.qsettings().value("lock_view") == "1"
 w.lock_cb.setChecked(False); assert not nv.lock and middle_press(NO) == "rotate"
 nv.set_lock(True); w2 = pm_app.MainWindow(); assert w2.nav.lock and w2.lock_cb.isChecked(); nv.set_lock(False)
 print("OK lock view")

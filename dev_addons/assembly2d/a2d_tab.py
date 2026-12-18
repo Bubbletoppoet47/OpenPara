@@ -65,7 +65,7 @@ class Assembly2DTab(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         self.canvas = C.AsmCanvas(self.a)
-        self.ribbon = QTabWidget()
+        self.ribbon = ui_kit.FitRibbon()
         self.ribbon.setFixedHeight(104)
         self.ribbon.setDocumentMode(True)
         self.ribbon.setTabPosition(QTabWidget.TabPosition.South)
@@ -153,7 +153,7 @@ class Assembly2DTab(QWidget):
         cv.changed.connect(lambda what: self.commit(what))
         cv.hint.connect(self.set_hint)
         cv.status.connect(self.status.say)
-        cv.coords.connect(lambda x, y: self.coord_lbl.setText(f"x {x:.1f}   y {y:.1f} mm"))
+        cv.coords.connect(self.show_coords)
         cv.place_requested.connect(self.on_place)
         cv.placing.connect(self.on_placing)
         cv.tool_changed.connect(self.on_tool_changed)
@@ -184,9 +184,10 @@ class Assembly2DTab(QWidget):
             b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             b.setToolTip(tip or text.replace("\n", " "))
             b.setAutoRaise(True)
-            b.setMinimumWidth(66)
             b.setMinimumHeight(70)
             b.setStyleSheet(RIBBON_QSS)
+            b.ensurePolished()
+            b.setMinimumWidth(ui_kit.label_width(b, text))
             if menu:
                 m = QMenu(b)
                 for label, ikey, choice in menu:
@@ -205,6 +206,23 @@ class Assembly2DTab(QWidget):
         sc.setFrameShape(QFrame.Shape.NoFrame)
         sc.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         return sc
+
+    def show_coords(self, x, y):
+        """The pointer on the workspace, in the unit of File > Units."""
+        k = M.length_k()
+        d = 1 if abs(k - 1.0) < 1e-12 else 3
+        self.coord_lbl.setText(f"x {x / k:.{d}f}   y {y / k:.{d}f} {M.length_unit()}")
+
+    def units_changed(self, *_a):
+        """File > Units changed: every length on the page says the new unit (the document is in mm and stays as it is)."""
+        try:
+            self.details.refresh_units()
+            self.outline.rebuild()
+            self.details.show_for(self.pick if self.pick_exists(self.pick) else None)
+            self.coord_lbl.setText("")
+            self.canvas.update()
+        except RuntimeError:                                      # the window is gone
+            pass
 
     def set_hint(self, text):
         self.hint_lbl.setText(text or ("Insert Component puts a part or an assembly on the workspace." if not self.a.bodies else

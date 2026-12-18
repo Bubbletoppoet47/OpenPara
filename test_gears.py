@@ -137,19 +137,26 @@ want = spur_face.area * 20 - (spur_face.area - math.pi * (DH["rf"] - 0.002) ** 2
 ok(abs(hg.volume - want) < 1e-3 * hg.volume, "groove removes everything outside the root circle over 4 mm")
 
 # meshing helical pair (opposite hands) never overlaps; same hand collides
+def overlap(a, b):
+    """The volume the two solids have in common.  Where they do not meet at all some versions of the CAD kernel give None, not an empty solid: that is 0, not an error."""
+    r = a & b
+    return 0.0 if r is None else float(r.volume)
+
+
 z1, z2 = 20, 30
 q1, q2 = {**H, "teeth": z1}, {**H, "teeth": z2}
 d1, d2 = gears.dims(q1), gears.dims(q2)
 cd = d1["rp"] + d2["rp"]
 a, bq = gears.helical_gear({**q1, "hand": "right"}), gears.helical_gear({**q2, "hand": "left"})
+ok(overlap(a, a.moved(Location((1000, 0, 0)))) == 0.0, "two solids that do not meet have an overlap of 0 (the kernel may answer None)")
 worst = 0.0
 for k in range(0, 7):
     a1 = k / 6 * 360 / z1
     A = a.moved(Location((0, 0, 0), (0, 0, 1), a1))
     B = bq.moved(Location((cd, 0, 0), (0, 0, 1), -a1 * z1 / z2 + 180 + 180 / z2))
-    worst = max(worst, (A & B).volume)
+    worst = max(worst, overlap(A, B))
 ok(worst < 1.0, f"right/left helical pair meshes: largest overlap {worst:.4f} mm3 (gear volume {a.volume:.0f})")
 Bs = gears.helical_gear({**q2, "hand": "right"})
-worst2 = max((a.moved(Location((0, 0, 0), (0, 0, 1), k / 6 * 360 / z1)) & Bs.moved(Location((cd, 0, 0), (0, 0, 1), -(k / 6 * 360 / z1) * z1 / z2 + 180 + 180 / z2))).volume for k in range(0, 7))
+worst2 = max(overlap(a.moved(Location((0, 0, 0), (0, 0, 1), k / 6 * 360 / z1)), Bs.moved(Location((cd, 0, 0), (0, 0, 1), -(k / 6 * 360 / z1) * z1 / z2 + 180 + 180 / z2))) for k in range(0, 7))
 ok(worst2 > 20, f"two right-hand gears do not mesh (overlap {worst2:.1f} mm3), so the hand really matters")
 print("\nALL OK")

@@ -47,7 +47,7 @@ for name, t in tabs.items():
         app.processEvents()
         shown = [x.title for x in t.sections if x.isVisibleTo(t)]
         assert shown == [k], (name, k, shown)
-        assert ol.head.text() == f"{ol.nodes[k]['number']}   {k}" and ol.ribbon.current() == k
+        assert ol.head.text() == k and ol.ribbon.current() == k
     s = t.sections[0]
     assert not s.toggle.isVisibleTo(t) and not s.sum_lbl.isVisibleTo(t), "no fold bar, no summary line in the Details"
 assert not hasattr(tabs["2D FEA"], "add_traction"), "Traction is gone"

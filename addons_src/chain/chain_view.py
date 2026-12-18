@@ -4,9 +4,9 @@ The links drawn are the ones the window has: the result of the last Solve, or th
 surface of the input that is under the cursor, or, where there is none, on the floor plane (or the plane z = 0).  Nothing in this file knows about solving: the window (chain_tab.py) decides what to
 do with a click."""
 import numpy as np
-from PyQt6.QtCore import QSettings
 from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QVBoxLayout, QWidget, QWidgetAction
 
+import paths
 import chain_core as cc
 import ui_kit as K
 import view3d
@@ -53,7 +53,7 @@ class ChainView(QWidget):
         self.mode = None                                     # "path" / "pin": what a click takes now (None: nothing)
         self.groups = []                                     # [(actor, mesh)] of the input's surfaces
         self.fit_bounds = None
-        qs = QSettings("GenParametricDesigner", "Modeller")
+        qs = paths.qsettings()
         self.vis = {k: qs.value("chain_show_" + k, d) in ("1", 1, True, "true") for k, _l, d, _t in SETTINGS_KEYS}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -126,7 +126,7 @@ class ChainView(QWidget):
 
     def set_show(self, key, on):
         self.vis[key] = bool(on)
-        QSettings("GenParametricDesigner", "Modeller").setValue("chain_show_" + key, "1" if on else "0")
+        paths.qsettings().setValue("chain_show_" + key, "1" if on else "0")
         self.tab.refresh_view(fit=False)
 
     def set_mode(self, mode, hint=""):
@@ -152,6 +152,7 @@ class ChainView(QWidget):
             self.plotter.reset_camera()
 
     # ------------------------------------------------------------------ drawing
+    @view3d.one_draw                                         # drawn once at the end, not after every piece (AUD-2)
     def draw(self, fit=False):
         """Draw everything again: the input, the floor, the path and its points, the pins and the links."""
         pl = self.plotter

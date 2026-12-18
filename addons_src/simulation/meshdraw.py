@@ -8,9 +8,9 @@ program switches to the CPU path and carries on.
 Setting (QSettings "render/mode"): "auto" (default), "cpu" or "gpu".
 """
 import numpy as np
-from PyQt6.QtCore import QSettings
 from PyQt6.QtGui import QImage, QColor
 
+import paths
 import result_style
 
 
@@ -53,7 +53,7 @@ _gpu = {"state": "untried", "why": "", "ctx": None, "surf": None, "prog": None, 
 
 def get_mode():
     try:
-        m = str(QSettings("Sketcher", "Sketcher").value("render/mode", "auto"))
+        m = str(paths.qsettings("Sketcher", "Sketcher").value("render/mode", "auto"))
     except Exception:
         m = "auto"
     return m if m in ("auto", "cpu", "gpu") else "auto"
@@ -61,7 +61,7 @@ def get_mode():
 
 def set_mode(m):
     try:
-        QSettings("Sketcher", "Sketcher").setValue("render/mode", m)
+        paths.qsettings("Sketcher", "Sketcher").setValue("render/mode", m)
     except Exception:
         pass
     if m != "cpu" and _gpu["state"] == "failed" and str(_qs().value("render/guard", "0")) != "1":
@@ -69,7 +69,7 @@ def set_mode(m):
 
 
 def _qs():
-    return QSettings("Sketcher", "Sketcher")
+    return paths.qsettings("Sketcher", "Sketcher")
 
 
 _PROBE = """

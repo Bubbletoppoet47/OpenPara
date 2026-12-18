@@ -8,7 +8,11 @@ UD = tempfile.mkdtemp(prefix="opara_ud_"); os.environ["OPARA_USER_DIR"] = UD
 os.environ["OPARA_CHANNEL"] = "release"; os.environ["OPARA_NO_UPDATE"] = "1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEV = tempfile.mkdtemp(prefix="opara_dev_")
-os.symlink(os.path.join(HERE, "dev_addons", "thermal2d"), os.path.join(DEV, "thermal2d"))
+try:
+    os.symlink(os.path.join(HERE, "dev_addons", "thermal2d"), os.path.join(DEV, "thermal2d"))
+except OSError:                                                   # (Windows without the privilege for links: a copy does the same)
+    import shutil
+    shutil.copytree(os.path.join(HERE, "dev_addons", "thermal2d"), os.path.join(DEV, "thermal2d"))
 os.environ["OPARA_DEV_ADDONS"] = DEV
 sys.path.insert(0, HERE)
 import addons

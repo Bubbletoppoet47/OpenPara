@@ -33,10 +33,25 @@ import math
 
 import numpy as np
 
+try:
+    import unitctl                                                   # File > Units: the lengths the person sees (the model itself is always in mm)
+except ImportError:                                                  # pragma: no cover - a copy of this module used on its own
+    unitctl = None
+
 EXT = ".op2da"
 FORMAT = "openpara-2d-assembly"
 VIEWS = ("Top", "Front", "Back", "Left", "Right", "Bottom")
 DEFAULT_VIEW = "Top"                                         # the side a body is put down with, and the side the workspace itself is looked at from (the 3D assembly lies in its plane)
+def length_k():
+    """Millimetres in one length unit of the program (1.0 where File > Units is not there): a length shown is mm / length_k(), a length typed is x * length_k()."""
+    return unitctl.mm_per_unit() if unitctl is not None else 1.0
+
+
+def length_unit():
+    """The length unit of the program: 'mm', 'in' ..."""
+    return unitctl.length_unit() if unitctl is not None else "mm"
+
+
 TOL = 1e-8                      # the residual below which a relation holds (mm, or radians for an angle)
 BAD = 1e-5                      # a relation whose residual is above this after a solve is not satisfied
 HSTEP = 1e-6                    # the step of the numerical derivatives
@@ -797,7 +812,7 @@ class Assembly2D:
             parts.append(f"{nm} ({names[r['k']]})")
         val = ""
         if rel["type"] == "distance":
-            val = f"  {rel['value']:.4g} mm"
+            val = f"  {rel['value'] / length_k():.4g} {length_unit()}"
         elif rel["type"] == "angle":
             val = f"  {rel['value']:.4g}°"
         return f"{LABEL[rel['type']]}  " + "  -  ".join(parts) + val + ("  (lost)" if rel.get("lost") else "")

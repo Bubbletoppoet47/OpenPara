@@ -309,7 +309,7 @@ class ModelViewPanel(QWidget):
         self.cfg_box.activated.connect(lambda i: tab.pick_model_config(self.current_model(), self.cfg_box.itemText(i)))
         lay.addWidget(self.cfg_title)
         lay.addWidget(self.cfg_box)
-        self.add_btn = QPushButton("Add from file…")
+        self.add_btn = QPushButton("Add from file...")
         self.add_btn.setToolTip("Bring a part (.gpd) or an assembly (.gpa) into the drawing")
         self.add_btn.clicked.connect(lambda _c=False: tab.add_model_file())
         lay.addWidget(self.add_btn)

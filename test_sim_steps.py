@@ -115,7 +115,7 @@ for name, w in WINS.items():
     ok(not ol.findChildren(QTreeWidget) or all(not ol.isAncestorOf(t) for t in ol.findChildren(QTreeWidget) if t.objectName() == "simoutline"), f"{name}: no tree of the steps in the column")
     ol.select(keys[0])
     ol.select(keys[-1])
-    ok(ol.head.text() == f"{len(keys)}   {keys[-1]}", f"{name}: the name of the step is over its page ({ol.head.text()})")
+    ok(ol.head.text() == keys[-1], f"{name}: the name of the step is over its page ({ol.head.text()})")
     w.hide()
 
 # a window with no column (a study's scratch window) has no ribbon and nothing breaks

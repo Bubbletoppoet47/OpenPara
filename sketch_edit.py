@@ -956,6 +956,10 @@ class SketchEditor:
             self.app.say(DRAW[t][2][min(len(self.pending), 1)])
         elif self.panel is not None and t in PANEL_TOOLS:
             self.app.say(sr.prompt(self.panel["type"], self.panel["group"], self.picks)[0] + ".")
+        elif t == "trim":
+            self.app.say("Click the piece of a line, arc or circle to trim away.")
+        elif t == "fillet":
+            self.app.say("Click the corner (the point where two lines meet).")
         elif t == "pierce":
             self.app.say("Pierce: click a point of this sketch, then a line, arc, circle or point of another SHOWN sketch (it is held where it passes "
                          "through this plane).")

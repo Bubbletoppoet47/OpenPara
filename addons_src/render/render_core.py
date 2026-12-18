@@ -148,27 +148,72 @@ def build(sc, cam, T, tmp):
     return d, info
 
 
+WAVEFRONT = 1 << 25      # samples the renderer draws at once, at most (its memory grows with it; on a graphics card this is what runs out)
+MARGIN = 3               # rows a strip draws beyond what it keeps, each side: the reconstruction filter reaches 2 pixels, so a pixel at the edge of a strip gets the
+                         # samples of its neighbours in the next strip just as in one go (without it the rows at every seam are drawn with half a filter: more noise, sharper)
+BAND_PIXELS = 1 << 22    # pixels finished (cleaned, colour-converted) at once: the temporary arrays of that step are about 80 bytes a pixel
+
+
+def strips(w, h, cap=None):
+    """[(first row, rows)] - the picture cut into strips of whole rows with at most `cap` pixels each (at least one row), so that no strip needs
+    more than `cap` samples at once.  A picture that fits is one strip."""
+    cap = max(1, int(cap or WAVEFRONT))
+    rows = max(1, min(h, cap // max(1, w)))
+    return [(y, min(rows, h - y)) for y in range(0, h, rows)]
+
+
+def host_memory(w, h, denoise=False):
+    """About how much of the computer's own memory (bytes) a picture of w x h pixels needs at its peak: the picture as float numbers (16 bytes a
+    pixel: red, green, blue, alpha), the finished 8-bit copy (4), one strip as it comes back from the renderer (at most WAVEFRONT pixels), the working
+    room of one band of the finishing step and of Python itself.  The graphics card's share does not grow with the picture (a strip is at most
+    WAVEFRONT samples).  The NVIDIA denoiser works on the whole picture at once and adds about 40 bytes a pixel."""
+    px = int(w) * int(h)
+    return int(px * (16 + 4 + (40 if denoise else 0)) + min(px, WAVEFRONT) * 16 + BAND_PIXELS * 100 + 4e8)
+
+
 def render_hdr(sc, cam, tmp, mi, T, progress=None, stop=None):
     """Renders one camera in passes (so the progress is known, a Stop keeps the passes done so far, and a very high sample count does not
-    need the memory of all samples at once).  Returns (rgb premultiplied by a, a, passes done, passes planned)."""
+    need the memory of all samples at once).  A picture of more than WAVEFRONT pixels is drawn in strips of rows (the film's crop window, one
+    sensor per strip in the same scene): before, one sample per pixel of the whole picture was asked for at once, and a 14K picture (100 million
+    samples) ran the graphics card out of memory while 12K (75 million) still fitted.  The passes add up in place (one picture of float
+    numbers, not three).  Returns (rgb premultiplied by a, a, passes done, passes planned) as one H x W x 4 array and the numbers."""
     import time
     d, info = build(sc, cam, T, tmp)
-    scene = mi.load_dict(d)
     r = sc["render"]
     w, h, spp = int(r["width"]), int(r["height"]), int(r["spp"])
-    per = int(max(1, min(32, (1 << 25) // max(1, w * h), spp)))        # samples per pass: at most ~33 million samples at a time
+    bands = strips(w, h)
+    cuts = []                                                   # the rows each strip really draws: a few more each side than it keeps (see MARGIN)
+    for y0, rows in bands:
+        cuts.append((max(0, y0 - MARGIN), min(h, y0 + rows + MARGIN)))
+    if len(bands) > 1:                                          # a sensor for each strip; the first is the whole camera's, the others copy it
+        base = d.pop("sensor")
+        for k, (c0, c1) in enumerate(cuts):
+            sen = dict(base)
+            sen["film"] = dict(base["film"], crop_offset_x=0, crop_offset_y=int(c0), crop_width=w, crop_height=int(c1 - c0))
+            sen["sampler"] = dict(base["sampler"])
+            d["sensor" if k == 0 else f"sensor{k}"] = sen
+    scene = mi.load_dict(d)
+    per = int(max(1, min(32, WAVEFRONT // max(1, w * max(c1 - c0 for c0, c1 in cuts)), spp)))   # samples per pass: at most ~33 million samples at a time
     n = (spp + per - 1) // per
-    acc, done, t0 = None, 0, time.time()
+    acc, done, t0 = np.zeros((h, w, 4), np.float32), 0, time.time()
     for k in range(n):
-        img = np.array(mi.render(scene, spp=per, seed=k), dtype=np.float32)
-        acc = img if acc is None else acc + img
+        for b, (y0, rows) in enumerate(bands):
+            c0, c1 = cuts[b]
+            img = mi.render(scene, sensor=b, spp=per, seed=k * len(bands) + b)
+            acc[y0:y0 + rows] += np.asarray(img, dtype=np.float32).reshape(c1 - c0, w, 4)[y0 - c0:y0 - c0 + rows]
+            del img
+            if progress and len(bands) > 1 and b + 1 < len(bands):          # a strip of a big picture takes long: say so as it goes
+                el = time.time() - t0
+                f = (k * len(bands) + b + 1) / (n * len(bands))
+                progress(f, el / f * (1 - f), el)
         done += 1
         if progress:
             el = time.time() - t0
             progress(done / n, el / done * (n - done), el)
         if stop is not None and stop() and done < n:
             break
-    return acc / done, done, n
+    acc /= done
+    return acc, done, n
 
 
 def denoise(rgb, mi, say):
@@ -186,27 +231,39 @@ def denoise(rgb, mi, say):
         return rgb
 
 
-def finish_image(sc, img, mi, say):
-    """Linear rgba (rgb premultiplied by a) -> 8-bit sRGB array H x W x 3 (or 4 with transparency)."""
-    rgb, a = img[..., :3], np.clip(img[..., 3:4], 0.0, 1.0)
+def finish_image(sc, img, mi, say, band_pixels=None):
+    """Linear rgba (rgb premultiplied by a) -> 8-bit sRGB array H x W x 3 (or 4 with transparency).  The work is done in bands of rows (with
+    the row above and below as context for the firefly filter, so the result is exactly what one go over the whole picture gives): before,
+    every step made a whole-picture copy, about 80 bytes a pixel on top of the picture, and a 14K picture needed over 8 GB for this step alone."""
     r = sc["render"]
+    h, w = img.shape[:2]
     bg = r.get("background", "sky")
+    rgb_all = img[..., :3]
     if r.get("denoise"):
-        rgb = denoise(rgb, mi, say)
-    if r.get("fireflies", True):
-        rgb = remove_fireflies(rgb)
-    if bg != "sky":                                  # the sky is hidden from the camera (it still lights the scene): rgb is premultiplied by a
-        rgb = np.where(a > 1e-3, rgb / np.maximum(a, 1e-3), 0.0)
-    rgb = rgb * (2.0 ** float(r.get("exposure", 0.0)))
-    if bg == "color":
-        bgc = _srgb_to_lin(np.array(r.get("bg_color", [1, 1, 1]), float))
-        rgb = a * rgb + (1.0 - a) * bgc
-        a = None
-    elif bg != "transparent":
-        a = None
-    out = _to_srgb8(rgb)
-    if a is not None:
-        out = np.concatenate([out, (a * 255 + 0.5).astype(np.uint8)], axis=2)
+        rgb_all = denoise(rgb_all, mi, say)               # the card's denoiser needs the whole picture at once
+    fireflies = r.get("fireflies", True)
+    gain = 2.0 ** float(r.get("exposure", 0.0))
+    bgc = _srgb_to_lin(np.array(r.get("bg_color", [1, 1, 1]), float)) if bg == "color" else None
+    keep_a = bg == "transparent"
+    out = np.empty((h, w, 4 if keep_a else 3), np.uint8)
+    rows = max(1, int(band_pixels or BAND_PIXELS) // max(1, w))
+    for y0 in range(0, h, rows):
+        y1 = min(h, y0 + rows)
+        lo, hi = max(0, y0 - 1), min(h, y1 + 1)           # one row of context each side (none where the picture ends)
+        rgb = rgb_all[lo:hi]
+        a = np.clip(img[y0:y1, :, 3:4], 0.0, 1.0)
+        if fireflies:
+            rgb = remove_fireflies(rgb)
+        rgb = rgb[y0 - lo:y0 - lo + (y1 - y0)]
+        if bg != "sky":                                  # the sky is hidden from the camera (it still lights the scene): rgb is premultiplied by a
+            rgb = np.where(a > 1e-3, rgb / np.maximum(a, 1e-3), 0.0)
+        rgb = rgb * gain
+        if bg == "color":
+            rgb = a * rgb + (1.0 - a) * bgc
+        px = _to_srgb8(rgb)
+        if keep_a:
+            px = np.concatenate([px, (a * 255 + 0.5).astype(np.uint8)], axis=2)
+        out[y0:y1] = px
     return out
 
 
@@ -236,15 +293,24 @@ def _to_srgb8(lin):
 
 
 def _write_png(path, a):
+    """An 8-bit RGB / RGBA picture to a PNG file, compressed row by row (a 14K picture does not need a second and third copy of itself in memory)."""
     import zlib
     import struct
     h, w, c = a.shape
-    raw = b"".join(b"\x00" + a[y].tobytes() for y in range(h))
+
     def chunk(t, data):
         return struct.pack(">I", len(data)) + t + data + struct.pack(">I", zlib.crc32(t + data) & 0xFFFFFFFF)
-    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6 if c == 4 else 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+    z = zlib.compressobj(6)
     with open(path, "wb") as fh:
-        fh.write(png)
+        fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6 if c == 4 else 2, 0, 0, 0)))
+        buf = bytearray()
+        for y in range(h):
+            buf += z.compress(b"\x00" + a[y].tobytes())
+            if len(buf) >= 1 << 20:
+                fh.write(chunk(b"IDAT", bytes(buf)))
+                buf.clear()
+        buf += z.flush()
+        fh.write(chunk(b"IDAT", bytes(buf)) + chunk(b"IEND", b""))
 
 
 def load_mitsuba():

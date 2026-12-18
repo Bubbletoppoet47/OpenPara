@@ -87,6 +87,8 @@ ok(src_of == {"Bar stress": "Bar", "Plate stress 2D": "Plate", "Frame heating": 
 ok(not MSGS, f"nothing complained ({MSGS})")
 ok(shell.tabs.count() == 1 and not [i for i in W.editors if W.editor_of(i) is not None], f"no editor is left open ({shell.tabs.count()} tab)")
 ok("Left out or not set up" not in W.line.text(), f"and nothing was left out ({W.line.text()[:100]})")
+_je = wb_example.join_problems(["Load table: This tool needs the add-on 'Sheets', which is not installed or is switched off (Add-ons).", "LED circuit: needs 'Circuits'.", "Plant: x"])
+ok(_je == "Load table: This tool needs the add-on 'Sheets', which is not installed or is switched off (Add-ons); LED circuit: needs 'Circuits'; Plant: x." and ".;" not in _je, f"the reasons left out are joined without '.;' ({_je[:80]})")
 
 
 def st(title):

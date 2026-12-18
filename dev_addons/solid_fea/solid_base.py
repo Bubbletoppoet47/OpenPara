@@ -587,6 +587,10 @@ class SolidBase(QWidget):
         vals = []
         for r in range(min(t.rowCount(), len(names))):
             it = t.item(r, 1)
+            kept = it.data(Qt.ItemDataRole.UserRole) if it is not None else None
+            if kept and kept[0] == it.text():                      # not typed over: keep the exact size, not the rounded text of it (switching File > Units must not change the mesh)
+                vals.append(float(kept[1]))
+                continue
             vals.append(self.parse_size(it.text() if it is not None else "", f"Element size of {names[r]}" if asm else "Element size"))
         if asm:
             return float(self.setup.get("h") or 0.0), {n: v for n, v in zip(names, vals) if v > 0}
@@ -652,6 +656,7 @@ class SolidBase(QWidget):
                     a.setBackground(QColor(int(c[0] * 255), int(c[1] * 255), int(c[2] * 255)))
                     a.setForeground(QColor(20, 20, 20))
                 b = QTableWidgetItem(format(l_out(v), ".8g") if v else f"auto ({l_out(auto):.4g})")
+                b.setData(Qt.ItemDataRole.UserRole, (b.text(), v))               # the exact size in mm that the text shows (see read_sizes)
                 b.setFlags(ro | Qt.ItemFlag.ItemIsEditable)
                 if not v:
                     b.setForeground(QColor(110, 110, 110))
@@ -1180,8 +1185,8 @@ class SolidBase(QWidget):
         extra = f" ({len(g['faces'])} with the patches)" if g.get("orig") else ""
         if g.get("bodies"):
             nf = sum(1 for f in g["faces"] if not f["interface"])
-            extra = f", {len(g['bodies'])} bodies"
-        self.geo_lbl.setText(f"{self.src.get('name') or 'part'}: {nf} faces{extra}, volume {g['volume'] * k ** 3:.5g} {L}3, size "
+            extra = f", {len(g['bodies'])} bod{'y' if len(g['bodies']) == 1 else 'ies'}"
+        self.geo_lbl.setText(f"{self.src.get('name') or 'part'}: {nf} face{'' if nf == 1 else 's'}{extra}, volume {g['volume'] * k ** 3:.5g} {L}3, size "
                              f"{(bb[1][0] - bb[0][0]) * k:.4g} x {(bb[1][1] - bb[0][1]) * k:.4g} x {(bb[1][2] - bb[0][2]) * k:.4g} {L}")
 
     def fill_faces(self):

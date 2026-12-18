@@ -1,5 +1,5 @@
-"""The Constraint Lab's Experimental mate engine (dev_addons/constraint_lab/lab_engine.py) is the robust one, and the real engine is untouched:
-every solvable pick pair of the Mate Matrix ends on the mate from every start pose (including exactly half a turn and 1.5 m away), several mates together
+"""The Constraint Lab's Experimental mate engine (dev_addons/constraint_lab/lab_engine.py) is the robust one (the real engine has the same solver since AUD-1, see
+test_asm_robust.py): every solvable pick pair of the Mate Matrix ends on the mate from every start pose (including exactly half a turn and 1.5 m away), several mates together
 (a pin in a hole, a chain, a redundant mate, a conflict) come out right, an angle between points is a plain error instead of a crash, a solve that hits
 something unexpected puts every part back, a part that was edited since the mate was made is still found (and an ambiguous one is refused), and a solve
 gives the same answer twice.  No Qt."""
@@ -10,8 +10,8 @@ import numpy as np
 from build123d import Box, Pos
 import asm_model as am, lab_engine as le, lab_matrix as lm
 
-# ---- the real engine does not have any of it
-assert not hasattr(am.Assembly, "_lm") and not hasattr(am.Assembly, "_restarts") and "MateError" in am.__dict__ and le.MateError is am.MateError
+# ---- the lab shares the real engine's error type (the real engine got the same solver in AUD-1; test_asm_robust.py holds it to the same matrix)
+assert hasattr(am.Assembly, "_lm") and hasattr(am.Assembly, "_restarts") and "MateError" in am.__dict__ and le.MateError is am.MateError
 
 # ---- the Mate Matrix: nothing solvable fails, nothing crashes
 r = lm.run(le)

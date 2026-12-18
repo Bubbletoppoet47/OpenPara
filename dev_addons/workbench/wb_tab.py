@@ -303,11 +303,16 @@ class WorkbenchTab(QWidget):
         self.file_label.setText(name + (" *" if self.project.is_dirty() else ""))
 
     def say(self, text):
+        """The line under the schematic.  The window's status bar gets the same words only while another tab is on show (a block just opened in its own tab, say): with the
+        Workbench itself in front the same sentence was on the screen twice (AUD-6; one status line per tab)."""
         self.line.setText(str(text))
         h = self.host
         if h is not None and hasattr(h, "statusBar"):
             try:
-                h.statusBar().showMessage(str(text), 8000)
+                tabs = getattr(h, "tabs", None)
+                cur = h.cur() if hasattr(h, "cur") else None
+                if cur is not self and (tabs is None or tabs.indexOf(self) >= 0):          # (not while the tab is still being built: it is not in the window yet)
+                    h.statusBar().showMessage(str(text), 8000)
             except Exception:                                # noqa: BLE001
                 pass
 

@@ -23,6 +23,7 @@ import dr_annot as A
 import dr_fraction as F
 import dr_panels as PN
 import dr_tab as T
+import layoutprobe
 import unitctl
 
 T.DrawingTab.ASK_SHEET = False
@@ -222,8 +223,8 @@ print("picture:", shot)
 out.resize(260, 700)
 settle()
 page = out.details.widget(4)
-ok(page.horizontalScrollBar().maximum() == 0, "in a narrow panel the page has no sideways scroll")
-ok(box.width() <= page.viewport().width(), f"the section fits the width of the panel ({box.width()} <= {page.viewport().width()})")
+ok(page.horizontalScrollBar().maximum() == 0, "in a narrow panel the page has no sideways scroll (" + layoutprobe.report(page.widget(), 150) + ")")
+ok(box.width() <= page.viewport().width(), f"the section fits the width of the panel ({box.width()} <= {page.viewport().width()}; page asks {page.widget().minimumSizeHint().width()})")
 
 t.close()
 print("\nALL OK" if not FAILS else f"\n{len(FAILS)} FAILED")

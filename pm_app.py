@@ -14,12 +14,13 @@ import sys
 import traceback
 
 import numpy as np
-from PyQt6.QtCore import QSettings, QSize, Qt, QTimer
+from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QBrush, QColor, QKeySequence
 from PyQt6.QtWidgets import (QAbstractItemView, QWidgetAction, QApplication, QFrame, QTabWidget, QToolButton, QCheckBox, QComboBox, QDockWidget, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget,
                              QInputDialog, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QToolBar,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+import paths
 import ext
 import ui_kit
 import pm_model as pm
@@ -69,7 +70,7 @@ ICON = {"sketch": "✎", "extrude": "▣", "cut": "▢", "fillet": "◜", "chamf
         "revolve": "◔", "revolve_cut": "◒", "partgen": "⚙", "imported": "⇩", "sweep": "⥁", "sweep_cut": "⥀", "loft": "⏢", "loft_cut": "⏥", "pattern": "☷", "mirror": "⧓", "refplane": "▱", "refaxis": "⁞", "refpoint": "·"}
 
 
-class MainWindow(QMainWindow):
+class MainWindow(view3d.FitWhenSized, QMainWindow):
     def __init__(self, path=None):
         super().__init__()
         self.doc = pm.Document()
@@ -85,7 +86,7 @@ class MainWindow(QMainWindow):
         self.measuring = False
         self.meas_items, self.meas_segs, self.meas_sig = [], [], None
         self.measure_panel = self.mass_dialog = self.section_dialog = None
-        qs = QSettings("GenParametricDesigner", "Modeller")
+        qs = paths.qsettings()
         self.vis = {k: qs.value("show_" + k, "1") in ("1", 1, True, "true") for k in ("planes", "origin", "refgeo", "sketches", "dims", "edges")}
         self.plane_show = {"Front": True, "Top": True, "Right": True}
         self.show_origin_item = True
@@ -157,7 +158,7 @@ class MainWindow(QMainWindow):
             ("chamfer", "◿", "Chamfer", "Bevel edges: press, then click edges", lambda: self.command("chamfer")),
             ("menu_cmd", "☷", "Linear\nPattern", "Repeat features in a line or around an axis", [
                 ("Linear Pattern", lambda: self.command("pattern_linear")), ("Circular Pattern", lambda: self.command("pattern_circular"))]),
-            (None, "◫", "Shell", "", None), ("mirror", "⧓", "Mirror", "Mirror features about a plane or a flat face", lambda: self.command("mirror")),
+            ("mirror", "⧓", "Mirror", "Mirror features about a plane or a flat face", lambda: self.command("mirror")),
             "|",
             ("menu_cmd", "▱", "Reference\nGeometry", "Planes, axes and points to sketch on, mirror about or mate to", [
                 ("Plane", lambda: self.command("refplane")), ("Axis", lambda: self.command("refaxis")), ("Point", lambda: self.command("refpoint"))]),
@@ -425,9 +426,10 @@ class MainWindow(QMainWindow):
                 b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             b.setToolTip(tip or text.replace("\n", " "))
             b.setAutoRaise(True)
-            b.setMinimumWidth(66)
-            b.setMinimumHeight(70)
             b.setStyleSheet("QToolButton{font-size:11px; padding:2px;} QToolButton:disabled{color:#a0a0a0;}")
+            b.ensurePolished()
+            b.setMinimumWidth(ui_kit.label_width(b, text))                        # the longest line of the label fits: never "Cons...tion"
+            b.setMinimumHeight(70)
             if key in ("menu", "menu_cmd"):
                 self.make_menu(b, key, glyph, text, fn)
                 lay.addWidget(b)
@@ -2052,7 +2054,7 @@ class MainWindow(QMainWindow):
 
     def set_show(self, key, on):
         self.vis[key] = bool(on)
-        QSettings("GenParametricDesigner", "Modeller").setValue("show_" + key, "1" if on else "0")
+        paths.qsettings().setValue("show_" + key, "1" if on else "0")
         self.refresh_tree()
         self.draw()
 
@@ -2165,35 +2167,9 @@ class MainWindow(QMainWindow):
             pl.reset_camera()
             pl.render()
             return
-        cam = pl.camera
-        lo, hi = np.array(b[0::2], float), np.array(b[1::2], float)
-        c = (lo + hi) / 2
-        half = (hi - lo) / 2
-        corners = c + np.array([[sx * half[0], sy * half[1], sz * half[2]] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)])
-        d = np.array(cam.GetFocalPoint()) - np.array(cam.GetPosition())
-        d = d / max(float(np.linalg.norm(d)), 1e-12)
-        up = np.array(cam.GetViewUp(), float)
-        right = np.cross(d, up)
-        if float(np.linalg.norm(right)) < 1e-9:
-            right = np.cross(d, np.array([0.0, 0.0, 1.0]) if abs(d[2]) < 0.9 else np.array([0.0, 1.0, 0.0]))
-        right = right / np.linalg.norm(right)
-        up = np.cross(right, d)
-        rel = corners - c
-        w_, h_, z_ = np.abs(rel @ right), np.abs(rel @ up), rel @ d
-        W, H = max(1.0, float(pl.width())), max(1.0, float(pl.height()))
-        aspect = W / H
-        margin = 1.08
-        if cam.GetParallelProjection():
-            cam.SetParallelScale(max(float(h_.max()), float(w_.max()) / aspect, 1e-6) * margin)
-            dist = max(float(np.linalg.norm(np.array(cam.GetFocalPoint()) - np.array(cam.GetPosition()))), 2.0 * float(np.linalg.norm(hi - lo)), 1.0)
-        else:
-            th = math.tan(math.radians(cam.GetViewAngle()) / 2)
-            dist = float(np.max(np.maximum(h_ / th, w_ / (th * aspect)) - z_)) * margin
-            dist = max(dist, 1e-3)
-        cam.SetFocalPoint(*c)
-        cam.SetPosition(*(c - d * dist))
-        pl.renderer.reset_camera_clipping_range()
+        view3d.fit_box(pl, b[0::2], b[1::2])
         pl.render()
+        self.note_fit()
 
     def zoom_fit(self):
         self.fit_view()
@@ -2225,6 +2201,7 @@ class MainWindow(QMainWindow):
         except Exception:
             ol.clear()
 
+    @view3d.one_draw                                          # drawn once at the end, not after every piece (AUD-2)
     def draw(self, fit=False):
         pl = self.plotter
         if pl is None:
@@ -2370,6 +2347,7 @@ class MainWindow(QMainWindow):
         else:
             pl.camera_position = "iso"
             pl.reset_camera()
+            self.fit_view()                                    # opened or asked to fit: the part fills the view, not the planes and axes round it (AUD-8)
         if self.ed is not None and self.ed.active:
             self.ed.redraw()
         else:

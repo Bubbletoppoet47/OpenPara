@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import urllib.request
 import zipfile
@@ -149,11 +150,31 @@ def _read_state():
     return {"removed": []}
 
 
+_MEMO = {}                    # {name: (key, time, value)}: what the questions asked again and again (every tab title, every Visualize keystroke) cost without it was 30 ms a tab
+MEMO_SECONDS = 2.0
+
+
+def _memo(name, key, make):
+    """make() the first time and again when `key` changed or MEMO_SECONDS have passed; invalidate() forgets everything (an install, a removal, a change of the state)."""
+    hit = _MEMO.get(name)
+    now = time.monotonic()
+    if hit is not None and hit[0] == key and now - hit[1] < MEMO_SECONDS:
+        return hit[2]
+    val = make()
+    _MEMO[name] = (key, now, val)
+    return val
+
+
+def invalidate():
+    _MEMO.clear()
+
+
 def _write_state(s):
     tmp = state_file() + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(s, f, indent=1)
     os.replace(tmp, state_file())
+    invalidate()
 
 
 def _vkey(v):
@@ -205,7 +226,7 @@ def dev_ids():
     d = dev_dir()
     if not d:
         return []
-    return [n for n in sorted(os.listdir(d)) if n not in RETIRED and _manifest(os.path.join(d, n)) is not None]
+    return list(_memo("dev_ids", d, lambda: [n for n in sorted(os.listdir(d)) if n not in RETIRED and _manifest(os.path.join(d, n)) is not None]))
 
 
 def is_dev(aid):
@@ -409,6 +430,7 @@ def _clean_leftovers():
 
 
 def activate():
+    invalidate()
     if channel.safe_start():                             # "Start safely": no add-on code is imported in this run
         return
     sh = channel.shared_dir()                            # code the playground's dev add-ons share
@@ -421,6 +443,7 @@ def activate():
                 if os.path.isdir(q) and q not in sys.path:
                     sys.path.insert(0, q)
     importlib.invalidate_caches()
+    invalidate()
 
 
 def outdated():
@@ -517,14 +540,16 @@ def adds(aid):
 
 def tab_kinds():
     """{kind: spec} of the document tabs the active add-ons offer (their manifest "tabs"); spec has aid, label, short, module, factory, file_types ..."""
-    out = {}
-    for aid in known():
-        m = installed_manifest(aid) if is_active(aid) else None
-        for t in (m or {}).get("tabs", []):
-            if t.get("in_program") is False:                       # a tab that only the playground's own window needs (the program has Part / Assembly itself)
-                continue
-            out[t["kind"]] = dict(t, aid=aid)
-    return out
+    def make():
+        out = {}
+        for aid in known():
+            m = installed_manifest(aid) if is_active(aid) else None
+            for t in (m or {}).get("tabs", []):
+                if t.get("in_program") is False:                   # a tab that only the playground's own window needs (the program has Part / Assembly itself)
+                    continue
+                out[t["kind"]] = dict(t, aid=aid)
+        return out
+    return {k: dict(v) for k, v in _memo("tab_kinds", (dev_dir(), addons_dir(), tuple(sys.path), channel.safe_start()), make).items()}
 
 
 def lives_in_workbench(kind):
@@ -770,6 +795,7 @@ def _unload(aid):
         if f and os.path.realpath(f).startswith(p + os.sep):
             sys.modules.pop(n, None)
     importlib.invalidate_caches()
+    invalidate()
 
 
 def uninstall(aid):

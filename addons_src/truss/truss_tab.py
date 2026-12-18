@@ -13,6 +13,7 @@ import profile_lib as plib
 import truss_core as tc
 import ui_kit
 import unitctl
+import view3d
 
 try:
     import navview                           # the part window's mouse in a plain pyvista view (it is in the program folder, next to ui_kit)
@@ -150,6 +151,7 @@ class View3D(QWidget):
             except Exception:
                 pass
 
+    @view3d.one_draw                                         # drawn once at the end, not after every member (AUD-2)
     def show_shapes(self, items, fit=True, overlays=None):
         """items: [(build123d shape, (r, g, b), opacity)]"""
         if self.plotter is None:

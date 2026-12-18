@@ -24,6 +24,7 @@ import dr_model as M
 import dr_panels as PN
 import dr_render as R
 import dr_tab as T
+import layoutprobe
 import unitctl
 
 T.DrawingTab.ASK_SHEET = False
@@ -334,7 +335,7 @@ shot = os.path.join(tmp, "convert_details.png")
 out.details.grab().save(shot)
 ok(os.path.getsize(shot) > 2000, "the Details page of a converted dimension can be drawn")
 page = out.details.widget(4)
-ok(page.horizontalScrollBar().maximum() == 0, "in a narrow panel the page still has no sideways scroll")
+ok(page.horizontalScrollBar().maximum() == 0, "in a narrow panel the page still has no sideways scroll (" + layoutprobe.report(page.widget(), 150) + ")")
 cv.set_selected_annot(None)
 t.set_dim(ex_h, frac=None)
 n_before = len(t.d.dims)

@@ -23,6 +23,7 @@ import dr_annot as A
 import dr_fraction as F
 import dr_panels as PN
 import dr_tab as T
+import layoutprobe
 import unitctl
 
 T.DrawingTab.ASK_SHEET = False
@@ -255,7 +256,7 @@ out.details.grab().save(shot)
 ok(os.path.getsize(shot) > 2000, "the Details page with an estimate can be drawn")
 print("picture:", shot)
 page = out.details.widget(4)
-ok(page.horizontalScrollBar().maximum() == 0, "in a narrow panel the page still has no sideways scroll")
+ok(page.horizontalScrollBar().maximum() == 0, "in a narrow panel the page still has no sideways scroll (" + layoutprobe.report(page.widget(), 150) + ")")
 
 # ---------------------------------------------------------------------------------------------------------------------------- the file
 t.set_dim(bt_h, est={"step": 8, "side": "upper"})

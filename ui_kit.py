@@ -405,14 +405,14 @@ def hline():
 # ---------------------------------------------------------------------------------------------- steps: a ribbon on top, one panel at a time
 RIBBON_QSS = ("QToolButton { font-size:11px; padding:2px; border:1px solid transparent; border-radius:3px; }"
               "QToolButton:hover { background:#e6efff; } QToolButton:disabled { color:#a0a0a0; }"
-              "QToolButton:checked { background:#cfe3fb; border:1px solid #6aa0e0; }")
+              "QToolButton:checked { background:#e8eef8; border:1px solid transparent; }")      # the step you are on: a faint tint
 MODE_QSS = (f"QToolButton:checked {{ background:{TEAL}; color:white; border:1px solid {TEAL}; }}"
             "QToolButton:hover:!checked { background:#d8eef0; }")                      # a mode button lit: teal like the big action buttons
 MARKS = {"check": ("\u2713", GOOD), "bolt": ("\u26a1", WARN), "ask": ("?", BAD)}      # ready / needs a look / something is missing
 
 
 class StepButton(QToolButton):
-    """One step of a ribbon: an icon over its name, a small number top left and, when there is one, a small mark top right."""
+    """One step of a ribbon: an icon over its name and, when there is one, a small mark top right.  The step you are on has a faint tint.  (`number` is kept for old callers; steps are not numbered on the ribbon.)"""
 
     def __init__(self, key, text, number=None, icon=None, tip=""):
         super().__init__()
@@ -433,17 +433,14 @@ class StepButton(QToolButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         f = QFont(self.font())
-        f.setPixelSize(10)
+        f.setPixelSize(9)
         f.setBold(True)
         p.setFont(f)
-        if self.number not in (None, ""):
-            p.setPen(QColor(MUTED if self.isEnabled() else FAINT))
-            p.drawText(QRectF(5, 2, 20, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, str(self.number))
         if self.mark in MARKS:
             ch, col = MARKS[self.mark]
             p.setBrush(QColor(col))
             p.setPen(Qt.PenStyle.NoPen)
-            r = QRectF(self.width() - 18, 3, 14, 14)
+            r = QRectF(self.width() - 15, 4, 11, 11)
             p.drawEllipse(r)
             p.setPen(QColor("#ffffff"))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, ch)
@@ -451,8 +448,8 @@ class StepButton(QToolButton):
 
 class StepRibbon(QFrame):
     """The ribbon of a piece of work: its steps left to right in the order they are done, each a button (icon over its name; look of the Part
-    window's ribbon).  Exactly one is lit; `picked(key)` is sent when the user chooses one.  A small arrow between two steps says "then"
-    (StepRibbon(arrows=False): none; with no `number` given a step has no number either).
+    window's ribbon).  Exactly one is lit; `picked(key)` is sent when the user chooses one.  No arrows and no numbers between or on the steps
+    (the order is the order left to right); StepRibbon(arrows=True) brings the small "then" arrows back.
 
         add(key, text, icon=None, tip="", number=None)      set_mark(key, "check" | "bolt" | "ask" | None)
         select(key)   current()   keys()   button(key)      set_step_visible(key, on)   set_step_enabled(key, on)   clear()
@@ -462,7 +459,7 @@ class StepRibbon(QFrame):
     picked = pyqtSignal(str)
     moded = pyqtSignal(str)
 
-    def __init__(self, parent=None, arrows=True):
+    def __init__(self, parent=None, arrows=False):
         super().__init__(parent)
         self.arrows_on, self.modes = arrows, {}
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -553,7 +550,7 @@ class StepRibbon(QFrame):
 
 
 class StepPage(QWidget):
-    """The panel of one step: its name (with its number) and a line on what it is for, then a form (.form, a QFormLayout; or add to .lay)."""
+    """The panel of one step: its name and a line on what it is for, then a form (.form, a QFormLayout; or add to .lay)."""
 
     def __init__(self, title, number=None, intro=""):
         super().__init__()
@@ -561,7 +558,7 @@ class StepPage(QWidget):
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(10, 8, 8, 8)
         self.lay.setSpacing(6)
-        self.head = QLabel(f"{number}   {title}" if number not in (None, "") else title)
+        self.head = QLabel(title)
         self.head.setStyleSheet(f"color:{INK}; font-size:14px; font-weight:700;")
         self.lay.addWidget(self.head)
         if intro:
@@ -897,7 +894,57 @@ class QuickBlock(QWidget):
             self.light.setVisible(bool(shows()))                              # (a tab with no light of its own: no light in the window's block)
 
 
-class BlockRibbon(QTabWidget):
+def label_width(button, text):
+    """The width a ribbon button needs for its longest label line (so a label is never elided: "Cons...tion"); never below the usual 66 px."""
+    return max(66, max((button.fontMetrics().horizontalAdvance(t) for t in (text or "").split("\n")), default=0) + 8)
+
+
+class FitRibbon(QTabWidget):
+    """A ribbon (tabs under big buttons) whose page may be wider than the window.  The page then has a scroll bar under its buttons; it used to take its room from them,
+    so the second line of every label was cut off (the Part's Sketch page is about 1560 px wide: a 1366 or 1536 px screen).  The ribbon is taller by the bar while ANY of its
+    pages needs one, and keeps its height otherwise (AUD-4).  The height follows the window's width only, never the page on show: a ribbon whose height changed with its
+    page made the view under it jump by a few pixels at every click on a tab (and a drag that was under way moved).  The window gives the height with setFixedHeight as before."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.base_h = None
+        self.currentChanged.connect(lambda _i: QTimer.singleShot(0, self.fit_height))
+
+    def setFixedHeight(self, h):
+        self.base_h = h
+        super().setFixedHeight(h)
+
+    def needs_bar(self):
+        """True when one of the pages is wider than the room it has (what its own minimum size says, so a page not on show counts too)."""
+        cur = self.currentWidget()
+        vp = self.width() - 2                                      # (the room of a page; its own viewport is not laid out yet when the window is first shown)
+        for i in range(self.count()):
+            pg = self.widget(i)
+            inner = pg.widget() if hasattr(pg, "widget") else None
+            if inner is not None and inner.minimumSizeHint().width() > vp:
+                return True
+        sb = cur.horizontalScrollBar() if hasattr(cur, "horizontalScrollBar") else None
+        return bool(sb is not None and sb.maximum() > 0)
+
+    def fit_height(self):
+        if self.base_h is None:
+            return
+        cur = self.currentWidget()
+        sb = cur.horizontalScrollBar() if hasattr(cur, "horizontalScrollBar") else None
+        extra = (sb.sizeHint().height() if sb is not None else 14) if self.needs_bar() else 0
+        if self.height() != self.base_h + extra:
+            super().setFixedHeight(self.base_h + extra)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.fit_height()                                          # (at once: the height is settled before the first paint, so the view under the ribbon does not move afterwards)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self.fit_height()
+
+
+class BlockRibbon(FitRibbon):
     """A ribbon with a QuickBlock over the left of its pages: the same block, in the same place, on every tab; the tab row stays full width under it.  Everything a QTabWidget does still works
     (addTab, setCurrentIndex ...), so the windows that drive their ribbon keep their calls; the pages leave BLOCK_W free at their left (ribbon_page(lead=...))."""
 

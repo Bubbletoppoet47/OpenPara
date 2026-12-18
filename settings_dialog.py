@@ -207,8 +207,8 @@ class DimPreview(Preview):
 
 # ------------------------------------------------------------------------------------------------------------ the inputs
 HINTS = {
-    "autosave_s": "How often a tab with AutoSave on is looked at; a tab with unsaved changes is written then. Type minutes:seconds, for example 5:00 (not under 0:05).",
-    "cores": "Auto, or the number of cores OpenPara may use. Calculations (FEA, CFD, meshing, studies) use one less, so the window stays responsive.",
+    "autosave_s": "How often tabs with AutoSave on are saved, if changed. Min:sec, from 0:05.",
+    "cores": "Auto, or the cores OpenPara may use; calculations use one less.",
     "edge_gap": "Largest gap between a drawn line and the true curve.",
     "surf_gap": "Largest gap between shaded facets and the true surface.",
     "line_px": "Thickness of outlines.",
@@ -218,7 +218,7 @@ HINTS = {
     "part_color": "The colour parts are drawn in. A colour set on a part or component wins.",
     "hover_color": "Outline of what is under the cursor, and the mark of selected edges and points.",
     "select_color": "The fill of a selected face, or of every face of a selected body.",
-    "pivot_color": "The corner, edge, face or body the view turns about, drawn while the middle button is down.",
+    "pivot_color": "What the view turns about, shown while the middle button is down.",
     "snap_px": "Distance at which a new sketch point snaps.",
     "pick_px": "Distance at which a click selects a sketch item.",
     "zoom_pct": "How much one notch of the mouse wheel zooms, in every view. Lower is gentler.",

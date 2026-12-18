@@ -20,6 +20,7 @@ pyvistaqt.rwi.QVTKRenderWindowInteractor.paintEvent = lambda self, ev: None
 for n in ("information", "warning", "critical"):
     setattr(QMessageBox, n, staticmethod(lambda *a, **k: print("BOX", a[2])))
 import addons, ext, gpd_app, ui_kit
+import layoutprobe
 Shell = type("Shell", (*ext.SHELL_MIXINS, gpd_app.AppShell), {}) if ext.SHELL_MIXINS else gpd_app.AppShell
 sh = Shell(); sh.resize(1500, 900); sh.show()
 
@@ -45,7 +46,7 @@ for kind, titles, primary in (("tet", ["Geometry", "Mesh", "Material", "Supports
     assert all(isinstance(s, ui_kit.StepPage) for s in w.sections), "the steps are pages of a ribbon"
     assert isinstance(w.ribbon, ui_kit.StepRibbon) and w.ribbon.keys() == [s.title.lower() for s in w.sections], w.ribbon.keys()
     assert not [g for g in w.panel.findChildren(QGroupBox) if g.title()[:2] in ("1.", "2.", "3.", "4.", "5.", "6.")], "no grey group boxes for the steps"
-    assert fits(w), (kind, w.panel_scroll.viewport().width(), w.panel.minimumSizeHint().width())
+    assert fits(w), (kind, w.panel_scroll.viewport().width(), w.panel.minimumSizeHint().width(), layoutprobe.report(w.panel, 300))
     assert w.top_bar.isVisible() and w.menuBar().isHidden() and w.bar_lbl.text() == "Nothing loaded yet"
     styled = {b.text() for b in w.panel.findChildren(QPushButton) if "font-weight:600" in b.styleSheet()}
     assert primary <= styled, (kind, styled)

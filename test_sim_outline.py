@@ -126,7 +126,7 @@ for name, w in (("2D FEA", fea), ("1D FEA", beam), ("2D CFD", cfd)):
         ol.select(k)
         settle()
         shown = [x.title for x in w.sections if x.isVisibleTo(w)]
-        ok(shown == [k] and ol.head.text() == f"{ol.nodes[k]['number']}   {k}" and rb.current() == k and rb.button(k).isChecked(), f"{name}: choosing {k} shows its page only ({shown})")
+        ok(shown == [k] and ol.head.text() == k and rb.current() == k and rb.button(k).isChecked(), f"{name}: choosing {k} shows its page only ({shown})")
         ok([x for x in WANT[name] if rb.button(x).isChecked()] == [k], f"{name}: and lights its button only")
     no_hand_holding(w)
     sp = w.findChildren(QSplitter)

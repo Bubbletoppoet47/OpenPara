@@ -140,7 +140,7 @@ img = cv.grab().toImage()
 def dark(x, y, im=None):
     im = im or img
     c = at(x, y)
-    return min(QColor(im.pixel(c.x() + dx, c.y() + dy)).lightness() for dx in (-1, 0, 1) for dy in (-1, 0, 1)) < 140
+    return min(QColor(im.pixel(c.x() + dx, c.y() + dy)).lightness() for dx in (-1, 0, 1) for dy in (-1, 0, 1)) < 175      # (a 0.5 mm line falling between two pixels gives about 150 on each)
 
 
 light = lambda x, y: QColor(img.pixel(at(x, y))).lightness() > 240

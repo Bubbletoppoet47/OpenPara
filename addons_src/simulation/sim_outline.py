@@ -373,7 +373,7 @@ class StepColumn(QWidget):
         self.note.setVisible(handed)
         if handed:
             self.note.setText(tag.get("note") or "")
-        self.head.setText(f"{self.nodes[key]['number']}   {key}")
+        self.head.setText(key)
         self._fill_rows(tag)
         self.holder.adjustSize()
         if tag is not None and callable(tag.get("select")):

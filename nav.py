@@ -18,8 +18,9 @@ import math
 import time
 
 import numpy as np
-from PyQt6.QtCore import QEvent, QObject, QSettings, Qt
+from PyQt6.QtCore import QEvent, QObject, Qt
 
+import paths
 import navpivot
 
 try:
@@ -368,13 +369,13 @@ class NavHook(QObject):
         self.moved = False
         self.press_pos = None
         self.left_press = None               # where a left press went down while the app wants plain left clicks (app.click_pick)
-        s = QSettings("GenParametricDesigner", "Modeller")
+        s = paths.qsettings()
         try:
             self.wheel_sign = -1 if s.value("flip_zoom", "0") in ("1", 1, True, "true") else 1
         except Exception:
             self.wheel_sign = 1
         # the wheel as asked: rolling toward you zooms in  ->  sign for angleDelta().y() < 0 is zoom in
-        self.lock = lock and QSettings("GenParametricDesigner", "Modeller").value("lock_view", "0") in ("1", 1, True, "true")   # Show > Lock view
+        self.lock = lock and paths.qsettings().value("lock_view", "0") in ("1", 1, True, "true")   # Show > Lock view
         self.cube = None
         self.pivot = None                    # the navpivot.Feature the view is turning about while the middle button is down (None: the view's centre)
         self._hit = None                     # (x, y, time, point): the surface point of the last zoom, reused while the cursor stays put
@@ -412,7 +413,7 @@ class NavHook(QObject):
     def set_lock(self, on):
         """Lock view: a plain middle-button drag pans (instead of rotating), so sketching does not need Ctrl held down."""
         self.lock = bool(on)
-        QSettings("GenParametricDesigner", "Modeller").setValue("lock_view", "1" if on else "0")
+        paths.qsettings().setValue("lock_view", "1" if on else "0")
 
     @staticmethod
     def wheel_step():
@@ -425,7 +426,7 @@ class NavHook(QObject):
 
     def flip_zoom(self, flipped):
         self.wheel_sign = -1 if flipped else 1
-        QSettings("GenParametricDesigner", "Modeller").setValue("flip_zoom", "1" if flipped else "0")
+        paths.qsettings().setValue("flip_zoom", "1" if flipped else "0")
 
     # ------------------------------------------------------------------ camera moves
     def xy(self, obj, ev):

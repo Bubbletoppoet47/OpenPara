@@ -279,11 +279,11 @@ head = open(png, "rb").read(33)
 ok(head[25] == 6, "colour type 6: RGBA")
 
 # ================================================================ 8. the ribbon of the steps
-rib = ui_kit.StepRibbon(); got = []
+rib = ui_kit.StepRibbon(arrows=True); got = []
 rib.picked.connect(got.append)
 for i, k in enumerate("abc", 1):
     rib.add(k, k.upper(), None, "tip " + k, i)
-ok(rib.keys() == ["a", "b", "c"] and rib.current() is None and len(rib.arrows) == 2, "an arrow between steps")
+ok(rib.keys() == ["a", "b", "c"] and rib.current() is None and len(rib.arrows) == 2, "an arrow between steps when asked for (arrows=True)")
 rib.button("b").click()
 ok(got == ["b"] and rib.current() == "b" and rib.button("b").isChecked() and not rib.button("a").isChecked())
 rib.select("c", emit=False)

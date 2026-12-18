@@ -1,0 +1,535 @@
+{
+ "version": 1,
+ "components": [
+  {
+   "id": "C1",
+   "name": "Plate<1>",
+   "base": "Plate",
+   "path": "embedded:P1/Plate.gpd",
+   "pos": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rv": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "fixed": true,
+   "hidden": false
+  },
+  {
+   "id": "C2",
+   "name": "Block<1>",
+   "base": "Block",
+   "path": "embedded:P2/Block.gpd",
+   "pos": [
+    21.999999999999094,
+    8.999999999999345,
+    12.000000000000002
+   ],
+   "rv": [
+    -1.220035857389427e-13,
+    1.683779988360973e-13,
+    8.316473199872217e-20
+   ],
+   "fixed": false,
+   "hidden": false
+  },
+  {
+   "id": "C3",
+   "name": "Pin<1>",
+   "base": "Pin",
+   "path": "embedded:P3/Pin.gpd",
+   "pos": [
+    30.0,
+    15.0,
+    6.763910219658537e-19
+   ],
+   "rv": [
+    -3.7180422725228335e-22,
+    -7.433404026751124e-22,
+    5.4845014562507225e-08
+   ],
+   "fixed": false,
+   "hidden": false
+  }
+ ],
+ "mates": [
+  {
+   "id": "M1",
+   "type": "coincident",
+   "refs": [
+    {
+     "c": "C1",
+     "k": "face",
+     "r": {
+      "c": [
+       -4.440892098500626e-16,
+       1.2515185412440708e-16,
+       12.000000000000002
+      ],
+      "g": "PLANE",
+      "n": [
+       0.0,
+       0.0,
+       1.0
+      ]
+     }
+    },
+    {
+     "c": "C2",
+     "k": "face",
+     "r": {
+      "c": [
+       -3.469446951953615e-17,
+       1.332267629550188e-16,
+       0.0
+      ],
+      "g": "PLANE",
+      "n": [
+       -0.0,
+       -0.0,
+       -1.0
+      ]
+     }
+    }
+   ],
+   "suppressed": false,
+   "al": "opposed"
+  },
+  {
+   "id": "M2",
+   "type": "distance",
+   "refs": [
+    {
+     "c": "C1",
+     "k": "face",
+     "r": {
+      "c": [
+       40.0,
+       -4.440892098500626e-16,
+       6.0
+      ],
+      "g": "PLANE",
+      "n": [
+       1.0,
+       -0.0,
+       -0.0
+      ]
+     }
+    },
+    {
+     "c": "C2",
+     "k": "face",
+     "r": {
+      "c": [
+       10.0,
+       -1.387778780781446e-17,
+       5.0
+      ],
+      "g": "PLANE",
+      "n": [
+       1.0,
+       -0.0,
+       -0.0
+      ]
+     }
+    }
+   ],
+   "suppressed": false,
+   "value": 8.0,
+   "al": "aligned",
+   "sgn": -1.0
+  },
+  {
+   "id": "M3",
+   "type": "distance",
+   "refs": [
+    {
+     "c": "C1",
+     "k": "face",
+     "r": {
+      "c": [
+       5.551115123125784e-17,
+       25.0,
+       5.999999999999999
+      ],
+      "g": "PLANE",
+      "n": [
+       -0.0,
+       1.0,
+       -0.0
+      ]
+     }
+    },
+    {
+     "c": "C2",
+     "k": "face",
+     "r": {
+      "c": [
+       1.387778780781446e-17,
+       10.0,
+       5.0
+      ],
+      "g": "PLANE",
+      "n": [
+       -0.0,
+       1.0,
+       -0.0
+      ]
+     }
+    }
+   ],
+   "suppressed": false,
+   "value": 6.0,
+   "al": "aligned",
+   "sgn": -1.0
+  },
+  {
+   "id": "M4",
+   "type": "concentric",
+   "refs": [
+    {
+     "c": "C1",
+     "k": "face",
+     "r": {
+      "c": [
+       27.0,
+       15.0,
+       4.500000000000001
+      ],
+      "g": "CYLINDER",
+      "n": null
+     }
+    },
+    {
+     "c": "C3",
+     "k": "face",
+     "r": {
+      "c": [
+       -3.0,
+       3.6739403974420594e-16,
+       10.0
+      ],
+      "g": "CYLINDER",
+      "n": null
+     }
+    }
+   ],
+   "suppressed": false
+  },
+  {
+   "id": "M5",
+   "type": "coincident",
+   "refs": [
+    {
+     "c": "C1",
+     "k": "face",
+     "r": {
+      "c": [
+       -1.1102230246251565e-15,
+       4.533548011871758e-16,
+       0.0
+      ],
+      "g": "PLANE",
+      "n": [
+       -0.0,
+       -0.0,
+       -1.0
+      ]
+     }
+    },
+    {
+     "c": "C3",
+     "k": "face",
+     "r": {
+      "c": [
+       0.0,
+       -1.5496863052059478e-16,
+       0.0
+      ],
+      "g": "PLANE",
+      "n": [
+       -0.0,
+       -0.0,
+       -1.0
+      ]
+     }
+    }
+   ],
+   "suppressed": false,
+   "al": "aligned"
+  }
+ ],
+ "counter": {
+  "C": 3,
+  "M": 5
+ },
+ "patterns": [],
+ "params": {},
+ "kinds": {},
+ "exprs": {},
+ "cfg": {
+  "active": "Default",
+  "names": [
+   "Default"
+  ],
+  "cols": [],
+  "cells": {
+   "Default": {}
+  }
+ },
+ "refs": [],
+ "world_show": {
+  "Front": true,
+  "Top": true,
+  "Right": true,
+  "origin": true
+ },
+ "sims": [],
+ "renders": [],
+ "parts": {
+  "P1": {
+   "kind": "part",
+   "name": "Plate",
+   "doc": {
+    "version": 1,
+    "params": {},
+    "kinds": {},
+    "features": [
+     {
+      "id": "F1",
+      "name": "Sketch1",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+       "base": "Top"
+      },
+      "model": "{\"pts\": {\"0\": [0.0, 0.0], \"1\": [-40.0, -25.0], \"2\": [40.0, -25.0], \"3\": [40.0, 25.0], \"4\": [-40.0, 25.0]}, \"lns\": {\"5\": [1, 2], \"6\": [2, 3], \"7\": [3, 4], \"8\": [4, 1]}, \"cis\": {}, \"ars\": {}, \"sps\": {}, \"cons\": [{\"id\": 0, \"type\": \"fixed\", \"refs\": [[\"pt\", 0]], \"xy\": [0.0, 0.0], \"origin\": true}, {\"id\": 1, \"type\": \"horizontal\", \"refs\": [[\"ln\", 5]], \"auto\": true}, {\"id\": 2, \"type\": \"horizontal\", \"refs\": [[\"ln\", 7]], \"auto\": true}, {\"id\": 3, \"type\": \"vertical\", \"refs\": [[\"ln\", 6]], \"auto\": true}, {\"id\": 4, \"type\": \"vertical\", \"refs\": [[\"ln\", 8]], \"auto\": true}], \"nid\": 9, \"ncon\": 5, \"ndim\": 1, \"params\": {}, \"configs\": [\"Config 1\"], \"active\": 0, \"constr\": [], \"lock_pts\": {}, \"lock_cis\": {}, \"unit\": \"Metric (mm, kg, N, s, MPa)\", \"insts\": {}, \"p3\": {}, \"ext\": []}"
+     },
+     {
+      "id": "F2",
+      "name": "Boss-Extrude1",
+      "kind": "extrude",
+      "suppressed": false,
+      "sketch": "F1",
+      "depth": "12.0",
+      "end1": "blind"
+     },
+     {
+      "id": "F3",
+      "name": "Sketch2",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+       "base": "Top"
+      },
+      "model": "{\"pts\": {\"0\": [0.0, 0.0], \"1\": [-30.0, -15.0], \"3\": [-30.0, 15.0], \"5\": [30.0, -15.0], \"7\": [30.0, 15.0]}, \"lns\": {}, \"cis\": {\"2\": {\"c\": 1, \"r\": 3.0}, \"4\": {\"c\": 3, \"r\": 3.0}, \"6\": {\"c\": 5, \"r\": 3.0}, \"8\": {\"c\": 7, \"r\": 3.0}}, \"ars\": {}, \"sps\": {}, \"cons\": [{\"id\": 0, \"type\": \"fixed\", \"refs\": [[\"pt\", 0]], \"xy\": [0.0, 0.0], \"origin\": true}], \"nid\": 9, \"ncon\": 1, \"ndim\": 1, \"params\": {}, \"configs\": [\"Config 1\"], \"active\": 0, \"constr\": [], \"lock_pts\": {}, \"lock_cis\": {}, \"unit\": \"Metric (mm, kg, N, s, MPa)\", \"insts\": {}, \"p3\": {}, \"ext\": []}"
+     },
+     {
+      "id": "F4",
+      "name": "Cut-Extrude1",
+      "kind": "cut",
+      "suppressed": false,
+      "sketch": "F3",
+      "end1": "through",
+      "dir": 1
+     },
+     {
+      "id": "F5",
+      "name": "Sketch3",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+       "face": {
+        "c": [
+         -1.1102230246251565e-15,
+         4.533548011871758e-16,
+         12.000000000000002
+        ],
+        "n": [
+         0.0,
+         0.0,
+         1.0
+        ]
+       }
+      },
+      "model": "{\"pts\": {\"0\": [0.0, 0.0], \"1\": [-30.0, -15.0], \"3\": [-30.0, 15.0], \"5\": [30.0, -15.0], \"7\": [30.0, 15.0]}, \"lns\": {}, \"cis\": {\"2\": {\"c\": 1, \"r\": 5.399999999999999}, \"4\": {\"c\": 3, \"r\": 5.399999999999999}, \"6\": {\"c\": 5, \"r\": 5.399999999999999}, \"8\": {\"c\": 7, \"r\": 5.399999999999999}}, \"ars\": {}, \"sps\": {}, \"cons\": [{\"id\": 0, \"type\": \"fixed\", \"refs\": [[\"pt\", 0]], \"xy\": [0.0, 0.0], \"origin\": true}], \"nid\": 9, \"ncon\": 1, \"ndim\": 1, \"params\": {}, \"configs\": [\"Config 1\"], \"active\": 0, \"constr\": [], \"lock_pts\": {}, \"lock_cis\": {}, \"unit\": \"Metric (mm, kg, N, s, MPa)\", \"insts\": {}, \"p3\": {}, \"ext\": []}"
+     },
+     {
+      "id": "F6",
+      "name": "Cut-Extrude2",
+      "kind": "cut",
+      "suppressed": false,
+      "sketch": "F5",
+      "depth": "3.0",
+      "end1": "blind",
+      "dir": -1
+     }
+    ],
+    "rollback": null,
+    "counter": {
+     "sketch": 3,
+     "extrude": 1,
+     "cut": 2
+    },
+    "material": {
+     "name": "Steel (generic)",
+     "density": 7850.0,
+     "E_MPa": 200000.0,
+     "nu": 0.3,
+     "Sy_MPa": 250.0,
+     "Su_MPa": 400.0
+    },
+    "sims": [],
+    "renders": [],
+    "display": {
+     "color": null,
+     "opacity": 1.0
+    },
+    "cfg": {
+     "active": "Default",
+     "names": [
+      "Default"
+     ],
+     "cols": [],
+     "cells": {
+      "Default": {}
+     },
+     "offs": {
+      "Default": {}
+     }
+    },
+    "scale_set": false
+   }
+  },
+  "P2": {
+   "kind": "part",
+   "name": "Block",
+   "doc": {
+    "version": 1,
+    "params": {},
+    "kinds": {},
+    "features": [
+     {
+      "id": "F1",
+      "name": "Sketch1",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+       "base": "Top"
+      },
+      "model": "{\"pts\": {\"0\": [0.0, 0.0], \"1\": [-10.0, -10.0], \"2\": [10.0, -10.0], \"3\": [10.0, 10.0], \"4\": [-10.0, 10.0]}, \"lns\": {\"5\": [1, 2], \"6\": [2, 3], \"7\": [3, 4], \"8\": [4, 1]}, \"cis\": {}, \"ars\": {}, \"sps\": {}, \"cons\": [{\"id\": 0, \"type\": \"fixed\", \"refs\": [[\"pt\", 0]], \"xy\": [0.0, 0.0], \"origin\": true}, {\"id\": 1, \"type\": \"horizontal\", \"refs\": [[\"ln\", 5]], \"auto\": true}, {\"id\": 2, \"type\": \"horizontal\", \"refs\": [[\"ln\", 7]], \"auto\": true}, {\"id\": 3, \"type\": \"vertical\", \"refs\": [[\"ln\", 6]], \"auto\": true}, {\"id\": 4, \"type\": \"vertical\", \"refs\": [[\"ln\", 8]], \"auto\": true}], \"nid\": 9, \"ncon\": 5, \"ndim\": 1, \"params\": {}, \"configs\": [\"Config 1\"], \"active\": 0, \"constr\": [], \"lock_pts\": {}, \"lock_cis\": {}, \"unit\": \"Metric (mm, kg, N, s, MPa)\", \"insts\": {}, \"p3\": {}, \"ext\": []}"
+     },
+     {
+      "id": "F2",
+      "name": "Boss-Extrude1",
+      "kind": "extrude",
+      "suppressed": false,
+      "sketch": "F1",
+      "depth": "10.0",
+      "end1": "blind"
+     }
+    ],
+    "rollback": null,
+    "counter": {
+     "sketch": 1,
+     "extrude": 1
+    },
+    "material": {
+     "name": "Steel (generic)",
+     "density": 7850.0,
+     "E_MPa": 200000.0,
+     "nu": 0.3,
+     "Sy_MPa": 250.0,
+     "Su_MPa": 400.0
+    },
+    "sims": [],
+    "renders": [],
+    "display": {
+     "color": null,
+     "opacity": 1.0
+    },
+    "cfg": {
+     "active": "Default",
+     "names": [
+      "Default"
+     ],
+     "cols": [],
+     "cells": {
+      "Default": {}
+     },
+     "offs": {
+      "Default": {}
+     }
+    },
+    "scale_set": false
+   }
+  },
+  "P3": {
+   "kind": "part",
+   "name": "Pin",
+   "doc": {
+    "version": 1,
+    "params": {},
+    "kinds": {},
+    "features": [
+     {
+      "id": "F1",
+      "name": "Sketch1",
+      "kind": "sketch",
+      "suppressed": false,
+      "plane": {
+       "base": "Top"
+      },
+      "model": "{\"pts\": {\"0\": [0.0, 0.0], \"1\": [0.0, 0.0]}, \"lns\": {}, \"cis\": {\"2\": {\"c\": 1, \"r\": 3.0}}, \"ars\": {}, \"sps\": {}, \"cons\": [{\"id\": 0, \"type\": \"fixed\", \"refs\": [[\"pt\", 0]], \"xy\": [0.0, 0.0], \"origin\": true}, {\"id\": 1, \"type\": \"coincident\", \"refs\": [[\"pt\", 0], [\"pt\", 1]]}], \"nid\": 3, \"ncon\": 2, \"ndim\": 1, \"params\": {}, \"configs\": [\"Config 1\"], \"active\": 0, \"constr\": [], \"lock_pts\": {}, \"lock_cis\": {}, \"unit\": \"Metric (mm, kg, N, s, MPa)\", \"insts\": {}, \"p3\": {}, \"ext\": []}"
+     },
+     {
+      "id": "F2",
+      "name": "Boss-Extrude1",
+      "kind": "extrude",
+      "suppressed": false,
+      "sketch": "F1",
+      "depth": "20.0",
+      "end1": "blind"
+     }
+    ],
+    "rollback": null,
+    "counter": {
+     "sketch": 1,
+     "extrude": 1
+    },
+    "material": {
+     "name": "Steel (generic)",
+     "density": 7850.0,
+     "E_MPa": 200000.0,
+     "nu": 0.3,
+     "Sy_MPa": 250.0,
+     "Su_MPa": 400.0
+    },
+    "sims": [],
+    "renders": [],
+    "display": {
+     "color": null,
+     "opacity": 1.0
+    },
+    "cfg": {
+     "active": "Default",
+     "names": [
+      "Default"
+     ],
+     "cols": [],
+     "cells": {
+      "Default": {}
+     },
+     "offs": {
+      "Default": {}
+     }
+    },
+    "scale_set": false
+   }
+  }
+ }
+}

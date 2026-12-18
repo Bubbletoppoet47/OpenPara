@@ -3,9 +3,10 @@ asm_refs.py - the assembly's own reference geometry: its origin and Front / Top 
 edges, points and planes of the components), the Show menu, picking them in the view and in the (small) tree.
 Attached to assembly.AssemblyWindow by install().
 """
+import paths
 import unitctl
 import numpy as np
-from PyQt6.QtCore import QSettings, Qt
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QFormLayout, QHBoxLayout, QLabel, QListWidget, QMenu, QPushButton, QRadioButton,
                              QToolButton, QWidget, QWidgetAction)
 
@@ -25,7 +26,7 @@ VIS_KEYS = (("planes", "Planes"), ("origin", "Origin"), ("refgeo", "Reference ge
 
 # ------------------------------------------------------------------------------------------- Show bar
 def init_vis(win):
-    qs = QSettings("GenParametricDesigner", "Modeller")
+    qs = paths.qsettings()
     win.vis = {k: qs.value("asm_show_" + k, "1") in ("1", 1, True, "true") for k, _ in VIS_KEYS}
 
 
@@ -71,14 +72,15 @@ def make_show_bar(win):
 
 def set_show(win, key, on):
     win.vis[key] = bool(on)
-    QSettings("GenParametricDesigner", "Modeller").setValue("asm_show_" + key, "1" if on else "0")
+    paths.qsettings().setValue("asm_show_" + key, "1" if on else "0")
     win.refresh_tree()
     win.rebuild_scene()
 
 
 # ------------------------------------------------------------------------------------------- geometry drawing
-def scene_size(win):
-    top = 0.0
+def model_bounds(win):
+    """(lo, hi): the box round the components as drawn, in world coordinates; None when nothing is drawn."""
+    lo = hi = None
     for cid, e in win.entries.items():
         c = win.asm.comp(cid)
         if c is None:
@@ -87,8 +89,19 @@ def scene_size(win):
         P = np.asarray(e["mesh"].points)
         if len(P):
             W = P @ M[:3, :3].T + M[:3, 3]
-            top = max(top, float(np.abs(W).max()))
-    return max(40.0, 2.4 * top) if top else 100.0
+            lo = W.min(axis=0) if lo is None else np.minimum(lo, W.min(axis=0))
+            hi = W.max(axis=0) if hi is None else np.maximum(hi, W.max(axis=0))
+    return None if lo is None else (lo, hi)
+
+
+def scene_size(win):
+    """The side of the origin planes (the axes are 0.3 of it): 1.2 times the largest side of the box round the components and the origin (AUD-8: they were 2.4 times the
+    farthest coordinate, so a part with its corner at the origin sat in a small corner of planes twice its size)."""
+    b = model_bounds(win)
+    if b is None:
+        return 100.0
+    lo, hi = np.minimum(b[0], 0.0), np.maximum(b[1], 0.0)
+    return max(40.0, 1.2 * float((hi - lo).max()))
 
 
 def shape_actor(win, pl, pv, ent, col, opacity, size, line=1.0):

@@ -26,8 +26,14 @@ def dims(p):
     mn = float(p["module"])
     if mn <= 0:
         raise ValueError("the module must be positive")
-    an = math.radians(float(p.get("pressure", 20)))
-    beta = math.radians(float(p.get("helix", 0)))
+    pa = float(p.get("pressure", 20))
+    if not 0 < pa <= 35:                                    # outside this the profile has no valid solid (0: a division by zero, 40 and more: an invalid shape)
+        raise ValueError("the pressure angle must be above 0 and at most 35 degrees (20 is usual)")
+    hx = float(p.get("helix", 0))
+    if abs(hx) >= 90:
+        raise ValueError("the helix angle must be less than 90 degrees")
+    an = math.radians(pa)
+    beta = math.radians(hx)
     x = float(p.get("shift", 0))
     ha_f, hf_f = float(p.get("add", 1.0)), float(p.get("ded", 1.25))
     bl = float(p.get("backlash", 0))
@@ -127,6 +133,18 @@ def twist_deg(D, length):
     return math.degrees(length * math.tan(D["beta"]) / D["rp"])
 
 
+MAX_TWIST = 720.0                                            # degrees the teeth may turn over the face width (more is a worm, and a build that does not end for a tiny gear)
+
+
+def check_before_build(D, p, length):
+    """What can be known from the numbers alone, said before the solid is built (a build of a gear that cannot exist can take minutes)."""
+    bore = float(p.get("bore", 0) or 0)
+    if bore > 0 and bore >= 2 * D["rf"] - 1e-6:
+        raise ValueError("the bore is as big as the root circle")
+    if abs(twist_deg(D, length)) > MAX_TWIST:
+        raise ValueError(f"the teeth turn {abs(twist_deg(D, length)):.0f} degrees over the face width (more than {MAX_TWIST:.0f}): use a smaller helix angle, a narrower face or a bigger gear")
+
+
 def finish(body, D, p, length):
     bore = float(p.get("bore", 0) or 0)
     if bore > 0:
@@ -144,6 +162,7 @@ def helical_gear(p):
         raise ValueError("the face width must be positive")
     if D["beta"] == 0:
         return spur_gear(p)
+    check_before_build(D, p, b)
     ang = twist_deg(D, b) * (1 if p.get("hand", "right") == "right" else -1)
     body = Solid.extrude_linear_with_rotation(profile_face(D), (0, 0, 0), (0, 0, b), ang)
     return finish(body, D, p, b)
@@ -159,6 +178,7 @@ def herringbone_gear(p):
     if b <= 0 or g < 0 or g >= b:
         raise ValueError("the groove must be narrower than the gear")
     h = b / 2
+    check_before_build(D, p, h)
     ang = twist_deg(D, h) * (1 if p.get("hand", "right") == "right" else -1)
     lower = Solid.extrude_linear_with_rotation(profile_face(D), (0, 0, 0), (0, 0, h), ang)
     upper = lower.mirror(Plane.XY.offset(h))

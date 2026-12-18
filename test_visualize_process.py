@@ -43,7 +43,7 @@ ok("No module named" not in res.stdout + res.stderr)
 
 # without a site/ folder (a development run: the packages are in the program's own Python) nothing is added and nothing fails
 shutil.rmtree(os.path.join(inst, "site"))
-code = ("import sys, render_core as rc; before = list(sys.path); s = rc.use_addon_packages(); "
+code = (f"import sys; sys.path.insert(0, {inst!r}); import render_core as rc; before = list(sys.path); s = rc.use_addon_packages(); "   # (the add-on's folder is put on the path here: a Python that ignores the working folder, such as the embedded one, does not)
         "assert sys.path == before and s.endswith('site'), (s, sys.path[:3]); print('no site ok')")
 res = subprocess.run([sys.executable, "-c", code], cwd=inst, env=env, capture_output=True, text=True, timeout=60)
 ok("no site ok" in res.stdout, res.stdout + res.stderr)

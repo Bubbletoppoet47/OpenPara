@@ -21,6 +21,7 @@ QMessageBox.information = staticmethod(lambda *a, **k: None)
 import pm_model as pmod, sk_tools as sk
 import physics_tab, beam_tab, cfd_tab, solid_tab, thermal_tab, thermal3d_tab
 import sim_ui, ui_kit
+import layoutprobe
 
 
 class Win:
@@ -77,7 +78,7 @@ for name, t in wins.items():
             app.processEvents()
         bar = sa.horizontalScrollBar()
         need = ui_kit.content_width(sa.widget())
-        assert need <= sim_ui.SIDE_W, f"{name} / {k}: the page needs {need} px, the panel is {sim_ui.SIDE_W}"
+        assert need <= sim_ui.SIDE_W, f"{name} / {k}: the page needs {need} px, the panel is {sim_ui.SIDE_W} ({layoutprobe.report(sa.widget(), 250)})"
         assert bar.maximum() == 0 and not bar.isVisible(), f"{name} / {k}: a sideways scroll bar ({bar.maximum()} px)"
         assert sa.width() == widths[name], f"{name} / {k}: the panel changed width to {sa.width()}"
 

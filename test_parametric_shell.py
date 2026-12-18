@@ -16,7 +16,8 @@ import pm_model as pm, sk_tools as sk, gpd_app, ext, sketcher_core as sc
 
 open(os.path.join(UD, "addons.json"), "w").write('{"removed": ["partgen", "truss", "annotator", "annotator_gimble", "trainer"]}')   # not needed here
 addons.startup()
-assert "parametric" in addons.known() and not addons.is_dev("parametric") and addons.status("parametric") == "installed", "a released add-on now"
+assert "parametric" in addons.known() and not addons.is_dev("parametric") and addons.installed_manifest("parametric") is not None, "a released add-on now, installed"
+# (its status is "installed" only where the program carries the fingerprints of a release; in a source tree it is "update" while the add-ons' own version numbers differ, which does not matter here)
 assert addons.is_installed("simulation")
 addons.activate()
 import sim_tab, sim_project as sp

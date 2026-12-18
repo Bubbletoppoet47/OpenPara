@@ -8,5 +8,8 @@ __pycache__/
 *.gpa
 *.gps
 *.gpr
+# ...but the saved files the tests open are part of the repository (a package built from git must have them; test_data/naming was missing from every candidate)
+!test_data/**/*.gpd
+!test_data/**/*.gpa
 gpd_error.log
 __pycache__/

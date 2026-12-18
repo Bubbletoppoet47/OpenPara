@@ -7,12 +7,19 @@ view3d.py - the look and the selection of the 3D views: the part window, the ass
     face_outline(mesh)                       the lines along the edge of a face (holes too), for the hover outline
     HoverLayer(plotter)                      the one thing drawn under the cursor: an outline, a line, a point, or a filled face; .clear()
     Shadow(plotter)                          the soft floor shadow: .update(meshes), .clear(), .set_enabled(on)
+    hold_render(plotter)                     "with": no draw until the block ends (pyvista draws the whole scene after every add_mesh)
+    one_draw                                 decorator for a method that builds a scene on self.plotter: it is drawn once, when the method ends
 
 Nothing here knows about a window; a window gives it a plotter, meshes and pixels.
 """
+import contextlib
+import functools
+import math
+
 import numpy as np
 
 import settings
+from PyQt6.QtCore import QTimer
 
 try:
     import pyvista as pv
@@ -51,6 +58,98 @@ def select_rgb():
 def pivot_rgb():
     """The colour of the feature the view turns about while the middle button is down (green: orange is the hover, blue the selection)."""
     return settings.rgb("pivot_color")
+
+
+@contextlib.contextmanager
+def hold_render(plotter):
+    """No draw until the block ends.  pyvista draws the whole scene again after every add_mesh, so a scene of N parts was drawn about 2 N times while it was
+    built (a 30-part assembly: 72 draws, 80% of the time of one rebuild).  The caller draws once afterwards.  Can be nested; a plotter without the switch is left alone."""
+    was = getattr(plotter, "suppress_rendering", None)
+    if plotter is None or was is None:
+        yield
+        return
+    plotter.suppress_rendering = True
+    try:
+        yield
+    finally:
+        plotter.suppress_rendering = was
+
+
+def one_draw(fn):
+    """A method that clears self.plotter and adds the scene piece by piece (rebuild_scene, draw, show_shapes): held back while it runs, drawn once at the end."""
+    @functools.wraps(fn)
+    def wrapper(self, *a, **k):
+        pl = getattr(self, "plotter", None)
+        try:
+            with hold_render(pl):
+                return fn(self, *a, **k)
+        finally:
+            if pl is not None:
+                try:
+                    pl.render()
+                except Exception:
+                    pass
+    return wrapper
+
+
+def fit_box(pl, lo, hi, margin=1.08):
+    """Zoom to Fit: the box lo..hi fills the view of the plotter `pl` from the direction its camera looks now, with `margin` (1.08: 8 % of room) round it.  It uses the shape of the
+    view as it is (a tall window and a wide one differ) and, for a parallel camera, its scale."""
+    cam = pl.camera
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    c = (lo + hi) / 2
+    half = (hi - lo) / 2
+    corners = c + np.array([[sx * half[0], sy * half[1], sz * half[2]] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)])
+    d = np.array(cam.GetFocalPoint()) - np.array(cam.GetPosition())
+    d = d / max(float(np.linalg.norm(d)), 1e-12)
+    up = np.array(cam.GetViewUp(), float)
+    right = np.cross(d, up)
+    if float(np.linalg.norm(right)) < 1e-9:
+        right = np.cross(d, np.array([0.0, 0.0, 1.0]) if abs(d[2]) < 0.9 else np.array([0.0, 1.0, 0.0]))
+    right = right / np.linalg.norm(right)
+    up = np.cross(right, d)
+    rel = corners - c
+    w_, h_, z_ = np.abs(rel @ right), np.abs(rel @ up), rel @ d
+    W, H = max(1.0, float(pl.width())), max(1.0, float(pl.height()))
+    aspect = W / H
+    if cam.GetParallelProjection():
+        cam.SetParallelScale(max(float(h_.max()), float(w_.max()) / aspect, 1e-6) * margin)
+        dist = max(float(np.linalg.norm(np.array(cam.GetFocalPoint()) - np.array(cam.GetPosition()))), 2.0 * float(np.linalg.norm(hi - lo)), 1.0)
+    else:
+        th = math.tan(math.radians(cam.GetViewAngle()) / 2)
+        dist = float(np.max(np.maximum(h_ / th, w_ / (th * aspect)) - z_)) * margin
+        dist = max(dist, 1e-3)
+    cam.SetFocalPoint(*c)
+    cam.SetPosition(*(c - d * dist))
+    pl.renderer.reset_camera_clipping_range()
+
+
+class FitWhenSized:
+    """For a window with a 3D view (the Part and the Assembly window): a fit made before the window had its size - it is made, then shown, and a view that is not on screen is 100 x 30
+    pixels - is made again the first time the view has its size (opened from a file or from the Workbench, the model fills the view: AUD-8).  The window has `zoom_fit()`, and calls
+    `note_fit()` after each fit it makes."""
+    fit_wait = False
+
+    def view_sized(self):
+        pl = getattr(self, "plotter", None)
+        return pl is not None and self.isVisible() and pl.width() >= 200 and pl.height() >= 150
+
+    def note_fit(self):
+        self.fit_wait = not self.view_sized()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        if self.fit_wait:
+            QTimer.singleShot(0, self.fit_if_waiting)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if self.fit_wait:
+            QTimer.singleShot(0, self.fit_if_waiting)
+
+    def fit_if_waiting(self):
+        if self.fit_wait and self.view_sized():
+            self.zoom_fit()
 
 
 def shading_on():

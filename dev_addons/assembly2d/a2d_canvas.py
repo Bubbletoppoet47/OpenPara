@@ -191,14 +191,20 @@ class AsmCanvas(QWidget):
             self.paint_snap(p)
         p.end()
 
+    def grid_step(self):
+        """(the step of the grid in mm, the same in the unit of File > Units): 1, 2, 5 or 10 times a power of ten of THAT unit, at least 18 pixels apart."""
+        ku = M.length_k()                                       # mm in one unit
+        e = 10 ** math.floor(math.log10(18.0 / (self.k * ku)))
+        step_u = 10 * e
+        for m in (1, 2, 5, 10):
+            if m * e * self.k * ku >= 18.0:
+                step_u = m * e
+                break
+        return step_u * ku, step_u
+
     def paint_grid(self, p):
         w, h = self.width(), self.height()
-        e = 10 ** math.floor(math.log10(18.0 / self.k))        # a step of 1, 2, 5 or 10 times a power of ten, at least 18 pixels apart
-        step = 10 * e
-        for m in (1, 2, 5, 10):
-            if m * e * self.k >= 18.0:
-                step = m * e
-                break
+        step, step_u = self.grid_step()
         x0, y0 = self.to_world(QPointF(0, h))
         x1, y1 = self.to_world(QPointF(w, 0))
         i0, i1 = int(math.floor(x0 / step)), int(math.ceil(x1 / step))
@@ -217,7 +223,7 @@ class AsmCanvas(QWidget):
         f = QFont(self.font())
         f.setPointSize(8)
         p.setFont(f)
-        p.drawText(8, h - 8, f"grid {step:g} mm")
+        p.drawText(8, h - 8, f"grid {step_u:g} {M.length_unit()}")
 
     def color_of(self, b):
         rep = self.rep or {"bodies": {}, "conflicts": []}
@@ -438,10 +444,11 @@ class AsmCanvas(QWidget):
         self.update()
 
     def ask_value(self, type_, default):
-        """The number of a distance (mm) or an angle (degrees); None when it is cancelled.  (Replaced in the tests.)"""
-        unit = "mm" if type_ == "distance" else "degrees"
-        v, ok = QInputDialog.getDouble(self, M.LABEL[type_], f"{M.LABEL[type_]} ({unit}):", float(default), -100000.0 if type_ == "angle" else 0.0, 100000.0, 4)
-        return v if ok else None
+        """The number of a distance (mm; typed and shown in the unit of File > Units) or an angle (degrees); None when it is cancelled.  (Replaced in the tests.)"""
+        k = M.length_k() if type_ == "distance" else 1.0
+        unit = M.length_unit() if type_ == "distance" else "degrees"
+        v, ok = QInputDialog.getDouble(self, M.LABEL[type_], f"{M.LABEL[type_]} ({unit}):", float(default) / k, -100000.0 if type_ == "angle" else 0.0, 100000.0, 4)
+        return v * k if ok else None
 
     # ---- the mouse
     def wheelEvent(self, ev):

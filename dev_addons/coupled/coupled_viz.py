@@ -514,7 +514,7 @@ class VizPage:
         self.b_png.setToolTip("The picture as it is now, at twice the size it has on the screen.")
         self.b_png.clicked.connect(lambda *_: self.save_png())
         s3.body.addWidget(self.b_png)
-        self.b_anim = QPushButton("Save animation…")
+        self.b_anim = QPushButton("Save animation...")
         self.b_anim.setToolTip("The animation as a file (the formats this computer can write are offered).")
         self.b_anim.clicked.connect(lambda *_: self.save_animation())
         s3.body.addWidget(self.b_anim)

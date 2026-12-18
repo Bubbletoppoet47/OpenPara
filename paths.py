@@ -36,6 +36,21 @@ def user_dir():
     return d
 
 
+def qsettings(org="GenParametricDesigner", app="Modeller"):
+    """The program's small remembered choices (Show > Planes, Lock view, ...) as a QSettings.  Where OPARA_USER_DIR is set (the tests) they are kept in a file in that
+    folder: a test then neither reads the person's own choices (a test that finds the planes hidden fails, and did, on the machine of someone who had hidden them) nor
+    changes them.  Without it they are where they always were (the registry on Windows, the user's config folder elsewhere)."""
+    from PyQt6.QtCore import QSettings
+    d = os.environ.get("OPARA_USER_DIR")
+    if d:
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass
+        return QSettings(os.path.join(d, f"{org}_{app}.ini"), QSettings.Format.IniFormat)
+    return QSettings(org, app)
+
+
 def train_packages_dir():
     """Where the Trainer puts the torch / ultralytics it downloads for OpenPara's own Python (the Gimble's model export reads it too)."""
     return os.path.join(user_dir(), "Trainer", "packages")

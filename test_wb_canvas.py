@@ -484,11 +484,19 @@ img.save(os.path.join(T, "schematic.png"))
 os.makedirs("/tmp/wb_shots", exist_ok=True)
 img.save("/tmp/wb_shots/schematic.png")
 ok(img.width() > 400 and img.height() > 300, f"the window can be drawn ({img.width()}x{img.height()})")
-a_head = view.mapFromScene(QPointF(A.pos[0] + 120, A.pos[1] + 10))
-col = pixel(img, a_head.x(), a_head.y())
+
+
+def bar_colour(block, dy=10, span=(8, 150)):
+    """The colour most of the bar of a block has along one row: the title on it may lie under any one pixel of that row (a wider font puts a letter on it), the bar is what the rest is."""
+    p0 = view.mapFromScene(QPointF(block.pos[0] + span[0], block.pos[1] + dy))
+    p1 = view.mapFromScene(QPointF(block.pos[0] + span[1], block.pos[1] + dy))
+    row = [pixel(img, x, p0.y()) for x in range(int(p0.x()), int(p1.x()))]
+    return max(set(row), key=row.count)
+
+
+col = bar_colour(A)
 ok(close(col, (203, 211, 224), 12), f"the bar of a block is the light grey of the kit ({col})")
-b_head = view.mapFromScene(QPointF(B.pos[0] + 60, B.pos[1] + 10))
-col = pixel(img, b_head.x(), b_head.y())
+col = bar_colour(B)
 ok(close(col, (203, 211, 224), 12), f"and the same on every kind of block ({col})")
 chipA = view.mapFromScene(QPointF(A.pos[0] + 6, A.pos[1] + 5))
 chipB = view.mapFromScene(QPointF(B.pos[0] + 6, B.pos[1] + 5))

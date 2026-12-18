@@ -10,9 +10,10 @@ plane is picked by clicking its square) and "Fade the input" - and the General /
 What a click would take is found here (item_at): the face under the cursor (a ray through the pixel), the edge nearest the cursor on the screen (measured in pixels, as the
 assembly does), or a plane.  The window (fence_tab.py) decides what to do with it.  Nothing in this file knows about panels or picks beyond drawing them."""
 import numpy as np
-from PyQt6.QtCore import QSettings, Qt
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QVBoxLayout, QWidget, QWidgetAction
 
+import paths
 import fence_core as fc
 import motionlines
 import outlines
@@ -158,7 +159,7 @@ class FenceView(QWidget):
         self.size = 100.0
         self._cache = {}
         self.focus_spec = None
-        qs = QSettings("GenParametricDesigner", "Modeller")
+        qs = paths.qsettings()
         self.vis = {k: qs.value("fence_show_" + k, d) in ("1", 1, True, "true") for k, _l, d, _t in SETTINGS_KEYS}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -242,7 +243,7 @@ class FenceView(QWidget):
 
     def set_show(self, key, on):
         self.vis[key] = bool(on)
-        QSettings("GenParametricDesigner", "Modeller").setValue("fence_show_" + key, "1" if on else "0")
+        paths.qsettings().setValue("fence_show_" + key, "1" if on else "0")
         self.tab.refresh_view(fit=False)
 
     def selector_changed(self, _kind):
@@ -334,6 +335,7 @@ class FenceView(QWidget):
         self._cache[key] = (groups, edges)
         return self._cache[key]
 
+    @view3d.one_draw                                         # drawn once at the end, not after every piece (AUD-2)
     def draw(self, fit=False):
         """Draw everything again: the input, the planes, the picks, the panels' wires and the selected panel's area."""
         pl = self.plotter

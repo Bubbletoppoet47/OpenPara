@@ -193,7 +193,8 @@ png = pg.save_png(os.path.join(OUT, "part.png"))
 from PyQt6.QtGui import QImage
 chk = QImage(png)
 ok(png and chk.width() == 1400 and chk.height() == 920, f"the PNG is the picture at twice the size ({chk.width()} x {chk.height()})")
-big = np.frombuffer(chk.convertToFormat(QImage.Format.Format_RGBA8888).constBits().asstring(chk.width() * chk.height() * 4), np.uint8).reshape(chk.height(), chk.width(), 4)
+chk_rgba = chk.convertToFormat(QImage.Format.Format_RGBA8888)         # (kept in a name: the pixels belong to this image, and a copy that is dropped at once leaves the pointer pointing at freed memory: a crash on Windows)
+big = np.frombuffer(chk_rgba.constBits().asstring(chk_rgba.sizeInBytes()), np.uint8).reshape(chk.height(), chk.width(), 4)
 ok(((big[..., :3].min(axis=2) < 235)[:, :int(chk.width() * 0.78)].mean()) > 0.05, "with the part in it")
 pg.player = V.Player(n=12)
 pg.data["options"]["frames"] = 12

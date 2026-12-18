@@ -10,6 +10,7 @@ draws a box, Shift adds, Ctrl removes.
 Long jobs run in a background thread: the bar at the bottom shows what is happening and the time, Cancel stops it.
 Scan to surface: Open scan... (a point cloud from the Scan map, with its path file next to it) shows the points; Build surface makes the mesh (surface.py), in millimetres.
 """
+import functools
 import os
 import sys
 import time
@@ -55,6 +56,20 @@ from uiparts import button, row, spin  # noqa: F401  (the small widget helpers l
 def triangles_in_order(m):
     """The mesh as plain triangles (same order as stored, so selections by number stay valid)."""
     return R.to_mesh(*R.arrays(m))
+
+
+def needs_mesh(title):
+    """A button of the mesh editing panel pressed before any mesh is open: say so in plain words (it ran the operation on nothing and showed the library's own error)."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def run(self, *a, **k):
+            if self.mesh is None:
+                return self.fail(title, "There is no mesh yet. Open one (Open STL...) or load a test shape first.")
+            if len(self.mesh.faces) == 0:                              # points or lines only, or every facet gone: the operations need triangles
+                return self.fail(title, "The mesh has no facets. Press Undo to bring the last version back, or open another mesh.")
+            return fn(self, *a, **k)
+        return run
+    return wrap
 
 
 class Viewer(QMainWindow, JobMixin):
@@ -329,7 +344,7 @@ class Viewer(QMainWindow, JobMixin):
 
     def build_statusbar(self):
         sb = self.statusBar()
-        self.gpu_lbl = QLabel("Renderer: …")
+        self.gpu_lbl = QLabel("Renderer: ...")
         sb.addPermanentWidget(self.gpu_lbl)
         self.init_jobs()
 
@@ -377,6 +392,8 @@ class Viewer(QMainWindow, JobMixin):
 
         def done(res):
             m, ana = res
+            if m.n_cells == 0:                                         # (AUD-53) nothing was left: the library's "Empty meshes cannot be plotted" came instead, with an empty mesh in the window
+                return self.fail(name, "Nothing would be left: the result has no facets. The mesh is unchanged.")
             if clear_history:
                 self.undo.clear()
                 self.redo.clear()
@@ -623,6 +640,7 @@ class Viewer(QMainWindow, JobMixin):
             lines.append(f"worst triangle angle {d['min_angle']:.1f}° · edge length {d['edge_min']:.3g} .. {d['edge_max']:.3g}")
         self.diag.setText("\n".join(lines))
 
+    @needs_mesh("Compare")
     def show_deviation(self):
         if self.prev is None:
             return self.fail("Compare", "There is no earlier version to compare with yet.")
@@ -725,11 +743,14 @@ class Viewer(QMainWindow, JobMixin):
         if self.sel.any():
             self.apply_selection(PK.shrink(self._T(), self.sel), "replace")
 
+    @needs_mesh("Delete")
     def do_delete(self):
         if not self.sel.any():
             return self.fail("Delete", "Nothing is selected.")
         sel, mesh = self.sel.copy(), self.mesh
         n = int(sel.sum())
+        if n >= len(sel):
+            return self.fail("Delete", "Every facet is selected: nothing would be left. Select fewer facets (Invert, Clear) and delete again.")
 
         def make():
             def f(cb):
@@ -739,6 +760,7 @@ class Viewer(QMainWindow, JobMixin):
             return f
         self.mesh_job("Delete", make, note=lambda m: f"Deleted {n:,} facets ({mesh.n_cells:,} -> {m.n_cells:,}). The hole is open: press Fill holes to close it.")
 
+    @needs_mesh("Fill holes")
     def do_fill_holes(self):
         mesh, frac = self.mesh, self.hole_pct.value() / 100.0
 
@@ -783,6 +805,7 @@ class Viewer(QMainWindow, JobMixin):
         return super().eventFilter(obj, ev)
 
     # ------------------------------------------------------------------------------------------------------ operations
+    @needs_mesh("Repair")
     def do_repair(self):
         hole, spikes = self.hole_pct.value() / 100.0, self.cb_spikes.isChecked()
         mesh = self.mesh
@@ -840,18 +863,22 @@ class Viewer(QMainWindow, JobMixin):
             return f
         self.mesh_job(name, make, note=lambda m: f"{name}: {mesh.n_cells:,} -> {m.n_cells:,} triangles" + (" + regularized" if use_after else ""))
 
+    @needs_mesh("Refine")
     def do_refine(self):
         base = self.size.internal()
         self.op("Refine", lambda m, z, cb: RM.refine(m, base, z, progress=cb))
 
+    @needs_mesh("Coarsen")
     def do_coarsen(self):
         base = self.size.internal()
         self.op("Coarsen", lambda m, z, cb: RM.coarsen(m, base, z, progress=cb), after=True)
 
+    @needs_mesh("Remesh")
     def do_remesh(self):
         base = self.size.internal()
         self.op("Remesh", lambda m, z, cb: RM.remesh(m, base, z, progress=cb), after=True)
 
+    @needs_mesh("Reduce")
     def do_reduce(self):
         frac = self.reduce_pct.value() / 100.0
         self.op("Reduce", lambda m, z, cb: (tick(cb, "Reducing (quadric decimation)", None), RM.reduce(m, frac))[1], zones=False)
@@ -859,14 +886,17 @@ class Viewer(QMainWindow, JobMixin):
     def cur_zone(self):
         return [{"kind": "curvature", "size": self.c_min.internal(), "angle": float(np.radians(self.c_ang.value()))}]
 
+    @needs_mesh("Refine by curvature")
     def do_cur_refine(self):
         mx, cz = self.c_max.internal(), self.cur_zone()
         self.op("Refine by curvature", lambda m, z, cb: RM.refine(m, mx, cz, progress=cb), zones=False)
 
+    @needs_mesh("Remesh by curvature")
     def do_cur_remesh(self):
         mx, cz = self.c_max.internal(), self.cur_zone()
         self.op("Remesh by curvature", lambda m, z, cb: RM.remesh(m, mx, cz, progress=cb), after=True, zones=False)
 
+    @needs_mesh("Regularize")
     def do_regularize(self):
         reg, mesh = self.reg_args(), self.mesh
         self.mesh_job("Regularize", lambda: (lambda cb: RM.regularize(mesh, reference=mesh, progress=cb, **reg)),
@@ -885,6 +915,7 @@ class Viewer(QMainWindow, JobMixin):
         self.sub_lbl.setText(txt)
         self.sub_lbl.setStyleSheet("color: #c92a2a" if n > BIG_SUBDIVISION else "")
 
+    @needs_mesh("Subdivide")
     def do_subdivide(self):
         lvl, smooth, mesh = int(self.sub_level.value()), self.cb_smooth_sub.isChecked(), self.mesh
         if RM.subdivide_count(mesh.n_cells, lvl) > MAX_SUBDIVISION:

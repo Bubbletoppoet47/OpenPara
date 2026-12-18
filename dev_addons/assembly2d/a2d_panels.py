@@ -133,6 +133,7 @@ class DetailsPanel(QStackedWidget):
             self.side.addItem(I.icon(I.VIEW_ICON[v], 18), v, v)
         self.side.setToolTip("The side of this part or assembly that is shown (only this one changes).  The same choice is on its right-click menu: Select View.")
         self.x, self.y = (self._spin(" mm") for _ in range(2))
+        self._exact = {}                                              # what a box showed last -> the exact mm behind it (see exact_mm)
         self.rot = self._spin(" °")
         self.rot.setRange(-180.0, 180.0)
         self.fixed = QCheckBox("Fixed (does not move)")
@@ -183,6 +184,24 @@ class DetailsPanel(QStackedWidget):
         s.setKeyboardTracking(False)
         return s
 
+    def refresh_units(self):
+        """File > Units changed: the boxes of a length say the new unit (the numbers are put in again by show_for)."""
+        k, u = M.length_k(), M.length_unit()
+        for s in (self.x, self.y):                                    # (the box of a relation is set by show_for: it is a length for a distance only)
+            s.setDecimals(3 if abs(k - 1.0) < 1e-12 else 5)
+            s.setSuffix(f" {u}")
+            s.setRange(-1e6 / k, 1e6 / k)
+
+    def exact_mm(self, key, spin):
+        """mm of the length in `spin`: the exact number it was filled from while the box still shows it (a unit change rounds the text: 160 mm is 6.29921 in, and reading that back
+        would move the body), else what was typed."""
+        ex = self._exact.get(key)
+        return ex[1] if ex is not None and spin.value() == ex[0] else spin.value() * M.length_k()
+
+    def put_mm(self, key, spin, mm):
+        spin.setValue(mm / M.length_k())
+        self._exact[key] = (spin.value(), mm)
+
     def show_for(self, pick):
         a = self.tab.a
         self._quiet = True
@@ -193,8 +212,9 @@ class DetailsPanel(QStackedWidget):
                 self.name.setText(b["name"])
                 self.model_lbl.setText(a.model(b["model"])["name"])
                 self.side.setCurrentIndex(max(0, self.side.findData(b.get("view", M.DEFAULT_VIEW))))
-                self.x.setValue(b["x"])
-                self.y.setValue(b["y"])
+                self.refresh_units()
+                self.put_mm("x", self.x, b["x"])
+                self.put_mm("y", self.y, b["y"])
                 self.rot.setValue(b["rot"])
                 self.fixed.setChecked(b["fixed"])
                 for s in (self.x, self.y, self.rot):
@@ -208,9 +228,14 @@ class DetailsPanel(QStackedWidget):
                 self.r_text.setText(a.label(r))
                 valued = r["type"] in M.VALUED
                 self.r_value.setEnabled(valued)
-                self.r_value.setSuffix(" mm" if r["type"] == "distance" else " °" if r["type"] == "angle" else "")
-                self.r_value.setRange(0.0 if r["type"] == "distance" else -1e6, 1e6)
-                self.r_value.setValue(r.get("value", 0.0) if valued else 0.0)
+                self.r_value.setSuffix(f" {M.length_unit()}" if r["type"] == "distance" else " °" if r["type"] == "angle" else "")
+                self.r_value.setDecimals(3 if abs(M.length_k() - 1.0) < 1e-12 or r["type"] != "distance" else 5)
+                self.r_value.setRange(0.0 if r["type"] == "distance" else -1e6, 1e6 / (M.length_k() if r["type"] == "distance" else 1.0))
+                if r["type"] == "distance" and valued:
+                    self.put_mm("value", self.r_value, r.get("value", 0.0))
+                else:
+                    self._exact.pop("value", None)
+                    self.r_value.setValue(r.get("value", 0.0) if valued else 0.0)
                 rep = a.report()
                 self.r_state.setText("It is lost: its lines are not on the side this body is seen from now.  Delete it, or turn the body back." if r.get("lost") else
                                      "It does not hold with the others." if r["id"] in rep["conflicts"] else "Made by a snap." if r.get("auto") else "")
@@ -227,7 +252,7 @@ class DetailsPanel(QStackedWidget):
 
     def on_pose(self):
         if not self._quiet and self.bid is not None:
-            self.tab.set_pose(self.bid, self.x.value(), self.y.value(), self.rot.value())
+            self.tab.set_pose(self.bid, self.exact_mm("x", self.x), self.exact_mm("y", self.y), self.rot.value())
 
     def on_side(self, _i):
         if not self._quiet and self.bid is not None:
@@ -239,4 +264,6 @@ class DetailsPanel(QStackedWidget):
 
     def on_value(self):
         if not self._quiet and self.rid is not None:
-            self.tab.set_relation_value(self.rid, self.r_value.value())
+            r = self.tab.a.relation(self.rid)
+            v = self.exact_mm("value", self.r_value) if r["type"] == "distance" else self.r_value.value()
+            self.tab.set_relation_value(self.rid, v)

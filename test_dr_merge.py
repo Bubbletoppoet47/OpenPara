@@ -546,7 +546,9 @@ def pdark(xmm, ymm):
 
 ins = sum(1 for k in range(0, 60) if pdark(xs_[1], ys_[1] + 0.45 + (ys_[0] - ys_[1] - 0.9) * k / 60.0))
 und = sum(1 for k in range(0, 60) if pdark(xs_[1], ys_[2] + 0.45 + (ys_[1] - ys_[2] - 0.9) * k / 60.0))
-ok(ins == 0 and und > 20, f"in the PDF too: no rule inside the merged title ({ins} dark samples), the rule is there under it ({und})")
+# (60 samples along the cell: the two at the ends touch the rules above and below it, and which pixel they fall on depends on the table's place on the sheet, which moves a little with the
+# size of the canvas -- the ribbon is taller by its scroll bar in a narrow window, AUD-4; a rule through the cell would give about 60)
+ok(ins <= 3 and und > 20, f"in the PDF too: no rule inside the merged title ({ins} dark samples), the rule is there under it ({und})")
 
 # the file
 path = os.path.join(tmp, "m.opdraw")

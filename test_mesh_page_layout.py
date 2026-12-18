@@ -18,6 +18,7 @@ QMessageBox.information = staticmethod(lambda *a, **k: None)
 QMessageBox.warning = staticmethod(lambda *a, **k: None)
 
 import cfd3d_tab as c3
+import layoutprobe
 import cfd_tab
 import physics_tab
 import sim_outline
@@ -71,7 +72,8 @@ for name, w in WINS.items():
     # advanced options on: the page is longer, the column scrolls it (up and down only); the ribbon stays where it is
     w.cb_adv.setChecked(True)
     settle()
-    ok(ol.ribbon.isVisible() and ol.scroll.horizontalScrollBar().maximum() == 0, f"{name}: ticking Advanced mesh options keeps the ribbon in view and needs no sideways scroll bar")
+    ok(ol.ribbon.isVisible() and ol.scroll.horizontalScrollBar().maximum() == 0, f"{name}: ticking Advanced mesh options keeps the ribbon in view and needs no sideways scroll bar "
+       f"(ribbon shown {ol.ribbon.isVisible()}, sideways {ol.scroll.horizontalScrollBar().maximum()} px; {layoutprobe.report(ol.holder, 200)})")
     ok(w.adv_box.isVisibleTo(w) and sec.mapTo(ol.holder, sec.rect().topLeft()).y() <= 12, f"{name}: the advanced options are shown, the page is still at the top")
     ol.scroll.verticalScrollBar().setValue(ol.scroll.verticalScrollBar().maximum())
     settle()

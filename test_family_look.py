@@ -24,6 +24,7 @@ for n in ("information", "warning", "critical"):
     setattr(QMessageBox, n, staticmethod(lambda *a, **k: BOX.append(a[2])))
 QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
 import pm_model as pm, sk_tools as sk, gpd_app, ext, ui_kit, icon_set
+import layoutprobe
 import sim_tab, study_tab, truss_tab, render_studio
 
 
@@ -46,10 +47,11 @@ view = QLabel("view")
 split.addWidget(sc); split.addWidget(view)
 host.show(); settle()
 ui_kit.fit_panel(split, sc, content, lo=200, hi=640); settle()
-assert sc.viewport().width() >= content.minimumSizeHint().width(), "the panel is as wide as its contents need"
+assert sc.viewport().width() >= content.minimumSizeHint().width(), (f"the panel is as wide as its contents need (viewport {sc.viewport().width()}, contents {content.minimumSizeHint().width()}, "
+    f"panel {sc.width()}, sizes {split.sizes()}, scroll bar {sc.verticalScrollBar().isVisible()}; {layoutprobe.setting(sc)})")
 w0 = split.sizes()[0]
 wider = QPushButton("An even longer label that arrives later, after an import for example, and needs still more room"); cl.addWidget(wider); settle(); settle()
-assert split.sizes()[0] > w0 and sc.viewport().width() >= content.minimumSizeHint().width(), "the panel widens when its contents grow"
+assert split.sizes()[0] > w0 and sc.viewport().width() >= content.minimumSizeHint().width(), f"the panel widens when its contents grow ({w0} -> {split.sizes()[0]}, viewport {sc.viewport().width()}, contents {content.minimumSizeHint().width()})"
 split.splitterMoved.emit(300, 1)                             # the user drags the divider: from now on it stays where they put it
 split.setSizes([300, 900]); settle()
 w1 = split.sizes()[0]
@@ -147,7 +149,9 @@ def close_popup():
     if p_ is not None:
         p_.close()
 QTimer.singleShot(300, close_popup)
-r.bar_buttons["render"].click()                              # a click on the button really opens its menu
+from PyQt6.QtTest import QTest
+QTest.mouseClick(r.bar_buttons["render"], Qt.MouseButton.LeftButton)   # a click on the button really opens its menu (a real press: the button's click() does not open a menu)
+QTest.qWait(600)                                             # (the menu may open without holding the call: the timer above looks at it while it is open)
 assert opened.get("texts") and "Render all cameras" in opened["texts"], opened
 assert "roof.gpd" in r.bar_lbl.text()
 assert r.a_sel in r.actions() and r.a_sel.shortcut().toString() == "F11", "the shortcuts keep working without the menu bar"
@@ -183,13 +187,14 @@ assert sh.tabs.tabToolTip(sh.tabs.indexOf(sims["beam"])).startswith("1D FEA proj
 
 # ---------------------------------------------------------------- 5. the parametric study
 BOX.clear(); sh.tabs.setCurrentWidget(ptab)
-study_act = next(a for a in menu("Add").actions() if a.text().startswith("Parametric study"))
-study_act.trigger(); assert BOX and "simulation" in BOX[-1], "from a part it says what is needed"
-sh.tabs.setCurrentWidget(sims["beam"]); study_act.trigger(); settle()
+# (the study opens from the simulation's own button, "Create parametric study" / "Open parametric study"; the Add menu no longer has it)
+beam = sims["beam"]
+assert not any(a.text().startswith("Parametric study") for a in menu("Add").actions()), "the Add menu leaves the study to the simulation"
+sh.tabs.setCurrentWidget(beam); beam.open_study(); settle()
 st = sh.cur()
 assert isinstance(st, study_tab.StudyTab) and not icon_of(st).isNull() and st.title() == "Study - p_beam"
 assert [(x.number, x.title) for x in st.sections] == [(1, "Inputs to vary"), (2, "Outputs to record"), (3, "Stop early when")]
-left_scroll = st.panel.findChild(QScrollArea)
+left_scroll = next(x for x in st.panel.findChildren(QScrollArea) if x.widget() is not None and x.widget().isAncestorOf(st.sections[0]))   # the one that scrolls the steps
 for b in (st.b_all, st.b_stop, st.b_sel, st.b_cur, st.bar):
     assert not left_scroll.isAncestorOf(b) and st.panel.isAncestorOf(b), "the Run bar is pinned under the scrolling steps"
     assert b.visibleRegion().boundingRect().height() > 0, "and in view without scrolling"
@@ -198,7 +203,7 @@ assert not st.design_hint.isHidden(), "no input ticked: the table says how it ge
 pid = next(p for p in st.desc if p.startswith("beam."))
 st.items[pid].setCheckState(0, Qt.CheckState.Checked); settle()
 assert st.design_hint.isHidden() and st.design.columnCount() == 1
-study_act.trigger(); assert sh.cur() is st, "asked again from the study itself: it is shown"
+beam.open_study(); assert sh.cur() is st, "asked again from the simulation: its study is shown"
 st.goto_sim(); assert sh.cur() is sims["beam"]
 import shutil; shutil.rmtree(UD, ignore_errors=True)
 print("OK family look")

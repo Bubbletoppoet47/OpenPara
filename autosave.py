@@ -166,7 +166,7 @@ class AutoSave(QObject):
     def write(self, w):
         """Save tab w now (its own save routine; no dialogs).  True when written."""
         st = self.state(w)
-        self.status.setText("Saving…")
+        self.status.setText("Saving...")
         self.status.repaint()
         try:
             ok = w.save()

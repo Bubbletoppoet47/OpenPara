@@ -391,9 +391,10 @@ assert w.o_w.maximum() >= 100000 and w.o_h.maximum() >= 100000, (w.o_w.maximum()
 w.o_size.setCurrentIndex(len(st.SIZES) - 1)                              # Custom: the boxes are free
 w.o_w.setValue(12000); w.o_h.setValue(8000)
 assert P["render"]["width"] == 12000 and P["render"]["height"] == 8000, "more than the old 8000 limit"
-assert not w.o_mem.isHidden() and "96 megapixels" in w.o_mem.text() and "1.5 GB" in w.o_mem.text() and "several times" in w.o_mem.text(), w.o_mem.text()
+import render_core as _rc
+assert not w.o_mem.isHidden() and "96 megapixels" in w.o_mem.text() and f"{_rc.host_memory(12000, 8000) / 1e9:.1f} GB" in w.o_mem.text() and "3 strips" in w.o_mem.text(), w.o_mem.text()    # (AUD-45: the note now says the computer's memory and the strips)
 w.o_w.setValue(30000); w.o_h.setValue(20000)
-assert P["render"]["width"] * P["render"]["height"] == 600_000_000 and "600 megapixels" in w.o_mem.text() and "9.6 GB" in w.o_mem.text(), w.o_mem.text()
+assert P["render"]["width"] * P["render"]["height"] == 600_000_000 and "600 megapixels" in w.o_mem.text() and f"{_rc.host_memory(30000, 20000) / 1e9:.1f} GB" in w.o_mem.text(), w.o_mem.text()
 w.o_w.setValue(1920); w.o_h.setValue(1080); assert w.o_mem.isHidden(), "a normal picture: no note"
 # the saved project keeps a very big size
 w.o_w.setValue(12000); w.o_h.setValue(8000); w.push_to_controls(); assert w.o_w.value() == 12000 and not w.o_mem.isHidden()

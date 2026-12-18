@@ -287,6 +287,11 @@ def setup_coupled_block(w):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the project
+def join_problems(problems):
+    """The things left out, as one sentence: each reason ends in a full stop of its own, which would give '.;' between two of them (AUD-51)."""
+    return "; ".join(str(p).strip().rstrip(".").strip() for p in problems) + "."
+
+
 def load(tab):
     """Replaces the project of `tab` with the example.  -> [what could not be made (the reason)]."""
     problems = []
@@ -402,5 +407,5 @@ def load(tab):
         tab.refresh_project(only=[n.id for n in (nStudy, nCoupled, nAir, nBlk) if n is not None])
     tab.scene.refresh()
     tab.say(f"Example loaded: {len(tab.project.nodes)} blocks. Nothing is computed yet: press Update Project and the analyses are solved (the coupled blocks with their PASS / FAIL known answers) and the study runs." +
-            ("  Left out or not set up: " + "; ".join(problems) if problems else ""))
+            ("  Left out or not set up: " + join_problems(problems) if problems else ""))
     return problems

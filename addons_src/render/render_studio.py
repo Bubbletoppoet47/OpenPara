@@ -82,7 +82,8 @@ PREVIEW_PX = [("Screen size", 0), ("1280 px", 1280), ("1920 px", 1920), ("2560 p
 BIG_PICTURE_MP = 60.0                                      # a picture with more megapixels than this gets no thumbnail in the panel (it is still saved)
 MAX_SIDE = 1000000                                         # the picture-size boxes stop here only because a box needs a top; the computer's memory is the real limit
 SIZES = [("1280 x 720", 1280, 720), ("1920 x 1080", 1920, 1080), ("800 x 600", 800, 600), ("1080 x 1080 (square)", 1080, 1080),
-         ("3840 x 2160 (4K)", 3840, 2160), ("Custom", 0, 0)]
+         ("3840 x 2160 (4K)", 3840, 2160), ("7680 x 4320 (8K)", 7680, 4320), ("11520 x 6480 (12K)", 11520, 6480), ("13440 x 7560 (14K)", 13440, 7560),
+         ("15360 x 8640 (16K)", 15360, 8640), ("19200 x 10800 (20K)", 19200, 10800), ("Custom", 0, 0)]
 QUALITY = [("Draft (fast, grainy)", 32), ("Normal", 128), ("High", 512), ("Very high", 2048), ("Ultra 4096 (slow)", 4096), ("Ultra+ 8192 (slower)", 8192), ("Maximum 16384 (very slow)", 16384), ("Custom", None)]      # Custom: any number of samples, typed in the box; it has no number of its own
 MAX_SPP = 2147483647                                                    # the largest number a spin box holds: no limit of ours
 
@@ -210,9 +211,12 @@ def slider(val, lo=0, hi=100):
     return s
 
 
-def color_button(rgb):
+def color_button(rgb, tip=""):
+    """A small colour swatch (it has no text, so its tooltip says what it colours)."""
     b = QPushButton()
     b.setFixedSize(46, 22)
+    if tip:
+        b.setToolTip(tip)
     set_button_color(b, rgb)
     return b
 
@@ -521,7 +525,10 @@ class RenderStudio(QMainWindow):
 
     def set_title(self):
         t = self.title()
-        self.setWindowTitle(("* " if self.dirty else "") + (t if self.embedded or t.startswith("Visualize") else "Visualize - " + t))
+        want = ("* " if self.dirty else "") + (t if self.embedded or t.startswith("Visualize") else "Visualize - " + t)
+        if want == self.windowTitle():                       # nothing to say again: every letter typed in a box of this window comes here, and the program's answer
+            return                                           # (all the tab titles, the recent list, the session file) is for a change of the title only
+        self.setWindowTitle(want)
         if self.shell is not None:
             try:
                 self.shell.refresh_titles()
@@ -1034,7 +1041,7 @@ class RenderStudio(QMainWindow):
         self.sp_tgt = [dlen(-1e6, 1e6, 0) for _ in range(3)]
         self.sp_pow = slider(50, 1, 300)
         self.sp_cone = dspin(5, 85, 35, 5, 0)
-        self.sp_col = color_button([1, 1, 1])
+        self.sp_col = color_button([1, 1, 1], "Colour of the spotlight")
         f.addRow(self.sp_on)
         self.len_labels = []
         for text, ws in (("Position x y z (mm)", self.sp_pos), ("Aims at x y z (mm)", self.sp_tgt)):
@@ -1053,7 +1060,7 @@ class RenderStudio(QMainWindow):
         self.fl_z.setToolTip("Height of the floor along the model's up direction (in the program's length unit, File > Units).")
         b1 = QPushButton("At the bottom of the model")
         b1.clicked.connect(self.floor_bottom)
-        self.fl_col = color_button([0.6, 0.6, 0.6])
+        self.fl_col = color_button([0.6, 0.6, 0.6], "Colour of the floor")
         self.fl_rough = slider(80)
         f.addRow(self.fl_on)
         lb = QLabel(unitctl.label("Height (mm)"))
@@ -1289,7 +1296,7 @@ class RenderStudio(QMainWindow):
         self.o_exp.setToolTip("Exposure in stops (EV): + brighter, - darker.")
         self.o_bg = QComboBox()
         self.o_bg.addItems(["Sky", "Solid colour", "Transparent (nothing behind the model)"])
-        self.o_bgc = color_button([1, 1, 1])
+        self.o_bgc = color_button([1, 1, 1], "Colour behind the model (used when the background is Solid colour)")
         self.o_fire = QCheckBox("Remove single bright pixels (fireflies)")
         self.o_den = QCheckBox("Denoise (NVIDIA graphics card)")
         self.o_den.setToolTip("Cleans the grain with the NVIDIA OptiX denoiser (needs an NVIDIA card with a recent driver).\nIf it cannot run, the render goes on without it and the log says so.")
@@ -1507,6 +1514,7 @@ class RenderStudio(QMainWindow):
         self.an_fps.setKeyboardTracking(False)
         self.o_w.valueChanged.connect(lambda _=0: ch("size"))
         self.o_h.valueChanged.connect(lambda _=0: ch("size"))
+        self.o_den.toggled.connect(lambda _=False: self.update_mem_note())
         self.o_spp.valueChanged.connect(self.spp_changed)
         self.o_bg.currentIndexChanged.connect(lambda _=0: (self.bg_changed(), ch("none")))
         self.o_vfmt.currentIndexChanged.connect(lambda _=0: ch("none"))
@@ -1947,11 +1955,20 @@ class RenderStudio(QMainWindow):
         self.r_note.setText("<br>".join(lines))
 
     def update_mem_note(self):
-        """A very big picture is allowed; this says what it costs (a rough guide: 16 bytes a pixel for the picture, and the renderer needs several times that)."""
+        """A very big picture is allowed; this says what it costs: the computer's own memory (rc.host_memory) and, above what the renderer draws at once, the strips."""
         w, h = self.o_w.value(), self.o_h.value()
         mp = w * h / 1e6
         self.o_mem.setVisible(mp >= 16)
-        self.o_mem.setText(f"{mp:.0f} megapixels: about {w * h * 16 / 1e9:.1f} GB for the picture; rendering needs several times that.")
+        den = self.o_den.isChecked()
+        need = rc.host_memory(w, h, den)
+        n = len(rc.strips(w, h))
+        txt = f"{mp:.0f} megapixels: needs about {need / 1e9:.1f} GB of free memory in the computer"
+        if n > 1:
+            txt += f"; the render is drawn in {n} strips, one after the other, so the graphics card needs no more than for a {rc.WAVEFRONT / 1e6:.0f} megapixel picture"
+        txt += "."
+        if den:
+            txt += " The denoiser works on the whole picture at once and may run out of memory first: the render then goes on without it."
+        self.o_mem.setText(txt)
 
     # ---- Preview pixels: the sharp picture
     def px_value(self):

@@ -71,14 +71,14 @@ w.events.clear()
 
 def work(progress, cancel):
     fem._stage(progress, "assemble", 1000.0)
-    time.sleep(0.02)
+    time.sleep(0.06)                                       # (Windows clocks tick every 15.6 ms: the wait is long, the check below short)
     fem._stage(progress, "factor", 5e6)
     return 42
 
 
 got = []
 ok(w.run_job(work, got.append, "Testing", [("assemble", 1000.0), ("factor", 5e6)]) is True and got == [42], "a job runs and hands over its result")
-ok(len(w.job_log) == 1 and w.job_log[0]["title"] == "Testing" and w.job_log[0]["ok"] is True and w.job_log[0]["seconds"] >= 0.02, "one entry: title, ok, seconds")
+ok(len(w.job_log) == 1 and w.job_log[0]["title"] == "Testing" and w.job_log[0]["ok"] is True and w.job_log[0]["seconds"] >= 0.03, "one entry: title, ok, seconds")
 ok(w.last_tracker is not None, "the tracker of the last job is kept")
 st = w.job_log[0]["stages"]
 ok([s_[0] for s_ in st] == ["assemble", "factor"] and st[0][1] == 1000.0 and st[1][1] == 5e6 and all(s_[2] >= 0.0 for s_ in st), f"with its stages and their sizes: {st}")

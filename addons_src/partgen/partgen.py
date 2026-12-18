@@ -7,6 +7,11 @@ import math
 
 import gears
 
+try:
+    import unitctl                                          # File > Units (the program's one unit system); without the program (a test of the model alone) lengths stay in mm
+except ImportError:                                         # pragma: no cover
+    unitctl = None
+
 # a parameter is  (key, label, default, kind, tip)   kind: "float" | "int" | "choice:<a>|<b>|..." | "length" (mm) | "angle" (deg)
 SIZE_MODES = [("module", "Module"), ("dp", "Diametral pitch (per inch)"), ("pitch", "Pitch diameter"), ("outside", "Outside diameter")]
 
@@ -116,28 +121,36 @@ def build(kind, v):
     raise ValueError(f"unknown part type {kind}")
 
 
+def _len(mm, nd=4):
+    """A length given in mm, as text in the length unit of File > Units ("40.0000 mm", "1.5748 in")."""
+    if unitctl is None:
+        return f"{mm:.{nd}f} mm"
+    L = unitctl.length_unit()
+    return f"{unitctl.to_disp(mm):.{nd if L == 'mm' else max(nd, 4)}f} {L}"
+
+
 def readouts(kind, v):
     """[(label, text)] shown live next to the parameters."""
     if kind == "Ring gear":
         p = gear_inputs(kind, v)
         D = gears.ring_dims(p)
-        rows = [("Module (normal)", f"{D['mn']:.4g} mm"), ("Pitch diameter", f"{D['d']:.4f} mm"),
-                ("Tooth tip (inside) diameter", f"{2 * (D['rp'] - D['mn'] * p['add']):.4f} mm"),
-                ("Space bottom diameter", f"{2 * (D['rp'] + D['mn'] * p['ded']):.4f} mm"),
-                ("Outside diameter", f"{2 * D['ra'] + 2 * p['rim']:.4f} mm"), ("Base diameter", f"{D['db']:.4f} mm"),
-                ("Circular pitch", f"{D['pitch']:.4f} mm")]
+        rows = [("Module (normal)", f"{D['mn']:.4g} mm"), ("Pitch diameter", _len(D['d'])),
+                ("Tooth tip (inside) diameter", _len(2 * (D['rp'] - D['mn'] * p['add']))),
+                ("Space bottom diameter", _len(2 * (D['rp'] + D['mn'] * p['ded']))),
+                ("Outside diameter", _len(2 * D['ra'] + 2 * p['rim'])), ("Base diameter", _len(D['db'])),
+                ("Circular pitch", _len(D['pitch']))]
         if D["beta"]:
             rows.insert(1, ("Transverse module", f"{D['mt']:.4g} mm"))
         return rows
     if kind in gears.GEAR_TYPES:
         D = gears.dims(gear_inputs(kind, v))
         rows = [("Module (normal)", f"{D['mn']:.4g} mm"), ("Diametral pitch", f"{25.4 / D['mn']:.4g} /in"),
-                ("Pitch diameter", f"{D['d']:.4f} mm"), ("Outside diameter", f"{D['da']:.4f} mm"),
-                ("Root diameter", f"{D['df']:.4f} mm"), ("Base diameter", f"{D['db']:.4f} mm"),
-                ("Circular pitch", f"{D['pitch']:.4f} mm"), ("Base pitch", f"{D['base_pitch']:.4f} mm")]
+                ("Pitch diameter", _len(D['d'])), ("Outside diameter", _len(D['da'])),
+                ("Root diameter", _len(D['df'])), ("Base diameter", _len(D['db'])),
+                ("Circular pitch", _len(D['pitch'])), ("Base pitch", _len(D['base_pitch']))]
         if D["beta"]:
             rows.insert(1, ("Transverse module", f"{D['mt']:.4g} mm"))
-            rows.append(("Lead", f"{math.pi * D['d'] / math.tan(D['beta']):.2f} mm"))
+            rows.append(("Lead", _len(math.pi * D['d'] / math.tan(D['beta']), 2)))
         return rows
     return []
 
