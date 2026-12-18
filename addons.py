@@ -40,7 +40,7 @@ REPO = "Bubbletoppoet47/OpenPara"
 # Add-ons that are in addons_src/ (so the Playground builds and offers them) but are NOT part of a normal OpenPara yet.  A normal OpenPara -
 # and the Playground in Testing mode, which shows exactly what the next release is - does not know them: no menu, no ribbon tab, no download.
 # The Playground in Full dev mode offers them like any other add-on.  To release one, take its id out of this list.
-NOT_RELEASED = ("render", "motor", "remote", "gimble_link", "autotune", "slicer", "chain")
+NOT_RELEASED = ("render", "motor", "remote", "gimble_link", "autotune", "slicer", "chain", "tutorial")
 
 # what the dialog and the "install it?" questions show before anything is downloaded (tests keep it equal to addons_src/*/addon.json)
 CATALOG = {
@@ -59,6 +59,9 @@ CATALOG = {
               "name": "Chain Generator",
               "description": "Chains of links that hang the way a real chain does: lay a rough path (a straight line, a 3D spline, points picked in the view), pin the ends or any link, and let the chain hang under gravity over an input assembly and a floor until it is at rest, then lock that position. "
                              "It takes an assembly (optional) and gives back an assembly with the input and the links together, which the Visualize block shows. Opens .chain project folders."},
+    "tutorial": {"name": "Tutorial",
+                 "description": "Lessons inside the program, in a window of their own beside your work: how the Workbench, parts, assemblies, analyses and the generators are used, step by step with pictures of the program. "
+                                "Open it from Help > Tutorial. It remembers the step you reached in each lesson. Playground only."},
     "annotator": {"project_marker": {"marker": "manifest.json"},
                   "name": "General Classification Annotator",
                   "description": "Draw boxes on photos and video frames, pick LiDAR distances, pre-label with YOLO models downloaded from GitHub, hand a "

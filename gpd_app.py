@@ -509,6 +509,9 @@ class AppShell(QMainWindow):
         self.window_sep = wm.addSeparator()               # below it: the open tabs, filled when the menu opens
         wm.aboutToShow.connect(self.fill_window_menu)
         hm = mb.addMenu("&Help")
+        if ext.commands("help.top"):                                   # what an add-on puts first (the Tutorial), set apart from the program's own entries
+            self.addon_commands(hm, "help.top", add)
+            hm.addSeparator()
         add(hm, "Check for updates...", lambda: self.updates.check_now())
         self.auto_upd = QAction("Check for updates at start-up", self)
         self.auto_upd.setCheckable(True)

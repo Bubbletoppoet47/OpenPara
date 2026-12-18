@@ -1,0 +1,8 @@
+{
+ "id": "tutorial",
+ "name": "Tutorial",
+ "version": "0.8.6",
+ "description": "Lessons inside the program, in a window of their own beside your work: how the Workbench, parts, assemblies, analyses and the generators are used, step by step with pictures of the program. Open it from Help > Tutorial. It remembers the step you reached in each lesson. Playground only.",
+ "requires": [],
+ "extension": "tutorial_ext"
+}

@@ -1,0 +1,136 @@
+{
+ "id": "workbench",
+ "title": "The Workbench",
+ "group": "Start here",
+ "order": 2,
+ "description": "How a project is laid out: blocks, cells and wires.",
+ "steps": [
+  {
+   "title": "Add the blocks",
+   "text": "Drag a system from the Toolbox onto the schematic, or double-click it: **Part** {1} from Geometry, then **3D Thermal** {2} from Analysis Systems. A system dropped on a cell that can feed it is wired at once.",
+   "image": "workbench_toolbox.png",
+   "marks": [
+    {
+     "n": 1,
+     "rect": [
+      38,
+      241,
+      180,
+      22
+     ]
+    },
+    {
+     "n": 2,
+     "rect": [
+      38,
+      49,
+      180,
+      22
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Wire the part into the analysis",
+   "text": "To join two blocks that are already there, drag from the output dot of the **Part** block {1} to the **Geometry** cell {2}. An analysis gets its geometry only from a wire: without one the cell says incomplete and its window is empty.",
+   "image": "workbench_wired.png",
+   "marks": [
+    {
+     "n": 1,
+     "x": 223,
+     "y": 94
+    },
+    {
+     "n": 2,
+     "x": 323,
+     "y": 94
+    }
+   ]
+  },
+  {
+   "title": "Name the blocks",
+   "text": "Double-click the name under a block {1}, or select the block and press F2, to change it.",
+   "image": "workbench_wired.png",
+   "marks": [
+    {
+     "n": 1,
+     "rect": [
+      370,
+      201,
+      104,
+      20
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Read the marks",
+   "text": "The mark on a cell says where it stands: {1} up to date, {2} refresh required (the data it uses changed upstream), {3} incomplete (something it needs is missing). A cell can also say update required (it or a cell before it changed) or failed (its last update failed). Hold the pointer over a mark to read why.",
+   "image": "workbench_wired.png",
+   "marks": [
+    {
+     "n": 1,
+     "x": 207,
+     "y": 94,
+     "r": 10
+    },
+    {
+     "n": 2,
+     "x": 507,
+     "y": 94,
+     "r": 10
+    },
+    {
+     "n": 3,
+     "x": 507,
+     "y": 124,
+     "r": 10
+    }
+   ]
+  },
+  {
+   "title": "Open a cell",
+   "text": "Double-click a cell to open its editor in a tab of its own: the part window for a Part block, the analysis window for an analysis."
+  },
+  {
+   "title": "Refresh and update",
+   "text": "**Refresh Project** {2} copies the geometry again into every analysis whose part changed. The light {1} is **Update Project**: it refreshes, then solves what is out of date, in the order of the wires. It is red when an update failed, amber when something needs a refresh or an update, and green when everything is up to date.",
+   "image": "workbench_topbar.png",
+   "marks": [
+    {
+     "n": 1,
+     "rect": [
+      46,
+      20,
+      26,
+      34
+     ],
+     "dx": -8,
+     "dy": -23
+    },
+    {
+     "n": 2,
+     "rect": [
+      375,
+      24,
+      110,
+      26
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Save the project",
+   "text": "**Save** {1} keeps the whole project in one .opara file. Opening it again never computes anything: cells that need it say update until you press the light.",
+   "image": "workbench_topbar.png",
+   "marks": [
+    {
+     "n": 1,
+     "x": 22,
+     "y": 37,
+     "r": 14
+    }
+   ]
+  }
+ ]
+}

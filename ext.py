@@ -37,7 +37,7 @@ MODEL_TRAINERS = {}          # {model type key: spec}: model types an add-on add
 SHELL_MIXINS = []           # classes an add-on adds to the program window (gpd_app.AppShell) to give its tabs the helpers they use
 HOOKS = {}                  # {hook name: [fn]}: places where an add-on adds to a window of another add-on, e.g. "sim_study" (see add_hook)
 COMMANDS = {}               # {place: [{"text", "fn", "key", "tip"}]}: commands an add-on puts in the program window's menus (see add_command)
-PLACES = ("file.new", "file", "add", "view", "help")
+PLACES = ("file.new", "file", "add", "view", "help", "help.top")
 installer = None            # set by the shell: installer(addon_id, parent) offers to install / enable an add-on
 
 
@@ -67,7 +67,7 @@ def hooks(name):
 
 def add_command(place, text, fn, key=None, tip=None):
     """An add-on puts a command in a menu of the program window.  place: "file.new" (with New Part / New Assembly; also a button on the start
-    page), "file" (with Import / Export), "add" (the Add menu: things made from the document on screen), "view" or "help".
+    page), "file" (with Import / Export), "add" (the Add menu: things made from the document on screen), "view", "help" (below the program's own Help entries) or "help.top" (the first entries of the Help menu, set apart by a line).
     fn(shell) runs it (shell is the program window: shell.cur() is the tab on screen, shell.add_tab(widget) shows a new one).
     key: an optional shortcut such as "Ctrl+Alt+P".  tip: one short line for the status bar and the start page.
     Registered again every time the add-ons change, so call it from register(ext); the same place + text is listed once."""
