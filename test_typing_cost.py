@@ -99,6 +99,7 @@ ok(v.import_tab(pw) is True and v.proj is not None, "a part is in Visualize")
 v.dirty = False
 v.set_title()
 asked = []
+sh.timer.stop()                                                      # (the shell's own timer asks for the title of the tab on screen now and then, more often when the computer is busy: only what the tab asks for is counted)
 real_refresh = sh.refresh_titles
 sh.refresh_titles = lambda *a, **k: (asked.append(1), real_refresh(*a, **k))[1]
 text = "Hall_view_final_01"

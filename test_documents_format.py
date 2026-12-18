@@ -217,10 +217,11 @@ edit(tab, [{"op": "format", "block": "b4", "find": "aluminium", "color": "#00aa0
 edit(tab, [{"op": "format", "block": "b4", "find": "aluminium", "color": "none"}])
 ok(runs(tab, 3) == [{"text": "Second paragraph about steel and aluminium."}], "colour 'none' takes the colour away")
 
-fams = QFontDatabase.families()
+fams = [f for f in QFontDatabase.families() if f[:1].isalpha() and f.isascii()]                  # (a family with an @ or a symbol in front of its name is a vertical or a symbol font: not one to try)
 if fams:
     err, msg, _ = edit(tab, [{"op": "format", "block": "b4", "find": "aluminium", "font": fams[0]}])
-    ok(not err and runs(tab, 3)[1].get("font") == fams[0] and "not installed" not in msg, f"a font that is installed is set without a note ({fams[0]})")
+    got = runs(tab, 3)
+    ok(not err and len(got) > 1 and got[1].get("font") == fams[0] and "not installed" not in msg, f"a font that is installed is set without a note ({fams[0]}; {msg}; {got})")
     edit(tab, [{"op": "format", "block": "b4", "find": "aluminium", "font": "Arial"}])
 err, msg, data = edit(tab, [{"op": "format", "block": "b4", "find": "aluminium", "font": "Zzyzx Display"}])
 ok(not err and runs(tab, 3)[1].get("font") == "Zzyzx Display" and "'Zzyzx Display' is not installed" in msg and data["notes"] and runs(tab, 3)[1]["text"] == "aluminium",

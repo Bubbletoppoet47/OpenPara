@@ -26,7 +26,8 @@ def ok(cond, text):
 native = lambda k: QSettings("GenParametricDesigner", "Modeller").value(k)
 before = {k: native(k) for k in ("show_planes", "asm_show_planes", "lock_view", "show_edges")}
 qs = paths.qsettings()
-ok(qs.fileName().startswith(UD), f"the choices are kept in the run's folder ({os.path.basename(qs.fileName())})")
+same = lambda p: os.path.normcase(os.path.normpath(os.path.realpath(p)))                  # (Qt gives the path with / and Windows may give the short form of a folder: compare them as paths)
+ok(same(qs.fileName()).startswith(same(UD)), f"the choices are kept in the run's folder ({os.path.basename(qs.fileName())})")
 w = pm_app.MainWindow()
 ok(w.vis["planes"] is True and w.vis["edges"] is True, "a new Part window shows the planes and the edges: the person's own choices are not read")
 ok(not w.nav.lock, "and does not have Lock view on")
