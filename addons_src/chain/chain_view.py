@@ -22,6 +22,7 @@ LOCK_COL = (0.55, 0.60, 0.68)
 LIVE_COL = (0.95, 0.62, 0.18)
 PATH_COL = (0.17, 0.49, 0.91)
 PIN_COL = (0.85, 0.15, 0.15)
+LOCKPIN_COL = (0.0, 0.54, 0.48)                       # a locked link: teal (a pin is red)
 FLOOR_COL = (0.60, 0.80, 0.62)
 FADE = 0.35
 SETTINGS_KEYS = (("input", "The input assembly", "1", "Draws the assembly the chain touches"), ("fade", "Fade the input", "1", "Draws the input faded so that the chain is easier to see"),
@@ -50,7 +51,7 @@ class ChainView(QWidget):
         super().__init__()
         self.tab = tab
         self.plotter = self.navview = self.nav = self.hook = None
-        self.mode = None                                     # "path" / "pin": what a click takes now (None: nothing)
+        self.mode = None                                     # "path" / "pin" / "dir": what a click takes now (None: nothing)
         self.groups = []                                     # [(actor, mesh)] of the input's surfaces
         self.fit_bounds = None
         qs = paths.qsettings()
@@ -130,7 +131,7 @@ class ChainView(QWidget):
         self.tab.refresh_view(fit=False)
 
     def set_mode(self, mode, hint=""):
-        """What a click takes: "path", "pin" or None."""
+        """What a click takes: "path", "pin", "dir" (the direction of a lock) or None."""
         self.mode = mode
         self.hint.setText(hint if mode else "")
 
@@ -195,12 +196,24 @@ class ChainView(QWidget):
                 pl.add_mesh(pv.PolyData(pts), color=PATH_COL, point_size=11, render_points_as_spheres=True, pickable=False, reset_camera=False)
             if self.vis["pins"]:
                 try:
-                    pp = [pt for _i, pt, _ax in cc.pins_mm(tab.p)]
+                    held = cc.pins_mm(tab.p)
                 except cc.ChainError:
-                    pp = []
+                    held = []
+                import pyvista as pv
+                pp = [h["P"] for h in held if h["mode"] == "pin"]
                 if pp:
-                    import pyvista as pv
                     pl.add_mesh(pv.PolyData(np.array(pp)), color=PIN_COL, point_size=15, render_points_as_spheres=True, pickable=False, reset_camera=False)
+                lp = [h["P"] for h in held if h["mode"] == "lock"]
+                if lp:
+                    pl.add_mesh(pv.PolyData(np.array(lp)), color=LOCKPIN_COL, point_size=15, render_points_as_spheres=True, pickable=False, reset_camera=False)
+                    try:
+                        reach = 1.5 * cc.link_params(tab.p)["li"]
+                    except cc.ChainError:
+                        reach = 30.0
+                    for h in held:
+                        if h["mode"] == "lock" and h["dir"] is not None:
+                            D = h["dir"] / max(float(np.linalg.norm(h["dir"])), 1e-12)
+                            pl.add_mesh(line_poly(np.array([h["P"] - D * reach, h["P"] + D * reach])), color=LOCKPIN_COL, line_width=4, pickable=False, reset_camera=False)
             fl = tab.p["contacts"].get("floor", {})
             if self.vis["floor"] and fl.get("on"):
                 import pyvista as pv

@@ -123,17 +123,20 @@ def check_project(T):
     p["path"]["points"] = [[-100, 0, 0], [100, 0, 0]]
     # the link
     lk = cc.link_params(p)
-    ok(abs(lk["li"] - 3.5 * 4.0) < 1e-9 and abs(lk["wi"] - 1.5 * 4.0) < 1e-9 and lk["bend"] == 20.0, f"the standard link: opening 3.5 x 1.5 wire diameters, 20 degrees ({lk})")
-    p["link"].update({"style": "long", "inner_len": "30", "bend": "35"})
+    ok(abs(lk["li"] - 3.5 * 4.0) < 1e-9 and abs(lk["wi"] - 1.5 * 4.0) < 1e-9 and "bend" not in lk, f"the standard link: opening 3.5 x 1.5 wire diameters, and no bend limit of its own ({lk})")
+    p["link"].update({"style": "long", "inner_len": "30"})
     lk = cc.link_params(p)
-    ok(lk["li"] == 30.0 and lk["bend"] == 35.0 and lk["wi"] == 1.6 * 4.0, "a field that is filled in replaces the style's own number")
+    ok(lk["li"] == 30.0 and lk["wi"] == 1.6 * 4.0, "a field that is filled in replaces the style's own number")
+    p["link"]["bend"] = "35"
+    ok("bend" not in cc.link_params(p), "a bend limit in an old project file is read and not used")
+    p["link"].pop("bend")
     p["link"]["inner_len"] = "5"
     try:
         cc.link_params(p)
         ok(False, "an opening shorter than the wire plus its width is refused")
     except cc.ChainError as ex:
         ok("inner length" in str(ex), f"an opening shorter than its width plus a wire is refused ({ex})")
-    p["link"].update({"style": "standard", "inner_len": "", "bend": ""})
+    p["link"].update({"style": "standard", "inner_len": ""})
     p["link"]["style"] = "nonsense"
     try:
         cc.link_params(p)
@@ -158,7 +161,8 @@ def check_project(T):
     p["count"] = {"mode": "fixed", "n": 20}
     ok(cc.link_count(p) == 20, "a fixed number is taken as it is")
     pins = cc.pins_mm(p, 20)
-    ok([i for i, _pt, _ax in pins] == [0, -1] and np.allclose(pins[0][1], [-100, 0, 0]) and np.allclose(pins[1][1], [100, 0, 0]), "a pin with no point is held at the start / end of the path")
+    ok([h["k"] for h in pins] == [0, -1] and np.allclose(pins[0]["P"], [-100, 0, 0]) and np.allclose(pins[1]["P"], [100, 0, 0]), "a pin with no point is held at the start / end of the path")
+    ok([h["mode"] for h in pins] == ["pin", "pin"] and [h["side"] for h in pins] == [-1, 1], "an old pin (no hold, no side) is a pin at the outer end of the first and the last link")
     p["pins"].append({"link": 25, "point": [0, 0, 0], "axis": None})
     try:
         cc.pins_mm(p, 20)
@@ -332,11 +336,11 @@ def check_example(T, cc):
     res = cc.solve(p, sc)
     v = res["check"]
     ok(v["ok"], f"the example comes to rest with the checks passing ({time.time() - t:.1f} s, {res['count']} links; {v['problems']})")
-    ok(v["clearance"] >= cc.cs.OK_CLEAR and v["pin_miss"] < cc.cs.OK_PIN and v["penetration"] < cc.cs.OK_PEN and v["bend"] < 1.25 * 20 + 1, f"clearance {v['clearance']:.2f}, pins {v['pin_miss']:.2f}, penetration {v['penetration']:.2f}, bend {v['bend']:.1f}")
+    ok(v["clearance"] >= cc.cs.OK_CLEAR and v["pin_miss"] < cc.cs.OK_PIN and v["penetration"] < cc.cs.OK_PEN and v["bend"] < 40, f"clearance {v['clearance']:.2f}, pins {v['pin_miss']:.2f}, penetration {v['penetration']:.2f}, bend {v['bend']:.1f}")
     x = res["x"]
     mid = x[np.argmin(np.abs(x[:, 0]))]
     ok(-250 < mid[2] < -200, f"in the middle the chain rests on the bar (a link at z = {mid[2]:.0f}; the bar's top is at -225)")
-    ok(np.linalg.norm(x[0] - [-240, 0, 25]) < 12 and np.linalg.norm(x[-1] - [240, 0, 25]) < 12, "both ends are on the tops of the posts")
+    ok(np.linalg.norm(x[0] - [-260, 0, 45]) < 12 and np.linalg.norm(x[-1] - [260, 0, 45]) < 12, "both ends hang from the pins over the posts")
     cc.lock(p, res)
     out, errs = cc.make_output(p)
     ok(out is not None and len(out["components"]) == 3 + res["count"] and not errs, f"the output: the 3 parts of the input and the {res['count']} links")

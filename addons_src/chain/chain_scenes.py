@@ -80,7 +80,7 @@ def scene_heap():
 
 
 def scene_stud():
-    L = 70.0 * D
+    L = 64.0 * D                                # (the pins hold the outer ends of the end links: 11 links apart are 66 d, and the two end links reach 2.6 d beyond that)
     return base("stud", "Stud link chain between two pins.", line((-L / 2, 0, 0), (L / 2, 0, 0)), [(0, (-L / 2, 0, 0), None), (-1, (L / 2, 0, 0), None)], 12, style="stud")
 
 

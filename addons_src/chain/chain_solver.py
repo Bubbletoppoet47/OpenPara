@@ -3,9 +3,13 @@
 THE MODEL.  A link is a stadium of round wire (a long loop: two straight sides, two half circles).  The chain is a list of N link CENTRES (particles) that are pulled down by gravity and
 held by rules that are solved over and over until nothing moves any more (position based dynamics, red-black Gauss-Seidel):
 
-    pin       the centre of the link a pin holds stays within  Li/2 - peg  of the pin point (the peg is inside the link, free to slide along its opening)
+    pin       a PIN holds one end of a link: the centre of the curve at that end stays at the pin point and the link swings about it (an optional peg direction turns its flat side square to it)
+    lock      a LOCK holds a whole link: its centre stays at the point, its axis along the given direction (the chain runs that way through it) and its flat side towards the given direction
     pitch     two neighbours are  0.75 Li  to  Li cos(bend)  apart (a link cannot be pulled further than its opening, and cannot be pushed into its neighbour)
-    bend      the bend between two neighbouring links stays below the limit of the style (the 90 degree turn from link to link lets the real chain bend that much each way)
+    turn      the links do not have to alternate exactly 90 degrees: where a held link says which way its flat side faces, the turn is spread over the links between two held links
+              (the least that does it), and the wires of two neighbours say how far from 90 degrees a pair can be
+    bend      how far a joint may bend is not a setting: it is the angle at which the wires of two linked links touch, found from the shape of the link (PairModel), and it depends on how the
+              two are turned against each other and on which way the joint bends
     self      links that are not neighbours stay apart (a centre distance, so that the wires of the loops do not cross)
     contact   a link stays out of the obstacles: a plane (floor, wall), a bar (a capsule) or the triangles of a body of the input assembly.  How close the CENTRE may come depends on
               how the link lies: its support function  h(n) = (s/2)|n.a| + r |n in the plane of the link| + d/2  along the direction n away from the surface (a link lying flat on a
@@ -14,7 +18,7 @@ held by rules that are solved over and over until nothing moves any more (positi
 Everything inside is in wire diameters (d = 1); the callers give and get millimetres (settle() scales).  The link frames are the ones the output uses: the axis along the chain (from the chords),
 the width turned 90 degrees from link to link, the normal (the peg direction).
 
-HONEST LIMITS.  The links are points with a support function, not rigid bodies: two wires can still cross where the rules do not see it (a tight loop in a heap).  verify() therefore measures the
+HONEST LIMITS.  The turn between links is a spread of twist between held links, not a solved rigid body for every link.  The links are points with a support function, not rigid bodies: two wires can still cross where the rules do not see it (a tight loop in a heap).  verify() therefore measures the
 real wire distance of every pair of links, the pins, the bend, the pitch and the contacts of the result and says what holds; clean_up() moves the links apart where wires cross and is kept only
 when it makes the numbers better.  The result is `ok` only when all of it holds."""
 import math
@@ -296,17 +300,13 @@ def width_ref(x, up=(0.0, 0.0, 1.0)):
     return unit(u)
 
 
-def frames(x, up=(0.0, 0.0, 1.0), axis0=None):
-    """(A, Wd, Z): the axis, the width and the normal of every link.  The width is carried along the chain and turned 90 degrees from link to link; link 0 has the width `up`
-    (a fixed direction, see width_ref), or, when a pin gives the direction of its peg `axis0`, the width that puts the normal of link 0 along the peg."""
+def reference_frames(x, up=(0.0, 0.0, 1.0)):
+    """(A, W0, Z0): the axis, the width and the normal of every link when the links alternate exactly 90 degrees: the width is carried along the chain and turned 90 degrees from link to link,
+    link 0 has the width `up` (a fixed direction, see width_ref)."""
     A = centres_axes(x)
     N = len(x)
     Wd = np.zeros_like(A)
-    if axis0 is not None:
-        p = np.asarray(axis0, float)
-        u = np.cross(p, A[0])
-    else:
-        u = np.asarray(up, float)
+    u = np.asarray(up, float)
     for i in range(N):
         a = A[i]
         u = u - (u @ a) * a
@@ -320,14 +320,217 @@ def frames(x, up=(0.0, 0.0, 1.0), axis0=None):
     return A, Wd, Z
 
 
+def _wrap_half(v):
+    """v turned into (-pi/2, pi/2]: a link looks the same turned half a revolution about its axis."""
+    return (v + math.pi / 2) % math.pi - math.pi / 2
+
+
+def roll_offsets(A, W0, Z0, anchors):
+    """How far each link is turned about its axis from the alternating-90 frames.  `anchors` [(link, direction its flat side must face)]: the links that are held and have a direction.  A held
+    link takes the turn that puts its normal along the direction (either way: the link is the same turned over); between two held links the twist is spread evenly over the links between
+    them (the shortest way round), outside them the turn stays what the nearest held link has."""
+    N = len(A)
+    rho = np.zeros(N)
+    pts = {}
+    for k, F in anchors:
+        f = np.asarray(F, float)
+        f = f - (f @ A[k]) * A[k]
+        n = float(np.linalg.norm(f))
+        if n < 1e-6 or k in pts:
+            continue
+        f = f / n
+        pts[k] = _wrap_half(math.atan2(-float(f @ W0[k]), float(f @ Z0[k])))
+    if not pts:
+        return rho
+    ks = sorted(pts)
+    val = [pts[ks[0]]]
+    for a, b in zip(ks[:-1], ks[1:]):
+        val.append(val[-1] + _wrap_half(pts[b] - pts[a]))
+    rho[:] = np.interp(np.arange(N), ks, val)
+    return rho
+
+
+def frames(x, up=(0.0, 0.0, 1.0), held=None):
+    """(A, W, Z): the axis, the width and the normal of every link.  Without held links the width is carried along the chain and turned 90 degrees from link to link (link 0 has the width
+    `up`, a fixed direction, see width_ref).  Held links that give a direction for their flat side (a pin's peg, a lock's flat) turn their links to it, and the twist this takes is spread
+    over the links between them (roll_offsets)."""
+    A, W0, Z0 = reference_frames(x, up)
+    anchors = [(h["k"], h["axis"]) for h in (held or ()) if h.get("axis") is not None]
+    if not anchors:
+        return A, W0, Z0
+    rho = roll_offsets(A, W0, Z0, anchors)
+    c, s_ = np.cos(rho)[:, None], np.sin(rho)[:, None]
+    W = c * W0 + s_ * Z0
+    Z = c * Z0 - s_ * W0
+    return A, W, Z
+
+
 def rotation(a, w, z):
     """(k, 3, 3) rotation matrices with the columns a, w, z."""
     return np.stack([a, w, z], axis=2)
 
 
+# ------------------------------------------------------------------------------------------------------------------------------------ how far a joint can bend
+BETA_STEP, PSI_STEP, PHI_STEP, BEND_MAX, BEND_MIN = 4.0, 22.5, 10.0, 80.0, 1.0   # degrees: the grid of the table (bend, direction of the bend, turn of the two links against each other), the
+                                                                                 # most it looks for, the least a joint is ever held to
+BEND_USE = 0.85                                                                  # a joint is held to this part of the angle at which the wires of its two links touch (at their best pitch)
+PAIR_CLEAR = 1.0                                                                 # two linked links clear each other when their wires are this far apart (in d; 1 is touching)
+P_GRID = np.linspace(0.70, 1.0, 13)                                              # the pitches (in link lengths) the table looks at
+_TABLES = {}
+
+
+def _rot(v, axis, ang):
+    axis = axis / np.linalg.norm(axis)
+    return v * math.cos(ang) + np.cross(axis, v) * math.sin(ang) + axis * (axis @ v) * (1 - math.cos(ang))
+
+
+def _pair_scan(geo, beta, psi, phi, ps):
+    """The smallest wire distance (in d) of two linked links, link A at the origin and B hooked on it, B at each of the distances ps along the chord: the two axes are the chord turned half
+    the bend each way towards the direction psi (measured from A's width), and B is turned by phi about its axis from where A's width is carried to."""
+    c = np.array([1.0, 0.0, 0.0])
+    t = np.array([0.0, 1.0, 0.0])
+    aA = math.cos(beta / 2) * c - math.sin(beta / 2) * t
+    aB = math.cos(beta / 2) * c + math.sin(beta / 2) * t
+    eA = t - (t @ aA) * aA
+    eA = eA / np.linalg.norm(eA)
+    wA = _rot(eA, aA, -psi)
+    zA = np.cross(aA, wA)
+    wB0 = wA - (wA @ aB) * aB
+    wB0 = wB0 / np.linalg.norm(wB0)
+    wB = _rot(wB0, aB, phi)
+    zB = np.cross(aB, wB)
+    pts = centreline(geo, 16, 6)
+    WA = pts @ np.stack([aA, wA, zA], 1).T
+    WB = pts @ np.stack([aB, wB, zB], 1).T
+    WBs = WB[None, :, :] + (np.asarray(ps)[:, None] * c)[:, None, :]                       # (pitches, points, 3)
+    D = WA[None, :, None, :] - WBs[:, None, :, :]
+    return np.sqrt((D * D).sum(3)).min(axis=(1, 2))
+
+
+class PairModel:
+    """What the wires of two linked links allow, from the shape of the link: for a bend beta of the pair, towards psi (0..180 degrees from the width of the first), with the two turned phi
+    against each other (0..180: 90 is the usual alternating turn): `dmax` the best wire distance over all pitches, `lo` / `hi` the pitches (in link lengths) between which the wires clear
+    each other, around the best one.  `limit` [psi, phi] is the bend (radians) at which dmax falls to PAIR_CLEAR (-1: the two cannot be linked at that turn even straight)."""
+
+    def __init__(self, geo):
+        self.betas = np.arange(0.0, BEND_MAX + 1e-9, BETA_STEP)
+        self.psis = np.arange(0.0, 180.0, PSI_STEP)
+        self.phis = np.arange(0.0, 180.0, PHI_STEP)
+        nb, nps, nph = len(self.betas), len(self.psis), len(self.phis)
+        self.dmax = np.zeros((nb, nps, nph))
+        self.lo = np.zeros((nb, nps, nph))
+        self.hi = np.zeros((nb, nps, nph))
+        ps = P_GRID * geo.li
+        for a, be in enumerate(self.betas):
+            for b, psi in enumerate(self.psis):
+                for c, phi in enumerate(self.phis):
+                    d = _pair_scan(geo, math.radians(be), math.radians(psi), math.radians(phi), ps)
+                    k = int(d.argmax())
+                    self.dmax[a, b, c] = d[k]
+                    if d[k] < PAIR_CLEAR:
+                        self.lo[a, b, c] = self.hi[a, b, c] = P_GRID[k]
+                        continue
+                    ok = d >= PAIR_CLEAR
+                    l_, h_ = k, k
+                    while l_ > 0 and ok[l_ - 1]:
+                        l_ -= 1
+                    while h_ < len(ok) - 1 and ok[h_ + 1]:
+                        h_ += 1
+                    lo_, hi_ = P_GRID[l_], P_GRID[h_]
+                    if h_ < len(ok) - 1:                                                    # where the distance crosses PAIR_CLEAR between two grid pitches (so the edge moves smoothly with the bend)
+                        hi_ += (P_GRID[h_ + 1] - P_GRID[h_]) * (d[h_] - PAIR_CLEAR) / max(d[h_] - d[h_ + 1], 1e-9)
+                    if l_ > 0:
+                        lo_ -= (P_GRID[l_] - P_GRID[l_ - 1]) * (d[l_] - PAIR_CLEAR) / max(d[l_] - d[l_ - 1], 1e-9)
+                    self.lo[a, b, c], self.hi[a, b, c] = lo_, hi_
+        self.limit = np.full((nps, nph), -1.0)
+        for b in range(nps):
+            for c in range(nph):
+                col = self.dmax[:, b, c]
+                if col[0] < PAIR_CLEAR:
+                    continue
+                bad = np.nonzero(col < PAIR_CLEAR)[0]
+                if not len(bad):
+                    self.limit[b, c] = math.radians(BEND_MAX)
+                    continue
+                k = int(bad[0])
+                f = (col[k - 1] - PAIR_CLEAR) / max(col[k - 1] - col[k], 1e-9)
+                self.limit[b, c] = math.radians(self.betas[k - 1] + f * BETA_STEP)
+
+    def _cell(self, psi, phi):
+        nps, nph = len(self.psis), len(self.phis)
+        u = (np.degrees(psi) / PSI_STEP) % nps
+        v = (np.degrees(phi) / PHI_STEP) % nph
+        i0, j0 = np.floor(u).astype(int) % nps, np.floor(v).astype(int) % nph
+        return i0, (i0 + 1) % nps, j0, (j0 + 1) % nph, u - np.floor(u), v - np.floor(v)
+
+    def limits(self, psi, phi):
+        """The bend limit (radians) at each (psi, phi)."""
+        i0, i1, j0, j1, fu, fv = self._cell(psi, phi)
+        T = self.limit
+        return T[i0, j0] * (1 - fu) * (1 - fv) + T[i1, j0] * fu * (1 - fv) + T[i0, j1] * (1 - fu) * fv + T[i1, j1] * fu * fv
+
+    def windows(self, beta, psi, phi):
+        """(lo, hi, dmax) at each (beta, psi, phi): the window of pitches (in link lengths) and the best wire distance, interpolated."""
+        i0, i1, j0, j1, fu, fv = self._cell(psi, phi)
+        w = np.clip(np.degrees(beta) / BETA_STEP, 0.0, len(self.betas) - 1.001)
+        a0 = np.floor(w).astype(int)
+        fb = w - a0
+        out = []
+        for T in (self.lo, self.hi, self.dmax):
+            def at(a):
+                return T[a, i0, j0] * (1 - fu) * (1 - fv) + T[a, i1, j0] * fu * (1 - fv) + T[a, i0, j1] * (1 - fu) * fv + T[a, i1, j1] * fu * fv
+            out.append(at(a0) * (1 - fb) + at(a0 + 1) * fb)
+        return tuple(out)
+
+
+def pair_model(geo):
+    """The PairModel of this shape of link: made on first use (a second or two) and kept."""
+    key = (round(geo.s, 6), round(geo.r, 6), round(geo.li, 6))
+    hit = _TABLES.get(key)
+    if hit is None:
+        hit = _TABLES[key] = PairModel(geo)
+    return hit
+
+
+def pair_features(fr):
+    """For each pair of neighbours (i, i+1): the bend between their axes, the direction it bends towards (measured from the width of link i, as in PairModel) and how far link i+1 is turned
+    from link i about the axis (as in PairModel).  Three arrays of length N - 1, radians."""
+    A, W, Z = fr
+    aA, aB = A[:-1], A[1:]
+    beta = np.arccos(np.clip((aA * aB).sum(1), -1, 1))
+    d = aB - aA
+    psi = np.arctan2((d * Z[:-1]).sum(1), (d * W[:-1]).sum(1))
+    w0 = unit(W[:-1] - (W[:-1] * aB).sum(1)[:, None] * aB)
+    phi = np.arctan2((np.cross(w0, W[1:]) * aB).sum(1), (w0 * W[1:]).sum(1))
+    return beta, psi, phi
+
+
+def pair_rules(geo, fr, lo0, hi0):
+    """What the shape of the link says about the joints of this chain: (lim, lo, hi, over).  lim (N,): the largest bend (radians) the chord triple at each link may have; lo, hi (N-1,): the
+    pitch each pair of neighbours may have (inside the usual lo0 .. hi0 (array) of the opening); over (N-1,): the pairs that are bent further than their wires allow at any pitch."""
+    N = len(fr[0])
+    lim = np.full(N, math.radians(BEND_MAX))
+    lo = np.full(max(N - 1, 0), float(lo0))
+    hi = np.array(hi0, float).copy()
+    over = np.zeros(max(N - 1, 0), bool)
+    if N < 2:
+        return lim, lo, hi, over
+    M = pair_model(geo)
+    beta, psi, phi = pair_features(fr)
+    wl, wh, dm = M.windows(beta, psi, phi)
+    over = dm < PAIR_CLEAR
+    lo = np.maximum(lo, wl * geo.li)
+    hi = np.maximum(np.minimum(hi, wh * geo.li), lo)
+    if N >= 3:
+        B = np.maximum(BEND_USE * M.limits(psi, phi), math.radians(BEND_MIN))
+        lim[1:-1] = np.minimum(B[:-1], B[1:])
+    return lim, lo, hi, over
+
+
 # ------------------------------------------------------------------------------------------------------------------------------------ the solver
 class Settings:
-    """What the solver is told besides the geometry: pins [(link index, point (3,), peg direction or None)], obstacles, gravity, how long to try."""
+    """What the solver is told besides the geometry: the held links (norm_held: dicts, or plain tuples (link index, point (3,), peg direction or None) for a pin at the outer end), obstacles, gravity,
+    how long to try."""
 
     def __init__(self, pins=(), obstacles=(), gravity=(0.0, 0.0, -1.0), up=(0.0, 0.0, 1.0), steps=6000, seconds=60.0, g=0.012, damp=0.975, tol=3e-4, hold=60, every=3, wires=True, rounds=12):
         self.pins, self.obstacles = list(pins), list(obstacles)
@@ -349,11 +552,80 @@ def path_length(poly):
     return float(np.linalg.norm(np.diff(np.asarray(poly, float), axis=0), axis=1).sum())
 
 
-def _pin_axis(pins, k):
-    for idx, _p, ax in pins:
-        if idx == k and ax is not None:
-            return ax
-    return None
+def norm_held(pins, N):
+    """The held links of a job as dicts {"k", "mode": "pin" | "lock", "side" (a pin: -1 the end towards the start of the chain, +1 the end towards its finish), "P" (3,), "axis" (3,) or None
+    (a pin's peg / a lock's flat side), "dir" (3,) or None (a lock's direction along the chain)}.  Lengths are whatever the caller uses.  A plain tuple (link, point, peg or None) is a pin
+    at the outer end of the link (the start end of link 0 and of any link inside the chain, the finish end of the last one)."""
+    out = []
+    for h in pins:
+        if isinstance(h, dict):
+            d = dict(h)
+            k = int(d["k"]) % N
+            d.setdefault("mode", "pin")
+        else:
+            k, p, ax = h
+            k = int(k) % N
+            d = {"mode": "pin", "P": p, "axis": ax, "dir": None, "side": 1 if k == N - 1 and N > 1 else -1}
+        d["k"] = k
+        d["P"] = np.asarray(d["P"], float)
+        d["side"] = 1 if int(d.get("side", -1)) > 0 else -1
+        for key in ("axis", "dir"):
+            v = d.get(key)
+            d[key] = None if v is None else unit(np.asarray(v, float))
+        out.append(d)
+    return out
+
+
+def axis_at(x, k):
+    """The axis of link k from the chords of the centres (as centres_axes)."""
+    N = len(x)
+    v = x[min(k + 1, N - 1)] - x[max(k - 1, 0)]
+    return v / (np.linalg.norm(v) + 1e-12)
+
+
+def hold(x, held, geo):
+    """One pass of the held-link rule (x moves): a pin brings the centre of the curve at its end to the pin point; a lock puts the link on its point and turns the chords of its neighbours
+    along its direction."""
+    N = len(x)
+    hs = geo.s / 2
+    for h in held:
+        k = h["k"]
+        if h["mode"] == "pin":
+            x[k] += h["P"] - (x[k] + h["side"] * hs * axis_at(x, k))
+            continue
+        x[k] = h["P"]
+        D = h["dir"]
+        if D is None or N < 2:
+            continue
+        if k == 0:
+            u = x[1] - x[0]
+            x[1] -= u - (u @ D) * D
+        elif k == N - 1:
+            u = x[k] - x[k - 1]
+            x[k - 1] += u - (u @ D) * D
+        else:
+            v = x[k + 1] - x[k - 1]
+            vp = v - (v @ D) * D
+            x[k + 1] -= 0.5 * vp
+            x[k - 1] += 0.5 * vp
+
+
+def place_start(x, held, geo):
+    """The chain moved so that its held links start where they are held: the move at each held link is spread over the links between (and kept beyond the outer ones)."""
+    if not held:
+        return x
+    A = centres_axes(x)
+    ks, ds = [], []
+    for h in held:
+        if h["k"] in ks:
+            continue
+        k = h["k"]
+        ks.append(k)
+        ds.append((h["P"] - h["side"] * geo.s / 2 * A[k] if h["mode"] == "pin" else h["P"]) - x[k])
+    o = np.argsort(ks)
+    ks, ds = np.array(ks)[o], np.array(ds)[o]
+    idx = np.arange(len(x))
+    return x + np.stack([np.interp(idx, ks, ds[:, c]) for c in range(3)], axis=1)
 
 
 def contacts(geo, x, obstacles, fr, mu_out=None, heavy=True):
@@ -467,15 +739,10 @@ def settle(x0, geo, cfg, progress=None):
     x = np.array(x0, float)
     N = len(x)
     xp = x.copy()
-    pins = [(int(k) % N, np.asarray(p, float), ax) for k, p, ax in cfg.pins]
-    for k, p, _ax in pins:
-        d = x[k] - p
-        dl = np.linalg.norm(d)
-        if dl > geo.off:
-            x[k] = p + d * (geo.off / dl)
+    held = norm_held(cfg.pins, N)
+    x = place_start(x, held, geo)
     xp = x.copy()
     pmax_f, pmin = 0.995, 0.75 * geo.li
-    cb = math.cos(math.radians(geo.bend) / 2)
     gv = cfg.gravity * cfg.g
     I, J = np.triu_indices(N, 2)
     far = (J - I) >= 3
@@ -485,31 +752,38 @@ def settle(x0, geo, cfg, progress=None):
     bodies = any(isinstance(o, Mesh) for o in obs)
     ev, od = np.arange(0, N - 1, 2), np.arange(1, N - 1, 2)
     colour = [np.arange(c, N - 1, 3) for c in (1, 2, 3)]                                        # bend triplets (i-1, i, i+1) that do not share a link
-    axis0 = _pin_axis(pins, 0)
     cfg.up = width_ref(x, cfg.up)
-    fr = frames(x, cfg.up, axis0)
+
+    def refresh(x):
+        """The frames, and what follows from them for the next steps: the bend limit at every link (cb: cosine of half of it) and the pitch window of every pair of neighbours (plo, pm)."""
+        fr = frames(x, cfg.up, held)
+        ang = np.arccos(np.clip((fr[0][1:] * fr[0][:-1]).sum(1), -1, 1))
+        lim, plo, pm, over = pair_rules(geo, fr, pmin, geo.li * np.cos(np.minimum(ang, math.radians(35))) * pmax_f)
+        if over.any() and N > 2:                                                     # a pair bent further than its wires allow at any pitch: the joints round it must bend less
+            ch = unit(np.diff(x, axis=0))
+            th = np.arccos(np.clip((ch[1:] * ch[:-1]).sum(1), -1, 1))                  # the bend at links 1 .. N-2
+            for i in np.nonzero(over)[0]:
+                for t in (i, i + 1):
+                    if 1 <= t <= N - 2:
+                        lim[t] = min(lim[t], 0.85 * th[t - 1])
+        return fr, np.cos(0.5 * lim), plo, pm
+
+    fr, cb, plo, pm = refresh(x)
     calm, used, res, hist, creep, rounds = 0, cfg.steps, 1.0, [], False, 0
     for it in range(cfg.steps):
         v = (x - xp) * cfg.damp
         xp = x.copy()
         x = x + v + gv
         if it % cfg.every == 0:
-            fr = frames(x, cfg.up, axis0)
-        ch = np.diff(x, axis=0)
-        ang = np.arccos(np.clip((fr[0][1:] * fr[0][:-1]).sum(1), -1, 1))
-        pm = geo.li * np.cos(np.minimum(ang, math.radians(35))) * pmax_f
+            fr, cb, plo, pm = refresh(x)
         for _ in range(10):
-            for k, p, _ax in pins:
-                d = x[k] - p
-                dl = np.linalg.norm(d)
-                if dl > geo.off:
-                    x[k] = p + d * (geo.off / dl)
+            hold(x, held, geo)
             for e in (ev, od):
                 if not len(e):
                     continue
                 d = x[e + 1] - x[e]
                 dl = np.linalg.norm(d, axis=1) + 1e-12
-                cor = np.where(dl > pm[e], dl - pm[e], np.where(dl < pmin, dl - pmin, 0.0))
+                cor = np.where(dl > pm[e], dl - pm[e], np.where(dl < plo[e], dl - plo[e], 0.0))
                 c = (cor / dl * 0.5)[:, None] * d
                 x[e] += c
                 x[e + 1] -= c
@@ -531,7 +805,7 @@ def settle(x0, geo, cfg, progress=None):
                 if not len(ic):
                     continue
                 a, b = x[ic] - x[ic - 1], x[ic + 1] - x[ic]
-                need = cb * (np.linalg.norm(a, axis=1) + np.linalg.norm(b, axis=1))
+                need = cb[ic] * (np.linalg.norm(a, axis=1) + np.linalg.norm(b, axis=1))
                 d = x[ic + 1] - x[ic - 1]
                 dl = np.linalg.norm(d, axis=1) + 1e-12
                 cor = np.maximum(need - dl, 0.0)
@@ -548,6 +822,11 @@ def settle(x0, geo, cfg, progress=None):
                     np.add.at(x, J[bad], -c)
             if obs:
                 contacts(geo, x, obs, fr, None, _ % 4 == 3)
+        if held:
+            hold(x, held, geo)
+            for h in held:
+                if h["mode"] == "lock":
+                    xp[h["k"]] = x[h["k"]]
         if bodies:
             keep_out(x, xp, obs, geo.reach + 1.0)                                                # a thin part between two centres, or a centre that jumped through one
         if obs:                                                                                  # rubbing: part of the speed along the surface is lost
@@ -562,7 +841,7 @@ def settle(x0, geo, cfg, progress=None):
         calm = calm + 1 if res < cfg.tol else 0
         if calm >= cfg.hold:
             if cfg.wires and rounds < cfg.rounds:                                       # at rest: where wires cross they are pushed apart, and it settles again (the rules carry the rest of the chain along)
-                fr = frames(x, cfg.up, axis0)
+                fr = frames(x, cfg.up, held)
                 corr, n = wire_corrections(geo, x, fr, 0.975, 0.6)
                 if n:
                     rounds += 1
@@ -609,9 +888,9 @@ def centreline(geo, n_arc=40, n_str=16):
     return hit
 
 
-def wire_points(geo, x, fr):
+def wire_points(geo, x, fr, n_arc=40, n_str=16):
     R = rotation(*fr)
-    return np.einsum("kij,pj->kpi", R, centreline(geo)) + x[:, None, :]
+    return np.einsum("kij,pj->kpi", R, centreline(geo, n_arc, n_str)) + x[:, None, :]
 
 
 def near_pairs(x, cutoff):
@@ -670,26 +949,47 @@ def max_bend(x):
 
 def verify(geo, x, cfg, res=None, fr=None):
     """The numbers that say whether the result can be trusted, and a list of what does not hold.  All lengths in wire diameters."""
-    fr = fr or frames(x, cfg.up, _pin_axis([(int(k) % len(x), p, ax) for k, p, ax in cfg.pins], 0))
     N = len(x)
+    held = norm_held(cfg.pins, N)
+    fr = fr or frames(x, cfg.up, held)
     out = {"links": N, "problems": [], "warnings": []}
     clear, who, bad, pairs = wire_clearance(geo, x, fr)
     out["clearance"], out["clearance_pair"], out["crossing_pairs"] = clear, who, bad
     out["bend"] = max_bend(x)
     pitch = np.linalg.norm(np.diff(x, axis=0), axis=1) / geo.li
     out["pitch_min"], out["pitch_max"] = float(pitch.min()) if len(pitch) else 1.0, float(pitch.max()) if len(pitch) else 1.0
-    miss = 0.0
-    held = []
-    for k, p, ax in cfg.pins:
-        k = int(k) % N
-        m = max(0.0, float(np.linalg.norm(x[k] - np.asarray(p, float))) - geo.off)
-        held.append(m)
+    miss, misses = 0.0, []
+    for n, h in enumerate(held, 1):
+        k = h["k"]
+        a = axis_at(x, k)
+        what = "pin" if h["mode"] == "pin" else "lock"
+        if h["mode"] == "pin":
+            m = float(np.linalg.norm(x[k] + h["side"] * geo.s / 2 * a - h["P"]))
+        else:
+            m = float(np.linalg.norm(x[k] - h["P"]))
+            if h["dir"] is not None:
+                c = float(a @ h["dir"])
+                err = math.degrees(math.acos(max(-1.0, min(1.0, c))))
+                if err > 10.0:
+                    P_ = out["problems"]
+                    P_.append(f"the lock on link {k + 1} lies {err:.0f} degrees off the direction it was given: the links beside it cannot follow it (check the direction, or the number of links)")
+                elif err > 3.0:
+                    out["warnings"].append(f"the lock on link {k + 1} lies {err:.0f} degrees off the direction it was given")
+        misses.append(m)
         miss = max(miss, m)
-        if ax is not None:
-            c = abs(float(fr[2][k] @ unit(ax)))
+        if h["axis"] is not None:
+            c = abs(float(fr[2][k] @ h["axis"]))
             if c < 0.98:
-                out["warnings"].append(f"the link on pin {len(held)} does not lie square on its peg ({math.degrees(math.acos(min(1.0, c))):.0f} degrees off): the count of links may need to be one more or less")
-    out["pin_miss"], out["pins"] = miss, held
+                side = "the peg" if h["mode"] == "pin" else "the way its flat side was given"
+                out["warnings"].append(f"the link on {what} {n} does not lie square on {side} ({math.degrees(math.acos(min(1.0, c))):.0f} degrees off): the count of links may need to be one more or less")
+    out["pin_miss"], out["pins"] = miss, misses
+    if N > 1:
+        _b, _p, phi = pair_features(fr)
+        t = np.degrees(np.abs(phi))
+        t = np.where(t > 90.0, 180.0 - t, t)                     # a link looks the same turned half a revolution: 0 (flat against its neighbour) to 90 (square to it)
+        out["turn_min"], out["turn_max"] = float(t.min()), float(t.max())
+    else:
+        out["turn_min"] = out["turn_max"] = 90.0
     pen = 0.0
     if cfg.obstacles:
         A, _W, Z = fr
@@ -709,11 +1009,7 @@ def verify(geo, x, cfg, res=None, fr=None):
     if clear < OK_CLEAR:
         P.append(f"{bad} pair(s) of links have wires that cross (closest {clear:.2f} wire diameters, 1 is touching)")
     if miss > OK_PIN:
-        P.append(f"a pin is missed by {miss:.2f} wire diameters: the chain does not reach it (too few links, or the pins are too far apart)")
-    if out["bend"] > geo.bend * 1.25 + 1.0:
-        P.append(f"a joint bends {out['bend']:.0f} degrees; this link allows {geo.bend:.0f}")
-    elif out["bend"] > geo.bend + 1.0:
-        out["warnings"].append(f"a joint bends {out['bend']:.0f} degrees; this link allows {geo.bend:.0f}")
+        P.append(f"a pin or lock is missed by {miss:.2f} wire diameters: the chain does not reach it (too few links, or the held links are too far apart)")
     if out["penetration"] > OK_PEN:
         P.append(f"a link is {out['penetration']:.2f} wire diameters into an obstacle")
     if out["through"]:
@@ -726,7 +1022,7 @@ def verify(geo, x, cfg, res=None, fr=None):
 
 def score(v):
     """One number for comparing two results of the same chain: lower is better."""
-    return (len(v["problems"]) * 100.0 + max(0.0, OK_CLEAR - v["clearance"]) * 60.0 + max(0.0, v["bend"] - 20.0) * 0.2 + v["pin_miss"] * 20.0 + v["penetration"] * 20.0 + v.get("through", 0) * 30.0)
+    return (len(v["problems"]) * 100.0 + max(0.0, OK_CLEAR - v["clearance"]) * 60.0 + v["pin_miss"] * 20.0 + v["penetration"] * 20.0 + v.get("through", 0) * 30.0)
 
 
 def clean_up(geo, x, cfg, iters=80, target=0.985):
@@ -735,24 +1031,19 @@ def clean_up(geo, x, cfg, iters=80, target=0.985):
     best_v = verify(geo, best_x, cfg)
     if best_v["clearance"] >= target:
         return best_x, best_v, 0
-    pins = [(int(k) % len(x), np.asarray(p, float), ax) for k, p, ax in cfg.pins]
-    axis0 = _pin_axis(pins, 0)
+    held = norm_held(cfg.pins, len(x))
     cur = x.copy()
     used = 0
     for it in range(iters):
-        fr = frames(cur, cfg.up, axis0)
+        fr = frames(cur, cfg.up, held)
         corr, n = wire_corrections(geo, cur, fr, target + 0.005, 0.5)
         if not n:
             break
         used = it + 1
         cur = cur + corr
-        for k, p, _ax in pins:
-            d = cur[k] - p
-            dl = np.linalg.norm(d)
-            if dl > geo.off:
-                cur[k] = p + d * (geo.off / dl)
+        hold(cur, held, geo)
         if cfg.obstacles:
-            contacts(geo, cur, cfg.obstacles, frames(cur, cfg.up, axis0))
+            contacts(geo, cur, cfg.obstacles, frames(cur, cfg.up, held))
         v = verify(geo, cur, cfg)
         if score(v) < score(best_v):
             best_x, best_v = cur.copy(), v
@@ -767,7 +1058,15 @@ def hang(path_mm, d, li, wi, bend, count, pins_mm, obstacles_mm=(), gravity=(0, 
     obstacles_mm [Plane / Bar / Mesh in mm].  Returns {"x" (mm), "frames" (A, W, Z), "check", "raw_check", "cleaned", ...}."""
     geo = Geometry(li / d, wi / d, bend, stud)
     obs = [o.scaled(1.0 / d) for o in obstacles_mm]
-    pins = [(k, np.asarray(p, float) / d, None if ax is None else unit(ax)) for k, p, ax in pins_mm]
+    pins = []
+    for h in pins_mm:
+        if isinstance(h, dict):
+            g = dict(h)
+            g["P"] = np.asarray(g["P"], float) / d
+            pins.append(g)
+        else:
+            k, p, ax = h
+            pins.append((k, np.asarray(p, float) / d, None if ax is None else unit(ax)))
     cfg = Settings(pins, obs, gravity, up, steps, seconds)
     x0 = resample(np.asarray(path_mm, float) / d, count)
     r = settle(x0, geo, cfg, progress)
@@ -781,6 +1080,6 @@ def hang(path_mm, d, li, wi, bend, count, pins_mm, obstacles_mm=(), gravity=(0, 
             x, v, out["cleaned"] = x2, v2, True
         else:
             v["warnings"].append("the clean-up of crossing wires made it no better and was dropped")
-    fr = frames(x, cfg.up, _pin_axis(pins, 0))
+    fr = frames(x, cfg.up, norm_held(pins, len(x)))
     out.update({"x": x * d, "frames": fr, "check": v})
     return out

@@ -8,9 +8,12 @@ which an assembly, a Drawing or Visualize takes like any other.
 
   project dict   {"format": "openpara-chain", "version": 1, "name", "source": {"name", "origin", "asm": the input assembly's JSON text} or None,
                   "path": {"mode": "spline" | "line", "points": [[x, y, z], ...]},                         mm
-                  "link": {"style", "wire", "inner_len", "inner_wid", "bend"}                               mm and degrees; "" = from the style
+                  "link": {"style", "wire", "inner_len", "inner_wid"}                                       mm; "" = from the style (how far two links bend comes from their shape, not a setting)
                   "count": {"mode": "fit" | "fixed", "n"},
-                  "pins": [{"link": "start" | "end" | an index, "point": [x, y, z] or None (= the end of the path), "axis": [x, y, z] or None (the peg)}],
+                  "pins": [{"link": "start" | "end" | an index, "point": [x, y, z] or None (= the end of the path), "axis": [x, y, z] or None,
+                            "hold": "pin" (default) | "lock", "side": "start" | "end" (a pin: which end of the link it goes through), "dir": [x, y, z] or None (a lock: along the chain)}],
+                  (a PIN holds one end of the link: the centre of the curve at that end is the point and the link swings about it, `axis` is an optional peg direction.  A LOCK holds the whole
+                   link: `point` is its centre, `dir` the way the chain runs through it, `axis` the way its flat side faces.)
                   "contacts": {"assembly": true, "ignore": [component ids], "floor": {"on": false, "z": 0}, "friction": 0.5},
                   "gravity": [0, 0, -1], "solve": {"steps", "seconds"},
                   "lock": None or {"sig", "inputs", "links": [{"pos", "rv"}], "check", "count", "when"},
@@ -40,7 +43,7 @@ class ChainError(ValueError):
 def new_project(name="Chain"):
     return {"format": FORMAT, "version": 1, "name": name, "source": None,
             "path": {"mode": "spline", "points": []},
-            "link": {"style": "standard", "wire": 5.0, "inner_len": "", "inner_wid": "", "bend": ""},
+            "link": {"style": "standard", "wire": 5.0, "inner_len": "", "inner_wid": ""},
             "count": {"mode": "fit", "n": 30},
             "pins": [{"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}],
             "contacts": {"assembly": True, "ignore": [], "floor": {"on": False, "z": 0.0}, "friction": 0.5},
@@ -305,21 +308,26 @@ def load_scene(text, cache=True):
 
 # ------------------------------------------------------------------------------------------------------------------------------------ what the project means
 def link_params(p):
-    """The link as numbers (mm): {"d", "li", "wi", "bend", "stud", "style"}.  An empty field is the style's own value (in wire diameters)."""
+    """The link as numbers (mm): {"d", "li", "wi", "stud", "style"}.  An empty field is the style's own value (in wire diameters).  How far two links bend is not here: it comes from the wires."""
     L = p["link"]
     style = L.get("style", "standard")
     if style not in cs.STYLES:
         raise ChainError(f"unknown link style '{style}'")
-    _lbl, li, wi, bend, stud = cs.STYLES[style]
+    _lbl, li, wi, _bend, stud = cs.STYLES[style]
     d = _num(L.get("wire"), "the wire diameter", 5.0)
     if d <= 0:
         raise ChainError("the wire diameter must be more than zero")
     li_mm = _num(L.get("inner_len"), "the inner length", li * d) if str(L.get("inner_len", "")).strip() else li * d
     wi_mm = _num(L.get("inner_wid"), "the inner width", wi * d) if str(L.get("inner_wid", "")).strip() else wi * d
-    bd = _num(L.get("bend"), "the bend limit", bend) if str(L.get("bend", "")).strip() else bend
     if li_mm < wi_mm + d:
         raise ChainError("the inner length of a link must be at least its inner width plus a wire diameter")
-    return {"d": d, "li": li_mm, "wi": wi_mm, "bend": bd, "stud": stud, "style": style}
+    return {"d": d, "li": li_mm, "wi": wi_mm, "stud": stud, "style": style}
+
+
+def straight_mm(lk):
+    """The length of the straight sides of a link (mm), from link_params: the distance between the centres of the two curves at its ends."""
+    r = (lk["wi"] + lk["d"]) / 2
+    return max(lk["li"] - 2 * r + lk["d"], 0.0)
 
 
 def _num(v, what, default=None):
@@ -357,7 +365,8 @@ def link_count(p, poly=None, lk=None):
     else:
         lk = lk or link_params(p)
         poly = path_polyline(p) if poly is None else poly
-        n = int(round(cs.path_length(poly) / (0.93 * lk["li"]))) + 1
+        # the pins at the two ends of the path hold the centres of the curves of the outer ends, so the centres of the first and the last link lie half a straight length inside the path
+        n = int(round(max(cs.path_length(poly) - straight_mm(lk), 0.0) / (0.93 * lk["li"]))) + 1
     if n < 3:
         raise ChainError("a chain needs at least 3 links")
     if n > 800:
@@ -365,15 +374,27 @@ def link_count(p, poly=None, lk=None):
     return n
 
 
+def pin_side(pin):
+    """-1 for the end of the link that points to the start of the chain, +1 for the one that points to its finish: what a pin says, or (nothing said) the outer end of a first or last link."""
+    side = pin.get("side")
+    if side in ("start", "end"):
+        return -1 if side == "start" else 1
+    return 1 if pin.get("link") == "end" else -1
+
+
 def pins_mm(p, n=None):
-    """[(link index, point (3,), peg direction or None)]: "start" is link 0, "end" the last, a number a link of the chain.  A pin without a point is held at the start / end of the path."""
+    """The held links as dicts {"k": link index (-1 is the last), "mode": "pin" | "lock", "side": -1 | 1, "P": point (3,), "axis": (3,) or None, "dir": (3,) or None}, mm.  "start" is link 0,
+    "end" the last, a number a link of the chain.  A pin without a point is held at the start / end of the path; a lock needs its point."""
     pts = np.array(p["path"]["points"], float).reshape(-1, 3)
     out = []
     for i, pin in enumerate(p.get("pins") or []):
         where = pin.get("link", "start")
         idx = 0 if where == "start" else -1 if where == "end" else int(where)
+        mode = "lock" if pin.get("hold") == "lock" else "pin"
         pt = pin.get("point")
         if pt is None:
+            if mode == "lock":
+                raise ChainError(f"lock {i + 1} holds link {where} but has no point")
             if not len(pts):
                 raise ChainError("a pin has no point and the path has none either")
             pt = pts[0] if where == "start" else pts[-1] if where == "end" else None
@@ -383,8 +404,31 @@ def pins_mm(p, n=None):
         if n is not None and not (-n <= idx < n):
             raise ChainError(f"pin {i + 1} holds link {idx}, but the chain has {n}")
         ax = pin.get("axis")
-        out.append((idx, pt, None if not ax else np.array([_num(c, f"the peg of pin {i + 1}") for c in ax], float)))
+        dr = pin.get("dir") if mode == "lock" else None
+        out.append({"k": idx, "mode": mode, "side": pin_side(pin), "P": pt, "axis": None if not ax else np.array([_num(c, f"the peg of pin {i + 1}") for c in ax], float),
+                    "dir": None if not dr else np.array([_num(c, f"the direction of lock {i + 1}") for c in dr], float)})
+    seen = {}
+    for h in out:
+        if n is not None:
+            k = h["k"] % n
+            if k in seen:
+                raise ChainError(f"link {k + 1} is held twice: one pin or lock on a link")
+            seen[k] = True
     return out
+
+
+def suggest_lock(p, k, res=None):
+    """A lock for link k (0-based) that holds the link where it is: {"point", "dir", "axis"} in mm, from the result when there is one, else from the path (the link's place along it, its
+    direction there, and the flat side that goes with the width the solver starts from)."""
+    if res is not None and len(res["x"]) > k:
+        A, W, Z = res["frames"]
+        return {"point": [round(float(v), 3) for v in res["x"][k]], "dir": [round(float(v), 4) for v in A[k]], "axis": [round(float(v), 4) for v in Z[k]]}
+    poly = path_polyline(p)
+    n = link_count(p, poly)
+    x = cs.resample(poly, n)
+    A, _W, Z = cs.frames(x, cs.width_ref(x, (0.0, 0.0, 1.0)))
+    k = max(0, min(int(k), n - 1))
+    return {"point": [round(float(v), 3) for v in x[k]], "dir": [round(float(v), 4) for v in A[k]], "axis": [round(float(v), 4) for v in Z[k]]}
 
 
 def obstacles(p, scene=None):
@@ -472,7 +516,7 @@ def run_job(job, progress=None, polish=True):
     """Hangs the chain of a prepare() job.  Returns chain_solver.hang's answer plus {"links": [{"pos", "rv"}], "count"}; raises ChainError when the input cannot be used."""
     lk, S = job["lk"], job["S"]
     try:
-        res = cs.hang(job["poly"], lk["d"], lk["li"], lk["wi"], lk["bend"], job["n"], job["pins"], job["obs"], gravity=job["gravity"], steps=int(S.get("steps", 6000)),
+        res = cs.hang(job["poly"], lk["d"], lk["li"], lk["wi"], 0.0, job["n"], job["pins"], job["obs"], gravity=job["gravity"], steps=int(S.get("steps", 6000)),
                       seconds=float(S.get("seconds", 90.0)), polish=polish, progress=progress, stud=lk["stud"])
     except cs.ChainError as ex:
         raise ChainError(str(ex))
@@ -500,7 +544,7 @@ def placements(res):
 
 def check_summary(v):
     """The part of a verify() answer that is kept in the lock (plain numbers and words)."""
-    keys = ("ok", "links", "clearance", "crossing_pairs", "bend", "pitch_min", "pitch_max", "pin_miss", "penetration", "settled", "residual", "steps")
+    keys = ("ok", "links", "clearance", "crossing_pairs", "bend", "turn_min", "turn_max", "pitch_min", "pitch_max", "pin_miss", "penetration", "settled", "residual", "steps")
     out = {k: (float(v[k]) if isinstance(v.get(k), (float, np.floating)) else (bool(v[k]) if isinstance(v.get(k), (bool, np.bool_)) else v[k])) for k in keys if k in v}
     out["problems"], out["warnings"] = list(v.get("problems", [])), list(v.get("warnings", []))
     return out
@@ -604,8 +648,8 @@ def example_project(name="Chain example"):
     """Two posts, a bar between them lower down, and a chain pinned to the tops of the posts that hangs over the bar: it shows the path, the pins, the contact with an assembly and the output."""
     p = new_project(name)
     p["source"] = source_from_text(example_assembly(), "Posts and bar", "assembly")
-    p["path"] = {"mode": "spline", "points": [[-240, 0, 25], [-120, 0, -60], [0, -30, -230], [120, 0, -60], [240, 0, 25]]}
-    p["pins"] = [{"link": "start", "point": [-240, 0, 25], "axis": None}, {"link": "end", "point": [240, 0, 25], "axis": None}]
+    p["path"] = {"mode": "spline", "points": [[-260, 0, 45], [-120, 0, -60], [0, -30, -230], [120, 0, -60], [260, 0, 45]]}
+    p["pins"] = [{"link": "start", "point": [-260, 0, 45], "axis": None}, {"link": "end", "point": [260, 0, 45], "axis": None}]      # the centres of the curves of the outer ends, over the posts
     p["link"]["wire"] = 8.0
     p["count"] = {"mode": "fit", "n": 30}
     return p

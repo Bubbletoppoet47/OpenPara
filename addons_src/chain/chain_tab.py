@@ -14,7 +14,7 @@ import time
 import numpy as np
 from PyQt6.QtCore import QEventLoop, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeySequence, QShortcut
-from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
+from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
                              QMessageBox, QProgressBar, QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 import chain_core as cc
@@ -132,7 +132,8 @@ class ChainTab(QWidget):
         self.gen = 0                                             # counts the loads: an answer of an older load is not used
         self.old_loaders = []                                    # loads that are not wanted any more but still running (the window waits for them when it closes)
         self.step = "input"
-        self.pick = None                                         # None / "path" / "pin": what a click in the view takes
+        self.pick = None                                         # None / "path" / "pin" / "dir": what a click in the view takes
+        self.busy_box = False
         self.dirty = False
         self.busy = False
         self.wb = None
@@ -320,7 +321,7 @@ class ChainTab(QWidget):
         self.cmb_style = QComboBox()
         for k, (label, li, wi, bend, stud) in cs.STYLES.items():
             self.cmb_style.addItem(label, k)
-        self.cmb_style.setToolTip("Short, standard and long links differ in the length of the opening and in how far a joint may bend; a stud link has a bar across it.")
+        self.cmb_style.setToolTip("Short, standard and long links differ in the length and width of the opening; a stud link has a bar across it.")
         self.cmb_style.currentIndexChanged.connect(self.style_changed)
         f.addRow("Link", self.cmb_style)
         self.ed_wire = self.edit("wire", width=90, tip="The diameter of the wire")
@@ -335,11 +336,12 @@ class ChainTab(QWidget):
         self.ed_inner_len.editingFinished.connect(lambda: self.link_edited("inner_len"))
         self.ed_inner_wid = self.edit("inner_wid", width=90, tip="Empty: the style's own")
         self.ed_inner_wid.editingFinished.connect(lambda: self.link_edited("inner_wid"))
-        self.ed_bend = self.edit("bend", width=90, tip="The largest angle between two links, in degrees.  Empty: the style's own")
-        self.ed_bend.editingFinished.connect(lambda: self.link_edited("bend"))
         f.addRow("Inner length", self.ed_inner_len)
         f.addRow("Inner width", self.ed_inner_wid)
-        f.addRow("Bend limit (deg)", self.ed_bend)
+        lab = QLabel("Found from the shape of the link and what touches it; the result is shown after Solve.")
+        lab.setWordWrap(True)
+        lab.setStyleSheet(f"color:{K.MUTED};")
+        f.addRow("Turn and bend", lab)
         self.seg_count = seg([("fit", "As many as fit the path"), ("fixed", "A number")], "fit", self.count_mode_picked)
         f.addRow("Links", self.seg_count)
         self.ed_n = self.edit("n", "30", width=70, tip="The number of links")
@@ -357,25 +359,66 @@ class ChainTab(QWidget):
     def build_pins(self):
         pg = self.pages["pins"]
         f = pg.form
-        self.tbl_pins = self.table(["Link", "X", "Y", "Z", "Peg"], 110)
+        head = QLabel("Held links")
+        head.setStyleSheet("font-weight:600;")
+        f.addRow(head)
+        self.tbl_pins = self.table(["Link", "Hold", "End", "X", "Y", "Z"], 110)
         self.tbl_pins.itemChanged.connect(self.pin_edited)
+        self.tbl_pins.itemSelectionChanged.connect(self.pin_selected)
         f.addRow(self.tbl_pins)
+        # the fields of the picked row: a pin has an end and an optional peg, a lock has its place, its direction and its flat side
+        self.box_held = QGroupBox("")
+        hf = QFormLayout(self.box_held)
+        self.seg_hold = seg([("pin", "Pin: one end"), ("lock", "Lock: both ends")], "pin", self.hold_picked)
+        hf.addRow("Hold", self.seg_hold)
+        self.seg_side = seg([("start", "Toward the start"), ("end", "Toward the end")], "start", self.side_picked)
+        hf.addRow("Which end", self.seg_side)
+
+        def xyz(key, tip):
+            w = QWidget()
+            h = QHBoxLayout(w)
+            h.setContentsMargins(0, 0, 0, 0)
+            eds = []
+            for c in "xyz":
+                e = self.edit(f"{key}_{c}", width=76, tip=tip)
+                e.editingFinished.connect(lambda key=key: self.held_edited(key))
+                h.addWidget(e)
+                eds.append(e)
+            h.addStretch(1)
+            return w, eds
+        w, self.ed_hp = xyz("hp", "The centre of the curve at the pin's end (a pin), or the centre of the link (a lock)")
+        hf.addRow("End's centre", w)
+        self.row_hp = hf.rowCount() - 1
+        w, self.ed_hdir = xyz("hdir", "The way the chain runs through the locked link, towards its last link (x y z)")
+        hf.addRow("Points along the chain", w)
+        self.row_hdir = hf.rowCount() - 1
+        w, self.ed_hax = xyz("hax", "x y z: the direction of the peg (a pin) or the way the flat side faces (a lock).  Empty: free")
+        hf.addRow("Peg direction (optional)", w)
+        self.row_hax = hf.rowCount() - 1
+        self.box_form = hf
+        f.addRow(self.box_held)
         self.btn_pick_pin = self.button("Pick the point in the view", self.toggle_pick_pin, "Click in the view: the picked pin goes to the point under the cursor.")
         self.btn_pick_pin.setCheckable(True)
-        self.btn_add_pin = self.button("Add a pin", self.add_pin, "Hold one more link (a number from 1) in place")
-        self.btn_del_pin = self.button("Remove", self.remove_pin, "Remove the picked pin")
-        self.btn_reset_pin = self.button("Ends of the path", self.reset_pins, "Hold the first and the last link at the two ends of the path")
+        self.btn_pick_dir = self.button("Pick the direction in the view", self.toggle_pick_dir, "Click a point the chain runs towards from the lock: its direction is set from the lock to there.")
+        self.btn_pick_dir.setCheckable(True)
+        self.btn_add_pin = self.button("Add a pin", self.add_pin, "Hold the end of one more link in place")
+        self.btn_add_lock = self.button("Add a lock", self.add_lock, "Hold one more whole link in place, with its direction and its flat side")
+        self.btn_del_pin = self.button("Remove", self.remove_pin, "Remove the picked pin or lock")
+        self.btn_reset_pin = self.button("Ends of the path", self.reset_pins, "Hold the outer ends of the first and the last link at the two ends of the path")
         r1 = QHBoxLayout()
         r1.addWidget(self.btn_pick_pin)
+        r1.addWidget(self.btn_pick_dir)
         r1.addStretch(1)
         r2 = QHBoxLayout()
-        for b in (self.btn_add_pin, self.btn_del_pin, self.btn_reset_pin):
+        for b in (self.btn_add_pin, self.btn_add_lock, self.btn_del_pin, self.btn_reset_pin):
             r2.addWidget(b)
         r2.addStretch(1)
         f.addRow(r1)
         f.addRow(r2)
-        note = K.note("Link: start, end, or the number of a link (1 is the first).  A pin with no point is held at the start or the end of the path.  Peg: the direction of the pin "
-                      "(x y z, optional): the held link then lies square on it.")
+        note = K.note("Link: start, end, or a link's number (1 is the first).  Pin: holds one end of the link at the centre of its curve; the link swings about it, and a peg direction "
+                      "(x y z) turns its flat side square to it.  Lock: holds both ends: the link's place, its direction along the chain and the way its flat side faces.  "
+                      "How the links turn against each other comes from the shape of the link.")
+        note.setMinimumHeight(84)                                                    # keeps its lines when the fields above it come and go
         note.setWordWrap(True)
         f.addRow(note)
 
@@ -780,9 +823,9 @@ class ChainTab(QWidget):
 
     def arm(self):
         """The view takes clicks while the Path or Pins step waits for one."""
-        for b, k in ((self.btn_pick_path, "path"), (self.btn_pick_pin, "pin")):
+        for b, k in ((self.btn_pick_path, "path"), (self.btn_pick_pin, "pin"), (self.btn_pick_dir, "dir")):
             b.setChecked(self.pick == k)
-        hint = {"path": "Click to add a path point", "pin": "Click the point for the pin"}.get(self.pick, "")
+        hint = {"path": "Click to add a path point", "pin": "Click the point for the held link", "dir": "Click a point the chain runs towards from the lock"}.get(self.pick, "")
         self.view.set_mode(self.pick, hint)
 
     def escape(self):
@@ -863,7 +906,6 @@ class ChainTab(QWidget):
         for key, ed in (("inner_len", self.ed_inner_len), ("inner_wid", self.ed_inner_wid)):
             v = str(L.get(key, "")).strip()
             ed.setText(fmt(float(v)) if v else "")
-        self.ed_bend.setText(str(L.get("bend", "")))
         seg_set(self.seg_count, N.get("mode", "fit"))
         self.ed_n.setText(str(N.get("n", 30)))
         self.ed_n.setEnabled(N.get("mode") == "fixed")
@@ -872,31 +914,82 @@ class ChainTab(QWidget):
             u = unitctl.length_unit()
             self.ed_inner_len.setPlaceholderText(f"{fmt(cs.STYLES[lk['style']][1] * lk['d'])} {u}")
             self.ed_inner_wid.setPlaceholderText(f"{fmt(cs.STYLES[lk['style']][2] * lk['d'])} {u}")
-            self.ed_bend.setPlaceholderText(f"{cs.STYLES[lk['style']][3]:g}")
         except cc.ChainError:
             pass
+
+    @staticmethod
+    def pin_end_text(pin):
+        """What the End column says: where the pin goes through the link, or both for a lock."""
+        if pin.get("hold") == "lock":
+            return "both"
+        side = cc.pin_side(pin)
+        where = pin.get("link", "start")
+        if (where == "start" and side < 0) or (where == "end" and side > 0):
+            return "outer"
+        return "start side" if side < 0 else "end side"
 
     def pin_row(self, pin):
         where = pin.get("link", "start")
         link = where if where in ("start", "end") else str(int(where) + 1)
         pt = pin.get("point")
-        ax = pin.get("axis")
-        return [link] + ([fmt(v) for v in pt] if pt else ["", "", ""]) + [" ".join(unitctl.num(v, 4) for v in ax) if ax else ""]
+        return [link, "Lock" if pin.get("hold") == "lock" else "Pin", self.pin_end_text(pin)] + ([fmt(v) for v in pt] if pt else ["", "", ""])
 
-    def fill_pins(self):
+    def fill_pins(self, box=True):
         t = self.tbl_pins
         pins = self.p.get("pins") or []
         sel = t.currentRow()
         t.blockSignals(True)
         t.setRowCount(len(pins))
         u = unitctl.length_unit()
-        t.setHorizontalHeaderLabels(["Link", f"X ({u})", f"Y ({u})", f"Z ({u})", "Peg"])
+        t.setHorizontalHeaderLabels(["Link", "Hold", "End", f"X ({u})", f"Y ({u})", f"Z ({u})"])
         for r, pin in enumerate(pins):
             for c, text in enumerate(self.pin_row(pin)):
-                t.setItem(r, c, QTableWidgetItem(text))
+                it = QTableWidgetItem(text)
+                if c in (1, 2):
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                t.setItem(r, c, it)
         t.blockSignals(False)
         if 0 <= sel < len(pins):
             t.selectRow(sel)
+        if box:
+            self.fill_held_box()
+
+    def sel_pin(self):
+        r = self.tbl_pins.currentRow()
+        return r if 0 <= r < len(self.p.get("pins") or []) else -1
+
+    def fill_held_box(self):
+        """The fields under the table for the picked row (Pin or Lock)."""
+        r = self.sel_pin()
+        box = self.box_held
+        box.setVisible(r >= 0)
+        self.btn_pick_dir.setVisible(r >= 0 and self.p["pins"][r].get("hold") == "lock")
+        if r < 0:
+            return
+        pin = self.p["pins"][r]
+        lock = pin.get("hold") == "lock"
+        where = pin.get("link", "start")
+        name = where if where in ("start", "end") else str(int(where) + 1)
+        box.setTitle(f"Link {name}: {'Lock' if lock else 'Pin'}")
+        self.busy_box = True
+        try:
+            seg_set(self.seg_hold, "lock" if lock else "pin")
+            seg_set(self.seg_side, "start" if cc.pin_side(pin) < 0 else "end")
+            u = unitctl.length_unit()
+            fl = self.box_form
+            fl.labelForField(self.ed_hp[0].parentWidget()).setText(f"Link's centre ({u})" if lock else f"End's centre ({u})")
+            fl.labelForField(self.ed_hax[0].parentWidget()).setText("Flat side faces" if lock else "Peg direction (optional)")
+            fl.setRowVisible(self.seg_side, not lock)
+            fl.setRowVisible(self.row_hdir, lock)
+            pt = pin.get("point")
+            for e, v in zip(self.ed_hp, pt if pt else ["", "", ""]):
+                e.setText(fmt(v) if v != "" else "")
+            for eds, key in ((self.ed_hax, "axis"), (self.ed_hdir, "dir")):
+                v = pin.get(key)
+                for e, c in zip(eds, v if v else ["", "", ""]):
+                    e.setText(unitctl.num(c, 4) if c != "" else "")
+        finally:
+            self.busy_box = False
 
     def fill_solve(self):
         g = tuple(float(v) for v in self.p.get("gravity", (0, 0, -1)))
@@ -955,7 +1048,7 @@ class ChainTab(QWidget):
             lk = cc.link_params(self.p)
             n = cc.link_count(self.p)
             u = unitctl.length_unit()
-            self.lbl_link.setText(f"Opening {fmt(lk['li'])} x {fmt(lk['wi'])} {u}, wire {fmt(lk['d'])} {u}, bends up to {lk['bend']:g} degrees; {n} links, about {unitctl.length_text(n * lk['li'], 4)} of chain.")
+            self.lbl_link.setText(f"Opening {fmt(lk['li'])} x {fmt(lk['wi'])} {u}, wire {fmt(lk['d'])} {u}; {n} links, about {unitctl.length_text(n * lk['li'], 4)} of chain.")
             self.err_link.setText("")
         except cc.ChainError as ex:
             self.lbl_link.setText("")
@@ -1131,9 +1224,6 @@ class ChainTab(QWidget):
             elif key in ("inner_len", "inner_wid"):
                 t = (self.ed_inner_len if key == "inner_len" else self.ed_inner_wid).text().strip()
                 L[key] = "" if not t else read_len(t)
-            elif key == "bend":
-                t = self.ed_bend.text().strip()
-                L["bend"] = "" if not t else float(t.replace(",", "."))
             elif key == "n":
                 v = int(float(self.ed_n.text()))
                 if v < 3:
@@ -1147,6 +1237,15 @@ class ChainTab(QWidget):
         self.changed()
 
     # ------------------------------------------------------------------ the pins
+    def pin_selected(self):
+        if self.busy:
+            return
+        self.fill_held_box()
+        self.update_readouts()
+        if self.pick in ("pin", "dir"):
+            self.pick = None
+            self.arm()
+
     def pin_edited(self, item):
         if self.busy:
             return
@@ -1164,38 +1263,137 @@ class ChainTab(QWidget):
                     if k < 1:
                         raise ValueError
                     pin["link"] = k - 1
-            elif c in (1, 2, 3):
-                cells = [self.tbl_pins.item(r, k).text().strip() for k in (1, 2, 3)]
+            elif c in (3, 4, 5):
+                cells = [self.tbl_pins.item(r, k).text().strip() for k in (3, 4, 5)]
                 if all(not x for x in cells):
                     pin["point"] = None
                 else:
                     pin["point"] = [round(read_len(x or "0"), 6) for x in cells]
-            else:
-                if not text:
-                    pin["axis"] = None
-                else:
-                    ax = [float(x) for x in text.replace(",", " ").split()]
-                    if len(ax) != 3 or not any(ax):
-                        raise ValueError
-                    pin["axis"] = ax
         except ValueError:
-            self.say("A pin's link is start, end or a number; a point has three numbers; a peg is x y z.", True)
+            self.say("A held link is start, end or a number; a point has three numbers.", True)
         self.busy = True
         self.fill_pins()
         self.busy = False
         self.changed()
 
-    def add_pin(self):
+    def held_edited(self, key):
+        """One of the three fields of the picked row: its point, its peg or flat side, or the direction of a lock."""
+        if self.busy or getattr(self, "busy_box", False):
+            return
+        r = self.sel_pin()
+        if r < 0:
+            return
+        pin = self.p["pins"][r]
+        eds, name, length = {"hp": (self.ed_hp, "point", True), "hax": (self.ed_hax, "axis", False), "hdir": (self.ed_hdir, "dir", False)}[key]
+        cells = [e.text().strip() for e in eds]
+        bad = False
+        try:
+            if all(not c for c in cells):
+                pin[name] = None
+            elif length:
+                pin[name] = [round(read_len(c or "0"), 6) for c in cells]
+            else:
+                v = [float(c.replace(",", ".") or "0") for c in cells]
+                if not any(v):
+                    if all(cells):                                                   # all three typed and all zero: not a direction
+                        raise ValueError
+                    return                                                           # still being typed
+                pin[name] = [round(c, 6) for c in v]
+        except ValueError:
+            bad = True
+            self.say("A point has three numbers; a direction is x y z (not all zero).", True)
+        self.busy = True
+        self.fill_pins(box=bad)                                                      # the fields keep what is being typed unless it was refused
+        self.busy = False
+        self.changed()
+
+    def link_index(self, pin, n=None):
+        """The 0-based link a pin holds (start 0, end the last)."""
+        where = pin.get("link", "start")
+        if where == "start":
+            return 0
+        if where == "end":
+            return (n if n is not None else cc.link_count(self.p)) - 1
+        return int(where)
+
+    def suggest_for(self, pin):
+        """The place, direction and flat side of the link a held row is on, from the last result or the path (None when the path is not laid)."""
+        try:
+            return cc.suggest_lock(self.p, self.link_index(pin), self.fresh_result())
+        except (cc.ChainError, ValueError, IndexError):
+            return None
+
+    def straight_mm(self):
+        try:
+            return cc.straight_mm(cc.link_params(self.p))
+        except cc.ChainError:
+            return 0.0
+
+    def hold_picked(self, v):
+        """Pin / Lock for the picked row: a lock takes the link's place, direction and flat side from where the link is now; a pin takes the centre of the curve at its end."""
+        if self.busy:
+            return
+        r = self.sel_pin()
+        if r < 0:
+            return
+        pin = self.p["pins"][r]
+        if (pin.get("hold") == "lock") == (v == "lock"):
+            return
+        hs = self.straight_mm() / 2
+        if v == "lock":
+            sg = self.suggest_for(pin)
+            if sg is None:
+                self.say("Lay the path first: a lock takes the place and direction of the link from it.", True)
+                self.fill_held_box()
+                return
+            pin["hold"], pin["point"], pin["dir"] = "lock", sg["point"], sg["dir"]
+            pin["axis"] = pin.get("axis") or sg["axis"]
+        else:
+            c, d = pin.get("point"), pin.get("dir")
+            if c is not None and d is not None:
+                pin["point"] = [round(float(a) + cc.pin_side(pin) * hs * float(b), 6) for a, b in zip(c, d)]
+            pin["hold"] = "pin"
+            pin.pop("dir", None)
+        self.fill_pins()
+        self.changed()
+
+    def side_picked(self, v):
+        if self.busy:
+            return
+        r = self.sel_pin()
+        if r < 0:
+            return
+        pin = self.p["pins"][r]
+        pin["side"] = v
+        self.fill_pins()
+        self.changed()
+
+    def add_held(self, lock):
         n = 3
         try:
             n = cc.link_count(self.p)
         except cc.ChainError:
             pass
         k = len(self.p["pins"])
-        self.p["pins"].append({"link": max(n // 2, 1) if k >= 2 else "end", "point": None, "axis": None})
+        pin = {"link": max(n // 2, 1) if k >= 2 else "end", "point": None, "axis": None}
+        sg = self.suggest_for(pin)
+        if lock:
+            pin["hold"] = "lock"
+            if sg is not None:
+                pin["point"], pin["dir"], pin["axis"] = sg["point"], sg["dir"], sg["axis"]
+        elif sg is not None and pin["link"] not in ("start", "end"):
+            hs = self.straight_mm() / 2
+            pin["point"] = [round(float(a) - hs * float(b), 6) for a, b in zip(sg["point"], sg["dir"])]
+        self.p["pins"].append(pin)
         self.fill_pins()
         self.tbl_pins.selectRow(len(self.p["pins"]) - 1)
         self.changed()
+
+    def add_pin(self):
+        self.add_held(False)
+
+    def add_lock(self):
+        self.add_held(True)
 
     def remove_pin(self):
         r = self.tbl_pins.currentRow()
@@ -1218,6 +1416,16 @@ class ChainTab(QWidget):
         self.say("Click in the view for the point of the picked pin." if self.pick else "")
         self.arm()
 
+    def toggle_pick_dir(self):
+        r = self.sel_pin()
+        if self.btn_pick_dir.isChecked() and (r < 0 or self.p["pins"][r].get("hold") != "lock" or self.p["pins"][r].get("point") is None):
+            self.btn_pick_dir.setChecked(False)
+            self.say("Pick a lock with a place in the list first.")
+            return
+        self.pick = "dir" if self.btn_pick_dir.isChecked() else None
+        self.say("Click in the view for a point the chain runs towards from the picked lock." if self.pick else "")
+        self.arm()
+
     def view_picked(self, mode, pt):
         """A click in the view took this point (mm)."""
         pt = [round(float(v), 3) for v in pt]
@@ -1234,7 +1442,20 @@ class ChainTab(QWidget):
                 self.fill_pins()
                 self.changed()
                 self.arm()
-                self.say(f"Pin {r + 1} moved to the picked point.")
+                self.say(f"Held link {r + 1} moved to the picked point.")
+        elif mode == "dir":
+            r = self.sel_pin()
+            if r >= 0 and self.p["pins"][r].get("point") is not None:
+                v = np.array(pt, float) - np.array(self.p["pins"][r]["point"], float)
+                if float(np.linalg.norm(v)) < 1e-6:
+                    self.say("That is the lock's own point: pick another one.", True)
+                    return
+                self.p["pins"][r]["dir"] = [round(float(c), 5) for c in v / np.linalg.norm(v)]
+                self.pick = None
+                self.fill_pins()
+                self.changed()
+                self.arm()
+                self.say(f"The lock on link {r + 1} now runs towards the picked point.")
 
     # ------------------------------------------------------------------ solving
     def gravity_changed(self, *a):
@@ -1355,8 +1576,9 @@ class ChainTab(QWidget):
             lines += [f"&bull; {x}" for x in v["problems"]]
         lines += [f"<span style='color:{K.WARN}'>&bull; {x}</span>" for x in v.get("warnings", [])]
         u = unitctl.length_unit()
-        lines.append(f"<span style='color:{K.MUTED}'>{v['links']} links; wires clear each other by {v['clearance']:.2f} (1 = touching, under {cs.OK_CLEAR:g} is crossing); the sharpest joint bends {v['bend']:.0f} deg; "
-                     f"pins {v['pin_miss']:.2f} wire diameters off; {v['penetration']:.2f} wire diameters into an obstacle; {v.get('steps', 0)} steps"
+        lines.append(f"<span style='color:{K.MUTED}'>{v['links']} links; wires clear each other by {v['clearance']:.2f} (1 = touching, under {cs.OK_CLEAR:g} is crossing); the largest bend used was {v['bend']:.0f} deg; "
+                     f"neighbouring links are turned {v.get('turn_min', 90):.0f} to {v.get('turn_max', 90):.0f} deg from each other; "
+                     f"pins and locks hold to {v['pin_miss']:.2f} wire diameters; {v['penetration']:.2f} wire diameters into an obstacle; {v.get('steps', 0)} steps"
                      + (", crossing wires pushed apart" if r.get("cleaned") else "") + f".  Lowest link at {fmt(float(np.min(r['x'][:, 2])))} {u} (Z).</span>")
         return "<br>".join(lines)
 
