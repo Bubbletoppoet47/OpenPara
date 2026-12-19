@@ -1,6 +1,7 @@
-"""The Chain Generator window (addons_src/chain/chain_tab.py, chain_view.py): the ribbon (Input, Path, Link, Pins, Solve, Output) and the panel of each step, the path as a table and as
-clicks in the view, the link's fields and what they say about the chain, the pins, the input and what the chain touches, solving on a thread of its own with a progress bar and Cancel,
-locking and the lock going out of date, the output assembly saved as a file, the project folder saved and opened again, the units, and the hook of a Workbench block.
+"""The Chain Generator window (addons_src/chain/chain_tab.py, chain_view.py): the ribbon (Input, Chain, Solve, Output) and the panel of each step; the Chain step as one page - the link and
+what it says about the chain, the path as a table of points (and clicks in the view) with the number of links, the held links (pins and locks) - and the links picked, moved and turned in the
+view; the input and what the chain touches, solving on a thread of its own with a progress bar and Cancel, locking and the lock going out of date, the output assembly saved as a file,
+the project folder saved and opened again, the units, and the hook of a Workbench block.
 The 3D view cannot be drawn without OpenGL (offscreen), so a click in it is made by calling view_picked(); set OPARA_SHOTS=<folder> to have a picture of every step written there.
 python test_chain_tab.py"""
 import faulthandler
@@ -110,7 +111,7 @@ tab = ct.make_tab()
 tab.resize(1280, 800)
 tab.show()
 settle()
-ok(tab.ribbon.keys() == ["input", "path", "link", "pins", "solve", "output"], f"the ribbon has the six steps in order ({tab.ribbon.keys()})")
+ok(tab.ribbon.keys() == ["input", "chain", "solve", "output"], f"the ribbon has the four steps in order ({tab.ribbon.keys()})")
 ok(tab.step == "input" and tab.stack.current_key() == "input" and tab.ribbon.current() == "input", "it opens on Input")
 ok(tab.view.plotter is not None, "the 3D view started")
 ok("No input assembly" in tab.lbl_input.text() and "Not locked" in tab.lbl_lock.text(), f"it says there is no input and no lock ('{tab.lbl_input.text()[:40]}', '{tab.lbl_lock.text()}')")
@@ -123,80 +124,228 @@ for k in tab.ribbon.keys():
     shot(tab, "00_" + k)
 tab.set_step("input")
 
-# ------------------------------------------------------------------------------------------------------------------------------------ Path
-tab.set_step("path")
-ok(tab.tbl_path.rowCount() == 0 and "at least two" in tab.lbl_path.text() and tab.box_key.isHidden(), f"an empty path says what it needs ('{tab.lbl_path.text()}'), and no key link is picked")
-ok([tab.tbl_path.horizontalHeaderItem(c).text() for c in range(5)] == ["Key", "Set", "Links to next", "Stretch", "Bend"], "the table lists the key links: Key, Set, Links to next, Stretch, Bend")
+# ------------------------------------------------------------------------------------------------------------------------------------ the Chain step: one page with the link, the path and the held links
+tab.set_step("chain")
+ok([f.btn.text() for f in (tab.fold_link, tab.fold_path, tab.fold_held)] == ["Link", "Path", "Held links"] and all(f.is_open() for f in (tab.fold_link, tab.fold_path, tab.fold_held)),
+   "the page has three parts, Link, Path and Held links, all open")
+ok(not any(hasattr(tab, a) for a in ("btn_tool_move", "btn_tool_rotate", "btn_key_auto", "btn_pick_key", "btn_pick_pin", "btn_pick_dir", "seg_khold", "ed_k", "box_key", "btn_clear_pt")),
+   "and none of the old controls: no Drag to move or rotate, no heading, tilt, roll or pull of a path point, no Back to automatic, no picking of a pin or a direction")
+ok(tab.tbl_path.rowCount() == 0 and "at least two" in tab.lbl_path.text(), f"an empty path says what it needs ('{tab.lbl_path.text()}')")
+ok([tab.tbl_path.horizontalHeaderItem(c).text() for c in range(4)] == ["Point", "X (mm)", "Y (mm)", "Z (mm)"], "the path is a table of points: Point, X, Y, Z")
+ok(tab.box_sel.isHidden() and "Click a link" in tab.lbl_sel.text(), f"no link is picked ('{tab.lbl_sel.text()}')")
 tab.add_point()
 tab.add_point()
-ok(tab.tbl_path.rowCount() == 2 and tab.p["path"]["points"][0] == [0.0, 0.0, 0.0] and tab.p["path"]["points"][1][0] > 0, f"Add a key link twice: two rows ({tab.p['path']['points']})")
-ok(tab.is_dirty() and "keys" not in tab.p["path"], "and the window is dirty, with no key of its own yet")
-ok(tab.tbl_path.currentRow() == 1 and tab.box_key.isVisible() and tab.box_key.title().startswith("Key 2"), f"the last one is picked, with its fields ('{tab.box_key.title()}')")
-edit(tab, "kx", "200")
-edit(tab, "kz", "-10")
-ok(tab.p["path"]["points"][1] == [200.0, 0.0, -10.0], f"a place typed over moves the key link ({tab.p['path']['points'][1]})")
-edit(tab, "ky", "abc")
-ok(tab.p["path"]["points"][1][1] == 0.0 and "number" in tab.msg.text() and field(tab, "ky").text() == "0", "text that is not a number is refused and the field goes back")
+ok(tab.tbl_path.rowCount() == 2 and tab.p["path"]["points"][0] == [0.0, 0.0, 0.0] and tab.p["path"]["points"][1][0] > 0, f"Add twice: two points ({tab.p['path']['points']})")
+ok(tab.is_dirty() and "keys" not in tab.p["path"], "and the window is dirty, with no key of its own")
+ok(tab.tbl_path.currentRow() == 1, "the last one is picked")
+tab.tbl_path.item(1, 1).setText("200")
+tab.tbl_path.item(1, 3).setText("-10")
+ok(tab.p["path"]["points"][1] == [200.0, 0.0, -10.0], f"a place typed over moves the point ({tab.p['path']['points'][1]})")
+tab.tbl_path.item(1, 2).setText("abc")
+ok(tab.p["path"]["points"][1][1] == 0.0 and "usable" in tab.msg.text() and tab.tbl_path.item(1, 2).text() == "0", "text that is not a number is refused and the cell goes back")
 tab.view_picked("path", [100.0, 30.0, -40.0])
-ok(len(tab.p["path"]["points"]) == 3 and tab.p["path"]["points"][2] == [100.0, 30.0, -40.0] and tab.tbl_path.rowCount() == 3, "a click in the view (view_picked) adds a key link")
+ok(len(tab.p["path"]["points"]) == 3 and tab.p["path"]["points"][2] == [100.0, 30.0, -40.0] and tab.tbl_path.rowCount() == 3, "a click in the view (view_picked) adds a point")
 tab.tbl_path.selectRow(2)
 tab.remove_point()
-ok(len(tab.p["path"]["points"]) == 2, "Remove takes the picked key link away")
+ok(len(tab.p["path"]["points"]) == 2, "Remove takes the picked point away")
 seg_click(tab.seg_mode, "line")
 ok(tab.p["path"]["mode"] == "line", "Straight pieces")
 seg_click(tab.seg_mode, "spline")
 ok(tab.p["path"]["mode"] == "spline", "Smooth curve")
-tab.p["path"] = {"mode": "spline", "points": [[-260, 0, 45], [-150, 0, -112], [0, 0, -203], [150, 0, -112], [260, 0, 45]]}
-tab.p["link"].update({"wire": 8.0, "len": 36.0, "wid": 20.0})
-tab.fill_all()
-tab.tbl_path.selectRow(1)
+tab.fold_path.set_open(False)
 settle()
-rows = [[tab.tbl_path.item(r, c).text() for c in range(5)] for r in range(5)]
-ok([r[0] for r in rows] == ["1  (link 1)", "2  (link 8)", "3  (link 15)", "4  (link 22)", "5  (link 29)"] and all(r[1] == "auto" for r in rows) and [r[2] for r in rows[:4]] == ["7"] * 4 and rows[4][2] == "", f"five key links are links 1, 8, 15, 22, 29 of 29 ({rows})")
-ok(all(r[3].endswith("%") and r[4].endswith("deg") for r in rows[:4]), "each stretch says its stretch and its bend")
-edit(tab, "kh", "30")
-ok(tab.p["path"]["keys"][1]["turn"] == [30.0, 0.0] and tab.tbl_path.item(1, 1).text() == "turn", f"a Heading of 30 is the key link's own turn ({tab.p['path'].get('keys', [None, None])[1]})")
-ok(tab.btn_key_auto.isEnabled(), "and Back to automatic is on")
-edit(tab, "kpull", "1.5")
-ok(tab.p["path"]["keys"][1]["pull"] == 1.5 and tab.tbl_path.item(1, 1).text() == "turn, pull", "a Pull of 1.5")
-edit(tab, "kpull", "9")
-ok(tab.p["path"]["keys"][1]["pull"] == 1.5 and "between 0.1 and 5" in tab.msg.text(), "a pull of 9 is refused")
-edit(tab, "kt", "95")
-ok(tab.p["path"]["keys"][1]["turn"][1] == 0.0 and "89" in tab.msg.text(), "a tilt of 95 is refused")
-ok(not field(tab, "kr").isEnabled(), "Roll waits: it is for a locked key link")
-seg_click(tab.seg_khold, "lock")
-ok(tab.p["path"]["keys"][1]["hold"] == "lock" and field(tab, "kr").isEnabled() and "lock" in tab.tbl_path.item(1, 1).text(), "Lock: the key link is held, and Roll is on")
-edit(tab, "kr", "45")
-ok(tab.p["path"]["keys"][1]["roll"] == 45.0, "a Roll of 45")
-held = cc.pins_mm(tab.p, cc.link_count(tab.p))
-ok(any(h["mode"] == "lock" and h["k"] == 7 and np.allclose(h["P"], [-150, 0, -112]) for h in held), "a locked key link holds link 8 at its place")
-tab.key_auto()
-ok("keys" not in tab.p["path"] and tab.tbl_path.item(1, 1).text() == "auto" and not tab.btn_key_auto.isEnabled(), "Back to automatic: no key of its own, and the list of keys is gone from the project")
-edit(tab, "kh", "82")
-ok("Starts too sharp" in tab.lbl_kwarn.text(), f"a key link turned far enough says it starts too sharp ('{tab.lbl_kwarn.text()[:60]}')")
-tab.key_auto()
-ok(tab.lbl_kwarn.text() == "", "and the warning goes with the turn")
-tab.view.mode = None
-tab.btn_pick_key.click()
-settle()
-ok(tab.pick == "key" and tab.view.mode == "key", "Move in the view arms the view")
-tab.view_picked("key", [-140.0, -20.0, -90.0])
-ok(tab.p["path"]["points"][1] == [-140.0, -20.0, -90.0] and tab.pick is None, "a click moves the picked key link and stops picking")
-tab.p["path"]["points"][1] = [-150, 0, -112]
-tab.p["link"] = {"style": "standard", "wire": 5.0, "len": "", "wid": ""}
-tab.fill_all()
-tab.clear_points()
-ok(tab.p["path"]["points"] == [] and tab.tbl_path.rowCount() == 0 and "keys" not in tab.p["path"], "Clear removes them all")
+ok(tab.fold_path.btn.text().startswith("Path") and "2 points" in tab.fold_path.btn.text(), f"a part that is closed says in one line what is in it ('{tab.fold_path.btn.text()}')")
+tab.fold_path.set_open(True)
+ok(tab.fold_path.btn.text() == "Path", "and just its name when it is open")
 tab.btn_pick_path.click()
 settle()
-ok(tab.pick == "path" and tab.view.mode == "path", "Add points in the view arms the view")
+ok(tab.pick == "path" and tab.view.mode == "path", "Add in the view arms the view")
 tab.escape()
 ok(tab.pick is None and tab.view.mode is None and not tab.btn_pick_path.isChecked(), "Esc stops picking")
 tab.btn_pick_path.click()
-tab.set_step("link")
+tab.set_step("solve")
 ok(tab.pick is None and tab.view.mode is None, "leaving the step stops picking")
+tab.set_step("chain")
 
-# ------------------------------------------------------------------------------------------------------------------------------------ Path: dragging key links in the view (as components are dragged)
+# the five-point path: the links are shared out over it, each point is a link
+tab.p["path"] = {"mode": "spline", "points": [[-260, 0, 45], [-150, 0, -112], [0, 0, -203], [150, 0, -112], [260, 0, 45]]}
+tab.p["link"].update({"wire": 8.0, "len": 36.0, "wid": 20.0})
+tab.fill_all()
+lay = cc.path_layout(tab.p)
+ok(tab.n_links() == 29 and list(lay["kn"]) == [0, 7, 14, 21, 28], f"29 links, and the five points are links 1, 8, 15, 22, 29 ({list(lay['kn'])})")
+ok(tab.lbl_spacing.text().startswith("29 links, ") and "apart (taut: " in tab.lbl_spacing.text(), f"one line says how many links and how far apart ({tab.lbl_spacing.text()})")
+ok(not field(tab, "n").isEnabled() and field(tab, "n").text() == "29", "the number of links shows what fits and waits")
+ok(tab.lbl_path.text() == "", "an ordinary path has nothing wrong with it")
+
+# taking a point away: the spline goes through the points beside it; an end point shortens the chain
+tab.p["path"] = {"mode": "spline", "points": [[-260, 0, 45], [-140, 0, -50], [-50, -20, -175], [50, -20, -175], [140, 0, -50], [260, 0, 45]]}
+tab.p["link"] = {"style": "standard", "wire": 5.0, "len": "", "wid": ""}
+tab.p["pins"] = [{"link": "start", "point": [-260, 0, 45], "axis": None}, {"link": "end", "point": [260, 0, 45], "axis": None}]
+tab.fill_all()
+n6 = tab.n_links()
+tab.tbl_path.selectRow(2)
+tab.remove_point()
+n5 = tab.n_links()
+ok(len(tab.p["path"]["points"]) == 5 and tab.tbl_path.rowCount() == 5 and n5 < n6, f"a middle point removed: five points, fewer links ({n6} -> {n5})")
+ok(f"{n5} links" in tab.lbl_spacing.text(), f"and the line follows ({tab.lbl_spacing.text()})")
+tab.tbl_path.selectRow(4)
+tab.remove_point()
+n4 = tab.n_links()
+ok(len(tab.p["path"]["points"]) == 4 and n4 < n5, f"the last point removed: the chain is shorter ({n5} -> {n4})")
+ok(tab.p["pins"][1]["point"] == tab.p["path"]["points"][-1] and tab.p["pins"][0]["point"] == [-260, 0, 45], f"the pin on the end goes to the new end ({tab.p['pins'][1]['point']})")
+tab.tbl_path.selectRow(0)
+tab.remove_point()
+ok(tab.p["pins"][0]["point"] == tab.p["path"]["points"][0], f"and the same at the start ({tab.p['pins'][0]['point']})")
+tab.add_point()
+ok(tab.p["pins"][1]["point"] == tab.p["path"]["points"][-1], "a point added after the last: the end pin goes with the end")
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ the Chain step: the link
+tab.p["path"] = {"mode": "line", "points": [[-90, 0, 0], [90, 0, 0]]}
+tab.p["pins"] = [{"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}]
+tab.p["count"] = {"mode": "fit", "n": 30}
+tab.fill_all()
+tab.set_step("chain")
+ok("Taut spacing 17.5 mm" in tab.lbl_link.text() and "bend up to 27 degrees" in tab.lbl_link.text(), f"the link says its taut spacing and how far two links bend ('{tab.lbl_link.text()}')")
+ok(tab.ed_len.text() == "" and tab.ed_wid.text() == "" and tab.ed_len.placeholderText() == "22.5 mm" and tab.ed_wid.placeholderText() == "12.5 mm", f"Length and Width wait empty with the style's own numbers shown ({tab.ed_len.placeholderText()}, {tab.ed_wid.placeholderText()})")
+ok(not any(e.property("key") in ("inner_len", "inner_wid", "radius", "bend") for e in tab.findChildren(QLineEdit)) and "bend" not in tab.p["link"], "no field for the opening, the radius or a bend limit: they come from the shape of the link")
+ok(tab.preview.lk is not None and abs(tab.preview.lk["li"] - 17.5) < 1e-9, "the picture of the link has this link")
+img = tab.preview.grab().toImage()
+inked = sum(1 for x in range(0, img.width(), 3) for y in range(0, img.height(), 3) if img.pixelColor(x, y).red() < 200)
+ok(inked > 60, f"and it draws three links ({inked} marked points)")
+n0 = cc.link_count(tab.p)
+tab.cmb_style.setCurrentIndex(tab.cmb_style.findData("long"))
+ok(tab.p["link"]["style"] == "long" and cc.link_count(tab.p) < n0, f"a long link: fewer links along the same path ({n0} -> {cc.link_count(tab.p)})")
+tab.cmb_style.setCurrentIndex(tab.cmb_style.findData("standard"))
+edit(tab, "wire", "4")
+ok(tab.p["link"]["wire"] == 4.0 and "Taut spacing 14 mm" in tab.lbl_link.text() and tab.ed_len.placeholderText() == "18 mm", f"the wire is 4 mm: taut spacing 14, Length 18 ({tab.lbl_link.text()})")
+edit(tab, "wire", "-3")
+ok(tab.p["link"]["wire"] == 4.0 and "usable" in tab.msg.text() and field(tab, "wire").text() == "4", "a negative wire is refused and the field goes back")
+ok(tab.cmb_style.currentText() == "Standard link", "no number of its own: the style is just the style")
+edit(tab, "len", "24")
+ok(tab.p["link"]["len"] == 24.0 and "Taut spacing 20 mm" in tab.lbl_link.text(), f"a Length of its own: the spacing follows ({tab.lbl_link.text()})")
+ok(tab.cmb_style.currentText() == "Custom (from Standard link)", f"and the style says Custom ('{tab.cmb_style.currentText()}')")
+edit(tab, "wire", "5")
+ok(tab.p["link"]["len"] == 24.0 and "Taut spacing 19 mm" in tab.lbl_link.text(), f"a new wire keeps the Length of the centre wire ({tab.lbl_link.text()})")
+edit(tab, "wire", "4")
+edit(tab, "len", "")
+ok(tab.p["link"]["len"] == "" and tab.cmb_style.currentText() == "Standard link", "empty: the style's own again")
+edit(tab, "wid", "16")
+ok("Length" in tab.err_link.text() and "Width" in tab.err_link.text(), f"a Length too short for its Width says so ('{tab.err_link.text()[:80]}')")
+edit(tab, "wid", "6")
+ok("Width" in tab.err_link.text() and "two wire diameters" in tab.err_link.text(), f"a Width too narrow for the next wire says so ('{tab.err_link.text()[:80]}')")
+edit(tab, "wid", "")
+ok(tab.err_link.text() == "", "and it clears when it is right again")
+tab.cmb_style.setCurrentIndex(tab.cmb_style.findData("long"))
+edit(tab, "len", "40")
+tab.cmb_style.setCurrentIndex(tab.cmb_style.findData("standard"))
+ok(tab.p["link"]["len"] == 40.0, "a Length of your own stays when another style is picked (it is the link's own number)")
+edit(tab, "len", "")
+tab.fold_link.set_open(False)
+settle()
+ok("Standard link" in tab.fold_link.btn.text() and "wire 4 mm" in tab.fold_link.btn.text(), f"the closed Link part says what the link is ('{tab.fold_link.btn.text()}')")
+tab.fold_link.set_open(True)
+
+# ------------------------------------------------------------------------------------------------------------------------------------ the Chain step: how many links
+n_fit = cc.link_count(tab.p)
+lo, hi = cc.count_bounds(tab.p)
+ok(tab.p["count"]["mode"] == "fit" and (lo, hi) == (14, 23) and lo <= n_fit <= hi, f"as many as fit: {n_fit} links, and from {lo} to {hi} could be had on this path")
+seg_click(tab.seg_count, "fixed")
+ok(tab.p["count"] == {"mode": "fixed", "n": n_fit} and field(tab, "n").isEnabled(), "A number: it starts at the number of links the chain has, so nothing changes")
+edit(tab, "n", "21")
+ok(tab.p["count"]["n"] == 21 and tab.n_links() == 21 and tab.lbl_spacing.text().startswith("21 links,"), f"21 links ({tab.lbl_spacing.text()})")
+edit(tab, "n", "5")
+ok(tab.p["count"]["n"] == lo and "fewest" in tab.msg.text() and field(tab, "n").text() == str(lo), f"fewer than reach would leave gaps: it goes to the fewest, {lo} ('{tab.msg.text()}')")
+edit(tab, "n", "100")
+ok(tab.p["count"]["n"] == hi and "most" in tab.msg.text(), f"more than fit would crowd the links: it goes to the most, {hi} ('{tab.msg.text()}')")
+edit(tab, "n", "2")
+ok(tab.p["count"]["n"] == hi and "whole number" in tab.msg.text(), "2 is not a number of links")
+edit(tab, "n", "14")
+tab.tbl_path.item(1, 1).setText("130")
+lo2, hi2 = cc.count_bounds(tab.p)
+ok(lo2 > 14 and tab.p["count"]["n"] == lo2 and "fewest" in tab.msg.text(), f"a longer path: the number goes up to the fewest that reach ({lo2})")
+tab.tbl_path.item(1, 1).setText("90")
+seg_click(tab.seg_count, "fit")
+ok(tab.p["count"]["mode"] == "fit" and not field(tab, "n").isEnabled(), "As many as fit again")
+shot(tab, "01_chain")
+
+
+# ------------------------------------------------------------------------------------------------------------------------------------ the Chain step: held links (pins and locks)
+tab.p["path"] = {"mode": "spline", "points": [[-260, 0, 45], [-150, 0, -112], [0, 0, -203], [150, 0, -112], [260, 0, 45]]}
+tab.p["link"] = {"style": "standard", "wire": 8.0, "len": 36.0, "wid": 20.0}
+tab.p["pins"] = [{"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}]
+tab.p["count"] = {"mode": "fit", "n": 30}
+tab.sel_link = None
+tab.fill_all()
+t = tab.tbl_pins
+ok(t.rowCount() == 2 and t.columnCount() == 5 and [t.horizontalHeaderItem(c).text() for c in range(5)] == ["Link", "Hold", "X (mm)", "Y (mm)", "Z (mm)"], "the held links are a table: Link, Hold, X, Y, Z")
+ok([t.item(r, 0).text() for r in (0, 1)] == ["1", "29"] and [t.item(r, 1).text() for r in (0, 1)] == ["Pin", "Pin"], "two pins: the first and the last link, counted from 1")
+ok([float(t.item(0, c).text()) for c in (2, 3, 4)] == [-260.0, 0.0, 45.0], "each with its place (the end of the path when it has none of its own)")
+tab.pick_link(10)
+ok(tab.sel_link == 10 and not tab.box_sel.isHidden() and tab.lbl_sel.text() == "Link 11 of 29", f"picking a link: its box ('{tab.lbl_sel.text()}')")
+ok(tab.seg_hold.group.checkedButton().property("value") == "free" and not any(e.isEnabled() for e in tab.ed_pl) and tab.row_turn.isHidden(), "it is Free: its place is shown, and not to be typed; no direction")
+seg_click(tab.seg_hold, "pin")
+r = tab.pin_at(10)
+q = tab.p["pins"][r]
+c10 = cc.path_layout(tab.p)["x0"][10]
+hs = tab.half_straight()
+ok(q["link"] == 10 and q.get("hold") is None and q["side"] == "start" and np.allclose(q["centre"], c10, atol=1e-2) and abs(np.linalg.norm(np.array(q["point"]) - c10) - hs) < 0.05, f"Pin: link 11 is held by the end toward the start, half a straight part from its centre ({q})")
+ok(t.rowCount() == 3 and [t.item(i, 0).text() for i in range(3)] == ["1", "11", "29"] and t.item(1, 1).text() == "Pin" and t.currentRow() == 1, "it is in the table, in order, and picked there")
+ok(tab.lbl_end.text().startswith("Pinned end: toward the start.") and "other end" in tab.lbl_end.text() and tab.row_turn.isHidden(), f"the box says which end ('{tab.lbl_end.text()[:60]}')")
+tab.set_pin_side(r, 1)
+q = tab.p["pins"][r]
+ok(q["side"] == "end" and abs(np.linalg.norm(np.array(q["point"]) - c10) - hs) < 0.05 and np.dot(np.array(q["point"]) - c10, tab.frame_of(10)[1]) > 0 and "toward the end" in tab.lbl_end.text(), "the other end: the pin goes to the loop on the other side of the link")
+seg_click(tab.seg_hold, "lock")
+q = tab.p["pins"][tab.pin_at(10)]
+ok(q["hold"] == "lock" and np.allclose(q["point"], q["centre"]) and np.allclose(q["point"], c10, atol=1e-2) and abs(np.linalg.norm(q["dir"]) - 1) < 1e-4 and abs(float(np.dot(q["dir"], q["axis"]))) < 1e-4,
+   f"Lock: the link where it is, with its direction and its flat side ({q['point']})")
+ok(not tab.row_turn.isHidden() and field(tab, "turn_r").text() != "", "a lock shows Heading, Tilt and Roll")
+hd0, tl0 = cc.dir_to_ht(q["dir"])
+ok(abs(float(field(tab, "turn_h").text()) - hd0) < 0.05 and abs(float(field(tab, "turn_t").text()) - tl0) < 0.05, f"filled from its direction ({hd0:.1f}, {tl0:.1f})")
+edit(tab, "turn_h", "30")
+edit(tab, "turn_t", "10")
+q = tab.p["pins"][tab.pin_at(10)]
+hd, tl = cc.dir_to_ht(q["dir"])
+ok(abs(hd - 30) < 1e-3 and abs(tl - 10) < 1e-3 and abs(float(np.dot(q["dir"], q["axis"]))) < 1e-4 and float(np.dot(q["dir"], tab.frame_of(10)[1])) > 0, f"a Heading of 30 and a Tilt of 10 turn the lock (the flat side stays square to it; it still runs along the chain) ({hd:.1f}, {tl:.1f})")
+edit(tab, "turn_r", "45")
+q = tab.p["pins"][tab.pin_at(10)]
+fd = cc.ht_to_dir(*cc.dir_to_ht(q["dir"]))
+ok(abs(cc.roll_for(fd, q["axis"]) - 45) < 1e-3, "a Roll of 45")
+edit(tab, "turn_t", "95")
+ok("between -89 and 89" in tab.msg.text() and abs(cc.dir_to_ht(tab.p["pins"][tab.pin_at(10)]["dir"])[1] - 10) < 1e-3, "a tilt of 95 is refused")
+ok(cc.held_links(tab.p, 29) == {0: "pin", 10: "lock", 28: "pin"}, f"the links the chain holds: {cc.held_links(tab.p, 29)}")
+# a place typed over: the link goes there and the path goes through it
+npts = len(tab.p["path"]["points"])
+want = np.array(q["point"], float) + np.array([0.0, 12.0, 15.0])
+edit(tab, "pl_y", f"{want[1]:.3f}")
+edit(tab, "pl_z", f"{want[2]:.3f}")
+q = tab.p["pins"][tab.pin_at(10)]
+lay2 = cc.path_layout(tab.p)
+ok(np.allclose(q["point"], want, atol=1e-3) and len(tab.p["path"]["points"]) == npts + 1 and np.allclose(lay2["x0"][10], want, atol=1e-2),
+   f"the lock goes to the new place and the path gets a point there, so the chain is laid through it ({np.round(lay2['x0'][10], 2)})")
+ok(tab.ghost is not None, "and the path before stays dashed")
+edit(tab, "pl_x", "abc")
+ok("three numbers" in tab.msg.text() and np.allclose(tab.p["pins"][tab.pin_at(10)]["point"], want, atol=1e-3), "a place that is not numbers is refused")
+seg_click(tab.seg_hold, "free")
+ok(tab.pin_at(10) == -1 and t.rowCount() == 2 and cc.held_links(tab.p, tab.n_links()) == {0: "pin", tab.n_links() - 1: "pin"}, "Free: the link hangs with the chain again, and is not in the table")
+tab.pick_link(0)
+seg_click(tab.seg_hold, "free")
+ok(t.rowCount() == 1 and tab.p["pins"][0]["link"] == "end", "the first link made Free: that end of the chain is free")
+seg_click(tab.seg_hold, "pin")
+ok(tab.p["pins"][0]["link"] == "start" and tab.p["pins"][0]["side"] == "start" and t.rowCount() == 2, "and Pin holds it again, by the outer end")
+tab.sel_link = 99
+tab.fill_sel()
+ok(tab.sel_link is None and tab.box_sel.isHidden(), "a picked link that is not there any more is let go")
+t.selectRow(1)
+settle()
+ok(tab.sel_link == tab.n_links() - 1 and "Link 29 of 29" == tab.lbl_sel.text(), "a row of the table picks its link")
+tab.fold_held.set_open(False)
+settle()
+ok("2 held" in tab.fold_held.btn.text(), f"the closed Held links part counts them ('{tab.fold_held.btn.text()}')")
+tab.fold_held.set_open(True)
+shot(tab, "02_held")
+
+# ------------------------------------------------------------------------------------------------------------------------------------ dragging a link in the view: the maths (as components are dragged)
 import chain_drag as cd
 import chain_view as cv
 from PyQt6.QtCore import QEvent, QPointF
@@ -250,68 +399,125 @@ _p, vf, _ff = kr.step(sx + 130, sy + 10, None)
 ok(abs(float(np.linalg.norm(vf)) - 1.0) < 1e-9 and np.allclose(vf0, vz) and not np.allclose(vf, vz), "a free rotation turns it by the mouse movement, from where it is")
 ok(kd.say().startswith("Move ") and kr.say().startswith("Rotate "), f"the status text is the assembly's ('{kd.say()}', '{kr.say()}')")
 
-# the tab: a drag works on the picked key link and is cancelled with Esc
-tab.set_step("path")
-tab.p["path"] = {"mode": "spline", "points": [[-260, 0, 45], [-150, 0, -112], [0, 0, -203], [150, 0, -112], [260, 0, 45]]}
-tab.p["link"].update({"wire": 8.0, "len": 36.0, "wid": 20.0})
-tab.ghost = None
-tab.fill_all()
-tab.tbl_path.selectRow(1)
-settle()
-before_pts = json.loads(json.dumps(tab.p["path"]["points"]))
-got = tab.key_drag_begin(1, "rotate")
-ok(got is not None and np.allclose(got[0], [-150, 0, -112]) and abs(np.linalg.norm(got[1]) - 1) < 1e-9 and got[2] is None, "a drag takes the key link's centre and direction (no flat side: it is not locked)")
-ok(tab.ghost is not None and len(tab.ghost) > 10, "and keeps the path as it was, to draw it dashed")
-tab.key_drag_apply(got[0], cd.rotation([0, 0, 1], np.radians(30)) @ got[1], None)
-ok(abs(tab.p["path"]["keys"][1]["turn"][0] - 30.0) < 1e-3 and abs(tab.p["path"]["keys"][1]["turn"][1]) < 1e-3, f"turned 30 degrees about the vertical: a Heading of 30 ({tab.p['path']['keys'][1]['turn']})")
-ok(abs(float(field(tab, "kh").text()) - 30.0) < 1e-3, "the Heading field shows it")
-tab.key_drag_end(commit=False)
-ok(tab.p["path"]["points"] == before_pts and "keys" not in tab.p["path"] and tab.ghost is None and "cancelled" in tab.msg.text(), "Esc: the key link is as it was, with no key of its own, and the dashed path is gone")
-got = tab.key_drag_begin(1, "move")
-tab.key_drag_apply(got[0] + np.array([5.0, 0.0, 12.0]), got[1], None)
-tab.key_drag_end(commit=True)
-ok(tab.p["path"]["points"][1] == [-145.0, 0.0, -100.0] and "keys" not in tab.p["path"] and tab.ghost is not None, "a move changes the place only (the direction stays the curve's own) and the dashed path stays")
-ok(field(tab, "kx").text() in ("-145", "-145.0"), "the X field shows it")
-tab.tbl_path.selectRow(2)
-settle()
-ok(tab.ghost is None, "picking another key link forgets the dashed path")
-tab.p["path"]["points"][1] = [-150, 0, -112]
-tab.p["path"]["mode"] = "line"
-tab.tbl_path.selectRow(1)
-ok(tab.key_drag_begin(1, "rotate") is None and "no direction" in tab.msg.text(), "a straight-line path has no direction to turn: a rotation does not start")
-tab.p["path"]["mode"] = "spline"
-seg_click(tab.seg_khold, "lock")
-got = tab.key_drag_begin(1, "rotate")
-ok(got[2] is not None and abs(float(got[2] @ got[1])) < 1e-9, "a locked key link also gets its flat side")
-tab.key_drag_apply(got[0], cd.rotation([1, 0, 0], np.radians(35)) @ got[1], cd.rotation([1, 0, 0], np.radians(35)) @ got[2])
-k1 = tab.p["path"]["keys"][1]
-ok(abs(k1["turn"][1]) > 1.0 and k1["roll"] is not None, f"turned about X: a tilt and a roll of its own ({k1['turn']}, {k1['roll']})")
-tab.key_drag_end(commit=False)
-tab.key_auto()
-ok("keys" not in tab.p["path"], "cancelled and back to automatic")
 
-# the view: the key link under the pixel, and the real mouse hook
+# ------------------------------------------------------------------------------------------------------------------------------------ the Chain step: dragging links in the view (as components are dragged)
+# the tab: a drag works on the picked link and is cancelled with Esc
+tab.set_step("chain")
+tab.p["path"] = {"mode": "spline", "points": [[-260, 0, 45], [-150, 0, -112], [0, 0, -203], [150, 0, -112], [260, 0, 45]]}
+tab.p["link"] = {"style": "standard", "wire": 8.0, "len": 36.0, "wid": 20.0}
+tab.p["pins"] = [{"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}]
+tab.p["count"] = {"mode": "fit", "n": 30}
+tab.ghost = None
+tab.sel_link = None
+tab.fill_all()
+before_pts = json.loads(json.dumps(tab.p["path"]["points"]))
+got = tab.link_drag_begin(10, "move")
+ok(got is not None and np.allclose(got[0], cc.path_layout(tab.p)["x0"][10]) and abs(np.linalg.norm(got[1]) - 1) < 1e-9 and got[2] is None and tab.sel_link == 10, "a drag takes the link's centre and its direction (no flat side: it is not locked), and picks it")
+ok(tab.ghost is not None and len(tab.ghost) > 10, "and keeps the path as it was, to draw it dashed")
+tab.link_drag_apply(got[0] + np.array([5.0, 0.0, 12.0]), got[1], None)
+ok(len(tab.p["path"]["points"]) == 6 and tab.p["path"]["points"][2] == [round(float(v), 3) for v in got[0] + np.array([5.0, 0.0, 12.0])],
+   f"a free link taken somewhere: the path gets a point there, between the points before and after it ({tab.p['path']['points'][2]})")
+tab.link_drag_apply(got[0] + np.array([8.0, 0.0, 20.0]), got[1], None)
+ok(len(tab.p["path"]["points"]) == 6 and tab.p["path"]["points"][2] == [round(float(v), 3) for v in got[0] + np.array([8.0, 0.0, 20.0])], "taken on further: the same point goes with it, no more are made")
+tab.link_drag_end(commit=False)
+ok(tab.p["path"]["points"] == before_pts and tab.ghost is None and "cancelled" in tab.msg.text() and tab.sel_link == 10, "Esc: the path is as it was, and the dashed path is gone")
+got = tab.link_drag_begin(7, "move")
+tab.link_drag_apply(got[0] + np.array([5.0, 0.0, 12.0]), got[1], None)
+tab.link_drag_end(commit=True)
+ok(len(tab.p["path"]["points"]) == 5 and tab.p["path"]["points"][1] == [-145.0, 0.0, -100.0] and tab.ghost is not None, "a link that is on a path point takes that point with it, and the dashed path stays")
+ok(tab.tbl_path.item(1, 1).text() in ("-145", "-145.0"), "the table shows it")
+tab.pick_link(3)
+ok(tab.ghost is None, "picking another link forgets the dashed path")
+tab.p["path"]["points"][1] = [-150, 0, -112]
+ok(tab.link_drag_begin(3, "rotate") is None and "Only a locked link turns" in tab.msg.text(), "a free link does not turn: a rotation does not start")
+tab.pick_link(14)
+seg_click(tab.seg_hold, "pin")
+ok(tab.link_drag_begin(14, "rotate") is None and "Only a locked link turns" in tab.msg.text(), "nor does a pinned one: it swings about its pin")
+seg_click(tab.seg_hold, "lock")
+got = tab.link_drag_begin(14, "rotate")
+ok(got[2] is not None and abs(float(got[2] @ got[1])) < 1e-9, "a locked link also gets its flat side")
+q = tab.p["pins"][tab.pin_at(14)]
+d0 = np.array(q["dir"], float)
+tab.link_drag_apply(got[0], cd.rotation([0, 0, 1], np.radians(35)) @ got[1], cd.rotation([0, 0, 1], np.radians(35)) @ got[2])
+ok(abs(float(np.dot(q["dir"], d0)) - np.cos(np.radians(35))) < 1e-3 and abs(float(np.dot(q["dir"], q["axis"]))) < 1e-4, "turned 35 degrees about the vertical: the lock's direction and flat side turn with it")
+ok(abs(cc.dir_to_ht(q["dir"])[0] - cc.dir_to_ht(d0)[0]) > 30, f"and its Heading shows it ({field(tab, 'turn_h').text()})")
+tab.link_drag_end(commit=False)
+ok(np.allclose(tab.p["pins"][tab.pin_at(14)]["dir"], d0), "cancelled: back as it was")
+# a pin or a lock that is moved takes the path with it: the layout puts the link where it was put
+got = tab.link_drag_begin(14, "move")
+tab.link_drag_apply(got[0] + np.array([0.0, 20.0, 10.0]), got[1], None)
+tab.link_drag_end(commit=True)
+q = tab.p["pins"][tab.pin_at(14)]
+ok(np.allclose(q["point"], got[0] + np.array([0.0, 20.0, 10.0]), atol=1e-2) and np.allclose(cc.path_layout(tab.p)["x0"][14], q["point"], atol=1e-2), "a locked link that is moved: its place, and the chain through it, are where it was put")
+# a pin on a link that is between two path points: it is moved, a point is made there, and the layout keeps the link on it
+tab.pick_link(20)
+seg_click(tab.seg_hold, "pin")
+npt = len(tab.p["path"]["points"])
+got = tab.link_drag_begin(20, "move")
+tab.link_drag_apply(got[0] + np.array([0.0, -25.0, 5.0]), got[1], None)
+tab.link_drag_end(commit=True)
+r20 = tab.pin_at(tab.sel_link)
+q = tab.p["pins"][r20]
+ok(len(tab.p["path"]["points"]) == npt + 1 and tab.sel_link == 20 and np.allclose(cc.path_layout(tab.p)["x0"][20], q["centre"], atol=1e-2), f"a pin that is moved: a point is made where it went, and link 21 stays on it ({q['centre']})")
+ok(abs(np.linalg.norm(np.array(q["point"]) - q["centre"]) - tab.half_straight()) < 0.05, "the pin is still at the end of the link")
+tab.pick_link(0)
+seg_click(tab.seg_hold, "free")
+tab.pick_link(0)
+seg_click(tab.seg_hold, "pin")
+
+# the number of links is fixed: the chain stops at full reach
+tab.p["path"] = {"mode": "line", "points": [[-90, 0, 0], [90, 0, 0]]}
+tab.p["link"] = {"style": "standard", "wire": 4.0, "len": "", "wid": ""}
+tab.p["pins"] = [{"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}]
+tab.p["count"] = {"mode": "fit", "n": 30}
+tab.fill_all()
+seg_click(tab.seg_count, "fixed")
+edit(tab, "n", "18")
+nf = tab.p["count"]["n"]
+lo, hi = cc.count_bounds(tab.p)
+ok(nf == 18 and lo < nf < hi, f"(a chain of {nf} links on a path that takes from {lo} to {hi})")
+tab.pick_link(nf - 1)
+before_pts = json.loads(json.dumps(tab.p["path"]["points"]))
+got = tab.link_drag_begin(nf - 1, "move")
+tab.link_drag_apply(got[0] + np.array([4.0, 0.0, 0.0]), got[1], None)
+ok(tab.lbl_reach.text() == "" and tab.p["path"]["points"][-1][0] == got[0][0] + 4.0, f"a little further is allowed ({tab.p['path']['points'][-1]})")
+tab.link_drag_apply(got[0] + np.array([400.0, 0.0, 0.0]), got[1], None)
+ok("full reach" in tab.lbl_reach.text() and f"{nf} links" in tab.lbl_reach.text() and tab.p["path"]["points"][-1][0] == got[0][0] + 4.0, f"far beyond it the chain stops: '{tab.lbl_reach.text()}'")
+tab.link_drag_apply(got[0] + np.array([6.0, 0.0, 0.0]), got[1], None)
+ok(tab.lbl_reach.text() == "" and tab.p["path"]["points"][-1][0] == got[0][0] + 6.0, "and the stop goes when the mouse comes back within reach")
+tab.link_drag_end(commit=False)
+ok(tab.p["path"]["points"] == before_pts and tab.lbl_reach.text() == "", "cancelled")
+seg_click(tab.seg_count, "fit")
+
+
+# the view: the link under the pixel, and the real mouse hook
+tab.p["path"] = {"mode": "spline", "points": [[-260, 0, 45], [-150, 0, -112], [0, 0, -203], [150, 0, -112], [260, 0, 45]]}
+tab.p["link"] = {"style": "standard", "wire": 8.0, "len": 36.0, "wid": 20.0}
+tab.p["pins"] = [{"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}]
+tab.p["count"] = {"mode": "fit", "n": 30}
+tab.ghost = None
+tab.sel_link = None
+tab.set_step("chain")
+tab.fill_all()
 view = tab.view
 ed = view.ed()
 ok(ed is not None, "the view has what turns pixels into rays")
 view.plotter.camera.position = (300.0, -700.0, 400.0)
 view.plotter.camera.focal_point = (0.0, 0.0, -80.0)
 view.plotter.camera.up = (0.0, 0.0, 1.0)
-tab.set_step("path")
-tab.tbl_path.selectRow(1)
+tab.refresh_view()
 settle()
-pts_now = np.array(tab.p["path"]["points"], float)
-scr = ed.to_screen(pts_now)
-ok(view.key_at(*scr[2]) == 2 and view.key_at(*(scr[2] + [3, -4])) == 2, "key_at finds the key link whose centre is under the pixel (or a few pixels off)")
-ok(view.key_at(scr[2][0] + 400, scr[2][1] + 400) is None, "and none far from any")
+xs = tab.link_centres()
+scr = ed.to_screen(xs)
+ok(view.link_at(*scr[10]) == 10 and view.link_at(*(scr[10] + [3, -4])) == 10 and view.link_at(*scr[0]) == 0, "link_at finds the link whose centre is under the pixel (or a few pixels off), whichever link it is")
+ok(view.link_at(scr[10][0] + 400, scr[10][1] + 400) is None, "and none far from any")
 view.mode = "path"
 ok(not view.can_drag(), "a drag waits while a click is being waited for")
 view.mode = None
 tab.set_step("input")
-ok(not view.can_drag(), "and outside the Path step")
-tab.set_step("path")
-tab.tbl_path.selectRow(1)
-ok(view.can_drag(), "on the Path step with nothing armed it drags")
+ok(not view.can_drag(), "and outside the Chain step")
+tab.set_step("chain")
+ok(view.can_drag(), "on the Chain step with nothing armed it drags")
 
 
 def mouse(kind, wx, wy, btn, buttons):
@@ -325,207 +531,112 @@ def to_widget(obj, px, py):
 
 hook, pw = view.drag_hook, view.plotter
 L, R = Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton
-kx0, ky0 = scr[1]
-p_before = list(tab.p["path"]["points"][1])
+kx0, ky0 = scr[10]
+n_before = len(tab.p["path"]["points"])
 wx, wy = to_widget(pw, kx0, ky0)
 hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, wx, wy, L, L))
 hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 2, wy, 0, L))
 ok(view.drag is None, "a press that has not moved far is not a drag yet")
 took = hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 30, wy - 20, 0, L))
-ok(view.drag is not None and view.drag.kind == "move" and took is True and "Move freely" in tab.msg.text(), f"a left-drag on a key link starts a move and takes the mouse ('{tab.msg.text()}')")
+ok(view.drag is not None and view.drag.kind == "move" and took is True and "Move freely" in tab.msg.text(), f"a left-drag on a link starts a move and takes the mouse ('{tab.msg.text()}')")
 hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 60, wy - 40, 0, L))
 hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, wx + 60, wy - 40, L, Qt.MouseButton.NoButton))
-p_after = tab.p["path"]["points"][1]
-ok(view.drag is None and p_after != p_before and np.allclose(ed.to_screen(p_after)[0], [kx0 + 60, ky0 + 40], atol=3.0), f"let go: the key link is where the mouse took it ({p_before} -> {p_after})")
-ok(tab.ghost is not None and tab.drag0 is None, "the path before stays dashed and the drag is over")
+pts_now = tab.p["path"]["points"]
+ok(view.drag is None and len(pts_now) == n_before + 1 and np.allclose(ed.to_screen(pts_now[2])[0], [kx0 + 60, ky0 + 40], atol=3.0), f"let go: the path goes through where the mouse took the link ({pts_now[2]})")
+ok(tab.ghost is not None and tab.drag0 is None and tab.sel_link is not None and np.linalg.norm(tab.link_centres()[tab.sel_link] - np.array(pts_now[2])) < 1e-6, "the path before stays dashed, the drag is over, and the link at the new place is the picked one")
+j = tab.sel_link
 hook.eventFilter(pw, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_X, Qt.KeyboardModifier.NoModifier))
+p_after = list(tab.p["path"]["points"][2])
 kx1, ky1 = ed.to_screen(p_after)[0]
 wx, wy = to_widget(pw, kx1, ky1)
 hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, wx, wy, L, L))
 hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 40, wy, 0, L))
 hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 80, wy - 10, 0, L))
 hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, wx + 80, wy - 10, L, Qt.MouseButton.NoButton))
-p_x = tab.p["path"]["points"][1]
-ok(p_x[1] == p_after[1] and p_x[2] == p_after[2] and p_x[0] != p_after[0], f"with X held the move slides along X only ({p_after} -> {p_x})")
+p_x = tab.p["path"]["points"][2]
+ok(len(tab.p["path"]["points"]) == n_before + 1 and p_x[1] == p_after[1] and p_x[2] == p_after[2] and p_x[0] != p_after[0], f"with X held the move slides along X only, and the same point goes ({p_after} -> {p_x})")
 hook.eventFilter(pw, QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_X, Qt.KeyboardModifier.NoModifier))
 ok(hook.held == [], "and the lock goes when the key does")
 kx2, ky2 = ed.to_screen(p_x)[0]
 wx, wy = to_widget(pw, kx2, ky2)
 hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, wx, wy, R, R))
+took = hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 30, wy, 0, R))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, wx + 30, wy, R, Qt.MouseButton.NoButton))
+ok(view.drag is None and took is False and "Only a locked link turns" in tab.msg.text(), "a right-drag on a free link does nothing but say so: only a lock turns")
+seg_click(tab.seg_hold, "lock")
+pin14 = tab.p["pins"][tab.pin_at(tab.sel_link)]
+d_before = list(pin14["dir"])
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, wx, wy, R, R))
 hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 30, wy, 0, R))
 hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 70, wy + 25, 0, R))
-ok(view.drag is not None and view.drag.kind == "rotate" and "Rotate freely" in tab.msg.text(), "a right-drag on a key link rotates it")
+ok(view.drag is not None and view.drag.kind == "rotate" and "Rotate freely" in tab.msg.text(), "a right-drag on a locked link rotates it")
 hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, wx + 70, wy + 25, R, Qt.MouseButton.NoButton))
-k1 = tab.p["path"]["keys"][1]
-ok(abs(k1["turn"][0]) > 1.0 or abs(k1["turn"][1]) > 1.0, f"and the key link gets a turn of its own ({k1['turn']})")
-before_cancel = json.loads(json.dumps(tab.p["path"]))
+ok(view.drag is None and not np.allclose(pin14["dir"], d_before, atol=1e-3), f"and the lock gets a direction of its own ({np.round(pin14['dir'], 3)})")
+before_cancel = json.loads(json.dumps([tab.p["path"], tab.p["pins"]]))
 hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, wx, wy, L, L))
 hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 40, wy + 10, 0, L))
 hook.eventFilter(pw, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
 hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, wx + 40, wy + 10, L, Qt.MouseButton.NoButton))
-ok(view.drag is None and tab.p["path"] == before_cancel, "Esc during a drag puts the key link back")
-far = to_widget(pw, scr[2][0] + 300, scr[2][1] + 300)
+ok(view.drag is None and json.loads(json.dumps([tab.p["path"], tab.p["pins"]])) == before_cancel, "Esc during a drag puts everything back")
+far = to_widget(pw, scr[10][0] + 300, scr[10][1] + 300)
 hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, far[0], far[1], L, L))
 took = hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, far[0] + 30, far[1], 0, L))
-ok(view.drag is None and took is False, "a drag that starts away from every key link is left to the view")
+ok(view.drag is None and took is False, "a drag that starts away from every link is left to the view")
 hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, far[0] + 30, far[1], L, Qt.MouseButton.NoButton))
-wx, wy = to_widget(pw, *ed.to_screen(tab.p["path"]["points"][3])[0])
+scr = ed.to_screen(tab.link_centres())
+wx, wy = to_widget(pw, *scr[3])
 hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, wx, wy, L, L))
 hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, wx, wy, L, Qt.MouseButton.NoButton))
-ok(tab.tbl_path.currentRow() == 3, "a plain click on a key link picks it in the table")
-tab.btn_tool_rotate.click()
-ok(view.tool == "rotate" and tab.btn_tool_rotate.isChecked() and not tab.btn_tool_move.isChecked(), "Drag to rotate: the left button rotates")
-tab.btn_tool_move.click()
-ok(view.tool == "move" and tab.btn_tool_move.isChecked() and not tab.btn_tool_rotate.isChecked(), "Drag to move: it moves again (one tool at a time)")
-tab.btn_tool_move.click()
-ok(view.tool is None, "neither: left moves, right rotates")
-ok(hook.kind_for(L) == "move" and hook.kind_for(R) == "rotate", "as in the assembly")
+ok(tab.sel_link == 3 and tab.ghost is None, "a plain click on a link picks it")
+# a pin: the click near the loop at the other end pins that end
+tab.pick_link(24)
+seg_click(tab.seg_hold, "pin")
+r24 = tab.pin_at(24)
+ok(tab.p["pins"][r24]["side"] == "end", "(a pin on link 25, in the second half of the chain, goes by the end toward the end)")
+c24, d24 = tab.link_frame(24)
+spot = ed.to_screen(c24 - d24 * 0.3 * 36.0)[0]
+wx, wy = to_widget(pw, *spot)
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, wx, wy, L, L))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, wx, wy, L, Qt.MouseButton.NoButton))
+q = tab.p["pins"][tab.pin_at(24)]
+ok(q["side"] == "start" and np.dot(np.array(q["point"]) - c24, d24) < 0 and "toward the start" in tab.lbl_end.text(), f"a click near the loop at the other end of the picked pin: the pin goes there ('{tab.lbl_end.text()[:40]}')")
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, wx, wy, L, L))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, wx, wy, L, Qt.MouseButton.NoButton))
+ok(tab.p["pins"][tab.pin_at(24)]["side"] == "start", "and a click on the loop that is pinned leaves it")
+ok(hook.kind_for(L) == "move" and hook.kind_for(R) == "rotate", "as in the assembly: left moves, right turns")
 
-# what the view draws: the dashed path before, the red links, the key link's direction
+# what the view draws: the dashed path before, the red links, the teal held links, the halo of the picked link
 dp = cv.dashed_poly(np.array([[0, 0, 0], [100, 0, 0]], float), 10.0, 5.0)
 ok(dp is not None and dp.n_cells >= 6 and abs(float(np.ptp(dp.points[:, 0])) - 100.0) < 11.0, f"the dashed line is cut into dashes ({dp.n_cells} of them)")
 ok(cv.dashed_poly(np.zeros((2, 3)), 10, 5) is None, "and a path with no length has none")
 tab.p["path"] = {"mode": "spline", "points": [[-260, 0, 45], [-150, 0, -112], [0, 0, -203], [150, 0, -112], [260, 0, 45]]}
+tab.p["pins"] = [{"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}]
 tab.ghost = None
 tab.fill_all()
-tab.tbl_path.selectRow(1)
 lay = cc.path_layout(tab.p)
 hi = cc.bend_limits(cc.link_params(tab.p))[1]
 ok(not (cc.joint_bends(lay["x0"]) > hi).any(), "an automatic path bends no link too much")
 cc.set_key(tab.p, 1, turn=[82.0, 0.0])
 lay = cc.path_layout(tab.p)
 bad_links = np.nonzero(cc.joint_bends(lay["x0"]) > hi)[0]
-ok(len(bad_links) >= 1, f"a key link turned 82 degrees makes links that bend more than any two can ({list(bad_links)}), and the view draws those red")
+ok(len(bad_links) >= 1, f"a path point turned 82 degrees makes links that bend more than any two can ({list(bad_links)}), and the view draws those red")
+tab.fill_all()
+ok("start" in tab.lbl_path.text() and "bent more" in tab.lbl_path.text(), f"and one line says so ('{tab.lbl_path.text()[:70]}')")
 tab.ghost = np.array(cc.path_polyline(tab.p))
+tab.sel_link = 10
 tab.fill_all()
 tab.refresh_view()
 settle()
-ok(tab.last_view_error is None, f"the view draws the dashed path, the red links and the key link's direction ({str(tab.last_view_error)[-200:]})")
+ok(tab.last_view_error is None, f"the view draws the dashed path, the red links, the held links and the halo ({str(tab.last_view_error)[-200:]})")
 cc.reset_key(tab.p, 1)
 tab.ghost = None
+tab.sel_link = None
 tab.p["link"] = {"style": "standard", "wire": 5.0, "len": "", "wid": ""}
 tab.fill_all()
-tab.clear_points()
-tab.set_step("path")
-
-# ------------------------------------------------------------------------------------------------------------------------------------ Link
 tab.p["path"] = {"mode": "line", "points": [[-90, 0, 0], [90, 0, 0]]}
+tab.p["link"]["wire"] = 4.0
 tab.fill_all()
-tab.set_step("link")
-ok("links" in tab.lbl_link.text() and "mm" in tab.lbl_link.text(), f"the link line says what the chain is ('{tab.lbl_link.text()}')")
-made = lambda k: tab.lbl_made[k].text()
-ok(tab.ed_len.text() == "" and tab.ed_wid.text() == "" and tab.ed_len.placeholderText() == "22.5 mm" and tab.ed_wid.placeholderText() == "12.5 mm", f"Length and Width wait empty with the style's own numbers shown ({tab.ed_len.placeholderText()}, {tab.ed_wid.placeholderText()})")
-ok(not hasattr(tab, "ed_inner_len") and not any(e.property("key") in ("inner_len", "inner_wid", "radius") for e in tab.findChildren(QLineEdit)), "the opening and the radius are not fields any more")
-ok(made("opening") == "17.5 x 7.5 mm" and made("outside") == "27.5 x 17.5 mm" and made("straight").startswith("10 mm") and made("radius").startswith("6.25 mm") and made("pitch").startswith("17.5 mm"),
-   f"worked out from the centre wire: opening, outside, straight part, end radius, spacing ({[made(k) for k in tab.lbl_made]})")
-n0 = cc.link_count(tab.p)
-tab.cmb_style.setCurrentIndex(tab.cmb_style.findData("long"))
-ok(tab.p["link"]["style"] == "long" and cc.link_count(tab.p) < n0, f"a long link: fewer links along the same path ({n0} -> {cc.link_count(tab.p)})")
-tab.cmb_style.setCurrentIndex(tab.cmb_style.findData("standard"))
-edit(tab, "wire", "4")
-ok(tab.p["link"]["wire"] == 4.0 and made("opening") == "14 x 6 mm" and tab.ed_len.placeholderText() == "18 mm", f"the wire is 4 mm; the opening 14 x 6, Length 18 ({made('opening')})")
-edit(tab, "wire", "-3")
-ok(tab.p["link"]["wire"] == 4.0 and "usable" in tab.msg.text() and field(tab, "wire").text() == "4", "a negative wire is refused and the field goes back")
-ok(tab.cmb_style.currentText() == "Standard link", "no number of its own: the style is just the style")
-edit(tab, "len", "24")
-ok(tab.p["link"]["len"] == 24.0 and made("opening") == "20 x 6 mm" and made("straight").startswith("14 mm"), f"a Length of its own: the opening follows ({made('opening')})")
-ok(tab.cmb_style.currentText() == "Custom (from Standard link)", f"and the style says Custom ('{tab.cmb_style.currentText()}')")
-edit(tab, "wire", "5")
-ok(tab.p["link"]["len"] == 24.0 and made("opening") == "19 x 7.5 mm", f"a new wire keeps the Length of the centre wire and the opening changes ({made('opening')})")
-edit(tab, "wire", "4")
-edit(tab, "len", "")
-ok(tab.p["link"]["len"] == "" and tab.cmb_style.currentText() == "Standard link", "empty: the style's own again")
-edit(tab, "wid", "16")
-ok("Length" in tab.err_link.text() and "Width" in tab.err_link.text(), f"a Length too short for its Width says so ('{tab.err_link.text()[:80]}')")
-edit(tab, "wid", "6")
-ok("Width" in tab.err_link.text() and "two wire diameters" in tab.err_link.text(), f"a Width too narrow for the next wire says so ('{tab.err_link.text()[:80]}')")
-edit(tab, "wid", "")
-ok(tab.err_link.text() == "", "and it clears when it is right again")
-tab.cmb_style.setCurrentIndex(tab.cmb_style.findData("long"))
-edit(tab, "len", "40")
-tab.cmb_style.setCurrentIndex(tab.cmb_style.findData("standard"))
-ok(tab.p["link"]["len"] == 40.0, "a Length of your own stays when another style is picked (it is the link's own number)")
-edit(tab, "len", "")
-ok(not any(e.property("key") == "bend" for e in tab.findChildren(QLineEdit)) and "bend" not in tab.p["link"], "there is no bend limit to set: how far two links bend comes from the shape of the link")
-ok("bends up to" not in tab.lbl_link.text(), "and the link line does not promise one")
-ok(not field(tab, "n").isEnabled(), "the number of links waits while the links fit the path")
-seg_click(tab.seg_count, "fixed")
-ok(tab.p["count"]["mode"] == "fixed" and field(tab, "n").isEnabled(), "A number: the field is on")
-edit(tab, "n", "21")
-ok(tab.p["count"]["n"] == 21 and "21 links" in tab.lbl_link.text(), "21 links")
-edit(tab, "n", "2")
-ok(tab.p["count"]["n"] == 21 and "usable" in tab.msg.text(), "2 links is refused")
-seg_click(tab.seg_count, "fit")
-shot(tab, "01_link")
 
-# ------------------------------------------------------------------------------------------------------------------------------------ Pins
-tab.set_step("pins")
-t = tab.tbl_pins
-ok(t.rowCount() == 2 and t.columnCount() == 6 and [t.item(r, 0).text() for r in (0, 1)] == ["start", "end"] and [t.item(r, 1).text() for r in (0, 1)] == ["Pin", "Pin"], "two pins: start and end")
-ok([t.item(r, 2).text() for r in (0, 1)] == ["outer", "outer"] and t.item(0, 3).text() == "" and t.item(1, 5).text() == "", "both through the outer end of their link, with no point (the ends of the path)")
-t.setCurrentCell(-1, -1)
-t.clearSelection()
-settle()
-ok(tab.box_held.isHidden(), "nothing picked: no fields under the table")
-t.item(1, 0).setText("7")
-ok(tab.p["pins"][1]["link"] == 6 and t.item(1, 2).text() == "start side", "a pin on link 7 (counted from 1) is link 6 inside, through its end towards the start")
-t.item(1, 0).setText("end")
-t.item(1, 0).setText("zero")
-ok(tab.p["pins"][1]["link"] == "end" and "start, end" in tab.msg.text(), "a link that is not start, end or a number is refused")
-for c, v in ((3, "90"), (4, "0"), (5, "0")):
-    t.item(1, c).setText(v)
-ok(tab.p["pins"][1]["point"] == [90.0, 0.0, 0.0], f"a point of three numbers ({tab.p['pins'][1]['point']})")
-t.selectRow(1)
-settle()
-ok(not tab.box_held.isHidden() and "Link end: Pin" in tab.box_held.title() and [float(e.text()) for e in tab.ed_hp] == [90.0, 0.0, 0.0], f"a picked row shows its fields ('{tab.box_held.title()}')")
-ok(tab.btn_pick_dir.isHidden() and all(not e.text() for e in tab.ed_hax), "a pin has no direction to pick and no peg yet")
-edit(tab, "hax_x", "0")
-ok(tab.p["pins"][1]["axis"] is None, "a peg direction that is only started (one zero) is waited for, not refused")
-edit(tab, "hax_y", "1")
-edit(tab, "hax_z", "0")
-ok(tab.p["pins"][1]["axis"] == [0.0, 1.0, 0.0], "a peg direction")
-edit(tab, "hax_y", "0")
-ok(tab.p["pins"][1]["axis"] == [0.0, 1.0, 0.0] and "not all zero" in tab.msg.text(), "a peg of three zeros is refused")
-for k in ("hax_x", "hax_y", "hax_z"):
-    edit(tab, k, "")
-ok(tab.p["pins"][1]["axis"] is None, "empty: free")
-# a pin becomes a lock: the link's place, direction and flat side from the path
-seg_click(tab.seg_hold, "lock")
-q = tab.p["pins"][1]
-ok(q["hold"] == "lock" and q["point"] is not None and q["dir"] is not None and q["axis"] is not None and t.item(1, 1).text() == "Lock" and t.item(1, 2).text() == "both", f"Lock: both ends, with the link's place, direction and flat side taken from where it lies ({q['point']})")
-ok(abs(sum(c * c for c in q["dir"]) - 1) < 1e-6 and abs(abs(q["dir"][0]) - 1) < 1e-6, f"the direction runs along the path ({q['dir']})")
-ok(not tab.btn_pick_dir.isHidden() and "Link end: Lock" in tab.box_held.title() and [float(e.text()) for e in tab.ed_hdir][0] != 0, "a lock shows its direction and the button to pick it")
-tab.btn_pick_dir.click()
-ok(tab.pick == "dir" and tab.view.mode == "dir", "Pick the direction in the view arms the view")
-p0 = list(q["point"])
-tab.view_picked("dir", [p0[0], p0[1] + 30.0, p0[2]])
-ok(q["dir"] == [0.0, 1.0, 0.0] and tab.pick is None and tab.view.mode is None, f"a click gives the lock the direction to the picked point ({q['dir']})")
-tab.view_picked("dir", p0)
-ok("own point" in tab.msg.text() or tab.pick is None, "the lock's own point is not a direction")
-seg_click(tab.seg_hold, "pin")
-ok(q["hold"] == "pin" and "dir" not in q and t.item(1, 1).text() == "Pin", "Pin again: no direction any more, the end's centre taken from the link's")
-tab.reset_pins()
-t.selectRow(0)
-settle()
-tab.btn_pick_pin.click()
-ok(tab.pick == "pin" and tab.view.mode == "pin", "Pick the point in the view, with a pin picked, arms the view")
-tab.view_picked("pin", [-85.0, 2.0, 3.0])
-ok(tab.p["pins"][0]["point"] == [-85.0, 2.0, 3.0] and tab.pick is None and tab.view.mode is None, "a click gives the picked pin its point, and picking stops")
-tab.add_pin()
-ok(len(tab.p["pins"]) == 3 and t.rowCount() == 3 and t.item(2, 1).text() == "Pin" and t.currentRow() == 2, "Add a pin: a new row, picked")
-tab.add_lock()
-ok(len(tab.p["pins"]) == 4 and t.item(3, 1).text() == "Lock" and tab.p["pins"][3]["point"] is not None and tab.p["pins"][3]["dir"] is not None, "Add a lock: a new row with the link's own place and direction")
-tab.remove_pin()
-tab.remove_pin()
-ok(len(tab.p["pins"]) == 2, "Remove (twice) takes the picked row away")
-t.clearSelection()
-t.setCurrentCell(-1, -1)
-tab.btn_pick_pin.click()
-ok(tab.pick is None and "first" in tab.msg.text(), "with no pin picked it says to pick one")
-tab.p["pins"][1].update({"hold": "lock", "point": [90, 0, 0], "dir": [1, 0, 0]})
-tab.reset_pins()
-ok(all(q["point"] is None and q["axis"] is None and q.get("hold", "pin") == "pin" for q in tab.p["pins"]) and [q["link"] for q in tab.p["pins"]] == ["start", "end"], "Ends of the path puts them back")
-shot(tab, "02_pins")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ nothing changed: not dirty
 tab.dirty = False
@@ -572,14 +683,13 @@ tab.lock_clicked()
 ok(tab.p["lock"] is not None and "Locked" in tab.lbl_lock.text() and tab.shown_locked() and len(tab.shown_links()) == 14, f"Lock keeps the position ({tab.lbl_lock.text()})")
 ok(tab.fresh_result() is None and not tab.btn_lock.isEnabled() and tab.btn_unlock.isEnabled(), "the result is shown as the lock now; Unlock is on")
 # the lock goes out of date
-tab.set_step("path")
-tab.tbl_path.selectRow(0)
-edit(tab, "kx", "-95")
+tab.set_step("chain")
+tab.tbl_path.item(0, 1).setText("-95")
 ok("out of date" in tab.lbl_lock.text() and "path" in tab.lbl_lock.text(), f"a change of the path: '{tab.lbl_lock.text()}'")
 ok(tab.shown_locked(), "the old position is still shown (as a lock)")
 out, errs = tab.output_assembly()
 ok(out is not None, "and the output still has it")
-edit(tab, "kx", "-90")
+tab.tbl_path.item(0, 1).setText("-90")
 ok("out of date" not in tab.lbl_lock.text(), "the change undone: up to date again")
 # a result that is out of date is not used
 r = tab.solve_now()
@@ -620,7 +730,7 @@ if bad:
     tab.unlock_clicked()
 else:
     ok(True, "(the folded chain came out clean here: the question about a result with problems is not asked)")
-tab.reset_pins()
+tab.p["pins"] = [{"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}]
 tab.p["count"] = {"mode": "fit", "n": 30}
 
 # Cancel: the example, stopped at once
@@ -703,7 +813,7 @@ ok(ct.make_tab(None, os.path.join(T, "nothing_here")).path is None, "a path that
 # ------------------------------------------------------------------------------------------------------------------------------------ units
 ok(unitctl.set_units("US (in, lbf, psi)", persist=False), "(units: inches)")
 settle()
-tab2.set_step("link")
+tab2.set_step("chain")
 ok(abs(float(field(tab2, "wire").text()) - 8.0 / 25.4) < 1e-4 and tab2.lbl_wire_unit.text() == "in", f"the wire is shown in inches ({field(tab2, 'wire').text()} {tab2.lbl_wire_unit.text()})")
 edit(tab2, "wire", "0.5")
 ok(abs(tab2.p["link"]["wire"] - 12.7) < 1e-6, f"0.5 in is 12.7 mm inside ({tab2.p['link']['wire']})")
@@ -711,15 +821,12 @@ edit(tab2, "wire", "0.31496063")
 ok(abs(tab2.p["link"]["wire"] - 8.0) < 1e-4, "and back")
 tab2.p["link"]["wire"] = 8.0
 tab2.fill_all()
-tab2.set_step("path")
-tab2.tbl_path.selectRow(0)
 settle()
-ok(abs(float(field(tab2, "kx").text()) - (-260 / 25.4)) < 1e-3 and tab2.lbl_k_unit.text() == "in", "the key links' places are in inches too")
+ok(abs(float(tab2.tbl_path.item(0, 1).text()) - (-260 / 25.4)) < 1e-3 and tab2.tbl_path.horizontalHeaderItem(1).text() == "X (in)", "the points' places are in inches too")
 ok(unitctl.set_units("Metric (mm, kg, N, s, MPa)", persist=False), "(units: mm again)")
 settle()
-tab2.tbl_path.selectRow(0)
 settle()
-ok(abs(float(field(tab2, "kx").text()) + 260) < 1e-6, "and back to mm")
+ok(abs(float(tab2.tbl_path.item(0, 1).text()) + 260) < 1e-6, "and back to mm")
 ok(cc.status(tab2.p)[0] == "locked", "(a change of units does not touch the lock)")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the hook of a Workbench block

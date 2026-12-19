@@ -27,16 +27,17 @@ BODY_COL = (0.74, 0.78, 0.84)
 LOCK_COL = (0.55, 0.60, 0.68)
 LIVE_COL = (0.95, 0.62, 0.18)
 PATH_COL = (0.17, 0.49, 0.91)
-KEY_COL = (0.0, 0.54, 0.48)                           # a key link on the path (teal, as a held link)
+KEY_COL = (0.0, 0.54, 0.48)                           # a held link (a pin or a lock): teal
 START_COL = (0.96, 0.75, 0.40)                        # the links before they are solved: the live colour, lighter
 PIN_COL = (0.85, 0.15, 0.15)
 BAD_COL = (0.86, 0.16, 0.16)                          # a link where the path bends more than two links ever can
-GHOST_COL = (0.23, 0.29, 0.39)                        # the path as it was before the key link was changed (dashed)
+SEL_COL = (0.30, 0.68, 0.95)                          # the picked link (a halo round it)
+GHOST_COL = (0.23, 0.29, 0.39)                        # the path as it was before the last change of a link or a point (dashed)
 LOCKPIN_COL = (0.0, 0.54, 0.48)                       # a locked link: teal (a pin is red)
 FLOOR_COL = (0.60, 0.80, 0.62)
 FADE = 0.35
 SETTINGS_KEYS = (("input", "The input assembly", "1", "Draws the assembly the chain touches"), ("fade", "Fade the input", "1", "Draws the input faded so that the chain is easier to see"),
-                 ("path", "The path and its key links", "1", "The line you laid and its key links"), ("start", "Links on the path", "1", "Draws the links where the solver starts them, until the chain is solved"),
+                 ("path", "The path and its points", "1", "The line you laid and its points"), ("start", "Links on the path", "1", "Draws the links where the solver starts them, until the chain is solved"),
                  ("pins", "Pins", "1", "Where the chain is held"),
                  ("floor", "The floor", "1", "The plane the chain rests on, when it is on"))
 
@@ -84,8 +85,7 @@ class ChainView(QWidget):
         self.mode = None                                     # "path" / "pin" / "dir": what a click takes now (None: nothing)
         self.groups = []                                     # [(actor, mesh)] of the input's surfaces
         self.fit_bounds = None
-        self.drag = None                                     # a drag of a key link that is going on (chain_drag.KeyDrag)
-        self.tool = None                                     # None | "move" | "rotate": what the left button does (the right button rotates), as in the assembly
+        self.drag = None                                     # a drag of a link that is going on (chain_drag.KeyDrag)
         self.drag_hook = None
         qs = paths.qsettings()
         self.vis = {k: qs.value("chain_show_" + k, d) in ("1", 1, True, "true") for k, _l, d, _t in SETTINGS_KEYS}
@@ -264,13 +264,16 @@ class ChainView(QWidget):
                 pl.add_mesh(pv.Plane(center=(c[0], c[1], float(fl.get("z", 0.0))), direction=(0, 0, 1), i_size=size * 1.6, j_size=size * 1.6), color=FLOOR_COL, opacity=0.35,
                             pickable=False, reset_camera=False)
             links = tab.shown_links()
-            if not links and self.vis.get("start") and len(pts) >= 2:                  # nothing solved yet: the links where the solver will start them, the key links among them
+            if not links and self.vis.get("start") and len(pts) >= 2:                  # nothing solved yet: the links where the solver will start them, the held ones in teal
                 try:
                     lay = cc.path_layout(tab.p)
                     x0 = lay["x0"]
                     fr = cs.frames(x0, cs.width_ref(x0))
                     allp = cc.placements({"x": x0, "frames": fr})
-                    kn = set(int(i) for i in lay["kn"])
+                    try:
+                        kn = set(cc.held_links(tab.p, len(x0)))                       # only a pin or a lock is teal
+                    except cc.ChainError:
+                        kn = set()
                     bad = set()
                     try:
                         hi = cc.bend_limits(cc.link_params(tab.p))[1]
@@ -291,6 +294,14 @@ class ChainView(QWidget):
                                 pass
                             pl.add_mesh(m, color=col, smooth_shading=True, pickable=False, reset_camera=False, ambient=0.3, diffuse=0.8, specular=0.4, specular_power=30)
                             shadow.append((m, None))
+                    sl = getattr(tab, "sel_link", None)
+                    if sl is not None and 0 <= sl < len(allp):                                  # the picked link: a halo a little larger than the link
+                        V, F = cc.chain_mesh(tab.p, [allp[sl]])
+                        if len(F):
+                            m = to_poly(V, F)
+                            c0 = np.array(allp[sl]["pos"], float)
+                            m = m.translate(-c0, inplace=False).scale(1.12, inplace=False).translate(c0, inplace=False)
+                            pl.add_mesh(m, color=SEL_COL, opacity=0.5, smooth_shading=True, pickable=False, reset_camera=False)
                 except cc.ChainError:
                     pass
             if links:
@@ -305,8 +316,8 @@ class ChainView(QWidget):
                                 specular_power=30)
                     allb.append(np.array(m.bounds, float))
                     shadow.append((m, None))
-            if self.vis["path"] and tab.step == "path":
-                self.draw_key_mark(pl, tab, pts)
+            if self.vis["path"] and tab.step == "chain":
+                self.draw_drag_axis(pl, tab)
             self.fit_bounds = None
             if allb:
                 bb = np.array(allb)
@@ -327,28 +338,19 @@ class ChainView(QWidget):
             import traceback
             tab.last_view_error = traceback.format_exc()
 
-    # ------------------------------------------------------------------ the picked key link: its direction, the axis a drag is held to
-    def draw_key_mark(self, pl, tab, pts):
-        """The picked key link of the Path step: the direction the chain leaves it in (a teal line with a ball at its end) and, while X, Y or Z holds a drag, a line through it along that axis."""
-        import pyvista as pv
-        r = tab.tbl_path.currentRow()
-        if not (0 <= r < len(pts)):
+    # ------------------------------------------------------------------ the axis a drag is held to
+    def draw_drag_axis(self, pl, tab):
+        """While X, Y or Z holds a drag: a line through the picked link along that axis."""
+        if self.drag is None or self.drag.lock is None:
             return
-        try:
-            dirs = cc.key_directions(tab.p)
-            reach = 2.2 * cc.link_params(tab.p)["li"]
-        except cc.ChainError:
+        c = tab.sel_centre()
+        if c is None:
             return
-        c0 = np.array(pts[r], float)
-        if len(dirs) == len(pts) and float(np.linalg.norm(dirs[r])) > 0.5:
-            pl.add_mesh(line_poly(np.array([c0, c0 + dirs[r] * reach])), color=KEY_COL, line_width=5, pickable=False, reset_camera=False)
-            pl.add_mesh(pv.Sphere(radius=0.18 * reach, center=c0 + dirs[r] * reach), color=KEY_COL, pickable=False, reset_camera=False)
-        if self.drag is not None and self.drag.lock is not None:
-            a = np.eye(3)[self.drag.lock]
-            L = 0.6 * float(pl.camera.GetDistance())
-            pl.add_mesh(line_poly(np.array([c0 - a * L, c0 + a * L])), color=D.AXIS_COLORS[self.drag.lock], line_width=3, pickable=False, reset_camera=False)
+        a = np.eye(3)[self.drag.lock]
+        L = 0.6 * float(pl.camera.GetDistance())
+        pl.add_mesh(line_poly(np.array([c - a * L, c + a * L])), color=D.AXIS_COLORS[self.drag.lock], line_width=3, pickable=False, reset_camera=False)
 
-    # ------------------------------------------------------------------ picking and dragging key links
+    # ------------------------------------------------------------------ picking and dragging links
     def ed(self):
         """What turns a pixel into a ray and a point into a pixel (None when the view could not start)."""
         if self.plotter is None or navview is None:
@@ -356,32 +358,47 @@ class ChainView(QWidget):
         return self.navview.ed if self.navview is not None else navview.ViewEd(self.plotter)
 
     def can_drag(self):
-        return self.plotter is not None and self.ed() is not None and self.mode is None and self.tab.step == "path"
+        return self.plotter is not None and self.ed() is not None and self.mode is None and self.tab.step == "chain" and not self.tab.shown_links()
 
-    def key_at(self, x, y):
-        """The index of the key link whose centre is nearest to the pixel, if it lies within about half a link of it on the screen, else None."""
-        pts = np.array(self.tab.p["path"]["points"], float).reshape(-1, 3)
+    def link_at(self, x, y):
+        """The index of the link whose centre is nearest to the pixel, if it lies within about half a link of it on the screen, else None."""
+        xs = self.tab.link_centres()
         ed = self.ed()
-        if ed is None or not len(pts):
+        if ed is None or xs is None or not len(xs):
             return None
         try:
             li = cc.link_params(self.tab.p)["li"]
             _d, right, _u = D.view_vectors(self.plotter.camera)
         except Exception:                                                    # noqa: BLE001
             return None
-        scr = ed.to_screen(pts)
-        reach = np.maximum(16.0, np.linalg.norm(ed.to_screen(pts + right * 0.6 * li) - scr, axis=1))
+        scr = ed.to_screen(xs)
+        reach = np.maximum(10.0, np.linalg.norm(ed.to_screen(xs + right * 0.55 * li) - scr, axis=1))
         dist = np.linalg.norm(scr - np.array([x, y], float), axis=1)
         ok = np.nonzero(dist <= reach)[0]
-        return int(ok[np.argmin(dist[ok])]) if len(ok) else None
+        return int(ok[np.argmin(dist[ok] / reach[ok])]) if len(ok) else None
+
+    def side_at(self, i, x, y):
+        """-1 when the pixel is nearer the end of link i that points to the start of the chain, +1 when it is nearer the other end; None when that cannot be told."""
+        got = self.tab.link_frame(i)
+        ed = self.ed()
+        if got is None or ed is None:
+            return None
+        c, d = got
+        try:
+            half = cc.link_params(self.tab.p)["len"] / 2.0
+            a, b = ed.to_screen(np.array([c - d * half, c + d * half]))
+        except Exception:                                                    # noqa: BLE001
+            return None
+        q = np.array([x, y], float)
+        return -1 if np.linalg.norm(a - q) <= np.linalg.norm(b - q) else 1
 
     def drag_begin(self, x, y, kind):
-        """A drag of a key link starts at the pixel: the key link under it is picked, and then moved or rotated by what follows.  False when there is none (the press is left alone)."""
-        i = self.key_at(x, y)
+        """A drag of a link starts at the pixel: the link under it is picked, and then moved or rotated by what follows.  False when there is none (the press is left alone)."""
+        i = self.link_at(x, y)
         if i is None:
             return False
         ed = self.ed()
-        kd = self.tab.key_drag_begin(i, kind)
+        kd = self.tab.link_drag_begin(i, kind)
         if kd is None:
             return False
         pt, v, f = kd
@@ -391,7 +408,7 @@ class ChainView(QWidget):
         return True
 
     def drag_move(self, x, y, axis=None, force=False):
-        """The mouse (or a key) moved during a drag: the key link follows, at most about 14 times a second (the last place is used when the button is let go)."""
+        """The mouse (or a key) moved during a drag: the link follows, at most about 14 times a second (the last place is used when the button is let go)."""
         dr = self.drag
         if dr is None:
             return
@@ -403,16 +420,16 @@ class ChainView(QWidget):
         now = time.monotonic()
         if force or now - self.last_t >= 0.07:
             self.last_t = now
-            self.tab.key_drag_apply(*dr.cur)
+            self.tab.link_drag_apply(*dr.cur)
 
     def drag_end(self, commit=True):
         dr, self.drag = self.drag, None
         if dr is None:
             return
         if commit:
-            self.tab.key_drag_apply(*dr.cur)
+            self.tab.link_drag_apply(*dr.cur)
             self.tab.say("")
-        self.tab.key_drag_end(commit)
+        self.tab.link_drag_end(commit)
 
     # ------------------------------------------------------------------ picking
     def ray(self, x, y):
@@ -444,10 +461,9 @@ class ChainView(QWidget):
 
 
 class KeyDragHook(QObject):
-    """Dragging key links in the Chain view as components are dragged in the assembly (assembly.DragHook): left-drag moves the key link under the cursor, right-drag rotates it (with the Move or
-    Rotate tool on, the left button does that tool's action); hold X, Y or Z during the drag to keep to that axis (a move slides along it, a rotation turns about it) while the key is held; Esc
-    cancels the drag.  A press that does not move is a plain click: it picks the key link under it.  The middle button still moves the view.  It does nothing while a click is being waited
-    for (a new key link, a new place) and outside the Path step."""
+    """Dragging links in the Chain view as components are dragged in the assembly (assembly.DragHook): left-drag moves the link under the cursor, right-drag rotates it; hold X, Y or Z during
+    the drag to keep to that axis (a move slides along it, a rotation turns about it) while the key is held; Esc cancels the drag.  A press that does not move is a plain click: it picks the
+    link under it.  The middle button still moves the view.  It does nothing while a click is being waited for (a new point, a new place), outside the Chain step, and while a solved chain is shown."""
 
     AXIS_KEYS = {Qt.Key.Key_X: 0, Qt.Key.Key_Y: 1, Qt.Key.Key_Z: 2}
     THRESH = 4.0
@@ -479,7 +495,7 @@ class KeyDragHook(QObject):
     def kind_for(self, btn):
         if btn == Qt.MouseButton.RightButton:
             return "rotate"
-        return "rotate" if self.view.tool == "rotate" else "move"
+        return "move"
 
     def finish(self, commit=True):
         was, self.on = self.on, False
@@ -529,7 +545,7 @@ class KeyDragHook(QObject):
                     if math.hypot(x - self.press["x"], y - self.press["y"]) < self.THRESH:
                         return False
                     if not v.drag_begin(self.press["x"], self.press["y"], self.kind_for(self.press["btn"])):
-                        self.cancelled = True                              # no key link here: leave this press alone
+                        self.cancelled = True                              # no link here: leave this press alone
                         return False
                     self.on = True
                     if self.axis() is not None:                            # a key held before the drag: the lock starts at the press point
@@ -542,9 +558,9 @@ class KeyDragHook(QObject):
                     self.press, self.cancelled = None, False
                     return True
                 if not self.cancelled and ev.button() == Qt.MouseButton.LeftButton:
-                    i = v.key_at(self.press["x"], self.press["y"])            # a plain click picks the key link under it
+                    i = v.link_at(self.press["x"], self.press["y"])           # a plain click picks the link under it
                     if i is not None:
-                        v.tab.pick_key(i)
+                        v.tab.pick_link(i, self.press["x"], self.press["y"])
                 self.press, self.cancelled = None, False
         except Exception:                                                    # noqa: BLE001
             import traceback

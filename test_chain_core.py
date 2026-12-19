@@ -460,6 +460,59 @@ def check_keys(cc):
     ok(np.allclose(bb, [0, 45, 45, 0]), f"joint_bends: the angle between the chord into a link and the one out of it, 0 at the ends ({bb})")
     lay_k = cc.path_layout(pk)
     ok(abs(float(cc.joint_bends(lay_k["x0"]).max()) - float(lay_k["bend"].max())) < 1e-9, "and it is what the Bend column takes its largest value from")
+    # what the one Chain page needs: a held link on a path point is where the layout puts it; how far apart the links start; how many links a path takes; heading and tilt
+    pa = cc.new_project("A")
+    pa["path"] = {"mode": "spline", "points": [[-260, 0, 45], [-150, 0, -112], [0, 0, -203], [150, 0, -112], [260, 0, 45]]}
+    pa["link"].update({"wire": 8.0, "len": 36.0, "wid": 20.0})
+    cpt = [-90.0, 5.0, -140.0]
+    pa["path"]["points"].insert(2, list(cpt))
+    pin_s, pin_e = {"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}
+    pin_c = {"link": 10, "point": list(cpt), "axis": None, "centre": list(cpt)}
+    P1, P3 = [-150.0, 0.0, -112.0], [0.0, 0.0, -203.0]
+    pa["pins"] = [pin_s, pin_e]
+    la0 = cc.path_layout(pa)
+    pa["pins"] = [pin_s, pin_c, pin_e]
+    la1 = cc.path_layout(pa)
+    ok(int(la1["kn"][2]) == 10 and np.allclose(la1["x0"][10], cpt, atol=1e-6) and int(la1["counts"].sum()) == la1["n"] - 1 and (la1["counts"] >= 1).all(),
+       f"a held link whose centre is on a path point is laid on it (the point is link 11 of {la1['n']}; without the pin it is link {int(la0['kn'][2]) + 1})")
+    ok(int(la1["kn"][2]) != int(la0["kn"][2]), "(the pin is what moved it)")
+    pa["pins"] = [pin_s, dict(pin_c, centre=[cpt[0] + 1.0, cpt[1], cpt[2]]), pin_e]
+    ok(int(cc.path_layout(pa)["kn"][2]) == int(la0["kn"][2]), "a centre that is not on a path point does nothing")
+    pa["pins"] = [pin_s, {"link": 3, "point": P1, "axis": None, "centre": P1}, {"link": 4, "point": P3, "axis": None, "centre": P3}, pin_e]
+    try:
+        cc.path_layout(pa)
+        ok(False, "two held links too close for the points between them are refused")
+    except cc.ChainError as ex:
+        ok("too close" in str(ex), f"a held link too close to the next for the points between them is refused ('{str(ex)[:70]}')")
+    pa["pins"] = [pin_s, pin_c, {"link": 25, "point": P1, "axis": None, "centre": P1}, pin_e]
+    la2 = cc.path_layout(pa)
+    ok(int(la2["kn"][1]) == 25 and int(la2["kn"][2]) > 25, f"held links that do not rise along the path are left out (the first along the path counts: point 2 is link {int(la2['kn'][1]) + 1})")
+    pa["pins"] = [pin_s, pin_c, pin_e]
+    ok(cc.held_links(pa, la1["n"]) == {0: "pin", 10: "pin", la1["n"] - 1: "pin"}, f"held_links: the links the chain holds ({cc.held_links(pa, la1['n'])})")
+    pa["pins"] = [pin_s, dict(pin_c, hold="lock", dir=[1.0, 0.0, 0.0]), pin_e]
+    ok(cc.held_links(pa, la1["n"])[10] == "lock", "a lock is a lock")
+    pa["pins"] = [pin_s, pin_e]
+    sp = cc.spacing_stats(pa)
+    lka = cc.link_params(pa)
+    ok(sp["n"] == cc.link_count(pa) and sp["taut"] == lka["li"] and sp["min"] <= sp["mean"] <= sp["max"] and sp["closest"] == 2 * lka["d"], f"spacing_stats: n, mean, min, max, taut, closest ({sp['mean']:.2f} mm apart; taut {sp['taut']:.1f})")
+    lo_a, hi_a = cc.count_bounds(pa)
+    Lpath = cc.cs.path_length(cc.path_polyline(pa))
+    ok(lo_a == int(np.ceil(Lpath / lka["li"])) + 1 and hi_a == int(Lpath // (2 * lka["d"])) + 1 and lo_a <= sp["n"] <= hi_a, f"count_bounds: the fewest that reach and the most the wire allows ({lo_a}..{hi_a} for {Lpath:.0f} mm)")
+    pa["count"] = {"mode": "fixed", "n": lo_a}
+    ok(cc.spacing_stats(pa)["mean"] <= lka["li"] + 1e-9, "the fewest links reach (no gap)")
+    pa["count"] = {"mode": "fixed", "n": lo_a - 1}
+    ok(cc.spacing_stats(pa)["mean"] > lka["li"], "one fewer leaves gaps: the links start further apart than taut")
+    rng2 = np.random.default_rng(5)
+    worst2 = 0.0
+    for _ in range(200):
+        h, t = rng2.uniform(-89, 89), rng2.uniform(-85, 85)
+        v = cc.ht_to_dir(h, t)
+        h2, t2 = cc.dir_to_ht(v)
+        v2 = cc.ht_to_dir(h2, t2)
+        worst2 = max(worst2, float(np.linalg.norm(np.cross(v, v2))))
+    ok(worst2 < 1e-9 and abs(np.linalg.norm(cc.ht_to_dir(30, 10)) - 1) < 1e-12, f"heading and tilt give a direction and back (the same line; worst {worst2:.1e})")
+    ok(cc.dir_to_ht([-1.0, 0.0, 0.0]) == (0.0, 0.0) or np.allclose(cc.dir_to_ht([-1.0, 0.0, 0.0]), (0.0, 0.0)), "a direction and its opposite are one line: the heading is folded into -90..90")
+    ok(np.allclose(cc.dir_to_ht([0.0, 0.0, 1.0]), (0.0, 90.0)) and np.allclose(cc.dir_to_ht([0.0, 0.0, -1.0]), (0.0, -90.0)), "straight up and down have a tilt of 90 and -90")
 
 
 def check_free(cc):

@@ -562,6 +562,29 @@ def _share(total, weights):
     return cnt
 
 
+def _anchors(p, pts, n):
+    """{path point: link} for the held links in the middle of the chain that have a "centre" (where the path passes through that link) lying on a point of the path: the layout puts that
+    link on that point, so that a pin or a lock a person moved is where the path goes.  Anchors that do not rise along the path are left out."""
+    out = {}
+    for pin in p.get("pins") or []:
+        c, where = pin.get("centre"), pin.get("link", "start")
+        if c is None or where in ("start", "end") or not len(pts):
+            continue
+        try:
+            j = int(where)
+            d = np.linalg.norm(pts - np.array([float(v) for v in c], float), axis=1)
+        except (TypeError, ValueError):
+            continue
+        i = int(np.argmin(d))
+        if 0 < j < n - 1 and 0 < i < len(pts) - 1 and d[i] < 1e-3:
+            out[i] = j
+    keep, last = {}, 0
+    for i in sorted(out):
+        if out[i] > last:
+            keep[i], last = out[i], out[i]
+    return keep
+
+
 def path_layout(p, poly=None, lk=None, n=None):
     """Where the links start, with the key links as links of the chain: {"poly", "key_arc" (K: where each key link lies along the path, mm), "kn" (K: which link each key link is), "counts"
     (K-1: links between two key links), "x0" (n, 3) the centres of the links, "stretch" (K-1: the spacing of the links against the one the count works with, 0.0 = as many as fit),
@@ -583,7 +606,12 @@ def path_layout(p, poly=None, lk=None, n=None):
     if n - 1 < K - 1:
         raise ChainError(f"the path has {K} key links but the chain only {n} links: a key link is a link, so there must be at least as many links")
     seg = np.array([arc[idx[i + 1]] - arc[idx[i]] for i in range(K - 1)])
-    counts = _share(n - 1, seg)
+    forced = [(0, 0)] + sorted(_anchors(p, np.array(pts, float).reshape(-1, 3), n).items()) + [(K - 1, n - 1)]
+    counts = np.zeros(K - 1, int)
+    for (i1, j1), (i2, j2) in zip(forced[:-1], forced[1:]):                          # between two held links (or an end) the links are shared out by the length of each stretch
+        if j2 - j1 < i2 - i1:
+            raise ChainError(f"a held link is too close to the next one: between link {j1 + 1} and link {j2 + 1} there are {i2 - i1} key points but only {j2 - j1} links")
+        counts[i1:i2] = _share(j2 - j1, seg[i1:i2])
     x0 = []
     for i in range(K - 1):
         sub = poly[idx[i]:idx[i + 1] + 1]
@@ -624,6 +652,55 @@ def bend_limits(lk):
     j = int(np.argmin(np.abs(M.phis - 90.0)))
     lim = np.degrees(M.limit[:, j]) * cs.BEND_USE
     return float(lim.min()), float(lim.max())
+
+
+def min_pitch(lk):
+    """The closest two neighbouring links of this wire can sit (mm between their centres)."""
+    return 2.0 * lk["d"]
+
+
+def spacing_stats(p, lay=None, lk=None):
+    """How far apart the links start: {"n", "mean", "min", "max" (mm between the centres of neighbours), "taut" (the spacing at which neighbours pull tight: the opening), "closest"}.  A spacing
+    above taut is a gap: two links that do not reach each other."""
+    lk = lk or link_params(p)
+    lay = lay or path_layout(p, None, lk)
+    ch = np.linalg.norm(np.diff(lay["x0"], axis=0), axis=1)
+    return {"n": int(len(lay["x0"])), "mean": float(ch.mean()) if len(ch) else 0.0, "min": float(ch.min()) if len(ch) else 0.0, "max": float(ch.max()) if len(ch) else 0.0,
+            "taut": float(lk["li"]), "closest": min_pitch(lk)}
+
+
+def count_bounds(p, lk=None, poly=None):
+    """(fewest, most) links a Fixed count may have on this path: fewer would leave gaps (the links could not reach), more would crowd them closer than the wire allows."""
+    lk = lk or link_params(p)
+    poly = path_polyline(p) if poly is None else poly
+    L = cs.path_length(poly)
+    lo = max(3, int(math.ceil(L / lk["li"] - 1e-9)) + 1)
+    hi = min(800, int(math.floor(L / min_pitch(lk) + 1e-9)) + 1)
+    return lo, max(lo, hi)
+
+
+def held_links(p, n=None):
+    """{link index: "pin" | "lock"} of the links the chain holds, for the chain as laid now (n links)."""
+    n = link_count(p) if n is None else n
+    return {int(h["k"]) % n: h["mode"] for h in pins_mm(p, n)}
+
+
+def dir_to_ht(v):
+    """(heading, tilt) in degrees of an undirected direction: the heading is turned into (-90, 90] (a line has no front), the tilt is the slope up (-90..90)."""
+    v = np.asarray(v, float)
+    v = v / max(float(np.linalg.norm(v)), 1e-12)
+    if v[0] < -1e-12 or (abs(v[0]) <= 1e-12 and v[1] < 0):
+        v = -v
+    tilt = math.degrees(math.asin(max(-1.0, min(1.0, float(v[2])))))
+    if math.hypot(v[0], v[1]) < 1e-9:
+        return 0.0, (90.0 if v[2] > 0 else -90.0)
+    return math.degrees(math.atan2(v[1], v[0])), tilt
+
+
+def ht_to_dir(heading, tilt):
+    """The unit direction with this heading (about the vertical, from +X) and tilt (up)."""
+    h, t = math.radians(heading), math.radians(tilt)
+    return np.array([math.cos(t) * math.cos(h), math.cos(t) * math.sin(h), math.sin(t)])
 
 
 def pin_side(pin):

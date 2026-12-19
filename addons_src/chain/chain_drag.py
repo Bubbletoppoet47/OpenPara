@@ -1,8 +1,8 @@
-"""chain_drag.py - dragging a key link of the Chain Generator in the 3D view the way a component is dragged in the assembly (assembly.DragHook, AssemblyWindow.drag_begin / drag_move).
+"""chain_drag.py - dragging a link of the Chain Generator in the 3D view the way a component is dragged in the assembly (assembly.DragHook, AssemblyWindow.drag_begin / drag_move).
 
-Left-drag moves, right-drag rotates (with the Move or Rotate tool on, the left button does that tool's action).  Free, a move slides in the plane across the view and a rotation turns by the
+Left-drag moves, right-drag rotates.  Free, a move slides in the plane across the view and a rotation turns by the
 way the mouse moves; hold X, Y or Z and a move slides along that world axis and a rotation turns about it (the lock lasts while the key is held).  The maths is the assembly's own,
-for the three things a key link has: its centre, the direction the chain runs through it and, for a locked link, the way its flat side faces.  Nothing here knows about Qt or the window:
+for the three things a link has: its centre, the direction the chain runs through it and, for a locked link, the way its flat side faces.  Nothing here knows about Qt or the window:
 the camera comes in as `ray(x, y)` -> (origin, direction) and `to_screen(P)` -> pixels, and the vectors of the view (d: into the screen, right, up), so it can be tested without a window."""
 import math
 
@@ -44,7 +44,7 @@ def view_vectors(camera):
 
 
 class KeyDrag:
-    """One drag.  kind: "move" or "rotate".  pt, v, f: the centre of the key link, the direction the chain runs through it and the way its flat side faces (None when that does not count).
+    """One drag.  kind: "move" or "rotate".  pt, v, f: the centre of the link, the direction the chain runs through it and the way its flat side faces (None when that does not count).
     (x, y): the pixel the press was at.  step(x, y, axis) takes the mouse to a pixel with axis None (free) or 0 / 1 / 2 (X / Y / Z held) and returns the new (pt, v, f)."""
 
     def __init__(self, kind, pt, v, f, x, y, view, ray, to_screen):
@@ -72,7 +72,7 @@ class KeyDrag:
             self.s0 = along_axis(pt, np.eye(3)[self.lock], o, dirn)
 
     def step(self, x, y, axis=None):
-        if axis != self.lock:                                        # the lock was engaged or released: carry on from where the key link is now
+        if axis != self.lock:                                        # the lock was engaged or released: carry on from where the link is now
             self.base = self.cur
             self.x, self.y = x, y
             self.lock = axis
