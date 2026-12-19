@@ -1,9 +1,9 @@
 """tutorial_pictures.py - takes the pictures of the lesson "The Workbench" from the program itself (offscreen, no 3D view needed) and saves them in
-addons_src/tutorial/lessons/img/.  Run from the repository root:   python tools/tutorial_pictures.py [--list]
+addons_src/tutorial/lessons/img/.  Run from the repository root:   python tools/tutorial_pictures.py
 
 The marks on a picture are NOT drawn here: they are data in the lesson file (lessons/workbench.json), drawn when the step is shown.  A picture that changes with the program
-(the Toolbox, a block, the ribbon) is taken again by running this script, and the marks are moved in the lesson file if the thing they point at moved: tools/tutorial_pictures.py
-prints where the things are (--list), and test_tutorial.py checks that every mark lies inside its picture."""
+(the Toolbox, a block, the ribbon) is taken again by running this script, and the marks are moved in the lesson file if the thing they point at moved: this script prints
+the size of each picture it saves and the state of the cells the marks name, and test_tutorial.py checks that every mark lies inside its picture."""
 import os
 import shutil
 import sys
