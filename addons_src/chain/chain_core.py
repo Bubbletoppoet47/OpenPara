@@ -7,15 +7,20 @@ changed since ("out of date").  The output is an ASSEMBLY again: the input as it
 which an assembly, a Drawing or Visualize takes like any other.
 
   project dict   {"format": "openpara-chain", "version": 1, "name", "source": {"name", "origin", "asm": the input assembly's JSON text} or None,
-                  "path": {"mode": "spline" | "line", "points": [[x, y, z], ...]},                         mm
-                  "link": {"style", "wire", "inner_len", "inner_wid"}                                       mm; "" = from the style (how far two links bend comes from their shape, not a setting)
+                  "path": {"mode": "spline" | "line", "points": [[x, y, z], ...],                          mm; each point is a KEY LINK: a link of the chain that has a place and a direction
+                           "keys": [{"turn": [heading, tilt] deg from the automatic direction, "pull": 1.0, how firmly the curve keeps the direction,
+                                     "roll": deg or None, how the link faces (a lock), "hold": "free" | "lock"}, ...]},      optional, one for each point (absent: all automatic)
+                  "link": {"style", "wire", "len", "wid"}                                                   mm; len and wid are the Length and Width of the CENTRE of the wire (the line that runs through the
+                                                                                                             middle of the wire all round the link), "" = from the style.  How far two links bend comes from their
+                                                                                                             shape, not a setting; the radius of the ends is half the width.  (Older files have "inner_len" and
+                                                                                                             "inner_wid", the opening: they are read, and turned into len and wid when the file is opened.)
                   "count": {"mode": "fit" | "fixed", "n"},
                   "pins": [{"link": "start" | "end" | an index, "point": [x, y, z] or None (= the end of the path), "axis": [x, y, z] or None,
                             "hold": "pin" (default) | "lock", "side": "start" | "end" (a pin: which end of the link it goes through), "dir": [x, y, z] or None (a lock: along the chain)}],
                   (a PIN holds one end of the link: the centre of the curve at that end is the point and the link swings about it, `axis` is an optional peg direction.  A LOCK holds the whole
                    link: `point` is its centre, `dir` the way the chain runs through it, `axis` the way its flat side faces.)
                   "contacts": {"assembly": true, "ignore": [component ids], "floor": {"on": false, "z": 0}, "friction": 0.5},
-                  "gravity": [0, 0, -1], "solve": {"steps", "seconds"},
+                  "gravity": [0, 0, -1], "solve": {"steps", "seconds", "free" (the free orientation, experimental), "alpha" (its smoothing, 0.02..1)},
                   "lock": None or {"sig", "inputs", "links": [{"pos", "rv"}], "check", "count", "when"},
                   "output": {"chain_only": false}}
 All lengths are mm."""
@@ -43,7 +48,7 @@ class ChainError(ValueError):
 def new_project(name="Chain"):
     return {"format": FORMAT, "version": 1, "name": name, "source": None,
             "path": {"mode": "spline", "points": []},
-            "link": {"style": "standard", "wire": 5.0, "inner_len": "", "inner_wid": ""},
+            "link": {"style": "standard", "wire": 5.0, "len": "", "wid": ""},
             "count": {"mode": "fit", "n": 30},
             "pins": [{"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}],
             "contacts": {"assembly": True, "ignore": [], "floor": {"on": False, "z": 0.0}, "friction": 0.5},
@@ -65,7 +70,20 @@ def from_json(text):
         else:
             base[k] = v
     base["contacts"]["floor"] = {**new_project()["contacts"]["floor"], **(p.get("contacts", {}).get("floor") or {})}
+    _centre_wire(base["link"])
     return base
+
+
+def _centre_wire(L):
+    """An older file gives the opening (inner_len, inner_wid): the same link as a Length and Width of the centre of the wire is the opening plus one wire diameter."""
+    for old, new in (("inner_len", "len"), ("inner_wid", "wid")):
+        v = L.pop(old, "")
+        if str(v).strip() and not str(L.get(new, "")).strip():
+            try:
+                L[new] = float(v) + float(L.get("wire", 5.0))
+            except (TypeError, ValueError):
+                pass
+        L.setdefault(new, "")
 
 
 def save(p, folder):
@@ -308,7 +326,8 @@ def load_scene(text, cache=True):
 
 # ------------------------------------------------------------------------------------------------------------------------------------ what the project means
 def link_params(p):
-    """The link as numbers (mm): {"d", "li", "wi", "stud", "style"}.  An empty field is the style's own value (in wire diameters).  How far two links bend is not here: it comes from the wires."""
+    """The link as numbers (mm): {"d", "li", "wi", "len", "wid", "stud", "style", "custom"}.  len and wid are the Length and Width of the centre of the wire, li and wi the opening (inner length and
+    width = len - d, wid - d).  An empty Length or Width is the style's own (in wire diameters).  How far two links bend is not here: it comes from the wires."""
     L = p["link"]
     style = L.get("style", "standard")
     if style not in cs.STYLES:
@@ -317,11 +336,25 @@ def link_params(p):
     d = _num(L.get("wire"), "the wire diameter", 5.0)
     if d <= 0:
         raise ChainError("the wire diameter must be more than zero")
-    li_mm = _num(L.get("inner_len"), "the inner length", li * d) if str(L.get("inner_len", "")).strip() else li * d
-    wi_mm = _num(L.get("inner_wid"), "the inner width", wi * d) if str(L.get("inner_wid", "")).strip() else wi * d
+    own_len, own_wid = str(L.get("len", "")).strip(), str(L.get("wid", "")).strip()
+    if own_len:
+        len_mm = _num(L.get("len"), "the Length", None)
+    elif str(L.get("inner_len", "")).strip():                                   # a project dict made by hand with the opening (an old file is turned into len when it is opened)
+        len_mm, own_len = _num(L.get("inner_len"), "the inner length", None) + d, "x"
+    else:
+        len_mm = (li + 1.0) * d
+    if own_wid:
+        wid_mm = _num(L.get("wid"), "the Width", None)
+    elif str(L.get("inner_wid", "")).strip():
+        wid_mm, own_wid = _num(L.get("inner_wid"), "the inner width", None) + d, "x"
+    else:
+        wid_mm = (wi + 1.0) * d
+    li_mm, wi_mm = len_mm - d, wid_mm - d
+    if wi_mm < d * (1.0 - 1e-9):
+        raise ChainError("the Width of a link must be at least two wire diameters: the opening has to let the wire of the next link through")
     if li_mm < wi_mm + d:
-        raise ChainError("the inner length of a link must be at least its inner width plus a wire diameter")
-    return {"d": d, "li": li_mm, "wi": wi_mm, "stud": stud, "style": style}
+        raise ChainError("the Length of a link must be at least its Width plus a wire diameter")
+    return {"d": d, "li": li_mm, "wi": wi_mm, "len": len_mm, "wid": wid_mm, "stud": stud, "style": style, "custom": bool(own_len or own_wid)}
 
 
 def straight_mm(lk):
@@ -341,21 +374,160 @@ def _num(v, what, default=None):
         raise ChainError(f"{what}: '{v}' is not a number")
 
 
+KEY_DEFAULT = {"turn": [0.0, 0.0], "roll": None, "pull": 1.0, "hold": "free"}
+PITCH_FIT = 0.93                                   # the spacing of the links (in opening lengths) the count "as many as fit" works with
+
+
+def keys_of(p):
+    """One key link for each point of the path: {"turn": [heading, tilt] degrees, "roll": degrees or None, "pull": number, "hold": "free" | "lock"}; what is not given is automatic."""
+    n = len(p["path"]["points"])
+    ks = p["path"].get("keys") or []
+    out = []
+    for i in range(n):
+        k = {"turn": list(KEY_DEFAULT["turn"]), "roll": None, "pull": 1.0, "hold": "free"}
+        if i < len(ks) and isinstance(ks[i], dict):
+            for a in k:
+                if a in ks[i] and ks[i][a] is not None:
+                    k[a] = list(ks[i][a]) if a == "turn" else ks[i][a]
+        try:
+            k["turn"] = [float(k["turn"][0]), float(k["turn"][1])]
+            k["pull"] = float(k["pull"])
+            k["roll"] = None if k["roll"] is None else float(k["roll"])
+        except (TypeError, ValueError, IndexError):
+            raise ChainError(f"key link {i + 1} has a turn, a roll or a pull that is not a number")
+        k["hold"] = "lock" if k["hold"] == "lock" else "free"
+        out.append(k)
+    return out
+
+
+def key_is_set(k):
+    """True when the key link has anything of its own (a turn, a pull, a roll, a hold): the others are automatic."""
+    return bool(k["turn"][0] or k["turn"][1] or abs(k["pull"] - 1.0) > 1e-9 or k["roll"] is not None or k["hold"] != "free")
+
+
+def set_key(p, i, **kw):
+    """Changes the key link i (turn, roll, pull, hold); the list of keys is kept as long as the points and dropped when every key is automatic again."""
+    ks = keys_of(p)
+    ks[i].update(kw)
+    p["path"]["keys"] = ks
+    if not any(key_is_set(k) for k in ks):
+        p["path"].pop("keys", None)
+
+
+def reset_key(p, i):
+    set_key(p, i, turn=[0.0, 0.0], roll=None, pull=1.0, hold="free")
+
+
+def add_point(p, pt, index=None):
+    """A new key link at pt (after the last, or at index); the keys keep their points."""
+    pts = p["path"]["points"]
+    ks = keys_of(p) if p["path"].get("keys") else None
+    i = len(pts) if index is None else index
+    pts.insert(i, [float(v) for v in pt])
+    if ks is not None:
+        ks.insert(i, {"turn": [0.0, 0.0], "roll": None, "pull": 1.0, "hold": "free"})
+        p["path"]["keys"] = ks
+
+
+def remove_point(p, i):
+    ks = keys_of(p) if p["path"].get("keys") else None
+    del p["path"]["points"][i]
+    if ks is not None:
+        del ks[i]
+        p["path"]["keys"] = ks
+        if not any(key_is_set(k) for k in ks):
+            p["path"].pop("keys", None)
+
+
+def clear_points(p):
+    p["path"]["points"] = []
+    p["path"].pop("keys", None)
+
+
+def _heading_tilt(a, heading, tilt):
+    """The unit direction a turned by `heading` degrees about the vertical (counter-clockwise seen from above) and then `tilt` degrees up (negative: down)."""
+    h, t = math.radians(heading), math.radians(tilt)
+    c, s_ = math.cos(h), math.sin(h)
+    v = np.array([c * a[0] - s_ * a[1], s_ * a[0] + c * a[1], a[2]])
+    if abs(t) < 1e-12:
+        return v
+    w = np.cross([0.0, 0.0, 1.0], v)
+    if np.linalg.norm(w) < 1e-9:
+        w = np.array([1.0, 0.0, 0.0])
+    w = w / np.linalg.norm(w)
+    t = -t                                                                       # about w a positive angle tips the direction down
+    return v * math.cos(t) + np.cross(w, v) * math.sin(t) + w * (w @ v) * (1 - math.cos(t))
+
+
+def _clean_keys(p):
+    """(points (K, 3), keys [K dicts]) with a point that lies on the one before it taken out (as path_polyline always did), and the chord-length parameter of the points."""
+    pts = np.array(p["path"]["points"], float).reshape(-1, 3)
+    ks = keys_of(p)
+    keep = [0] + [i for i in range(1, len(pts)) if np.linalg.norm(pts[i] - pts[i - 1]) > 1e-6]
+    return pts[keep], [ks[i] for i in keep]
+
+
+def _tangents(pts):
+    """(u, D): the chord-length parameter of the points (0..1) and the derivative of the smooth curve of path_polyline at each of them (per unit of u): what 'automatic' means for a key link."""
+    from scipy.interpolate import splprep, splev
+    d = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
+    u = d / d[-1]
+    tck, _u = splprep(pts.T, u=u, k=min(3, len(pts) - 1), s=0)
+    return u, np.array(splev(u, tck, der=1)).T
+
+
 def path_polyline(p, n=500):
-    """The rough path as a dense polyline (n, 3) mm: straight pieces between the control points, or a smooth spline through them."""
+    """The rough path as a dense polyline (n, 3) mm: straight pieces between the key links, or a smooth curve through them.  The smooth curve is the one cubic spline through the points; a key link
+    with a turn or a pull of its own leaves its place the way it says (the others keep the direction the spline gives them), each piece between two key links is a cubic with a place and a
+    direction at each end."""
     pts = np.array(p["path"]["points"], float).reshape(-1, 3)
     if len(pts) < 2:
         raise ChainError("the path needs at least two points")
-    keep = [0] + [i for i in range(1, len(pts)) if np.linalg.norm(pts[i] - pts[i - 1]) > 1e-6]
-    pts = pts[keep]
+    pts, ks = _clean_keys(p)
     if len(pts) < 2:
         raise ChainError("the path needs at least two different points")
-    if p["path"].get("mode", "spline") == "line" or len(pts) == 2:
+    if p["path"].get("mode", "spline") == "line":
+        return pts
+    custom = any(key_is_set(k) and (k["turn"][0] or k["turn"][1] or abs(k["pull"] - 1.0) > 1e-9) for k in ks)
+    if len(pts) == 2 and not custom:
         return pts
     from scipy.interpolate import splprep, splev
-    d = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
-    tck, _u = splprep(pts.T, u=d / d[-1], k=min(3, len(pts) - 1), s=0)
-    return np.array(splev(np.linspace(0, 1, n), tck)).T
+    if not custom:
+        d = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
+        tck, _u = splprep(pts.T, u=d / d[-1], k=min(3, len(pts) - 1), s=0)
+        return np.array(splev(np.linspace(0, 1, n), tck)).T
+    u, D = _tangents(pts)
+    M = np.zeros_like(D)
+    for i, k in enumerate(ks):
+        mag = float(np.linalg.norm(D[i]))
+        a = D[i] / max(mag, 1e-12)
+        a = _heading_tilt(a, k["turn"][0], k["turn"][1])
+        M[i] = a * mag * max(k["pull"], 0.0)
+    per = max(int(n / (len(pts) - 1)), 8)
+    out = []
+    for i in range(len(pts) - 1):
+        h = u[i + 1] - u[i]
+        t = np.linspace(0.0, 1.0, per, endpoint=(i == len(pts) - 2))[:, None]
+        h00, h10, h01, h11 = 2 * t ** 3 - 3 * t ** 2 + 1, t ** 3 - 2 * t ** 2 + t, -2 * t ** 3 + 3 * t ** 2, t ** 3 - t ** 2
+        out.append(h00 * pts[i] + h10 * h * M[i] + h01 * pts[i + 1] + h11 * h * M[i + 1])
+    return np.vstack(out)
+
+
+def key_directions(p):
+    """(K, 3) the unit direction the chain runs through each key link (the path's own tangent there, with the key's turn)."""
+    pts, ks = _clean_keys(p)
+    if len(pts) < 2:
+        return np.zeros((len(pts), 3))
+    u, D = _tangents(pts) if p["path"].get("mode", "spline") != "line" else (None, None)
+    out = []
+    for i in range(len(pts)):
+        if D is None:
+            a = pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)]
+            a = a / max(np.linalg.norm(a), 1e-12)
+        else:
+            a = D[i] / max(np.linalg.norm(D[i]), 1e-12)
+        out.append(_heading_tilt(a, ks[i]["turn"][0], ks[i]["turn"][1]) if D is not None else a)
+    return np.array(out)
 
 
 def link_count(p, poly=None, lk=None):
@@ -366,12 +538,81 @@ def link_count(p, poly=None, lk=None):
         lk = lk or link_params(p)
         poly = path_polyline(p) if poly is None else poly
         # the pins at the two ends of the path hold the centres of the curves of the outer ends, so the centres of the first and the last link lie half a straight length inside the path
-        n = int(round(max(cs.path_length(poly) - straight_mm(lk), 0.0) / (0.93 * lk["li"]))) + 1
+        n = int(round(max(cs.path_length(poly) - straight_mm(lk), 0.0) / (PITCH_FIT * lk["li"]))) + 1
     if n < 3:
         raise ChainError("a chain needs at least 3 links")
     if n > 800:
         raise ChainError(f"{n} links is more than the solver is meant for (800): use a larger link or a shorter path")
     return n
+
+
+def _share(total, weights):
+    """total whole numbers, each at least 1, in proportion to the weights (largest remainder)."""
+    w = np.maximum(np.asarray(weights, float), 1e-9)
+    k = len(w)
+    ideal = total * w / w.sum()
+    cnt = np.maximum(np.floor(ideal).astype(int), 1)
+    while cnt.sum() < total:
+        cnt[int(np.argmax(ideal - cnt))] += 1
+    while cnt.sum() > total:
+        j = int(np.argmax(np.where(cnt > 1, cnt - ideal, -1e9)))
+        if cnt[j] <= 1:
+            break
+        cnt[j] -= 1
+    return cnt
+
+
+def path_layout(p, poly=None, lk=None, n=None):
+    """Where the links start, with the key links as links of the chain: {"poly", "key_arc" (K: where each key link lies along the path, mm), "kn" (K: which link each key link is), "counts"
+    (K-1: links between two key links), "x0" (n, 3) the centres of the links, "stretch" (K-1: the spacing of the links against the one the count works with, 0.0 = as many as fit),
+    "bend" (K-1: the sharpest bend between neighbouring links of the stretch, degrees), "n"}.  Raises ChainError when there are more key links than links."""
+    lk = lk or link_params(p)
+    poly = path_polyline(p) if poly is None else poly
+    pts, _ks = _clean_keys(p)
+    n = link_count(p, poly, lk) if n is None else n
+    arc = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(poly, axis=0), axis=1))]
+    idx, prev = [], 0
+    for i, q in enumerate(pts):                                                  # where each key link is on the polyline: the nearest sample, going forward
+        lo = prev if i < len(pts) - 1 else len(poly) - 1
+        hi = len(poly) if i < len(pts) - 1 else len(poly)
+        j = lo + int(np.argmin(np.linalg.norm(poly[lo:hi] - q, axis=1)))
+        idx.append(j)
+        prev = j
+    idx[0], idx[-1] = 0, len(poly) - 1
+    K = len(pts)
+    if n - 1 < K - 1:
+        raise ChainError(f"the path has {K} key links but the chain only {n} links: a key link is a link, so there must be at least as many links")
+    seg = np.array([arc[idx[i + 1]] - arc[idx[i]] for i in range(K - 1)])
+    counts = _share(n - 1, seg)
+    x0 = []
+    for i in range(K - 1):
+        sub = poly[idx[i]:idx[i + 1] + 1]
+        if len(sub) < 2:
+            sub = np.array([pts[i], pts[i + 1]])
+        pieces = cs.resample(sub, int(counts[i]) + 1)
+        x0.append(pieces[:-1] if i < K - 2 else pieces)
+    x0 = np.vstack(x0)
+    kn = np.r_[0, np.cumsum(counts)].astype(int)
+    for i in range(K):                                                            # a key link is where its key is
+        x0[kn[i]] = pts[i]
+    stretch = (seg / counts) / (PITCH_FIT * lk["li"]) - 1.0
+    ch = cs.unit(np.diff(x0, axis=0))
+    ang = np.degrees(np.arccos(np.clip((ch[1:] * ch[:-1]).sum(1), -1, 1))) if len(ch) > 1 else np.zeros(0)   # the bend at links 1 .. n-2
+    bend = []
+    for i in range(K - 1):
+        a, b = max(kn[i], 1), min(kn[i + 1], n - 2)
+        bend.append(float(ang[a - 1:b].max()) if b >= a else 0.0)
+    return {"poly": poly, "key_arc": arc[idx], "kn": kn, "counts": counts, "x0": x0, "stretch": stretch, "bend": np.array(bend), "n": int(n)}
+
+
+def bend_limits(lk):
+    """(lo, hi) degrees: the bend between two neighbouring links the wires always allow, and the most they ever allow (it depends on which way the joint bends), for the link of lk with
+    its neighbour turned 90 degrees (chain_solver.PairModel; the table of a new link takes a second or two, then it is kept)."""
+    geo = cs.Geometry(lk["li"] / lk["d"], lk["wi"] / lk["d"], 0.0, lk["stud"])
+    M = cs.pair_model(geo)
+    j = int(np.argmin(np.abs(M.phis - 90.0)))
+    lim = np.degrees(M.limit[:, j]) * cs.BEND_USE
+    return float(lim.min()), float(lim.max())
 
 
 def pin_side(pin):
@@ -407,6 +648,22 @@ def pins_mm(p, n=None):
         dr = pin.get("dir") if mode == "lock" else None
         out.append({"k": idx, "mode": mode, "side": pin_side(pin), "P": pt, "axis": None if not ax else np.array([_num(c, f"the peg of pin {i + 1}") for c in ax], float),
                     "dir": None if not dr else np.array([_num(c, f"the direction of lock {i + 1}") for c in dr], float)})
+    if n is not None and any(k["hold"] == "lock" for k in keys_of(p)):          # a key link that is locked holds its link where the key puts it
+        lay = path_layout(p, n=n)
+        dirs = key_directions(p)
+        for i, k in enumerate(keys_of(p)):
+            if k["hold"] != "lock":
+                continue
+            pt, dr = np.array(p["path"]["points"][i], float), dirs[i]
+            ax = None
+            if k["roll"] is not None:                                             # the flat side of the link faces the way the roll says, from the side of the path that is up
+                up = np.array([0.0, 0.0, 1.0]) if abs(dr[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+                w = np.cross(dr, np.cross(up, dr))
+                w = w / max(np.linalg.norm(w), 1e-12)
+                z = np.cross(dr, w)
+                r = math.radians(k["roll"])
+                ax = z * math.cos(r) - w * math.sin(r)
+            out.append({"k": int(lay["kn"][i]), "mode": "lock", "side": 1, "P": pt, "axis": ax, "dir": dr})
     seen = {}
     for h in out:
         if n is not None:
@@ -467,14 +724,15 @@ def inputs_of(p):
         return hashlib.sha1(json.dumps(canon(o), sort_keys=True).encode("utf-8")).hexdigest()[:12]
     src = p.get("source")
     return {"path": h(p["path"]), "link": h([p["link"], p["count"]]), "pins": h(p["pins"]), "contacts": h(p["contacts"]), "gravity": h(p.get("gravity")),
-            "input": digest(src["asm"]) if src and src.get("asm") else ""}
+            "input": digest(src["asm"]) if src and src.get("asm") else "",
+            "solver": h([True, p["solve"].get("alpha", 0.3)]) if (p.get("solve") or {}).get("free") else ""}
 
 
 def signature(p):
     return hashlib.sha1(json.dumps(inputs_of(p), sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
-WHAT = {"path": "the path", "link": "the link or the number of links", "pins": "the pins", "contacts": "the contacts", "gravity": "gravity", "input": "the input assembly"}
+WHAT = {"path": "the path", "link": "the link or the number of links", "pins": "the pins", "contacts": "the contacts", "gravity": "gravity", "input": "the input assembly", "solver": "the orientation option of the solver"}
 
 
 def status(p):
@@ -509,7 +767,8 @@ def prepare(p, scene=None):
     poly = path_polyline(p)
     lk = link_params(p)
     n = link_count(p, poly, lk)
-    return {"poly": poly, "lk": lk, "n": n, "pins": pins_mm(p, n), "obs": obstacles(p, scene), "gravity": tuple(p.get("gravity", (0, 0, -1))), "S": dict(p.get("solve", {}))}
+    lay = path_layout(p, poly, lk, n)
+    return {"poly": poly, "lk": lk, "n": n, "x0": lay["x0"], "pins": pins_mm(p, n), "obs": obstacles(p, scene), "gravity": tuple(p.get("gravity", (0, 0, -1))), "S": dict(p.get("solve", {}))}
 
 
 def run_job(job, progress=None, polish=True):
@@ -517,7 +776,8 @@ def run_job(job, progress=None, polish=True):
     lk, S = job["lk"], job["S"]
     try:
         res = cs.hang(job["poly"], lk["d"], lk["li"], lk["wi"], 0.0, job["n"], job["pins"], job["obs"], gravity=job["gravity"], steps=int(S.get("steps", 6000)),
-                      seconds=float(S.get("seconds", 90.0)), polish=polish, progress=progress, stud=lk["stud"])
+                      seconds=float(S.get("seconds", 90.0)), polish=polish, progress=progress, stud=lk["stud"], start=job.get("x0"),
+                      free=bool(S.get("free", False)), alpha=float(S.get("alpha", 0.3)))
     except cs.ChainError as ex:
         raise ChainError(str(ex))
     res["links"] = placements(res)

@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QMenu, QPushButton, 
 
 import paths
 import chain_core as cc
+import chain_solver as cs
 import ui_kit as K
 import view3d
 import viewpick
@@ -21,12 +22,15 @@ BODY_COL = (0.74, 0.78, 0.84)
 LOCK_COL = (0.55, 0.60, 0.68)
 LIVE_COL = (0.95, 0.62, 0.18)
 PATH_COL = (0.17, 0.49, 0.91)
+KEY_COL = (0.0, 0.54, 0.48)                           # a key link on the path (teal, as a held link)
+START_COL = (0.96, 0.75, 0.40)                        # the links before they are solved: the live colour, lighter
 PIN_COL = (0.85, 0.15, 0.15)
 LOCKPIN_COL = (0.0, 0.54, 0.48)                       # a locked link: teal (a pin is red)
 FLOOR_COL = (0.60, 0.80, 0.62)
 FADE = 0.35
 SETTINGS_KEYS = (("input", "The input assembly", "1", "Draws the assembly the chain touches"), ("fade", "Fade the input", "1", "Draws the input faded so that the chain is easier to see"),
-                 ("path", "The rough path", "1", "The line you laid and its control points"), ("pins", "Pins", "1", "Where the chain is held"),
+                 ("path", "The path and its key links", "1", "The line you laid and its key links"), ("start", "Links on the path", "1", "Draws the links where the solver starts them, until the chain is solved"),
+                 ("pins", "Pins", "1", "Where the chain is held"),
                  ("floor", "The floor", "1", "The plane the chain rests on, when it is on"))
 
 
@@ -221,6 +225,33 @@ class ChainView(QWidget):
                 pl.add_mesh(pv.Plane(center=(c[0], c[1], float(fl.get("z", 0.0))), direction=(0, 0, 1), i_size=size * 1.6, j_size=size * 1.6), color=FLOOR_COL, opacity=0.35,
                             pickable=False, reset_camera=False)
             links = tab.shown_links()
+            if not links and self.vis.get("start") and len(pts) >= 2:                  # nothing solved yet: the links where the solver will start them, the key links among them
+                try:
+                    lay = cc.path_layout(tab.p)
+                    x0 = lay["x0"]
+                    fr = cs.frames(x0, cs.width_ref(x0))
+                    allp = cc.placements({"x": x0, "frames": fr})
+                    kn = set(int(i) for i in lay["kn"])
+                    for pick, col in (([l for i, l in enumerate(allp) if i not in kn], START_COL), ([l for i, l in enumerate(allp) if i in kn], KEY_COL)):
+                        V, F = cc.chain_mesh(tab.p, pick)
+                        if len(F):
+                            m = to_poly(V, F)
+                            try:
+                                m = m.compute_normals(cell_normals=False, point_normals=True, split_vertices=False, inplace=False)
+                            except Exception:                                    # noqa: BLE001
+                                pass
+                            pl.add_mesh(m, color=col, smooth_shading=True, pickable=False, reset_camera=False, ambient=0.3, diffuse=0.8, specular=0.4, specular_power=30)
+                            shadow.append((m, None))
+                    r = tab.tbl_path.currentRow()
+                    if 0 <= r < len(lay["kn"]) and tab.step == "path":                      # the picked key link: the direction the chain leaves it in
+                        dirs = cc.key_directions(tab.p)
+                        reach = 2.2 * cc.link_params(tab.p)["li"]
+                        c0 = np.array(tab.p["path"]["points"][r], float)
+                        pl.add_mesh(line_poly(np.array([c0, c0 + dirs[r] * reach])), color=KEY_COL, line_width=5, pickable=False, reset_camera=False)
+                        import pyvista as pv
+                        pl.add_mesh(pv.Sphere(radius=0.18 * reach / 2.2 * 2, center=c0 + dirs[r] * reach), color=KEY_COL, pickable=False, reset_camera=False)
+                except cc.ChainError:
+                    pass
             if links:
                 V, F = cc.chain_mesh(tab.p, links)
                 if len(F):

@@ -350,15 +350,22 @@ def roll_offsets(A, W0, Z0, anchors):
     return rho
 
 
-def frames(x, up=(0.0, 0.0, 1.0), held=None):
+def frames(x, up=(0.0, 0.0, 1.0), held=None, rho=None):
     """(A, W, Z): the axis, the width and the normal of every link.  Without held links the width is carried along the chain and turned 90 degrees from link to link (link 0 has the width
     `up`, a fixed direction, see width_ref).  Held links that give a direction for their flat side (a pin's peg, a lock's flat) turn their links to it, and the twist this takes is spread
-    over the links between them (roll_offsets)."""
+    over the links between them (roll_offsets).  With `rho` (N, radians: how far each link is turned about its axis from those frames: the free orientation of settle) every link has its own
+    turn; the held links that give a direction still turn their links to it."""
     A, W0, Z0 = reference_frames(x, up)
     anchors = [(h["k"], h["axis"]) for h in (held or ()) if h.get("axis") is not None]
-    if not anchors:
-        return A, W0, Z0
-    rho = roll_offsets(A, W0, Z0, anchors)
+    if rho is None:
+        if not anchors:
+            return A, W0, Z0
+        rho = roll_offsets(A, W0, Z0, anchors)
+    elif anchors:
+        ra = roll_offsets(A, W0, Z0, anchors)
+        rho = np.array(rho, float)
+        for k, _f in anchors:
+            rho[k] = ra[k]
     c, s_ = np.cos(rho)[:, None], np.sin(rho)[:, None]
     W = c * W0 + s_ * Z0
     Z = c * Z0 - s_ * W0
@@ -376,6 +383,7 @@ BETA_STEP, PSI_STEP, PHI_STEP, BEND_MAX, BEND_MIN = 4.0, 22.5, 10.0, 80.0, 1.0  
 BEND_USE = 0.85                                                                  # a joint is held to this part of the angle at which the wires of its two links touch (at their best pitch)
 PAIR_CLEAR = 1.0                                                                 # two linked links clear each other when their wires are this far apart (in d; 1 is touching)
 P_GRID = np.linspace(0.70, 1.0, 13)                                              # the pitches (in link lengths) the table looks at
+P_GRID_FREE = np.linspace(0.30, 1.0, 15)                                         # ... and for the free orientation: links may sit much further into each other
 _TABLES = {}
 
 
@@ -412,7 +420,8 @@ class PairModel:
     against each other (0..180: 90 is the usual alternating turn): `dmax` the best wire distance over all pitches, `lo` / `hi` the pitches (in link lengths) between which the wires clear
     each other, around the best one.  `limit` [psi, phi] is the bend (radians) at which dmax falls to PAIR_CLEAR (-1: the two cannot be linked at that turn even straight)."""
 
-    def __init__(self, geo):
+    def __init__(self, geo, pgrid=None):
+        self.pgrid = P_GRID if pgrid is None else np.asarray(pgrid, float)
         self.betas = np.arange(0.0, BEND_MAX + 1e-9, BETA_STEP)
         self.psis = np.arange(0.0, 180.0, PSI_STEP)
         self.phis = np.arange(0.0, 180.0, PHI_STEP)
@@ -420,7 +429,8 @@ class PairModel:
         self.dmax = np.zeros((nb, nps, nph))
         self.lo = np.zeros((nb, nps, nph))
         self.hi = np.zeros((nb, nps, nph))
-        ps = P_GRID * geo.li
+        PG = self.pgrid
+        ps = PG * geo.li
         for a, be in enumerate(self.betas):
             for b, psi in enumerate(self.psis):
                 for c, phi in enumerate(self.phis):
@@ -428,7 +438,7 @@ class PairModel:
                     k = int(d.argmax())
                     self.dmax[a, b, c] = d[k]
                     if d[k] < PAIR_CLEAR:
-                        self.lo[a, b, c] = self.hi[a, b, c] = P_GRID[k]
+                        self.lo[a, b, c] = self.hi[a, b, c] = PG[k]
                         continue
                     ok = d >= PAIR_CLEAR
                     l_, h_ = k, k
@@ -436,11 +446,11 @@ class PairModel:
                         l_ -= 1
                     while h_ < len(ok) - 1 and ok[h_ + 1]:
                         h_ += 1
-                    lo_, hi_ = P_GRID[l_], P_GRID[h_]
+                    lo_, hi_ = PG[l_], PG[h_]
                     if h_ < len(ok) - 1:                                                    # where the distance crosses PAIR_CLEAR between two grid pitches (so the edge moves smoothly with the bend)
-                        hi_ += (P_GRID[h_ + 1] - P_GRID[h_]) * (d[h_] - PAIR_CLEAR) / max(d[h_] - d[h_ + 1], 1e-9)
+                        hi_ += (PG[h_ + 1] - PG[h_]) * (d[h_] - PAIR_CLEAR) / max(d[h_] - d[h_ + 1], 1e-9)
                     if l_ > 0:
-                        lo_ -= (P_GRID[l_] - P_GRID[l_ - 1]) * (d[l_] - PAIR_CLEAR) / max(d[l_] - d[l_ - 1], 1e-9)
+                        lo_ -= (PG[l_] - PG[l_ - 1]) * (d[l_] - PAIR_CLEAR) / max(d[l_] - d[l_ - 1], 1e-9)
                     self.lo[a, b, c], self.hi[a, b, c] = lo_, hi_
         self.limit = np.full((nps, nph), -1.0)
         for b in range(nps):
@@ -482,13 +492,40 @@ class PairModel:
             out.append(at(a0) * (1 - fb) + at(a0 + 1) * fb)
         return tuple(out)
 
+    def phi_range(self, beta, psi):
+        """(lo, hi, ok): for the bend beta towards psi (radians, arrays (n,)) the turns phi (degrees, 0..180, 90 the usual one) at which the wires of two linked links still clear each other with
+        the bend the solver holds a joint to (BEND_USE of the angle at which the wires touch): the run of the table that holds 90 degrees.  ok is False where even 90 degrees does not do."""
+        nps, nph = len(self.psis), len(self.phis)
+        u = (np.degrees(psi) / PSI_STEP) % nps
+        i0 = np.floor(u).astype(int) % nps
+        i1 = (i0 + 1) % nps
+        fu = (u - np.floor(u))[:, None]
+        T0, T1 = self.limit[i0, :], self.limit[i1, :]
+        L = np.where((T0 < 0) | (T1 < 0), -1.0, T0 * (1 - fu) + T1 * fu) * BEND_USE         # (n, nph): the bend allowed at each turn
+        c = int(np.argmin(np.abs(self.phis - 90.0)))
+        n = len(L)
+        lo, hi, ok = np.full(n, 90.0), np.full(n, 90.0), np.zeros(n, bool)
+        for r in range(n):
+            d = L[r] - beta[r]                                                              # >= 0: this turn is allowed at this bend
+            if d[c] < 0:
+                continue
+            ok[r] = True
+            l_, h_ = c, c
+            while l_ > 0 and d[l_ - 1] >= 0:
+                l_ -= 1
+            while h_ < nph - 1 and d[h_ + 1] >= 0:
+                h_ += 1
+            lo[r] = self.phis[l_] - (PHI_STEP * d[l_] / max(d[l_] - d[l_ - 1], 1e-9) if l_ > 0 else 0.0)
+            hi[r] = self.phis[h_] + (PHI_STEP * d[h_] / max(d[h_] - d[h_ + 1], 1e-9) if h_ < nph - 1 else 180.0 - self.phis[h_])
+        return lo, hi, ok
 
-def pair_model(geo):
-    """The PairModel of this shape of link: made on first use (a second or two) and kept."""
-    key = (round(geo.s, 6), round(geo.r, 6), round(geo.li, 6))
+
+def pair_model(geo, free=False):
+    """The PairModel of this shape of link: made on first use (a second or two) and kept.  `free`: the one with the longer range of pitches (for the free orientation)."""
+    key = (round(geo.s, 6), round(geo.r, 6), round(geo.li, 6), bool(free))
     hit = _TABLES.get(key)
     if hit is None:
-        hit = _TABLES[key] = PairModel(geo)
+        hit = _TABLES[key] = PairModel(geo, P_GRID_FREE if free else None)
     return hit
 
 
@@ -505,7 +542,7 @@ def pair_features(fr):
     return beta, psi, phi
 
 
-def pair_rules(geo, fr, lo0, hi0):
+def pair_rules(geo, fr, lo0, hi0, free=False):
     """What the shape of the link says about the joints of this chain: (lim, lo, hi, over).  lim (N,): the largest bend (radians) the chord triple at each link may have; lo, hi (N-1,): the
     pitch each pair of neighbours may have (inside the usual lo0 .. hi0 (array) of the opening); over (N-1,): the pairs that are bent further than their wires allow at any pitch."""
     N = len(fr[0])
@@ -515,7 +552,7 @@ def pair_rules(geo, fr, lo0, hi0):
     over = np.zeros(max(N - 1, 0), bool)
     if N < 2:
         return lim, lo, hi, over
-    M = pair_model(geo)
+    M = pair_model(geo, free)
     beta, psi, phi = pair_features(fr)
     wl, wh, dm = M.windows(beta, psi, phi)
     over = dm < PAIR_CLEAR
@@ -527,15 +564,61 @@ def pair_rules(geo, fr, lo0, hi0):
     return lim, lo, hi, over
 
 
+ROLL_OMEGA = 0.5                                                                 # how much of what a pair is out by is turned away in one step
+ROLL_FIRST = 0.3                                                                 # the most a link is turned about its axis in one step of the free orientation (radians)
+
+
+def relax_rolls(geo, M, x, fr, rho, fixed, touch, nrm, gain_c=0.01, gain_t=0.15, alpha=1.0):
+    """One step of the free orientation: how each link turns about its own axis (rho, radians, changed in place).  Three things act on it:
+    a link that lies on something turns towards the side that puts its centre lowest (a link flat on a floor is lower than one on its edge),
+    a pair of neighbours that is pulled tight turns back towards the usual 90 degrees (the pull of the one link on the other squares them), and
+    a pair is kept inside the turns at which the wires of the two clear each other (PairModel.phi_range): they are never made to cross.
+    fixed: the links whose turn is given (a pin's peg, a lock's flat side); they do not turn."""
+    A, W, Z = fr
+    N = len(x)
+    d = np.zeros(N)
+    idx = np.nonzero(touch)[0]
+    if len(idx):
+        n, a, w, z = nrm[idx], A[idx], W[idx], Z[idx]
+        n = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+
+        def h(dl):
+            zz = math.cos(dl) * z - math.sin(dl) * w
+            nz = np.clip((n * zz).sum(1), -1.0, 1.0)
+            return geo.r * np.sqrt(np.maximum(0.0, 1.0 - nz * nz))
+        dh = h(0.1) - h(-0.1)
+        d[idx] -= alpha * gain_c * np.clip(dh / (0.2 * geo.r), -1.0, 1.0)             # what drives the turn is smoothed (alpha); what keeps the wires apart is not
+    if N > 1:
+        beta, psi, phi = pair_features(fr)
+        ph = np.degrees(phi) % 180.0
+        lo, hi, ok = M.phi_range(beta, psi)
+        p = np.linalg.norm(np.diff(x, axis=0), axis=1) / geo.li
+        tau = np.clip((p - 0.9) / 0.1, 0.0, 1.0)
+        want = -alpha * gain_t * tau * (ph - 90.0)
+        move = np.where(ok, np.clip(ph + want, lo, hi) - ph, want)
+        # (the part of the contact step that a pair does not allow is taken back by the pair: a link flat on the floor holds its neighbour at the smallest turn that clears)
+        dphi = np.radians(move)
+        wi_ = np.where(fixed[:-1], 0.0, 1.0)
+        wj_ = np.where(fixed[1:], 0.0, 1.0)
+        tot = np.maximum(wi_ + wj_, 1e-9)
+        np.add.at(d, np.arange(N - 1), -ROLL_OMEGA * dphi * wi_ / tot)             # (a pair turns by omega of what it is out by; a link is in two pairs: under-relaxed so that it does not ring)
+        np.add.at(d, np.arange(1, N), ROLL_OMEGA * dphi * wj_ / tot)
+    d[fixed] = 0.0
+    rho += np.clip(d, -ROLL_FIRST, ROLL_FIRST)
+    return rho
+
+
 # ------------------------------------------------------------------------------------------------------------------------------------ the solver
 class Settings:
     """What the solver is told besides the geometry: the held links (norm_held: dicts, or plain tuples (link index, point (3,), peg direction or None) for a pin at the outer end), obstacles, gravity,
     how long to try."""
 
-    def __init__(self, pins=(), obstacles=(), gravity=(0.0, 0.0, -1.0), up=(0.0, 0.0, 1.0), steps=6000, seconds=60.0, g=0.012, damp=0.975, tol=3e-4, hold=60, every=3, wires=True, rounds=12):
+    def __init__(self, pins=(), obstacles=(), gravity=(0.0, 0.0, -1.0), up=(0.0, 0.0, 1.0), steps=6000, seconds=60.0, g=0.012, damp=0.975, tol=3e-4, hold=60, every=3, wires=True, rounds=12, free=False, alpha=0.3, alpha_end=0.05):
         self.pins, self.obstacles = list(pins), list(obstacles)
         self.gravity, self.up = unit(gravity), np.asarray(up, float)
         self.steps, self.seconds, self.g, self.damp, self.tol, self.hold, self.every, self.wires, self.rounds = steps, seconds, g, damp, tol, hold, every, wires, rounds
+        self.alpha, self.alpha_end = float(alpha), float(alpha_end)                     # free orientation: smoothing of the turns (1 = none, small = heavy); it falls from alpha to alpha_end over the steps
+        self.free, self.rho = bool(free), None             # free: every link turns about its own axis as the wires and the contacts allow (settle sets rho)
 
 
 def resample(poly, n):
@@ -742,7 +825,8 @@ def settle(x0, geo, cfg, progress=None):
     held = norm_held(cfg.pins, N)
     x = place_start(x, held, geo)
     xp = x.copy()
-    pmax_f, pmin = 0.995, 0.75 * geo.li
+    free = bool(getattr(cfg, "free", False))
+    pmax_f, pmin = 0.995, (float(P_GRID_FREE[0]) if free else 0.75) * geo.li
     gv = cfg.gravity * cfg.g
     I, J = np.triu_indices(N, 2)
     far = (J - I) >= 3
@@ -753,12 +837,21 @@ def settle(x0, geo, cfg, progress=None):
     ev, od = np.arange(0, N - 1, 2), np.arange(1, N - 1, 2)
     colour = [np.arange(c, N - 1, 3) for c in (1, 2, 3)]                                        # bend triplets (i-1, i, i+1) that do not share a link
     cfg.up = width_ref(x, cfg.up)
+    rho, fixed, Mfree = None, np.zeros(N, bool), None
+    if free:                                                                                  # every link has its own turn about its axis; the held links that say which way they face keep it
+        A0, W00, Z00 = reference_frames(x, cfg.up)
+        anchors = [(h["k"], h["axis"]) for h in held if h.get("axis") is not None]
+        rho = roll_offsets(A0, W00, Z00, anchors) if anchors else np.zeros(N)
+        for k, _f in anchors:
+            fixed[k] = True
+        Mfree = pair_model(geo, True)
+    touch, nrm = np.zeros(N, bool), np.zeros_like(x)
 
     def refresh(x):
         """The frames, and what follows from them for the next steps: the bend limit at every link (cb: cosine of half of it) and the pitch window of every pair of neighbours (plo, pm)."""
-        fr = frames(x, cfg.up, held)
+        fr = frames(x, cfg.up, held, rho)
         ang = np.arccos(np.clip((fr[0][1:] * fr[0][:-1]).sum(1), -1, 1))
-        lim, plo, pm, over = pair_rules(geo, fr, pmin, geo.li * np.cos(np.minimum(ang, math.radians(35))) * pmax_f)
+        lim, plo, pm, over = pair_rules(geo, fr, pmin, geo.li * np.cos(np.minimum(ang, math.radians(35))) * pmax_f, free)
         if over.any() and N > 2:                                                     # a pair bent further than its wires allow at any pitch: the joints round it must bend less
             ch = unit(np.diff(x, axis=0))
             th = np.arccos(np.clip((ch[1:] * ch[:-1]).sum(1), -1, 1))                  # the bend at links 1 .. N-2
@@ -775,6 +868,9 @@ def settle(x0, geo, cfg, progress=None):
         xp = x.copy()
         x = x + v + gv
         if it % cfg.every == 0:
+            if free:
+                a_it = cfg.alpha * (cfg.alpha_end / cfg.alpha) ** (it / max(cfg.steps - 1, 1)) if cfg.alpha > 0 and cfg.alpha_end > 0 else cfg.alpha     # falls geometrically: the motion dies out
+                relax_rolls(geo, Mfree, x, fr, rho, fixed, touch, nrm, alpha=a_it)
             fr, cb, plo, pm = refresh(x)
         for _ in range(10):
             hold(x, held, geo)
@@ -841,7 +937,7 @@ def settle(x0, geo, cfg, progress=None):
         calm = calm + 1 if res < cfg.tol else 0
         if calm >= cfg.hold:
             if cfg.wires and rounds < cfg.rounds:                                       # at rest: where wires cross they are pushed apart, and it settles again (the rules carry the rest of the chain along)
-                fr = frames(x, cfg.up, held)
+                fr = frames(x, cfg.up, held, rho)
                 corr, n = wire_corrections(geo, x, fr, 0.975, 0.6)
                 if n:
                     rounds += 1
@@ -862,6 +958,7 @@ def settle(x0, geo, cfg, progress=None):
             if len(hist) > 6 and res < 3e-3 and res > 0.7 * hist[-6]:                          # it moves less than 3/1000 of a wire per step and has stopped getting calmer: it creeps, it will not rest
                 used, creep = it, True
                 break
+    cfg.rho = rho
     return {"x": x, "steps": used, "settled": calm >= cfg.hold, "residual": res, "seconds": time.time() - t0, "creep": creep, "rounds": rounds}
 
 
@@ -951,7 +1048,7 @@ def verify(geo, x, cfg, res=None, fr=None):
     """The numbers that say whether the result can be trusted, and a list of what does not hold.  All lengths in wire diameters."""
     N = len(x)
     held = norm_held(cfg.pins, N)
-    fr = fr or frames(x, cfg.up, held)
+    fr = fr or frames(x, cfg.up, held, cfg.rho)
     out = {"links": N, "problems": [], "warnings": []}
     clear, who, bad, pairs = wire_clearance(geo, x, fr)
     out["clearance"], out["clearance_pair"], out["crossing_pairs"] = clear, who, bad
@@ -1035,7 +1132,7 @@ def clean_up(geo, x, cfg, iters=80, target=0.985):
     cur = x.copy()
     used = 0
     for it in range(iters):
-        fr = frames(cur, cfg.up, held)
+        fr = frames(cur, cfg.up, held, cfg.rho)
         corr, n = wire_corrections(geo, cur, fr, target + 0.005, 0.5)
         if not n:
             break
@@ -1043,7 +1140,7 @@ def clean_up(geo, x, cfg, iters=80, target=0.985):
         cur = cur + corr
         hold(cur, held, geo)
         if cfg.obstacles:
-            contacts(geo, cur, cfg.obstacles, frames(cur, cfg.up, held))
+            contacts(geo, cur, cfg.obstacles, frames(cur, cfg.up, held, cfg.rho))
         v = verify(geo, cur, cfg)
         if score(v) < score(best_v):
             best_x, best_v = cur.copy(), v
@@ -1052,10 +1149,10 @@ def clean_up(geo, x, cfg, iters=80, target=0.985):
     return best_x, best_v, used
 
 
-def hang(path_mm, d, li, wi, bend, count, pins_mm, obstacles_mm=(), gravity=(0, 0, -1), up=(0, 0, 1), steps=6000, seconds=60.0, polish=True, progress=None, stud=False):
+def hang(path_mm, d, li, wi, bend, count, pins_mm, obstacles_mm=(), gravity=(0, 0, -1), up=(0, 0, 1), steps=6000, seconds=60.0, polish=True, progress=None, stud=False, start=None, free=False, alpha=0.3, alpha_end=0.05):
     """The whole job in millimetres: link centres from the rough path (spaced evenly along it), settled, cleaned up when wires cross, and checked.
     path_mm (k, 3) a polyline; d the wire diameter, li / wi the inner length and width of a link (mm); pins_mm [(link index or -1, point, peg direction or None)];
-    obstacles_mm [Plane / Bar / Mesh in mm].  Returns {"x" (mm), "frames" (A, W, Z), "check", "raw_check", "cleaned", ...}."""
+    obstacles_mm [Plane / Bar / Mesh in mm]; start (count, 3) mm: where the link centres begin (default: evenly along the path); free: the free orientation (every link turns about its own axis as its wires and the contacts allow, and may sit part-way into its neighbour).  Returns {"x" (mm), "frames" (A, W, Z), "check", "raw_check", "cleaned", ...}."""
     geo = Geometry(li / d, wi / d, bend, stud)
     obs = [o.scaled(1.0 / d) for o in obstacles_mm]
     pins = []
@@ -1067,8 +1164,10 @@ def hang(path_mm, d, li, wi, bend, count, pins_mm, obstacles_mm=(), gravity=(0, 
         else:
             k, p, ax = h
             pins.append((k, np.asarray(p, float) / d, None if ax is None else unit(ax)))
-    cfg = Settings(pins, obs, gravity, up, steps, seconds)
-    x0 = resample(np.asarray(path_mm, float) / d, count)
+    cfg = Settings(pins, obs, gravity, up, steps, seconds, free=free, alpha=alpha, alpha_end=alpha_end)
+    x0 = resample(np.asarray(path_mm, float) / d, count) if start is None else np.asarray(start, float) / d       # `start`: where the links begin (mm), instead of evenly along the path
+    if len(x0) != count:
+        raise ChainError(f"{len(x0)} start positions for {count} links")
     r = settle(x0, geo, cfg, progress)
     x = r["x"]
     v = verify(geo, x, cfg, r)
@@ -1080,6 +1179,6 @@ def hang(path_mm, d, li, wi, bend, count, pins_mm, obstacles_mm=(), gravity=(0, 
             x, v, out["cleaned"] = x2, v2, True
         else:
             v["warnings"].append("the clean-up of crossing wires made it no better and was dropped")
-    fr = frames(x, cfg.up, norm_held(pins, len(x)))
+    fr = frames(x, cfg.up, norm_held(pins, len(x)), cfg.rho)
     out.update({"x": x * d, "frames": fr, "check": v})
     return out

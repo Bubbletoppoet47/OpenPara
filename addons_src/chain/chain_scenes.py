@@ -231,18 +231,20 @@ THIN = [("F", s) for s in range(8)] + [("G", s) for s in range(6)]
 SUITE = [(k, s) for k in "ABCDE" for s in range(8)]
 
 
-def run(scene, polish=True, seconds=120.0, progress=None):
+def run(scene, polish=True, seconds=120.0, progress=None, free=None):
+    """free: the free orientation (chain_solver.hang); None takes it from the scene (default off)."""
     return cs.hang(scene["path"], scene["d"], scene["li"], scene["wi"], scene["bend"], scene["count"], scene["pins"], scene["obstacles"], steps=scene["steps"], seconds=seconds,
-                   polish=polish, progress=progress, stud=scene.get("stud", False))
+                   polish=polish, progress=progress, stud=scene.get("stud", False), free=bool(scene.get("free", False) if free is None else free))
 
 
 def summary(res):
     v = res["check"]
     return {"ok": bool(v["ok"]), "settled": bool(v.get("settled")), "steps": int(v.get("steps", 0)), "clearance": round(float(v["clearance"]), 3), "bend": round(float(v["bend"]), 1),
+            "pitch": [round(float(v.get("pitch_min", 1.0)), 2), round(float(v.get("pitch_max", 1.0)), 2)], "turn": [round(float(v.get("turn_min", 90.0)), 0), round(float(v.get("turn_max", 90.0)), 0)],
             "pin_miss": round(float(v["pin_miss"]), 3), "penetration": round(float(v["penetration"]), 3), "cleaned": bool(res["cleaned"]), "problems": list(v["problems"])}
 
 
 def run_case(args):
-    """For multiprocessing.Pool: (kind, seed) -> (kind, seed, summary)."""
-    kind, seed = args
-    return kind, seed, summary(run(random_case(kind, seed)))
+    """For multiprocessing.Pool: (kind, seed) or (kind, seed, free) -> (kind, seed, summary)."""
+    kind, seed = args[0], args[1]
+    return kind, seed, summary(run(random_case(kind, seed), free=bool(args[2]) if len(args) > 2 else None))

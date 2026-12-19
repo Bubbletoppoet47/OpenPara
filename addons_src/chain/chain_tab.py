@@ -13,7 +13,7 @@ import time
 
 import numpy as np
 from PyQt6.QtCore import QEventLoop, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QKeySequence, QShortcut
+from PyQt6.QtGui import QBrush, QColor, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
                              QMessageBox, QProgressBar, QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -29,7 +29,7 @@ SEG_CSS = (f"QPushButton {{ padding:4px 10px; border:1px solid {K.LINE}; backgro
            f"QPushButton:hover:!checked {{ background:{K.BG}; }}")
 # the steps of the ribbon: key, name, what it is for
 STEPS = [("input", "Input", "The assembly the chain hangs in (optional), what it may touch, and the floor."),
-         ("path", "Path", "The rough line the chain starts along: points in the view, or typed.  The solver lets it hang from there."),
+         ("path", "Path", "The line the chain starts along: key links, each with a place and a direction; the program lays the other links between them.  The solver lets it hang from there."),
          ("link", "Link", "The kind of link, the wire, and how many links the chain has."),
          ("pins", "Pins", "Where the chain is held: its two ends, or any link."),
          ("solve", "Solve", "Let the chain hang until it is at rest, look at the checks, then lock that position."),
@@ -291,24 +291,67 @@ class ChainTab(QWidget):
     def build_path(self):
         pg = self.pages["path"]
         self.seg_mode = seg([("spline", "Smooth curve"), ("line", "Straight pieces")], "spline", self.mode_picked)
-        pg.form.addRow("Through the points", self.seg_mode)
-        self.tbl_path = self.table(["X", "Y", "Z"], 170)
-        self.tbl_path.itemChanged.connect(self.path_edited)
+        pg.form.addRow("Through the key links", self.seg_mode)
+        self.tbl_path = self.table(["Key", "Set", "Links to next", "Stretch", "Bend"], 150)
+        self.tbl_path.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tbl_path.itemSelectionChanged.connect(self.key_selected)
         pg.form.addRow(self.tbl_path)
-        self.btn_pick_path = self.button("Add points in the view", self.toggle_pick_path, "Click in the view to add a point on the surface under the cursor (or on the floor); Esc stops.")
+        self.btn_pick_path = self.button("Add key links in the view", self.toggle_pick_path, "Click in the view to add a key link on the surface under the cursor (or on the floor); Esc stops.")
         self.btn_pick_path.setCheckable(True)
-        self.btn_add_pt = self.button("Add a point", self.add_point, "A point after the last, to type over")
-        self.btn_del_pt = self.button("Remove", self.remove_point, "Remove the picked point")
-        self.btn_clear_pt = self.button("Clear", self.clear_points, "Remove all the points")
+        self.btn_add_pt = self.button("Add a key link", self.add_point, "A key link after the last, to type over")
+        self.btn_del_pt = self.button("Remove", self.remove_point, "Remove the picked key link")
+        self.btn_clear_pt = self.button("Clear", self.clear_points, "Remove all the key links")
+        self.btn_pick_key = self.button("Move in the view", self.toggle_pick_key, "Click in the view for the new place of the picked key link (on the surface under the cursor, or on the floor); Esc stops.")
+        self.btn_pick_key.setCheckable(True)
+        self.btn_key_auto = self.button("Back to automatic", self.key_auto, "The picked key link takes the direction the curve gives it again, with no pull, roll or hold of its own")
         r1 = QHBoxLayout()
         r1.addWidget(self.btn_pick_path)
         r1.addStretch(1)
         r2 = QHBoxLayout()
-        for b in (self.btn_add_pt, self.btn_del_pt, self.btn_clear_pt):
-            r2.addWidget(b)
+        for b_ in (self.btn_add_pt, self.btn_del_pt, self.btn_clear_pt):
+            r2.addWidget(b_)
         r2.addStretch(1)
         pg.form.addRow(r1)
         pg.form.addRow(r2)
+        self.box_key = QGroupBox("")
+        kf = QFormLayout(self.box_key)
+        self.ed_k = {}
+        for key, w in (("kx", 66), ("ky", 66), ("kz", 66), ("kh", 56), ("kt", 56), ("kr", 56), ("kpull", 56)):
+            e = self.edit(key, width=w)
+            e.editingFinished.connect(lambda k=key: self.key_edited(k))
+            self.ed_k[key] = e
+        self.ed_k["kx"].setToolTip("Where the key link is (its centre)")
+        self.ed_k["kh"].setToolTip("Turns the direction the chain leaves this key link in, about the vertical, from the automatic one (positive: counter-clockwise seen from above)")
+        self.ed_k["kt"].setToolTip("Tips that direction up (positive) or down")
+        self.ed_k["kr"].setToolTip("How the link faces, turned about the path: used when the key link is locked.  Empty: the flat side is as the solver finds it")
+        self.ed_k["kpull"].setToolTip("How firmly the curve keeps the direction: 1 is the automatic value, more makes the curve go on longer before it bends, less lets it bend sooner")
+        self.lbl_k_unit = QLabel("")
+        place, turn = QHBoxLayout(), QHBoxLayout()
+        for lab, k in (("X", "kx"), ("Y", "ky"), ("Z", "kz")):
+            place.addWidget(QLabel(lab))
+            place.addWidget(self.ed_k[k])
+        place.addWidget(self.lbl_k_unit)
+        place.addStretch(1)
+        for lab, k in (("Heading", "kh"), ("Tilt", "kt"), ("Roll", "kr")):
+            turn.addWidget(QLabel(lab))
+            turn.addWidget(self.ed_k[k])
+        turn.addWidget(QLabel("deg"))
+        turn.addStretch(1)
+        kf.addRow("Place", place)
+        kf.addRow("Turn", turn)
+        kf.addRow("Pull", self.ed_k["kpull"])
+        self.seg_khold = seg([("free", "Free"), ("lock", "Lock")], "free", self.key_hold_picked)
+        kf.addRow("Hold", self.seg_khold)
+        self.lbl_kwarn = QLabel("")
+        self.lbl_kwarn.setWordWrap(True)
+        self.lbl_kwarn.setStyleSheet(f"color:{K.BAD};")
+        kf.addRow(self.lbl_kwarn)
+        kb = QHBoxLayout()
+        kb.addWidget(self.btn_pick_key)
+        kb.addWidget(self.btn_key_auto)
+        kb.addStretch(1)
+        kf.addRow(kb)
+        pg.form.addRow(self.box_key)
         self.lbl_path = QLabel("")
         self.lbl_path.setWordWrap(True)
         self.lbl_path.setStyleSheet(f"color:{K.MUTED};")
@@ -321,7 +364,7 @@ class ChainTab(QWidget):
         self.cmb_style = QComboBox()
         for k, (label, li, wi, bend, stud) in cs.STYLES.items():
             self.cmb_style.addItem(label, k)
-        self.cmb_style.setToolTip("Short, standard and long links differ in the length and width of the opening; a stud link has a bar across it.")
+        self.cmb_style.setToolTip("Short, standard and long links differ in the length and width of the link; a stud link has a bar across it.  Typing a Length or a Width of your own makes it Custom.")
         self.cmb_style.currentIndexChanged.connect(self.style_changed)
         f.addRow("Link", self.cmb_style)
         self.ed_wire = self.edit("wire", width=90, tip="The diameter of the wire")
@@ -332,21 +375,37 @@ class ChainTab(QWidget):
         wr.addWidget(self.lbl_wire_unit)
         wr.addStretch(1)
         f.addRow("Wire diameter", wr)
-        self.ed_inner_len = self.edit("inner_len", width=90, tip="Empty: the style's own (in wire diameters)")
-        self.ed_inner_len.editingFinished.connect(lambda: self.link_edited("inner_len"))
-        self.ed_inner_wid = self.edit("inner_wid", width=90, tip="Empty: the style's own")
-        self.ed_inner_wid.editingFinished.connect(lambda: self.link_edited("inner_wid"))
-        f.addRow("Inner length", self.ed_inner_len)
-        f.addRow("Inner width", self.ed_inner_wid)
-        lab = QLabel("Found from the shape of the link and what touches it; the result is shown after Solve.")
-        lab.setWordWrap(True)
-        lab.setStyleSheet(f"color:{K.MUTED};")
-        f.addRow("Turn and bend", lab)
         self.seg_count = seg([("fit", "As many as fit the path"), ("fixed", "A number")], "fit", self.count_mode_picked)
         f.addRow("Links", self.seg_count)
         self.ed_n = self.edit("n", "30", width=70, tip="The number of links")
         self.ed_n.editingFinished.connect(lambda: self.link_edited("n"))
         f.addRow("Number of links", self.ed_n)
+        self.box_centre = QGroupBox("Centre of the wire")
+        cf = QFormLayout(self.box_centre)
+        self.ed_len = self.edit("len", width=90, tip="The length of the link measured along the middle of the wire.  Empty: the style's own")
+        self.ed_len.editingFinished.connect(lambda: self.link_edited("len"))
+        self.ed_wid = self.edit("wid", width=90, tip="The width of the link measured across the middle of the wire.  Empty: the style's own")
+        self.ed_wid.editingFinished.connect(lambda: self.link_edited("wid"))
+        self.lbl_len_unit, self.lbl_wid_unit = QLabel(""), QLabel("")
+        for lab, ed, un in (("Length", self.ed_len, self.lbl_len_unit), ("Width", self.ed_wid, self.lbl_wid_unit)):
+            row = QHBoxLayout()
+            row.addWidget(ed)
+            row.addWidget(un)
+            row.addStretch(1)
+            cf.addRow(lab, row)
+        note = QLabel("The line that runs through the middle of the wire all round the link.  The ends are half circles of the width.")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color:{K.MUTED};")
+        cf.addRow(note)
+        f.addRow(self.box_centre)
+        self.box_made = QGroupBox("Worked out from these")
+        mf = QFormLayout(self.box_made)
+        self.lbl_made = {}
+        for key, lab in (("opening", "Opening"), ("outside", "Outside"), ("straight", "Straight part"), ("radius", "End radius"), ("pitch", "Taut spacing")):
+            l = QLabel("")
+            self.lbl_made[key] = l
+            mf.addRow(lab, l)
+        f.addRow(self.box_made)
         self.lbl_link = QLabel("")
         self.lbl_link.setWordWrap(True)
         self.lbl_link.setStyleSheet(f"color:{K.MUTED};")
@@ -430,6 +489,12 @@ class ChainTab(QWidget):
             self.cmb_gravity.addItem(label)
         self.cmb_gravity.currentIndexChanged.connect(self.gravity_changed)
         f.addRow("Gravity", self.cmb_gravity)
+        self.seg_orient = seg([("alt", "Alternating"), ("free", "Free (experimental)")], "alt", self.orient_picked)
+        self.seg_orient.setToolTip("Alternating: neighbouring links are square to each other.  Free: every link turns about its own axis as its wires and what it lies on allow, and may sit part of the way into the next.")
+        f.addRow("Link orientation", self.seg_orient)
+        self.ed_alpha = self.edit("alpha", "0.3", width=70, tip="Smoothing of the turns while the chain settles, 0.02 to 1.  Smaller is calmer and slower; 1 is none.  It falls during the run so the motion dies out.")
+        self.ed_alpha.editingFinished.connect(self.solve_settings_edited)
+        f.addRow("Smoothing", self.ed_alpha)
         self.chk_polish = QCheckBox("Move crossing wires apart afterwards")
         self.chk_polish.setChecked(True)
         self.chk_polish.setToolTip("After the chain is at rest, links whose wires pass through each other are pushed apart and it settles again.")
@@ -823,9 +888,9 @@ class ChainTab(QWidget):
 
     def arm(self):
         """The view takes clicks while the Path or Pins step waits for one."""
-        for b, k in ((self.btn_pick_path, "path"), (self.btn_pick_pin, "pin"), (self.btn_pick_dir, "dir")):
+        for b, k in ((self.btn_pick_path, "path"), (self.btn_pick_key, "key"), (self.btn_pick_pin, "pin"), (self.btn_pick_dir, "dir")):
             b.setChecked(self.pick == k)
-        hint = {"path": "Click to add a path point", "pin": "Click the point for the held link", "dir": "Click a point the chain runs towards from the lock"}.get(self.pick, "")
+        hint = {"key": "Click for the new place of the picked key link", "path": "Click to add a key link", "pin": "Click the point for the held link", "dir": "Click a point the chain runs towards from the lock"}.get(self.pick, "")
         self.view.set_mode(self.pick, hint)
 
     def escape(self):
@@ -883,27 +948,128 @@ class ChainTab(QWidget):
         self.btn_example.setVisible(True)
 
     def fill_path(self):
-        pts = self.p["path"]["points"]
         seg_set(self.seg_mode, self.p["path"].get("mode", "spline"))
+        sel = self.tbl_path.currentRow()
+        self.fill_key_readouts()
+        if 0 <= sel < len(self.p["path"]["points"]):
+            self.tbl_path.selectRow(sel)
+        self.key_selected()
+
+    def key_info(self):
+        """(link, layout, (lo, hi) bend limits) of the path as it stands, or None when it cannot be laid yet (a link or a path that is not usable)."""
+        try:
+            lk = cc.link_params(self.p)
+            lay = cc.path_layout(self.p, None, lk)
+        except cc.ChainError:
+            return None
+        try:
+            lim = cc.bend_limits(lk)
+        except Exception:                                                              # noqa: BLE001
+            lim = None
+        return lk, lay, lim
+
+    def fill_key_readouts(self):
+        """The table of key links: the key and its link, what is set on it, and for the stretch up to the next one: the links, how far the spacing is from the usual, the sharpest bend."""
         t = self.tbl_path
-        sel = t.currentRow()
+        ks = cc.keys_of(self.p)
+        info = self.key_info()
         t.blockSignals(True)
-        t.setRowCount(len(pts))
-        t.setHorizontalHeaderLabels([f"X ({unitctl.length_unit()})", f"Y ({unitctl.length_unit()})", f"Z ({unitctl.length_unit()})"])
-        for r, pt in enumerate(pts):
-            for c in range(3):
-                t.setItem(r, c, QTableWidgetItem(fmt(pt[c])))
+        t.setRowCount(len(ks))
+        for r in range(len(ks)):
+            for c in range(5):
+                if t.item(r, c) is None:
+                    it = QTableWidgetItem("")
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    t.setItem(r, c, it)
+        for r, k in enumerate(ks):
+            lab = f"{r + 1}"
+            what = []
+            if k["turn"][0] or k["turn"][1]:
+                what.append("turn")
+            if abs(k["pull"] - 1.0) > 1e-9:
+                what.append("pull")
+            if k["hold"] == "lock":
+                what.append("lock")
+            if k["roll"] is not None:
+                what.append("roll")
+            if info is not None and r < len(info[1]["kn"]):
+                lab = f"{r + 1}  (link {int(info[1]['kn'][r]) + 1})"
+            vals = [lab, ", ".join(what) if what else "auto", "", "", ""]
+            if info is not None and r < len(info[1]["counts"]):
+                lay, lim = info[1], info[2]
+                vals[2] = str(int(lay["counts"][r]))
+                vals[3] = f"{lay['stretch'][r] * 100:+.1f} %"
+                vals[4] = f"{lay['bend'][r]:.1f} deg"
+            for c, v in enumerate(vals):
+                it = t.item(r, c)
+                if it is not None:
+                    it.setText(v)
+                    it.setForeground(QBrush(QColor(K.INK)))
+            if info is not None and r < len(info[1]["counts"]) and info[2] is not None:
+                b = info[1]["bend"][r]
+                col = K.BAD if b > info[2][1] else K.INK
+                t.item(r, 4).setForeground(QBrush(QColor(col)))
         t.blockSignals(False)
-        if 0 <= sel < len(pts):
-            t.selectRow(sel)
+
+    def key_selected(self):
+        """The fields under the table show the key link that is picked."""
+        r = self.tbl_path.currentRow()
+        pts = self.p["path"]["points"]
+        box = self.box_key
+        if not (0 <= r < len(pts)):
+            box.hide()
+            self.update_key_buttons()
+            return
+        ks = cc.keys_of(self.p)
+        k = ks[r]
+        info = self.key_info()
+        nl = f"  (link {int(info[1]['kn'][r]) + 1})" if info is not None and r < len(info[1]["kn"]) else ""
+        box.setTitle(f"Key {r + 1}{nl}")
+        was = self.busy
+        self.busy = True
+        for c, key in enumerate(("kx", "ky", "kz")):
+            self.ed_k[key].setText(fmt(pts[r][c]))
+        self.ed_k["kh"].setText(unitctl.num(k["turn"][0], 4))
+        self.ed_k["kt"].setText(unitctl.num(k["turn"][1], 4))
+        self.ed_k["kr"].setText("" if k["roll"] is None else unitctl.num(k["roll"], 4))
+        self.ed_k["kr"].setEnabled(k["hold"] == "lock")
+        self.ed_k["kpull"].setText(unitctl.num(k["pull"], 4))
+        self.lbl_k_unit.setText(unitctl.length_unit())
+        seg_set(self.seg_khold, k["hold"])
+        self.busy = was
+        box.show()
+        self.key_warning()
+        self.update_key_buttons()
+
+    def key_warning(self):
+        """Under the fields of a key link: when the links beside it start further out of line than any two links can bend."""
+        r = self.tbl_path.currentRow()
+        info = self.key_info()
+        txt = ""
+        if info is not None and info[2] is not None and 0 <= r < len(self.p["path"]["points"]):
+            lay, (lo, hi) = info[1], info[2]
+            near = [lay["bend"][i] for i in (r - 1, r) if 0 <= i < len(lay["bend"])]
+            if near and max(near) > hi:
+                txt = (f"Starts too sharp: the links here start {max(near):.0f} deg out of line from one to the next, and these links bend {lo:.0f} to {hi:.0f} deg at most (it depends on which "
+                       f"way the joint bends).  The solver straightens it unless the key link is locked.")
+        self.lbl_kwarn.setText(txt)
+
+    def update_key_buttons(self):
+        r = self.tbl_path.currentRow()
+        have = 0 <= r < len(self.p["path"]["points"])
+        self.btn_key_auto.setEnabled(have and cc.key_is_set(cc.keys_of(self.p)[r]))
 
     def fill_link(self):
         L, N = self.p["link"], self.p["count"]
         i = self.cmb_style.findData(L.get("style", "standard"))
+        for k in range(self.cmb_style.count()):
+            self.cmb_style.setItemText(k, cs.STYLES[self.cmb_style.itemData(k)][0])
         self.cmb_style.setCurrentIndex(max(i, 0))
         self.ed_wire.setText(fmt(L.get("wire", 5.0)))
-        self.lbl_wire_unit.setText(unitctl.length_unit())
-        for key, ed in (("inner_len", self.ed_inner_len), ("inner_wid", self.ed_inner_wid)):
+        u = unitctl.length_unit()
+        for lab in (self.lbl_wire_unit, self.lbl_len_unit, self.lbl_wid_unit):
+            lab.setText(u)
+        for key, ed in (("len", self.ed_len), ("wid", self.ed_wid)):
             v = str(L.get(key, "")).strip()
             ed.setText(fmt(float(v)) if v else "")
         seg_set(self.seg_count, N.get("mode", "fit"))
@@ -911,9 +1077,10 @@ class ChainTab(QWidget):
         self.ed_n.setEnabled(N.get("mode") == "fixed")
         try:
             lk = cc.link_params(self.p)
-            u = unitctl.length_unit()
-            self.ed_inner_len.setPlaceholderText(f"{fmt(cs.STYLES[lk['style']][1] * lk['d'])} {u}")
-            self.ed_inner_wid.setPlaceholderText(f"{fmt(cs.STYLES[lk['style']][2] * lk['d'])} {u}")
+            self.ed_len.setPlaceholderText(f"{fmt(cs.STYLES[lk['style']][1] * lk['d'] + lk['d'])} {u}")
+            self.ed_wid.setPlaceholderText(f"{fmt(cs.STYLES[lk['style']][2] * lk['d'] + lk['d'])} {u}")
+            if lk["custom"] and i >= 0:
+                self.cmb_style.setItemText(i, f"Custom (from {cs.STYLES[lk['style']][0]})")
         except cc.ChainError:
             pass
 
@@ -996,6 +1163,9 @@ class ChainTab(QWidget):
         k = next((i for i, (_l, v) in enumerate(GRAVITY) if np.allclose(v, g)), 0)
         self.cmb_gravity.setCurrentIndex(k)
         S = self.p.get("solve", {})
+        seg_set(self.seg_orient, "free" if S.get("free") else "alt")
+        self.ed_alpha.setText(unitctl.num(S.get("alpha", 0.3), 4))
+        self.ed_alpha.setEnabled(bool(S.get("free")))
         self.ed_seconds.setText(unitctl.num(S.get("seconds", 90.0), 6))
         self.ed_steps.setText(str(int(S.get("steps", 6000))))
 
@@ -1032,13 +1202,16 @@ class ChainTab(QWidget):
         self.btn_solve.setToolTip("Let the chain hang from the path until it is at rest" if self.loader is None else "The input is still loading")
         self.btn_cancel.setEnabled(self.job is not None)
         self.btn_del_pt.setEnabled(self.tbl_path.currentRow() >= 0)
+        self.fill_key_readouts()
+        self.key_warning()
+        self.update_key_buttons()
         self.btn_del_pin.setEnabled(self.tbl_pins.currentRow() >= 0)
         self.btn_clear_pt.setEnabled(bool(self.p["path"]["points"]))
         # the path
         try:
             poly = cc.path_polyline(self.p)
             ln = cs.path_length(poly)
-            self.lbl_path.setText(f"{len(self.p['path']['points'])} points, {cc.link_count(self.p, poly)} links along {unitctl.length_text(ln, 5)}.")
+            self.lbl_path.setText(f"{len(self.p['path']['points'])} key links, {cc.link_count(self.p, poly)} links along {unitctl.length_text(ln, 5)}.")
             self.lbl_path.setStyleSheet(f"color:{K.MUTED};")
         except cc.ChainError as ex:
             self.lbl_path.setText(str(ex))
@@ -1048,9 +1221,18 @@ class ChainTab(QWidget):
             lk = cc.link_params(self.p)
             n = cc.link_count(self.p)
             u = unitctl.length_unit()
-            self.lbl_link.setText(f"Opening {fmt(lk['li'])} x {fmt(lk['wi'])} {u}, wire {fmt(lk['d'])} {u}; {n} links, about {unitctl.length_text(n * lk['li'], 4)} of chain.")
+            lt = unitctl.length_text
+            d, r = lk["d"], lk["wid"] / 2
+            self.lbl_made["opening"].setText(f"{fmt(lk['li'])} x {fmt(lk['wi'])} {u}")
+            self.lbl_made["outside"].setText(f"{fmt(lk['len'] + d)} x {fmt(lk['wid'] + d)} {u}")
+            self.lbl_made["straight"].setText(f"{fmt(lk['len'] - lk['wid'])} {u} each side")
+            self.lbl_made["radius"].setText(f"{fmt(r)} {u}, half the width")
+            self.lbl_made["pitch"].setText(f"{fmt(lk['li'])} {u}, the length of the opening")
+            self.lbl_link.setText(f"{n} links, about {lt(n * lk['li'], 4)} of chain.")
             self.err_link.setText("")
         except cc.ChainError as ex:
+            for l in self.lbl_made.values():
+                l.setText("")
             self.lbl_link.setText("")
             self.err_link.setText(str(ex))
         self.lbl_result.setText(self.result_html())
@@ -1154,23 +1336,65 @@ class ChainTab(QWidget):
         self.p["path"]["mode"] = v
         self.changed()
 
-    def path_edited(self, item):
+    def key_edited(self, key):
+        """A field of the picked key link was typed over."""
         if self.busy:
             return
-        r, c = item.row(), item.column()
+        r = self.tbl_path.currentRow()
         pts = self.p["path"]["points"]
+        if not (0 <= r < len(pts)):
+            return
+        e = self.ed_k[key]
         try:
-            pts[r][c] = round(read_len(item.text()), 6)
+            if key in ("kx", "ky", "kz"):
+                pts[r]["xyz".index(key[1])] = round(read_len(e.text()), 6)
+            elif key in ("kh", "kt"):
+                v = float(e.text().strip().replace(",", "."))
+                turn = list(cc.keys_of(self.p)[r]["turn"])
+                turn[0 if key == "kh" else 1] = v
+                if abs(turn[1]) > 89.0:
+                    raise ValueError
+                cc.set_key(self.p, r, turn=turn)
+            elif key == "kr":
+                t = e.text().strip()
+                cc.set_key(self.p, r, roll=None if not t else float(t.replace(",", ".")))
+            elif key == "kpull":
+                v = float(e.text().strip().replace(",", "."))
+                if not 0.1 <= v <= 5.0:
+                    raise ValueError
+                cc.set_key(self.p, r, pull=v)
         except ValueError:
-            self.say("A coordinate is a number.", True)
-        self.busy = True
-        item.setText(fmt(pts[r][c]))
-        self.busy = False
+            self.say({"kt": "A tilt is a number of degrees between -89 and 89.", "kpull": "A pull is a number between 0.1 and 5."}.get(key, "That is not a usable number."), True)
+        self.fill_key_readouts()
+        self.key_selected()
         self.changed()
+
+    def key_hold_picked(self, v):
+        if self.busy:
+            return
+        r = self.tbl_path.currentRow()
+        if 0 <= r < len(self.p["path"]["points"]):
+            cc.set_key(self.p, r, hold=v)
+            self.fill_key_readouts()
+            self.key_selected()
+            self.changed()
+
+    def key_auto(self):
+        r = self.tbl_path.currentRow()
+        if 0 <= r < len(self.p["path"]["points"]):
+            cc.reset_key(self.p, r)
+            self.fill_key_readouts()
+            self.key_selected()
+            self.changed()
 
     def toggle_pick_path(self):
         self.pick = "path" if self.btn_pick_path.isChecked() else None
-        self.say("Click in the view to add points along the path.  Esc when done." if self.pick else "")
+        self.say("Click in the view to add key links along the path.  Esc when done." if self.pick else "")
+        self.arm()
+
+    def toggle_pick_key(self):
+        self.pick = "key" if self.btn_pick_key.isChecked() and self.tbl_path.currentRow() >= 0 else None
+        self.say("Click in the view for the new place of the key link.  Esc when done." if self.pick else "")
         self.arm()
 
     def add_point(self):
@@ -1179,7 +1403,7 @@ class ChainTab(QWidget):
             step = cc.link_params(self.p)["li"] * 2
         except cc.ChainError:
             step = 20.0
-        pts.append([0.0, 0.0, 0.0] if not pts else [round(pts[-1][0] + step, 6), pts[-1][1], pts[-1][2]])
+        cc.add_point(self.p, [0.0, 0.0, 0.0] if not pts else [round(pts[-1][0] + step, 6), pts[-1][1], pts[-1][2]])
         self.fill_path()
         self.tbl_path.selectRow(len(pts) - 1)
         self.changed()
@@ -1187,12 +1411,12 @@ class ChainTab(QWidget):
     def remove_point(self):
         r = self.tbl_path.currentRow()
         if 0 <= r < len(self.p["path"]["points"]):
-            del self.p["path"]["points"][r]
+            cc.remove_point(self.p, r)
             self.fill_path()
             self.changed()
 
     def clear_points(self):
-        self.p["path"]["points"] = []
+        cc.clear_points(self.p)
         self.fill_path()
         self.changed()
 
@@ -1221,8 +1445,8 @@ class ChainTab(QWidget):
                 if v <= 0:
                     raise ValueError
                 L["wire"] = v
-            elif key in ("inner_len", "inner_wid"):
-                t = (self.ed_inner_len if key == "inner_len" else self.ed_inner_wid).text().strip()
+            elif key in ("len", "wid"):
+                t = (self.ed_len if key == "len" else self.ed_wid).text().strip()
                 L[key] = "" if not t else read_len(t)
             elif key == "n":
                 v = int(float(self.ed_n.text()))
@@ -1430,10 +1654,19 @@ class ChainTab(QWidget):
         """A click in the view took this point (mm)."""
         pt = [round(float(v), 3) for v in pt]
         if mode == "path":
-            self.p["path"]["points"].append(pt)
+            cc.add_point(self.p, pt)
             self.fill_path()
             self.changed()
-            self.say(f"Point {len(self.p['path']['points'])} added.")
+            self.say(f"Key link {len(self.p['path']['points'])} added.")
+        elif mode == "key":
+            r = self.tbl_path.currentRow()
+            if 0 <= r < len(self.p["path"]["points"]):
+                self.p["path"]["points"][r] = pt
+                self.pick = None
+                self.fill_path()
+                self.changed()
+                self.arm()
+                self.say(f"Key link {r + 1} moved to the picked point.")
         elif mode == "pin":
             r = self.tbl_pins.currentRow()
             if 0 <= r < len(self.p["pins"]):
@@ -1464,6 +1697,17 @@ class ChainTab(QWidget):
         self.p["gravity"] = list(GRAVITY[self.cmb_gravity.currentIndex()][1])
         self.changed()
 
+    def orient_picked(self, value):
+        if self.busy:
+            return
+        S = self.p["solve"]
+        if value == "free":
+            S["free"] = True
+        else:
+            S.pop("free", None)
+        self.fill_solve()
+        self.changed()
+
     def solve_settings_edited(self):
         if self.busy:
             return
@@ -1471,6 +1715,8 @@ class ChainTab(QWidget):
         try:
             S["seconds"] = max(float(self.ed_seconds.text().replace(",", ".")), 1.0)
             S["steps"] = max(int(float(self.ed_steps.text())), 100)
+            a = float(self.ed_alpha.text().replace(",", ".")) if self.ed_alpha.text().strip() else 0.3
+            S["alpha"] = min(max(a, 0.02), 1.0)
         except ValueError:
             self.say("The limits are numbers.", True)
         self.fill_solve()

@@ -124,19 +124,35 @@ def check_project(T):
     # the link
     lk = cc.link_params(p)
     ok(abs(lk["li"] - 3.5 * 4.0) < 1e-9 and abs(lk["wi"] - 1.5 * 4.0) < 1e-9 and "bend" not in lk, f"the standard link: opening 3.5 x 1.5 wire diameters, and no bend limit of its own ({lk})")
-    p["link"].update({"style": "long", "inner_len": "30"})
+    p["link"].update({"style": "long", "len": "34"})
     lk = cc.link_params(p)
-    ok(lk["li"] == 30.0 and lk["wi"] == 1.6 * 4.0, "a field that is filled in replaces the style's own number")
+    ok(lk["li"] == 30.0 and lk["wi"] == 1.6 * 4.0 and lk["len"] == 34.0 and lk["wid"] == 2.6 * 4.0 and lk["custom"], "a Length that is filled in replaces the style's own number: the opening is a wire less")
+    ok(not cc.link_params(cc.new_project())["custom"] and cc.link_params(cc.new_project())["len"] == 4.5 * 5.0 and cc.link_params(cc.new_project())["wid"] == 2.5 * 5.0, "the style's own Length and Width are the opening plus a wire diameter")
+    p["link"].update({"len": "", "wid": 20.0, "wire": 8.0})
+    lk = cc.link_params(p)
+    ok(lk["wid"] == 20.0 and lk["wi"] == 12.0 and lk["len"] == 6.0 * 8.0, f"a Width of 20 with a wire of 8: the opening is 12 wide ({lk['wi']})")
+    p["link"].update({"len": "", "wid": "", "wire": 4.0})
     p["link"]["bend"] = "35"
     ok("bend" not in cc.link_params(p), "a bend limit in an old project file is read and not used")
     p["link"].pop("bend")
-    p["link"]["inner_len"] = "5"
+    p["link"]["len"] = "9"
     try:
         cc.link_params(p)
-        ok(False, "an opening shorter than the wire plus its width is refused")
+        ok(False, "a Length shorter than the Width plus a wire is refused")
     except cc.ChainError as ex:
-        ok("inner length" in str(ex), f"an opening shorter than its width plus a wire is refused ({ex})")
-    p["link"].update({"style": "standard", "inner_len": ""})
+        ok("Length" in str(ex) and "Width" in str(ex), f"a Length shorter than the Width plus a wire is refused ({ex})")
+    p["link"].update({"len": "", "wid": "7"})
+    try:
+        cc.link_params(p)
+        ok(False, "a Width under two wires is refused")
+    except cc.ChainError as ex:
+        ok("two wire diameters" in str(ex), f"a Width under two wire diameters is refused ({ex})")
+    old = cc.from_json(json.dumps({"format": cc.FORMAT, "link": {"style": "long", "wire": 4, "inner_len": "30", "inner_wid": ""}}))
+    ok(old["link"].get("len") == 34.0 and old["link"].get("wid") == "" and "inner_len" not in old["link"] and cc.link_params(old)["li"] == 30.0, f"an older file with the opening is turned into Length and Width ({old['link']})")
+    legacy = cc.new_project()
+    legacy["link"].update({"style": "long", "inner_len": "30"})
+    ok(cc.link_params(legacy)["li"] == 30.0, "and a project dict made by hand with the opening still works")
+    p["link"].update({"style": "standard", "len": "", "wid": ""})
     p["link"]["style"] = "nonsense"
     try:
         cc.link_params(p)
@@ -327,6 +343,125 @@ def check_link_part(cc):
            f"{style}: the link is {bb.size.X:.1f} x {bb.size.Y:.1f} mm over the wire")
 
 
+def check_keys(cc):
+    import copy
+    from scipy.interpolate import splprep, splev
+    print("\n--- 5b. key links on the path", flush=True)
+    pts = [[-260, 0, 45], [-150, 0, -112], [0, 0, -203], [150, 0, -112], [260, 0, 45]]
+    p = cc.new_project("K")
+    p["path"] = {"mode": "spline", "points": [list(q) for q in pts]}
+    p["link"].update({"wire": 8.0, "len": 36.0, "wid": 20.0})
+    ks = cc.keys_of(p)
+    ok(len(ks) == 5 and all(not cc.key_is_set(k) for k in ks) and "keys" not in p["path"], "a path of five points has five automatic key links and keeps no list of its own")
+    q = np.array(pts, float)
+    d = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))]
+    tck, _u = splprep(q.T, u=d / d[-1], k=3, s=0)
+    old = np.array(splev(np.linspace(0, 1, 500), tck)).T
+    ok(np.allclose(cc.path_polyline(p), old, atol=1e-9), "with no key of its own the path is the same smooth curve as before")
+    h0 = cc.to_json(p)
+    ok("keys" not in json.loads(h0)["path"], "and the saved project has no list of keys")
+    sig0 = cc.inputs_of(p)
+    cc.set_key(p, 2, hold="free")
+    ok("keys" not in p["path"] and cc.inputs_of(p) == sig0, "setting a key to what it already is changes nothing (no list of keys, same inputs)")
+    dir0 = cc.key_directions(p).copy()
+    cc.set_key(p, 2, turn=[40.0, 0.0])
+    ok("keys" in p["path"] and cc.inputs_of(p) != sig0, "a turn is a key of its own, and it changes the inputs (a lock would go out of date)")
+    dir1 = cc.key_directions(p)
+    ang = math.degrees(math.acos(float(np.clip(np.dot(dir0[2], dir1[2]), -1, 1))))
+    ok(abs(ang - 40.0) < 0.5 and np.allclose(dir0[[0, 1, 3, 4]], dir1[[0, 1, 3, 4]], atol=1e-9), f"a heading of 40 turns the direction at that key by {ang:.1f} deg and no other")
+    poly = cc.path_polyline(p)
+    j = int(np.argmin(np.linalg.norm(poly - np.array(pts[2], float), axis=1)))
+    ok(np.linalg.norm(poly[j] - np.array(pts[2], float)) < 2.0 and np.linalg.norm(poly[0] - q[0]) < 1e-6 and np.linalg.norm(poly[-1] - q[-1]) < 1e-6, "the curve with a turned key still goes through every point")
+    cc.set_key(p, 2, turn=[0.0, 0.0], pull=1.5)
+    ok(cc.key_is_set(cc.keys_of(p)[2]), "a pull of its own is a key of its own")
+    cc.reset_key(p, 2)
+    ok("keys" not in p["path"] and np.allclose(cc.path_polyline(p), old, atol=1e-9), "Back to automatic: no list of keys and the old curve again")
+    cc.set_key(p, 1, turn=[10.0, 0.0])
+    cc.add_point(p, [10.0, 20.0, -150.0], index=2)
+    ks = cc.keys_of(p)
+    ok(len(ks) == 6 and ks[1]["turn"] == [10.0, 0.0] and not cc.key_is_set(ks[2]) and len(p["path"]["keys"]) == 6, "a point added between two keeps the keys with their points")
+    cc.remove_point(p, 2)
+    ok(len(cc.keys_of(p)) == 5 and cc.keys_of(p)[1]["turn"] == [10.0, 0.0] and len(p["path"]["keys"]) == 5, "and taken away again")
+    cc.remove_point(p, 1)
+    ok(len(p["path"]["points"]) == 4 and "keys" not in p["path"], "the key that had the turn goes with its point, and with nothing left set the list goes too")
+    cc.clear_points(p)
+    ok(p["path"]["points"] == [] and "keys" not in p["path"], "Clear takes all of them")
+    # layout
+    p = cc.new_project("K")
+    p["path"] = {"mode": "spline", "points": [list(q_) for q_ in pts]}
+    p["link"].update({"wire": 8.0, "len": 36.0, "wid": 20.0})
+    lk = cc.link_params(p)
+    lay = cc.path_layout(p)
+    n = lay["n"]
+    ok(n == cc.link_count(p) and len(lay["x0"]) == n and int(lay["counts"].sum()) == n - 1 and (lay["counts"] >= 1).all(), f"the layout has {n} links, the counts between the keys add up to {n - 1} ({list(map(int, lay['counts']))})")
+    ok(lay["kn"][0] == 0 and lay["kn"][-1] == n - 1 and all(np.allclose(lay["x0"][lay["kn"][i]], pts[i]) for i in range(5)), "the key links are links, and each lies on its point")
+    ok(len(lay["stretch"]) == 4 and len(lay["bend"]) == 4 and (lay["bend"] >= 0).all(), "a stretch and a bend are given for each stretch of chain")
+    lo, hi = cc.bend_limits(lk)
+    ok(8.0 < lo < hi < 60.0, f"the bend the wires allow: {lo:.1f} to {hi:.1f} deg")
+    pp = copy.deepcopy(p)
+    pp["path"]["points"] = [[0, 0, 0], [30, 0, 0], [60, 0, 0], [90, 0, 0], [120, 0, 0], [150, 0, 0]]
+    try:
+        cc.path_layout(pp, n=4)
+        ok(False, "more key links than links is refused")
+    except cc.ChainError as ex:
+        ok("key link" in str(ex), f"more key links than links is refused ('{str(ex)[:70]}')")
+    # a locked key link is a held link
+    p["path"]["keys"] = [dict(hold="free"), dict(hold="free"), dict(hold="lock", turn=[0.0, 0.0], roll=None), dict(hold="free"), dict(hold="free")]
+    held = cc.pins_mm(p, n)
+    lock = [h for h in held if h["mode"] == "lock"]
+    ok(len(lock) == 1 and lock[0]["k"] == int(lay["kn"][2]) and np.allclose(lock[0]["P"], pts[2]) and lock[0]["dir"] is not None, "a locked key link holds its link at its point, with the direction of the path")
+    p["path"]["keys"][2]["roll"] = 30.0
+    lk2 = [h for h in cc.pins_mm(p, n) if h["mode"] == "lock"][0]
+    ok(lk2["axis"] is not None and abs(np.linalg.norm(lk2["axis"]) - 1.0) < 1e-6, "a roll gives the held link the way it faces")
+    # the project file keeps the keys
+    p["path"]["keys"][1] = dict(turn=[12.0, -5.0], pull=1.3, hold="free")
+    q2 = cc.from_json(cc.to_json(p))
+    ok(cc.keys_of(q2) == cc.keys_of(p), "saved and read back the keys are the same")
+    # the solver starts where the layout puts the links
+    p3 = cc.new_project("S")
+    p3["path"] = {"mode": "spline", "points": [[-90, 0, 0], [0, 0, -30], [90, 0, 0]]}
+    p3["link"]["wire"] = 4.0
+    p3["path"]["keys"] = [dict(hold="free"), dict(hold="lock"), dict(hold="free")]
+    p3["pins"] = [{"link": "start", "hold": "pin"}, {"link": "end", "hold": "pin"}]
+    job = cc.prepare(p3)
+    ok(len(job["x0"]) == job["n"] and any(h["mode"] == "lock" for h in job["pins"]), f"a job starts from the layout ({job['n']} links) and holds the locked key link")
+    try:
+        cc.cs.hang(job["poly"], job["lk"]["d"], job["lk"]["li"], job["lk"]["wi"], 0.0, job["n"], job["pins"], [], start=job["x0"][:-1])
+        ok(False, "a start with the wrong number of links is refused")
+    except cc.cs.ChainError as ex:
+        ok("start positions" in str(ex), f"a start with the wrong number of links is refused ('{str(ex)[:60]}')")
+    res = cc.run_job(job)
+    kn = int(cc.path_layout(p3)["kn"][1])
+    ok(res["check"]["ok"] and np.linalg.norm(res["x"][kn] - [0, 0, -30]) < 3.0, f"the chain comes to rest with the key link where it was locked (off by {np.linalg.norm(res['x'][kn] - [0, 0, -30]):.2f} mm; {res['check']['problems']})")
+
+
+def check_free(cc):
+    import chain_scenes as sc
+    cs = cc.cs
+    print("\n--- 5c. the free orientation (experimental)", flush=True)
+    x = np.c_[np.linspace(0, 100, 8), np.zeros(8), np.zeros(8)]
+    A, W0, Z0 = cs.frames(x)
+    A1, W1, Z1 = cs.frames(x, rho=np.zeros(8))
+    ok(np.allclose(W0, W1) and np.allclose(Z0, Z1), "frames with no extra turn are the alternating frames")
+    A2, W2, Z2 = cs.frames(x, rho=np.full(8, 0.3))
+    ok(np.allclose((W2 * W0).sum(1), math.cos(0.3)) and np.allclose((W2 * Z2).sum(1), 0) and np.allclose(np.cross(A2, W2), Z2), "a turn of 0.3 rad about the axis keeps the frames square and turns the width by 0.3")
+    geo = cs.Geometry(3.5, 1.5, 20.0)
+    M = cs.pair_model(geo, True)
+    lo, hi, okp = M.phi_range(np.array([0.0, math.radians(10), math.radians(60)]), np.zeros(3))
+    ok(okp[0] and okp[1] and not okp[2] and 20 < lo[0] < 90 < hi[0] < 160 and (hi[1] - lo[1]) < (hi[0] - lo[0]), f"turns that clear: {lo[0]:.0f} to {hi[0]:.0f} deg straight, fewer at 10 deg of bend ({lo[1]:.0f} to {hi[1]:.0f}), none at 60")
+    ok(M.pgrid[0] < 0.5 and cs.pair_model(geo).pgrid[0] == cs.P_GRID[0], "the free table reaches further in than the usual one, which is unchanged")
+    lv = sc.run(sc.scene_level(), free=True)
+    lb = sc.run(sc.scene_level(), free=False)
+    ok(np.allclose(lv["x"], lb["x"], atol=1e-6) and lv["check"]["ok"], "a taut chain between two pins comes out the same with the free orientation")
+    br = sc.run(sc.scene_bar(), free=True)
+    ok(br["check"]["ok"], f"a chain over a bar is clean ({br['check']['problems']})")
+    hp = sc.run(sc.scene_heap(), free=True)
+    v = hp["check"]
+    ok(hp["settle"]["settled"] or hp["settle"]["residual"] < 3e-3, f"a dropped chain comes to rest ({hp['settle']['steps']} steps, residual {hp['settle']['residual']:.1e})")
+    ok(v["pitch_min"] < 0.75 and 0.0 < v["clearance"] < 1.5, f"and uses the freedom to sit part-way in: pitch {v['pitch_min']:.2f} to {v['pitch_max']:.2f} of a link length (the current solver keeps to 0.75; turns {v['turn_min']:.0f} to {v['turn_max']:.0f} deg)")
+    ok(v["clearance"] > 0.7, f"with its wires at least 0.7 wire diameters apart ({v['clearance']:.2f}; the checks say '{(v['problems'] or ['all hold'])[0][:60]}': reported, not required, as for the heap of the usual solver)")
+
+
 def check_example(T, cc):
     import asm_model as am
     print("\n--- 6. the built-in example", flush=True)
@@ -389,6 +524,8 @@ def main():
             check_input(T, cc)
             check_lock_output(T, cc)
             check_link_part(cc)
+            check_keys(cc)
+            check_free(cc)
             check_example(T, cc)
         if not no_suite:
             with mp.Pool(ncpu) as pool:
