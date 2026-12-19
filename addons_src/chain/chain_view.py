@@ -404,7 +404,8 @@ class ChainView(QWidget):
         pt, v, f = kd
         self.drag = D.KeyDrag(kind, pt, v, f, x, y, D.view_vectors(self.plotter.camera), ed.ray, ed.to_screen)
         self.last_t = 0.0
-        self.tab.say(self.drag.say() + ("  The link is now a lock." if (self.tab.drag0 or {}).get("made_lock") else ""))
+        d0 = self.tab.drag0 or {}
+        self.tab.say(self.drag.say() + ("  The link is now a lock." if d0.get("made_lock") else "  The pin stays: this turns its flat side." if d0.get("pin_turn") else ""))
         return True
 
     def drag_move(self, x, y, axis=None, force=False):

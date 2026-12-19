@@ -925,7 +925,8 @@ def solve(p, scene=None, progress=None, polish=True):
 
 
 def held_frames(p, x0, fr):
-    """The frames (A, W, Z) of the start layout with every lock turned the way it says: its direction along the chain and, when it gives one, the way its flat side faces.  The other links keep
+    """The frames (A, W, Z) of the start layout with every lock turned the way it says: its direction along the chain and, when it gives one, the way its flat side faces (a pin with a peg
+    turns only its flat side: it holds no direction).  The other links keep
     the frames the path gives them (the solver settles them around the lock), so a turned lock shows in the picture as the link that is held turned.  fr is what chain_solver.frames gave."""
     A, W, Z = (np.array(v, float) for v in fr)
     try:
@@ -933,11 +934,11 @@ def held_frames(p, x0, fr):
     except ChainError:
         return A, W, Z
     for h in held:
-        if h["mode"] != "lock" or (h["dir"] is None and h["axis"] is None):
+        if h["dir"] is None and h["axis"] is None:
             continue
         k = int(h["k"]) % len(x0)
         a = A[k]
-        if h["dir"] is not None and float(np.linalg.norm(h["dir"])) > 1e-9:
+        if h["mode"] == "lock" and h["dir"] is not None and float(np.linalg.norm(h["dir"])) > 1e-9:
             a = h["dir"] / float(np.linalg.norm(h["dir"]))
         z = h["axis"] if h["axis"] is not None else Z[k]
         for cand in (z, Z[k], W[k], np.array([0.0, 0.0, 1.0]), np.array([1.0, 0.0, 0.0])):          # the flat side must be square to the direction: the first of these that is not along it

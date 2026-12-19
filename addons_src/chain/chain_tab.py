@@ -1767,6 +1767,12 @@ class ChainTab(QWidget):
         r = self.pin_at(i, n)
         lock = r >= 0 and pins[r].get("hold") == "lock"
         d["made_lock"] = False
+        d["pin_turn"] = False
+        if kind == "rotate" and r >= 0 and not lock:                     # a pin stays a pin: a turn aims its peg, which is the way the flat side of its link faces
+            d["kind"], d["pin_turn"] = kind, True
+            self.drag0 = d
+            ax = pins[r].get("axis")
+            return d["centre"], d["dir"], np.array(ax, float) if ax else d["flat"]
         if kind == "rotate" and not lock:
             entry = self.held_entry(i, n, "lock")                        # the snapshot of begin_move was taken before this: Esc puts the pin or the free link back
             if r >= 0:
@@ -1795,9 +1801,15 @@ class ChainTab(QWidget):
             self.put_link(d, pt)
         elif 0 <= d["r"] < len(self.p["pins"]):
             pin = self.p["pins"][d["r"]]
-            pin["dir"] = [round(float(c), 5) for c in v]
-            if f is not None:
-                pin["axis"] = [round(float(c), 5) for c in f]
+            if d.get("pin_turn"):                                         # only the flat side: square to the way the link runs, whatever way it was turned to
+                a_ = np.array(d["dir"], float)
+                q = np.array(f, float) - float(np.dot(f, a_)) * a_
+                if float(np.linalg.norm(q)) > 1e-6:
+                    pin["axis"] = [round(float(c), 5) for c in q / float(np.linalg.norm(q))]
+            else:
+                pin["dir"] = [round(float(c), 5) for c in v]
+                if f is not None:
+                    pin["axis"] = [round(float(c), 5) for c in f]
         ok, why = self.move_applied()
         if not ok:
             self.restore_step(before, d)
