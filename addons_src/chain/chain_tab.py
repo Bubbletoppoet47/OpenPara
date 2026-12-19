@@ -1146,7 +1146,7 @@ class ChainTab(QWidget):
                 lk = cc.link_params(self.p)
                 lay = cc.path_layout(self.p, None, lk)
                 x0 = lay["x0"]
-                got = (lk, lay, cs.frames(x0, cs.width_ref(x0)))
+                got = (lk, lay, cc.held_frames(self.p, x0, cs.frames(x0, cs.width_ref(x0))))
             except (cc.ChainError, ValueError, IndexError):
                 got = None
             self.lay_cache = (key, got)
@@ -1754,23 +1754,34 @@ class ChainTab(QWidget):
             self.sel_link = int(np.argmin(np.linalg.norm(xs - np.array(near, float), axis=1)))
 
     def link_drag_begin(self, i, kind):
-        """A link is taken in the view.  Returns what the drag works on: (centre, direction, flat side), the flat side None unless the link is locked; None when this drag cannot start (only a lock turns)."""
+        """A link is taken in the view.  Returns what the drag works on: (centre, direction, flat side), the flat side None for a move.  A turn works on a lock: a link that is free or pinned
+        becomes a lock where it is (Esc gives it back), because a link is turned by holding both its ends in the direction it is turned to.  None when this drag cannot start."""
         n = self.n_links()
         if not (0 <= i < n):
-            return None
-        r = self.pin_at(i, n)
-        pin = self.p["pins"][r] if r >= 0 else None
-        lock = pin is not None and pin.get("hold") == "lock"
-        if kind == "rotate" and not lock:
-            self.say("Only a locked link turns: make this link a Lock first.", True)
             return None
         self.pick_link(i)
         d = self.begin_move(i)
         if d is None:
             return None
+        pins = self.p["pins"]
+        r = self.pin_at(i, n)
+        lock = r >= 0 and pins[r].get("hold") == "lock"
+        d["made_lock"] = False
+        if kind == "rotate" and not lock:
+            entry = self.held_entry(i, n, "lock")                        # the snapshot of begin_move was taken before this: Esc puts the pin or the free link back
+            if r >= 0:
+                pins[r] = entry
+            else:
+                pins.append(entry)
+            pins.sort(key=lambda q: self.link_index(q, n))
+            d["r"] = r = self.pin_at(i, n)
+            d["made_lock"] = True
+            lock = True
+            self.refill()
         d["kind"] = kind
         self.drag0 = d
         if lock:
+            pin = pins[r]
             return d["centre"], np.array(pin["dir"] if pin.get("dir") else d["dir"], float), np.array(pin["axis"], float) if pin.get("axis") else d["flat"]
         return d["centre"], d["dir"], None
 

@@ -513,6 +513,21 @@ def check_keys(cc):
     ok(worst2 < 1e-9 and abs(np.linalg.norm(cc.ht_to_dir(30, 10)) - 1) < 1e-12, f"heading and tilt give a direction and back (the same line; worst {worst2:.1e})")
     ok(cc.dir_to_ht([-1.0, 0.0, 0.0]) == (0.0, 0.0) or np.allclose(cc.dir_to_ht([-1.0, 0.0, 0.0]), (0.0, 0.0)), "a direction and its opposite are one line: the heading is folded into -90..90")
     ok(np.allclose(cc.dir_to_ht([0.0, 0.0, 1.0]), (0.0, 90.0)) and np.allclose(cc.dir_to_ht([0.0, 0.0, -1.0]), (0.0, -90.0)), "straight up and down have a tilt of 90 and -90")
+    # held_frames: a lock is drawn the way it says, the other links as the path gives them
+    pf = json.loads(json.dumps(pa))
+    pf["count"] = {"mode": "fit"}
+    lay_f = cc.path_layout(pf)
+    x0f = lay_f["x0"]
+    fr0 = cc.cs.frames(x0f, cc.cs.width_ref(x0f))
+    kf = 5
+    dtarget = np.array([0.3, 0.8, 0.5]) / np.linalg.norm([0.3, 0.8, 0.5])
+    pf["pins"] = [{"link": kf, "hold": "lock", "point": [float(v) for v in x0f[kf]], "dir": [float(v) for v in dtarget], "axis": [0.0, 0.0, 1.0], "centre": [float(v) for v in x0f[kf]]}]
+    frh = cc.held_frames(pf, x0f, fr0)
+    ok(np.allclose(frh[0][kf], dtarget, atol=1e-9) and abs(float(frh[0][kf] @ frh[2][kf])) < 1e-9 and np.allclose(np.cross(frh[0][kf], frh[1][kf]), frh[2][kf], atol=1e-9), "held_frames: a lock takes its direction, its flat side is square to it, and the frame stays right-handed")
+    others = [i for i in range(len(x0f)) if i != kf]
+    ok(all(np.allclose(frh[j][others], fr0[j][others]) for j in range(3)), "and every other link keeps the frame the path gives it")
+    pf["pins"] = [{"link": kf, "point": [float(v) for v in x0f[kf]], "axis": None, "side": "start"}]
+    ok(all(np.allclose(a_, b_) for a_, b_ in zip(cc.held_frames(pf, x0f, fr0), fr0)), "a pin does not turn its link")
 
 
 def check_free(cc):

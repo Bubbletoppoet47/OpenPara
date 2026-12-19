@@ -268,7 +268,7 @@ class ChainView(QWidget):
                 try:
                     lay = cc.path_layout(tab.p)
                     x0 = lay["x0"]
-                    fr = cs.frames(x0, cs.width_ref(x0))
+                    fr = cc.held_frames(tab.p, x0, cs.frames(x0, cs.width_ref(x0)))              # a lock is drawn turned the way it says
                     allp = cc.placements({"x": x0, "frames": fr})
                     try:
                         kn = set(cc.held_links(tab.p, len(x0)))                       # only a pin or a lock is teal
@@ -404,7 +404,7 @@ class ChainView(QWidget):
         pt, v, f = kd
         self.drag = D.KeyDrag(kind, pt, v, f, x, y, D.view_vectors(self.plotter.camera), ed.ray, ed.to_screen)
         self.last_t = 0.0
-        self.tab.say(self.drag.say())
+        self.tab.say(self.drag.say() + ("  The link is now a lock." if (self.tab.drag0 or {}).get("made_lock") else ""))
         return True
 
     def drag_move(self, x, y, axis=None, force=False):
