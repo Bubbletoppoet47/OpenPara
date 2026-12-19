@@ -196,6 +196,218 @@ tab.btn_pick_path.click()
 tab.set_step("link")
 ok(tab.pick is None and tab.view.mode is None, "leaving the step stops picking")
 
+# ------------------------------------------------------------------------------------------------------------------------------------ Path: dragging key links in the view (as components are dragged)
+import chain_drag as cd
+import chain_view as cv
+from PyQt6.QtCore import QEvent, QPointF
+from PyQt6.QtGui import QKeyEvent, QMouseEvent
+
+# the maths of a drag, with a camera of its own (no window): the assembly's moves and turns for a centre, a direction and a flat side
+cam_pos = np.array([300.0, -700.0, 400.0])
+cam_d = cd.unit(np.array([0.0, 0.0, 0.0]) - cam_pos)
+cam_right = cd.unit(np.cross(cam_d, [0.0, 0.0, 1.0]))
+cam_up = np.cross(cam_right, cam_d)
+FOCAL = 900.0
+
+
+def to_screen(P):
+    P = np.atleast_2d(np.asarray(P, float)) - cam_pos
+    z = P @ cam_d
+    return np.column_stack([500 + FOCAL * (P @ cam_right) / z, 400 + FOCAL * (P @ cam_up) / z])
+
+
+def ray(x, y):
+    d = cd.unit(cam_d * FOCAL + cam_right * (x - 500) + cam_up * (y - 400))
+    return cam_pos.copy(), d
+
+
+pt0, v0, f0 = np.array([-150.0, 0.0, -112.0]), cd.unit(np.array([1.0, 0.0, -0.3])), None
+sx, sy = to_screen(pt0)[0]
+kd = cd.KeyDrag("move", pt0, v0, f0, sx, sy, (cam_d, cam_right, cam_up), ray, to_screen)
+pt1, v1, _f1 = kd.step(sx + 40, sy - 25, None)
+ok(np.allclose(to_screen(pt1)[0], [sx + 40, sy - 25], atol=1e-6) and abs(float((pt1 - pt0) @ cam_d)) < 1e-6 and np.allclose(v1, v0), "a free move slides in the plane across the view and the key link follows the mouse on the screen")
+pt2, _v2, _f2 = kd.step(sx + 40, sy - 25, 0)
+ok(np.allclose(pt2, pt1), "pressing X does not move it: the lock starts where the mouse is")
+pt3, _v3, _f3 = kd.step(sx + 75, sy - 25, 0)
+ok(np.allclose(pt3[1:], pt1[1:]) and abs(pt3[0] - pt1[0]) > 1.0, f"holding X: the move then slides along X only ({np.round(pt3 - pt1, 3)})")
+want = cd.along_axis(pt1, np.eye(3)[0], *ray(sx + 75, sy - 25)) - cd.along_axis(pt1, np.eye(3)[0], *ray(sx + 40, sy - 25))
+ok(abs((pt3[0] - pt1[0]) - want) < 1e-6, "by the amount the assembly's own along_axis gives")
+pt4, _v4, _f4 = kd.step(sx + 75, sy - 25, None)
+ok(np.allclose(pt4, pt3), "letting go of X: the drag is free again from where it is, without a jump")
+kr = cd.KeyDrag("rotate", pt0, v0, np.array([0.0, 1.0, 0.0]), sx + 80, sy, (cam_d, cam_right, cam_up), ray, to_screen)
+_p, vz0, _fz0 = kr.step(sx + 80, sy + 60, 2)
+ok(np.allclose(vz0, v0), "pressing Z does not turn it")
+_p, vz, fz = kr.step(sx + 20, sy + 60, 2)
+c0 = to_screen(pt0)[0]
+s0, s1 = np.array([sx + 80, sy + 60]) - c0, np.array([sx + 20, sy + 60]) - c0
+want = np.degrees(np.arctan2(s0[0] * s1[1] - s0[1] * s1[0], s0 @ s1))
+yaw = np.degrees(np.arctan2(vz[1], vz[0]) - np.arctan2(v0[1], v0[0]))
+yaw = (yaw + 180) % 360 - 180
+ok(abs(vz[2] - v0[2]) < 1e-9 and abs(yaw - want) < 1e-6 and abs(want) > 5, f"holding Z: a rotation turns the direction about the vertical by the angle the mouse goes round the key link on the screen ({yaw:.1f} deg, want {want:.1f}), keeping its slope")
+ok(abs(float(fz @ vz)) < 1e-9 and abs(float(fz[2])) < 1e-9, "and the flat side turns with it")
+_p, vf0, _ff0 = kr.step(sx + 100, sy + 30, None)
+_p, vf, _ff = kr.step(sx + 130, sy + 10, None)
+ok(abs(float(np.linalg.norm(vf)) - 1.0) < 1e-9 and np.allclose(vf0, vz) and not np.allclose(vf, vz), "a free rotation turns it by the mouse movement, from where it is")
+ok(kd.say().startswith("Move ") and kr.say().startswith("Rotate "), f"the status text is the assembly's ('{kd.say()}', '{kr.say()}')")
+
+# the tab: a drag works on the picked key link and is cancelled with Esc
+tab.set_step("path")
+tab.p["path"] = {"mode": "spline", "points": [[-260, 0, 45], [-150, 0, -112], [0, 0, -203], [150, 0, -112], [260, 0, 45]]}
+tab.p["link"].update({"wire": 8.0, "len": 36.0, "wid": 20.0})
+tab.ghost = None
+tab.fill_all()
+tab.tbl_path.selectRow(1)
+settle()
+before_pts = json.loads(json.dumps(tab.p["path"]["points"]))
+got = tab.key_drag_begin(1, "rotate")
+ok(got is not None and np.allclose(got[0], [-150, 0, -112]) and abs(np.linalg.norm(got[1]) - 1) < 1e-9 and got[2] is None, "a drag takes the key link's centre and direction (no flat side: it is not locked)")
+ok(tab.ghost is not None and len(tab.ghost) > 10, "and keeps the path as it was, to draw it dashed")
+tab.key_drag_apply(got[0], cd.rotation([0, 0, 1], np.radians(30)) @ got[1], None)
+ok(abs(tab.p["path"]["keys"][1]["turn"][0] - 30.0) < 1e-3 and abs(tab.p["path"]["keys"][1]["turn"][1]) < 1e-3, f"turned 30 degrees about the vertical: a Heading of 30 ({tab.p['path']['keys'][1]['turn']})")
+ok(abs(float(field(tab, "kh").text()) - 30.0) < 1e-3, "the Heading field shows it")
+tab.key_drag_end(commit=False)
+ok(tab.p["path"]["points"] == before_pts and "keys" not in tab.p["path"] and tab.ghost is None and "cancelled" in tab.msg.text(), "Esc: the key link is as it was, with no key of its own, and the dashed path is gone")
+got = tab.key_drag_begin(1, "move")
+tab.key_drag_apply(got[0] + np.array([5.0, 0.0, 12.0]), got[1], None)
+tab.key_drag_end(commit=True)
+ok(tab.p["path"]["points"][1] == [-145.0, 0.0, -100.0] and "keys" not in tab.p["path"] and tab.ghost is not None, "a move changes the place only (the direction stays the curve's own) and the dashed path stays")
+ok(field(tab, "kx").text() in ("-145", "-145.0"), "the X field shows it")
+tab.tbl_path.selectRow(2)
+settle()
+ok(tab.ghost is None, "picking another key link forgets the dashed path")
+tab.p["path"]["points"][1] = [-150, 0, -112]
+tab.p["path"]["mode"] = "line"
+tab.tbl_path.selectRow(1)
+ok(tab.key_drag_begin(1, "rotate") is None and "no direction" in tab.msg.text(), "a straight-line path has no direction to turn: a rotation does not start")
+tab.p["path"]["mode"] = "spline"
+seg_click(tab.seg_khold, "lock")
+got = tab.key_drag_begin(1, "rotate")
+ok(got[2] is not None and abs(float(got[2] @ got[1])) < 1e-9, "a locked key link also gets its flat side")
+tab.key_drag_apply(got[0], cd.rotation([1, 0, 0], np.radians(35)) @ got[1], cd.rotation([1, 0, 0], np.radians(35)) @ got[2])
+k1 = tab.p["path"]["keys"][1]
+ok(abs(k1["turn"][1]) > 1.0 and k1["roll"] is not None, f"turned about X: a tilt and a roll of its own ({k1['turn']}, {k1['roll']})")
+tab.key_drag_end(commit=False)
+tab.key_auto()
+ok("keys" not in tab.p["path"], "cancelled and back to automatic")
+
+# the view: the key link under the pixel, and the real mouse hook
+view = tab.view
+ed = view.ed()
+ok(ed is not None, "the view has what turns pixels into rays")
+view.plotter.camera.position = (300.0, -700.0, 400.0)
+view.plotter.camera.focal_point = (0.0, 0.0, -80.0)
+view.plotter.camera.up = (0.0, 0.0, 1.0)
+tab.set_step("path")
+tab.tbl_path.selectRow(1)
+settle()
+pts_now = np.array(tab.p["path"]["points"], float)
+scr = ed.to_screen(pts_now)
+ok(view.key_at(*scr[2]) == 2 and view.key_at(*(scr[2] + [3, -4])) == 2, "key_at finds the key link whose centre is under the pixel (or a few pixels off)")
+ok(view.key_at(scr[2][0] + 400, scr[2][1] + 400) is None, "and none far from any")
+view.mode = "path"
+ok(not view.can_drag(), "a drag waits while a click is being waited for")
+view.mode = None
+tab.set_step("input")
+ok(not view.can_drag(), "and outside the Path step")
+tab.set_step("path")
+tab.tbl_path.selectRow(1)
+ok(view.can_drag(), "on the Path step with nothing armed it drags")
+
+
+def mouse(kind, wx, wy, btn, buttons):
+    return QMouseEvent(kind, QPointF(wx, wy), Qt.MouseButton(btn) if btn else Qt.MouseButton.NoButton, buttons, Qt.KeyboardModifier.NoModifier)
+
+
+def to_widget(obj, px, py):
+    r = obj.devicePixelRatioF()
+    return px / r, obj.height() - 1 - py / r
+
+
+hook, pw = view.drag_hook, view.plotter
+L, R = Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton
+kx0, ky0 = scr[1]
+p_before = list(tab.p["path"]["points"][1])
+wx, wy = to_widget(pw, kx0, ky0)
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, wx, wy, L, L))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 2, wy, 0, L))
+ok(view.drag is None, "a press that has not moved far is not a drag yet")
+took = hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 30, wy - 20, 0, L))
+ok(view.drag is not None and view.drag.kind == "move" and took is True and "Move freely" in tab.msg.text(), f"a left-drag on a key link starts a move and takes the mouse ('{tab.msg.text()}')")
+hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 60, wy - 40, 0, L))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, wx + 60, wy - 40, L, Qt.MouseButton.NoButton))
+p_after = tab.p["path"]["points"][1]
+ok(view.drag is None and p_after != p_before and np.allclose(ed.to_screen(p_after)[0], [kx0 + 60, ky0 + 40], atol=3.0), f"let go: the key link is where the mouse took it ({p_before} -> {p_after})")
+ok(tab.ghost is not None and tab.drag0 is None, "the path before stays dashed and the drag is over")
+hook.eventFilter(pw, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_X, Qt.KeyboardModifier.NoModifier))
+kx1, ky1 = ed.to_screen(p_after)[0]
+wx, wy = to_widget(pw, kx1, ky1)
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, wx, wy, L, L))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 40, wy, 0, L))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 80, wy - 10, 0, L))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, wx + 80, wy - 10, L, Qt.MouseButton.NoButton))
+p_x = tab.p["path"]["points"][1]
+ok(p_x[1] == p_after[1] and p_x[2] == p_after[2] and p_x[0] != p_after[0], f"with X held the move slides along X only ({p_after} -> {p_x})")
+hook.eventFilter(pw, QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_X, Qt.KeyboardModifier.NoModifier))
+ok(hook.held == [], "and the lock goes when the key does")
+kx2, ky2 = ed.to_screen(p_x)[0]
+wx, wy = to_widget(pw, kx2, ky2)
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, wx, wy, R, R))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 30, wy, 0, R))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 70, wy + 25, 0, R))
+ok(view.drag is not None and view.drag.kind == "rotate" and "Rotate freely" in tab.msg.text(), "a right-drag on a key link rotates it")
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, wx + 70, wy + 25, R, Qt.MouseButton.NoButton))
+k1 = tab.p["path"]["keys"][1]
+ok(abs(k1["turn"][0]) > 1.0 or abs(k1["turn"][1]) > 1.0, f"and the key link gets a turn of its own ({k1['turn']})")
+before_cancel = json.loads(json.dumps(tab.p["path"]))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, wx, wy, L, L))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, wx + 40, wy + 10, 0, L))
+hook.eventFilter(pw, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, wx + 40, wy + 10, L, Qt.MouseButton.NoButton))
+ok(view.drag is None and tab.p["path"] == before_cancel, "Esc during a drag puts the key link back")
+far = to_widget(pw, scr[2][0] + 300, scr[2][1] + 300)
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, far[0], far[1], L, L))
+took = hook.eventFilter(pw, mouse(QEvent.Type.MouseMove, far[0] + 30, far[1], 0, L))
+ok(view.drag is None and took is False, "a drag that starts away from every key link is left to the view")
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, far[0] + 30, far[1], L, Qt.MouseButton.NoButton))
+wx, wy = to_widget(pw, *ed.to_screen(tab.p["path"]["points"][3])[0])
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonPress, wx, wy, L, L))
+hook.eventFilter(pw, mouse(QEvent.Type.MouseButtonRelease, wx, wy, L, Qt.MouseButton.NoButton))
+ok(tab.tbl_path.currentRow() == 3, "a plain click on a key link picks it in the table")
+tab.btn_tool_rotate.click()
+ok(view.tool == "rotate" and tab.btn_tool_rotate.isChecked() and not tab.btn_tool_move.isChecked(), "Drag to rotate: the left button rotates")
+tab.btn_tool_move.click()
+ok(view.tool == "move" and tab.btn_tool_move.isChecked() and not tab.btn_tool_rotate.isChecked(), "Drag to move: it moves again (one tool at a time)")
+tab.btn_tool_move.click()
+ok(view.tool is None, "neither: left moves, right rotates")
+ok(hook.kind_for(L) == "move" and hook.kind_for(R) == "rotate", "as in the assembly")
+
+# what the view draws: the dashed path before, the red links, the key link's direction
+dp = cv.dashed_poly(np.array([[0, 0, 0], [100, 0, 0]], float), 10.0, 5.0)
+ok(dp is not None and dp.n_cells >= 6 and abs(float(np.ptp(dp.points[:, 0])) - 100.0) < 11.0, f"the dashed line is cut into dashes ({dp.n_cells} of them)")
+ok(cv.dashed_poly(np.zeros((2, 3)), 10, 5) is None, "and a path with no length has none")
+tab.p["path"] = {"mode": "spline", "points": [[-260, 0, 45], [-150, 0, -112], [0, 0, -203], [150, 0, -112], [260, 0, 45]]}
+tab.ghost = None
+tab.fill_all()
+tab.tbl_path.selectRow(1)
+lay = cc.path_layout(tab.p)
+hi = cc.bend_limits(cc.link_params(tab.p))[1]
+ok(not (cc.joint_bends(lay["x0"]) > hi).any(), "an automatic path bends no link too much")
+cc.set_key(tab.p, 1, turn=[82.0, 0.0])
+lay = cc.path_layout(tab.p)
+bad_links = np.nonzero(cc.joint_bends(lay["x0"]) > hi)[0]
+ok(len(bad_links) >= 1, f"a key link turned 82 degrees makes links that bend more than any two can ({list(bad_links)}), and the view draws those red")
+tab.ghost = np.array(cc.path_polyline(tab.p))
+tab.fill_all()
+tab.refresh_view()
+settle()
+ok(tab.last_view_error is None, f"the view draws the dashed path, the red links and the key link's direction ({str(tab.last_view_error)[-200:]})")
+cc.reset_key(tab.p, 1)
+tab.ghost = None
+tab.p["link"] = {"style": "standard", "wire": 5.0, "len": "", "wid": ""}
+tab.fill_all()
+tab.clear_points()
+tab.set_step("path")
+
 # ------------------------------------------------------------------------------------------------------------------------------------ Link
 tab.p["path"] = {"mode": "line", "points": [[-90, 0, 0], [90, 0, 0]]}
 tab.fill_all()

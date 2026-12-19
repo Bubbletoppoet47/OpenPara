@@ -127,6 +127,8 @@ class ChainTab(QWidget):
         self.host = host
         self.path = None
         self.p = cc.new_project("Chain")
+        self.ghost = None                                       # the path before the last change of a key link (dashed in the view)
+        self.drag0 = None                                       # what a drag of a key link in the view works on (key_drag_begin)
         self.scene = None
         self.loader = None                                       # the LoadJob of the input that is being loaded (None when nothing is loading)
         self.gen = 0                                             # counts the loads: an answer of an older load is not used
@@ -294,7 +296,7 @@ class ChainTab(QWidget):
         pg.form.addRow("Through the key links", self.seg_mode)
         self.tbl_path = self.table(["Key", "Set", "Links to next", "Stretch", "Bend"], 150)
         self.tbl_path.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.tbl_path.itemSelectionChanged.connect(self.key_selected)
+        self.tbl_path.itemSelectionChanged.connect(self.key_row_changed)
         pg.form.addRow(self.tbl_path)
         self.btn_pick_path = self.button("Add key links in the view", self.toggle_pick_path, "Click in the view to add a key link on the surface under the cursor (or on the floor); Esc stops.")
         self.btn_pick_path.setCheckable(True)
@@ -304,6 +306,10 @@ class ChainTab(QWidget):
         self.btn_pick_key = self.button("Move in the view", self.toggle_pick_key, "Click in the view for the new place of the picked key link (on the surface under the cursor, or on the floor); Esc stops.")
         self.btn_pick_key.setCheckable(True)
         self.btn_key_auto = self.button("Back to automatic", self.key_auto, "The picked key link takes the direction the curve gives it again, with no pull, roll or hold of its own")
+        self.btn_tool_move = self.button("Drag to move", lambda: self.drag_tool("move"), "A left-drag in the view moves the key link under the cursor, as Move Component does (a right-drag rotates it)")
+        self.btn_tool_rotate = self.button("Drag to rotate", lambda: self.drag_tool("rotate"), "A left-drag in the view rotates the key link under the cursor, as Rotate Component does")
+        for b_ in (self.btn_tool_move, self.btn_tool_rotate):
+            b_.setCheckable(True)
         r1 = QHBoxLayout()
         r1.addWidget(self.btn_pick_path)
         r1.addStretch(1)
@@ -346,11 +352,20 @@ class ChainTab(QWidget):
         self.lbl_kwarn.setWordWrap(True)
         self.lbl_kwarn.setStyleSheet(f"color:{K.BAD};")
         kf.addRow(self.lbl_kwarn)
+        lbl_drag = QLabel("In the view, left-drag the key link to move it and right-drag to rotate it; hold X, Y or Z to keep to that axis, Esc to cancel.  The dashed line is the path before.")
+        lbl_drag.setWordWrap(True)
+        lbl_drag.setStyleSheet(f"color:{K.MUTED};")
+        kf.addRow(lbl_drag)
         kb = QHBoxLayout()
         kb.addWidget(self.btn_pick_key)
         kb.addWidget(self.btn_key_auto)
         kb.addStretch(1)
         kf.addRow(kb)
+        kt = QHBoxLayout()
+        kt.addWidget(self.btn_tool_move)
+        kt.addWidget(self.btn_tool_rotate)
+        kt.addStretch(1)
+        kf.addRow(kt)
         pg.form.addRow(self.box_key)
         self.lbl_path = QLabel("")
         self.lbl_path.setWordWrap(True)
@@ -574,6 +589,7 @@ class ChainTab(QWidget):
             self.say("That folder already holds a chain: it is open.")
             return
         self.p = cc.new_project(os.path.splitext(os.path.basename(path.rstrip("/\\")))[0] or "Chain")
+        self.ghost = None                                       # the path before the last change of a key link (dashed in the view)
         self.reset_state()
         cc.save(self.p, path)
         self.path = path
@@ -617,6 +633,7 @@ class ChainTab(QWidget):
         folder = os.path.dirname(path) if path.lower().endswith("project.json") else path
         try:
             self.p = cc.load(folder)
+            self.ghost = None                                       # the path before the last change of a key link (dashed in the view)
         except (cc.ChainError, OSError, ValueError) as ex:
             QMessageBox.warning(self, "Open chain", f"The chain could not be opened: {ex}")
             return
@@ -633,6 +650,7 @@ class ChainTab(QWidget):
                 return False
         keep = self.p.get("name") if self.path else None
         self.p = cc.example_project()
+        self.ghost = None                                       # the path before the last change of a key link (dashed in the view)
         if keep:
             self.p["name"] = keep
         self.reset_state()
@@ -878,6 +896,7 @@ class ChainTab(QWidget):
             return
         if key != self.step:
             self.pick = None
+            self.ghost = None
         self.step = key
         self.ribbon.select(key, emit=False)
         self.stack.show_key(key)
@@ -1345,6 +1364,8 @@ class ChainTab(QWidget):
         if not (0 <= r < len(pts)):
             return
         e = self.ed_k[key]
+        if key != "kr":
+            self.key_snapshot()
         try:
             if key in ("kx", "ky", "kz"):
                 pts[r]["xyz".index(key[1])] = round(read_len(e.text()), 6)
@@ -1369,6 +1390,98 @@ class ChainTab(QWidget):
         self.key_selected()
         self.changed()
 
+    # ------------------------------------------------------------------ the arrows and rings in the view
+    def key_row_changed(self):
+        """Another key link was picked in the table: its fields, and its handles in the view; the dashed path before belongs to the one that was picked."""
+        self.ghost = None
+        self.key_selected()
+        if not self.busy:
+            self.refresh_view(fit=False)
+
+    def key_snapshot(self):
+        """Keep the path as it is (the view draws it dashed) until another key link is picked: the first change of a key link calls this, the later ones find it kept."""
+        if self.ghost is None:
+            try:
+                self.ghost = np.array(cc.path_polyline(self.p), float)
+            except cc.ChainError:
+                pass
+
+    def drag_tool(self, which):
+        """The Drag to move / Drag to rotate buttons: what the left mouse button does in the view (neither: it moves, and the right button rotates, as in the assembly)."""
+        on = self.btn_tool_move.isChecked() if which == "move" else self.btn_tool_rotate.isChecked()
+        self.view.tool = which if on else None
+        self.btn_tool_move.setChecked(self.view.tool == "move")
+        self.btn_tool_rotate.setChecked(self.view.tool == "rotate")
+        self.say({"move": "Drag to move: drag a key link in the view (Esc to stop).", "rotate": "Drag to rotate: drag a key link in the view (Esc to stop)."}.get(self.view.tool, ""))
+
+    def pick_key(self, i):
+        """A key link was clicked in the view: it is the one picked in the table."""
+        if 0 <= i < self.tbl_path.rowCount():
+            self.tbl_path.selectRow(i)
+
+    def key_drag_begin(self, i, kind):
+        """A key link is taken in the view.  Returns what the drag works on: (centre, direction, flat side), the flat side None unless the key link is locked; None when this drag cannot start
+        (a rotation of a key link that has no direction yet)."""
+        pts = self.p["path"]["points"]
+        if not (0 <= i < len(pts)):
+            return None
+        if self.tbl_path.currentRow() != i:
+            self.tbl_path.selectRow(i)
+        k = cc.keys_of(self.p)[i]
+        try:
+            dirs = cc.key_directions(self.p)
+            v = dirs[i] if len(dirs) == len(pts) and float(np.linalg.norm(dirs[i])) > 0.5 else None
+        except cc.ChainError:
+            v = None
+        if kind == "rotate" and (v is None or cc.auto_direction(self.p, i) is None):
+            self.say("This key link has no direction to turn: it needs a second key link, and a path that is not made of straight pieces.", True)
+            return None
+        had = self.ghost is not None
+        self.key_snapshot()
+        self.drag0 = {"r": i, "kind": kind, "points": json.loads(json.dumps(self.p["path"]["points"])), "keys": json.loads(json.dumps(self.p["path"].get("keys"))), "roll": k["roll"],
+                      "v": None if v is None else np.array(v, float), "ghost_new": not had}
+        f = cc.flat_axis(v, k["roll"] or 0.0) if (v is not None and k["hold"] == "lock") else None
+        return np.array(pts[i], float), (np.array([1.0, 0.0, 0.0]) if v is None else np.array(v, float)), f
+
+    def key_drag_apply(self, pt, v, f):
+        """The key link being dragged is at pt, runs in direction v and faces f (chain_drag.KeyDrag.cur): the project follows."""
+        d = getattr(self, "drag0", None)
+        if d is None or d["r"] >= len(self.p["path"]["points"]):
+            return
+        r = d["r"]
+        self.p["path"]["points"][r] = [round(float(c), 3) for c in pt]
+        if d["kind"] == "rotate" and d["v"] is not None:
+            tn = cc.turn_for(self.p, r, v)
+            if tn is not None:
+                cc.set_key(self.p, r, turn=tn)
+                if f is not None:
+                    v2 = cc.key_directions(self.p)[r]
+                    roll = round(cc.roll_for(v2, f), 3)
+                    if d["roll"] is not None or abs(roll) > 0.5:
+                        cc.set_key(self.p, r, roll=roll)
+            else:
+                self.say("A straight-line path has no direction to turn: a key link only moves.", True)
+        self.fill_key_readouts()
+        self.key_selected()
+        self.changed()
+
+    def key_drag_end(self, commit=True):
+        """The drag is over.  Not committed (Esc): the key link goes back to where it was."""
+        d, self.drag0 = getattr(self, "drag0", None), None
+        if d is not None and not commit:
+            self.p["path"]["points"] = d["points"]
+            if d["keys"] is None:
+                self.p["path"].pop("keys", None)
+            else:
+                self.p["path"]["keys"] = d["keys"]
+            if d["ghost_new"]:
+                self.ghost = None
+            self.fill_key_readouts()
+            self.key_selected()
+            self.changed()
+            self.say("Drag cancelled.")
+        self.refresh_view(fit=False)
+
     def key_hold_picked(self, v):
         if self.busy:
             return
@@ -1382,6 +1495,7 @@ class ChainTab(QWidget):
     def key_auto(self):
         r = self.tbl_path.currentRow()
         if 0 <= r < len(self.p["path"]["points"]):
+            self.key_snapshot()
             cc.reset_key(self.p, r)
             self.fill_key_readouts()
             self.key_selected()
@@ -1403,6 +1517,7 @@ class ChainTab(QWidget):
             step = cc.link_params(self.p)["li"] * 2
         except cc.ChainError:
             step = 20.0
+        self.ghost = None
         cc.add_point(self.p, [0.0, 0.0, 0.0] if not pts else [round(pts[-1][0] + step, 6), pts[-1][1], pts[-1][2]])
         self.fill_path()
         self.tbl_path.selectRow(len(pts) - 1)
@@ -1411,11 +1526,13 @@ class ChainTab(QWidget):
     def remove_point(self):
         r = self.tbl_path.currentRow()
         if 0 <= r < len(self.p["path"]["points"]):
+            self.ghost = None
             cc.remove_point(self.p, r)
             self.fill_path()
             self.changed()
 
     def clear_points(self):
+        self.ghost = None
         cc.clear_points(self.p)
         self.fill_path()
         self.changed()
@@ -1654,6 +1771,7 @@ class ChainTab(QWidget):
         """A click in the view took this point (mm)."""
         pt = [round(float(v), 3) for v in pt]
         if mode == "path":
+            self.ghost = None
             cc.add_point(self.p, pt)
             self.fill_path()
             self.changed()
@@ -1661,6 +1779,7 @@ class ChainTab(QWidget):
         elif mode == "key":
             r = self.tbl_path.currentRow()
             if 0 <= r < len(self.p["path"]["points"]):
+                self.key_snapshot()
                 self.p["path"]["points"][r] = pt
                 self.pick = None
                 self.fill_path()

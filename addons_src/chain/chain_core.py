@@ -605,6 +605,17 @@ def path_layout(p, poly=None, lk=None, n=None):
     return {"poly": poly, "key_arc": arc[idx], "kn": kn, "counts": counts, "x0": x0, "stretch": stretch, "bend": np.array(bend), "n": int(n)}
 
 
+def joint_bends(x):
+    """(n,) the bend at each link of a chain whose link centres are x, in degrees: the angle between the chord that comes into the link and the one that leaves it (0 at the two ends).
+    The same angle the Bend column of the key table takes its largest value from."""
+    x = np.asarray(x, float)
+    out = np.zeros(len(x))
+    if len(x) > 2:
+        ch = cs.unit(np.diff(x, axis=0))
+        out[1:-1] = np.degrees(np.arccos(np.clip((ch[1:] * ch[:-1]).sum(1), -1, 1)))
+    return out
+
+
 def bend_limits(lk):
     """(lo, hi) degrees: the bend between two neighbouring links the wires always allow, and the most they ever allow (it depends on which way the joint bends), for the link of lk with
     its neighbour turned 90 degrees (chain_solver.PairModel; the table of a new link takes a second or two, then it is kept)."""
@@ -657,12 +668,7 @@ def pins_mm(p, n=None):
             pt, dr = np.array(p["path"]["points"][i], float), dirs[i]
             ax = None
             if k["roll"] is not None:                                             # the flat side of the link faces the way the roll says, from the side of the path that is up
-                up = np.array([0.0, 0.0, 1.0]) if abs(dr[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
-                w = np.cross(dr, np.cross(up, dr))
-                w = w / max(np.linalg.norm(w), 1e-12)
-                z = np.cross(dr, w)
-                r = math.radians(k["roll"])
-                ax = z * math.cos(r) - w * math.sin(r)
+                ax = flat_axis(dr, k["roll"])
             out.append({"k": int(lay["kn"][i]), "mode": "lock", "side": 1, "P": pt, "axis": ax, "dir": dr})
     seen = {}
     for h in out:
@@ -672,6 +678,57 @@ def pins_mm(p, n=None):
                 raise ChainError(f"link {k + 1} is held twice: one pin or lock on a link")
             seen[k] = True
     return out
+
+
+def _roll_basis(dr):
+    """(w, z): two unit vectors across the direction dr; w is the side of the path that is up (the way 'up' leans across dr), z = dr x w.  A roll of 0 puts the flat side along z."""
+    up = np.array([0.0, 0.0, 1.0]) if abs(dr[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+    w = np.cross(dr, np.cross(up, dr))
+    w = w / max(np.linalg.norm(w), 1e-12)
+    return w, np.cross(dr, w)
+
+
+def flat_axis(dr, roll):
+    """The unit vector the flat side of a link faces, for a link running in direction dr turned by `roll` degrees about it (right-handed about dr, from the side of the path that is up)."""
+    w, z = _roll_basis(np.asarray(dr, float))
+    r = math.radians(roll)
+    return z * math.cos(r) - w * math.sin(r)
+
+
+def roll_for(dr, ax):
+    """The roll (degrees, -180 to 180) that makes the flat side of a link running in direction dr face ax: the other way round from flat_axis."""
+    w, z = _roll_basis(np.asarray(dr, float))
+    ax = np.asarray(ax, float)
+    return math.degrees(math.atan2(-float(ax @ w), float(ax @ z)))
+
+
+def auto_direction(p, i):
+    """The unit direction the curve gives key link i by itself (no turn of its own), or None where a key link has no direction to turn (a straight-line path, fewer than two points)."""
+    pts = np.array(p["path"]["points"], float).reshape(-1, 3)
+    keep = [0] + [j for j in range(1, len(pts)) if np.linalg.norm(pts[j] - pts[j - 1]) > 1e-6]
+    if i not in keep or len(keep) < 2 or p["path"].get("mode", "spline") == "line":
+        return None
+    _u, D = _tangents(pts[keep])
+    a = D[keep.index(i)]
+    n = float(np.linalg.norm(a))
+    return None if n < 1e-12 else a / n
+
+
+def turn_for(p, i, v):
+    """[heading, tilt] in degrees that make key link i leave in the direction v (the inverse of the turn of key_directions): the heading is how far v is turned about the vertical from the
+    automatic direction, the tilt how far it is up from it.  None when the key link has no direction to turn."""
+    a = auto_direction(p, i)
+    if a is None:
+        return None
+    v = np.asarray(v, float)
+    v = v / max(float(np.linalg.norm(v)), 1e-12)
+    el = lambda u: math.degrees(math.asin(max(-1.0, min(1.0, float(u[2])))))                 # noqa: E731
+    cur = keys_of(p)[i]["turn"][0]
+    if math.hypot(v[0], v[1]) < 1e-6 or math.hypot(a[0], a[1]) < 1e-6:                        # straight up or down: the heading does not mean anything
+        h = cur
+    else:
+        h = (math.degrees(math.atan2(v[1], v[0]) - math.atan2(a[1], a[0])) + 180.0) % 360.0 - 180.0
+    return [round(h, 4), round(max(-89.0, min(89.0, el(v) - el(a))), 4)]
 
 
 def suggest_lock(p, k, res=None):

@@ -433,6 +433,33 @@ def check_keys(cc):
     res = cc.run_job(job)
     kn = int(cc.path_layout(p3)["kn"][1])
     ok(res["check"]["ok"] and np.linalg.norm(res["x"][kn] - [0, 0, -30]) < 3.0, f"the chain comes to rest with the key link where it was locked (off by {np.linalg.norm(res['x'][kn] - [0, 0, -30]):.2f} mm; {res['check']['problems']})")
+    # what a drag of a key link in the view needs (chain_drag.py): the turn that gives a direction, the roll that gives a flat side, the bend of each link
+    pk = cc.new_project("D")
+    pk["path"] = {"mode": "spline", "points": [[-90, 0, 0], [-30, 20, -30], [30, -10, -40], [90, 0, 0]]}
+    rng = np.random.default_rng(3)
+    worst = 0.0
+    for i in range(4):
+        for _ in range(60):
+            h, t = rng.uniform(-80, 80), rng.uniform(-45, 45)
+            cc.set_key(pk, i, turn=[h, t])
+            h2, t2 = cc.turn_for(pk, i, cc.key_directions(pk)[i])
+            worst = max(worst, abs((h2 - h + 180.0) % 360.0 - 180.0), abs(t2 - t))
+        cc.reset_key(pk, i)
+    ok(worst < 0.01, f"turn_for is the inverse of the turn of key_directions: a direction gives back its Heading and Tilt (worst {worst:.4f} deg over 240 turns)")
+    ok(all(np.allclose(cc.auto_direction(pk, i), cc.key_directions(pk)[i]) for i in range(4)), "auto_direction is the direction with no turn of its own")
+    pl = cc.new_project("L")
+    pl["path"] = {"mode": "line", "points": [[0, 0, 0], [100, 0, 0], [100, 50, 0]]}
+    ok(cc.auto_direction(pl, 1) is None and cc.turn_for(pl, 1, [1, 0, 0]) is None, "a straight-line path has no direction to turn")
+    dr = cc._heading_tilt(np.array([1.0, 0.2, 0.1]) / np.linalg.norm([1.0, 0.2, 0.1]), 25.0, -10.0)
+    ok(all(abs(cc.roll_for(dr, cc.flat_axis(dr, r)) - r) < 1e-6 and abs(float(cc.flat_axis(dr, r) @ dr)) < 1e-9 for r in (0.0, 30.0, -120.0, 170.0)), "roll_for is the inverse of flat_axis, and the flat side is across the direction")
+    pq = copy.deepcopy(pk)
+    cc.set_key(pq, 1, hold="lock", roll=45.0)
+    lock0 = [h for h in cc.pins_mm(pq, cc.link_count(pq)) if h["mode"] == "lock"][0]
+    ok(np.allclose(lock0["axis"], cc.flat_axis(cc.key_directions(pq)[1], 45.0)), "flat_axis is what a locked key link's roll means (the flat side pins_mm holds)")
+    bb = cc.joint_bends(np.array([[0, 0, 0], [1, 0, 0], [2, 1, 0], [2, 2, 0.0]]))
+    ok(np.allclose(bb, [0, 45, 45, 0]), f"joint_bends: the angle between the chord into a link and the one out of it, 0 at the ends ({bb})")
+    lay_k = cc.path_layout(pk)
+    ok(abs(float(cc.joint_bends(lay_k["x0"]).max()) - float(lay_k["bend"].max())) < 1e-9, "and it is what the Bend column takes its largest value from")
 
 
 def check_free(cc):
