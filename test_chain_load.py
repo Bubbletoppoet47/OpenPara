@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.join(HERE, "tools"))
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 os.environ.setdefault("OPARA_NO_UPDATE", "1")
 os.environ.pop("OPARA_CHAIN_SYNC_LOAD", None)
+os.environ["OPARA_CHAIN_NO_TIMER"] = "1"
 
 import numpy as np
 from PyQt6.QtWidgets import QApplication, QMessageBox
@@ -166,13 +167,15 @@ hb.setInterval(10)
 hb.timeout.connect(beat)
 hb.start()
 tab.p["source"] = cc.source_from_text(text_big, "Perforated plate", "assembly")
+tab.p["path"] = {"mode": "line", "points": [[-90, 0, 40], [90, 0, 40]]}
 t = time.time()
 tab.load_scene()
 T_CALL = time.time() - t
 ok(tab.loader is not None and tab.scene is None, f"loading starts and the call comes back at once ({T_CALL * 1000:.0f} ms, loading on its own takes {T_SYNC:.2f} s)")
 ok(T_CALL < 0.5 * T_SYNC and T_CALL < 1.0, "this window's thread was not the one that loaded")
 ok("loading" in tab.lbl_input.text().lower(), f"the window says so ('{tab.lbl_input.text()}')")
-ok(not tab.btn_solve.isEnabled(), "Solve waits for it")
+tab.sync_sim()
+ok(tab.sim is None and not tab.btn_settle.isEnabled() and not tab.btn_lock.isEnabled(), "the live chain waits for it (a chain started before the plate is there would fall through it)")
 last[0] = time.time()
 ok(tab.wait_input(), "wait_input() waits until it is there")
 hb.stop()
@@ -180,7 +183,7 @@ gap = max(beats) if beats else 0.0
 print(f"     (the window's longest pause while the input loaded: {gap * 1000:.0f} ms; {len(beats)} beats)", flush=True)
 ok(tab.scene is not None and tab.loader is None and len(tab.scene.bodies) == 1, "the input is there")
 ok(tab.scene.bodies[0].mesh()[0].shape == sync.bodies[0].mesh()[0].shape and np.allclose(tab.scene.bounds()[1], sync.bounds()[1]), "and it is what loading it on one thread gives")
-ok("1 part" in tab.lbl_input.text() and tab.btn_solve.isEnabled(), f"the window says what it has now ('{tab.lbl_input.text()}'), and Solve is on")
+ok("1 part" in tab.lbl_input.text() and tab.sim is not None and tab.btn_settle.isEnabled(), f"the window says what it has now ('{tab.lbl_input.text()}'), and the live chain starts over it")
 ok(tab.lst_bodies.count() == 1 and tab.lst_bodies.isEnabled(), "the part is listed")
 t = time.time()
 tab.load_scene()
@@ -244,14 +247,17 @@ settle(50)
 cc.load_scene = real_load
 ok(tab.scene is not None and len(tab.scene.bodies) == 1 and tab.loader is None, "a thread that fails: the input is loaded on the window's thread, and the window works")
 
-# ------------------------------------------------------------------------------------------------------------------------------------ 7. solving waits for the input; closing waits for the thread
+# ------------------------------------------------------------------------------------------------------------------------------------ 7. the live chain waits for the input; closing waits for the thread
 cc.clear_cache()
 ex = cc.example_project()
 tab.p = ex
 tab.reset_state()
 tab.load_scene()
-job = tab.make_job()
-ok(job is not None and tab.scene is not None and len(tab.scene.bodies) == 3 and job["obs"], "a job asked for while the input loads waits for it, and has the input's bodies as obstacles")
+tab.sync_sim()
+ok(tab.loader is not None and tab.sim is None, "the live chain is not started while the input loads")
+tab.wait_input()
+tab.sync_sim()
+ok(tab.sim is not None and tab.scene is not None and len(tab.scene.bodies) == 3, "and when the input is there it starts, with the input's three bodies to touch")
 
 cc.clear_cache()
 tab.p["source"] = cc.source_from_text(text_big, "Perforated plate", "assembly")

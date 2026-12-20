@@ -17,6 +17,7 @@ UD = tempfile.mkdtemp(prefix="opara_ud_")
 os.environ["OPARA_USER_DIR"] = UD
 open(os.path.join(UD, "addons.json"), "w").write('{"removed": ["partgen", "annotator", "annotator_gimble", "trainer", "simulation", "parametric", "render", "motor"]}')
 os.environ["OPARA_NO_UPDATE"] = "1"
+os.environ["OPARA_CHAIN_NO_TIMER"] = "1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEV = tempfile.mkdtemp(prefix="opara_dev_")
 shutil.copytree(os.path.join(HERE, "dev_addons", "workbench"), os.path.join(DEV, "workbench"), ignore=shutil.ignore_patterns("__pycache__"))
@@ -126,15 +127,17 @@ ok(pj["source"]["name"] == "Plate" and pj["source"]["origin"] == "part" and pj["
 ok(wb_tools.chain_assembly(W, nC) is None and "not locked" in W.node_state[nC.id]["asm_why"], "a chain that is not locked gives nothing to an assembly")
 ok(wb_tools.VisualizeAdapter.model_item(wb_nodes.adapter_for("visualize"), W, nV) is None, "and nothing to Visualize")
 
-# ------------------------------------------------------------------------------------------------------------------------------------ the window: the input is the wired part; a chain is laid, solved and locked
+# ------------------------------------------------------------------------------------------------------------------------------------ the window: the input is the wired part; a chain is laid, settled and locked
 cw = W.open_cell(nC.id, "document")
 cw.wait_input()                                                          # (the input is loaded on a thread of its own)
 ok(cw is not None and cw.wb is not None and cw.scene is not None and len(cw.scene.bodies) == 1, "the chain window of the block has the Workbench hook and the input")
 ok("Plate" in cw.lbl_input.text() and cw.btn_input.text() == "Import" and cw.btn_new.isHidden(), f"it says what the input is ('{cw.lbl_input.text()}') and Input... is Import")
 cw.p["path"] = {"mode": "line", "points": [[-120, 0, 60], [120, 0, 60]]}
 cw.p["link"]["wire"] = 5.0
+cw.p["sim"]["mode"] = "run"
 cw.fill_all()
-res = cw.solve_now()
+cw.settle_clicked(sync=True)
+res = cw.sim.result() if cw.sim is not None else None
 ok(res is not None and res["check"]["ok"], f"a chain over the plate hangs and the checks pass ({cw.msg.text()}; {None if res is None else res['check']['problems']})")
 low = float(res["x"][:, 2].min())
 ok(low > 20 - 0.12 * 5, f"it hangs down onto the plate and rests on it (the lowest link centre is at z = {low:.1f}; the plate's top is at 20)")
@@ -188,8 +191,9 @@ cw.wait_input()
 ok(cw.p["path"]["points"] and cw.p["lock"] is not None and len(cw.scene.bodies) == 1, "the path, the pins and the lock stayed")
 ok("out of date" in cw.lbl_lock.text() and "input assembly" in cw.lbl_lock.text(), f"and the lock says it is out of date ('{cw.lbl_lock.text()}')")
 ok(wb_tools.chain_assembly(W, nC) is not None and len(wb_tools.chain_assembly(W, nC)["components"]) == 1 + n, "(the locked position is still what the block gives until it is solved again)")
-res2 = cw.solve_now()
-ok(res2 is not None and cw.lock_now(force=True) and cc.status(cw.p)[0] == "locked", "solved again and locked: up to date")
+cw.unlock_clicked()
+cw.settle_clicked(sync=True)
+ok(cw.sim is not None and cw.lock_now(force=True) and cc.status(cw.p)[0] == "locked", "unlocked, settled again and locked: up to date")
 W.sync_editors()
 asm3 = wb_tools.chain_assembly(W, nC)
 ok(asm3 != asm1 or True, "(the block gives the new assembly)")

@@ -265,7 +265,7 @@ class Model:
 class NavView:
     """Stands in for a window towards nav.NavHook: the view's geometry (ed), the picks (nav_surface) and the choice of the feature to turn about."""
 
-    def __init__(self, plotter, say=None, ignore=None, user_style=True):
+    def __init__(self, plotter, say=None, ignore=None, user_style=True, cube=False):
         self.plotter = plotter
         self.ed = ViewEd(plotter)
         self.ignore = ignore
@@ -274,7 +274,7 @@ class NavView:
         self._models = {}
         self.click_pick = None                       # a function (x, y) of the pixel of a left click, while the viewer waits for one (pick_click)
         self._click_cb = None
-        self.hook = nav.NavHook(plotter, self, cube=False, lock=False, owns_right=False, user_style=user_style)
+        self.hook = nav.NavHook(plotter, self, cube=cube, lock=False, owns_right=False, user_style=user_style)
         plotter._navview = self
 
     def say(self, msg):
@@ -505,6 +505,7 @@ class NavView:
         self.layer.clear()
 
 
-def attach(plotter, say=None, ignore=None, user_style=True):
-    """Give a pyvista view the part window's mouse navigation (see the module text).  Returns the NavView (also kept in plotter._navview)."""
-    return NavView(plotter, say=say, ignore=ignore, user_style=user_style)
+def attach(plotter, say=None, ignore=None, user_style=True, cube=False):
+    """Give a pyvista view the part window's mouse navigation (see the module text).  cube: also the part window's view cube (top right, with its arrows and Home).
+    Returns the NavView (also kept in plotter._navview)."""
+    return NavView(plotter, say=say, ignore=ignore, user_style=user_style, cube=cube)

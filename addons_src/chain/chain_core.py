@@ -52,7 +52,7 @@ def new_project(name="Chain"):
             "count": {"mode": "fit", "n": 30},
             "pins": [{"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}],
             "contacts": {"assembly": True, "ignore": [], "floor": {"on": False, "z": 0.0}, "friction": 0.5},
-            "gravity": [0.0, 0.0, -1.0], "solve": {"steps": 6000, "seconds": 90.0}, "lock": None, "output": {"chain_only": False}}
+            "gravity": [0.0, 0.0, -1.0], "solve": {"steps": 6000, "seconds": 90.0}, "sim": {"mode": "float", "g": 1.0, "damping": 1.5}, "lock": None, "output": {"chain_only": False}}
 
 
 def to_json(p):
@@ -873,11 +873,13 @@ def status(p):
     """("none" | "locked" | "stale", text): whether the chain is locked, and when it is, whether what it was solved from has changed since."""
     lk = p.get("lock")
     if not lk:
-        return "none", "Not locked: solve the chain, then lock it."
+        return "none", "Not locked: lock it when it looks right."
     now = inputs_of(p)
     changed = [WHAT[k] for k in now if lk.get("inputs", {}).get(k, "") != now[k]]
     if changed:
-        return "stale", "Locked, but out of date: " + ", ".join(changed) + " changed since it was solved."
+        return "stale", "Locked, but out of date: " + ", ".join(changed) + " changed since it was locked."
+    if lk.get("settled") is False:
+        return "locked", f"Locked while still moving ({float(lk.get('speed', 0.0)):.1f} mm/s)."
     return "locked", f"Locked: {lk['count']} links in place."
 
 

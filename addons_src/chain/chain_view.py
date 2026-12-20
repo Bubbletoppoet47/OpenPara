@@ -1,8 +1,10 @@
 """chain_view.py - the 3D view of the Chain Generator: the input assembly (faded so that the chain is easy to see), the rough path with its control points, the pins, the floor and the links.
 
-The links drawn are the ones the window has: the result of the last Solve, or the locked ones.  A click in the view while a pick is armed (a path point, a pin point) takes the point on the
-surface of the input that is under the cursor, or, where there is none, on the floor plane (or the plane z = 0).  Nothing in this file knows about solving: the window (chain_tab.py) decides what to
-do with a click."""
+The links drawn are the ones the window has: the live chain (moving as the physics moves it), the locked ones, or - when the physics is not there - the links where the path starts them.  The
+live links are not made again for each step: their meshes are made once (draw) and each step only moves their points (update_live).  The view takes the part window's mouse - middle drag turns,
+Ctrl + middle pans, Shift + middle zooms, the wheel zooms toward the cursor - and its view cube; F (the main window's Zoom to Fit) fits the model.  Left- and right-drag work on the links, as
+in the assembly (KeyDragHook).  A click in the view while a pick is armed (a path point) takes the point on the surface of the input that is under the cursor, or, where there is none, on the
+floor plane (or the plane z = 0).  Nothing in this file decides what a click does: the window (chain_tab.py) does."""
 import math
 import time
 
@@ -37,9 +39,10 @@ LOCKPIN_COL = (0.0, 0.54, 0.48)                       # a locked link: teal (a p
 FLOOR_COL = (0.60, 0.80, 0.62)
 FADE = 0.35
 SETTINGS_KEYS = (("input", "The input assembly", "1", "Draws the assembly the chain touches"), ("fade", "Fade the input", "1", "Draws the input faded so that the chain is easier to see"),
-                 ("path", "The path and its points", "1", "The line you laid and its points"), ("start", "Links on the path", "1", "Draws the links where the solver starts them, until the chain is solved"),
+                 ("path", "The path and its points", "1", "The line you laid and its points"), ("links", "The links", "1", "Draws the links of the chain"),
                  ("pins", "Pins", "1", "Where the chain is held"),
                  ("floor", "The floor", "1", "The plane the chain rests on, when it is on"))
+HALO = 1.12                                           # the picked link's halo: the link, this much larger
 
 
 def to_poly(V, F):
@@ -75,6 +78,65 @@ def dashed_poly(P, on, off, per=6):
     return m
 
 
+_TEMPLATES = {}
+
+
+def template(lk):
+    """(V0, F0, N0) of the link part as the window draws it: the vertices, the triangles and the unit normal of each vertex, centred at the origin (x along the link, y across, z its normal)."""
+    key = (round(float(lk["d"]), 6), round(float(lk["li"]), 6), round(float(lk["wi"]), 6), bool(lk["stud"]))
+    t = _TEMPLATES.get(key)
+    if t is None:
+        V0, F0 = cc.link_triangles(lk["d"], lk["li"], lk["wi"], lk["stud"])
+        m = to_poly(V0, F0).compute_normals(cell_normals=False, point_normals=True, split_vertices=False, inplace=False)
+        t = (np.asarray(V0, float), np.asarray(F0, np.int64), np.asarray(m.point_data["Normals"], float))
+        if len(_TEMPLATES) > 8:
+            _TEMPLATES.clear()
+        _TEMPLATES[key] = t
+    return t
+
+
+def mats_of(Q):
+    """(n, 3, 3) rotation matrices of quaternions (x, y, z, w): R[:, :, 0] is the direction of a link, R[:, :, 2] its normal."""
+    Q = np.asarray(Q, float).reshape(-1, 4)
+    Q = Q / np.maximum(np.linalg.norm(Q, axis=1), 1e-12)[:, None]
+    x, y, z, w = Q.T
+    R = np.empty((len(Q), 3, 3))
+    R[:, 0, 0], R[:, 0, 1], R[:, 0, 2] = 1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)
+    R[:, 1, 0], R[:, 1, 1], R[:, 1, 2] = 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)
+    R[:, 2, 0], R[:, 2, 1], R[:, 2, 2] = 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)
+    return R
+
+
+def group_points(tpl, R, X, idx, scale=1.0):
+    V0, _F0, N0 = tpl
+    V = (np.einsum("nij,mj->nmi", R[idx], V0 * scale) + X[idx][:, None, :]).reshape(-1, 3)
+    N = np.einsum("nij,mj->nmi", R[idx], N0).reshape(-1, 3)
+    return V, N
+
+
+def group_mesh(tpl, R, X, idx, scale=1.0):
+    """(mesh, normals array) of the links `idx` merged into one mesh whose point normals are the links' own (so that moving the points needs no new normals to be computed)."""
+    from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy
+    F0 = tpl[1]
+    V, N = group_points(tpl, R, X, idx, scale)
+    F = (F0[None, :, :] + (np.arange(len(idx)) * len(tpl[0]))[:, None, None]).reshape(-1, 3)
+    m = to_poly(V, F)
+    arr = numpy_to_vtk(np.ascontiguousarray(N), deep=True)
+    arr.SetName("Normals")
+    m.GetPointData().SetNormals(arr)
+    return m, vtk_to_numpy(m.GetPointData().GetNormals())
+
+
+def move_group(tpl, g, R, X):
+    V, N = group_points(tpl, R, X, g["idx"], g["scale"])
+    m = g["mesh"]
+    m.points[:] = V
+    g["nrm"][:] = N
+    m.GetPoints().Modified()
+    m.GetPointData().GetNormals().Modified()
+    m.Modified()
+
+
 class ChainView(QWidget):
     """A pyvista view with the Show bar over it; if the view cannot start, a label says so."""
 
@@ -87,6 +149,10 @@ class ChainView(QWidget):
         self.fit_bounds = None
         self.drag = None                                     # a drag of a link that is going on (chain_drag.KeyDrag)
         self.drag_hook = None
+        self.live = None                                     # the meshes of the links that update_live moves (see build_links)
+        self.dots = None                                     # (mesh, actor) of the red dots of the pins
+        self.shadow_items = []
+        self.last_t = 0.0
         qs = paths.qsettings()
         self.vis = {k: qs.value("chain_show_" + k, d) in ("1", 1, True, "true") for k, _l, d, _t in SETTINGS_KEYS}
         lay = QVBoxLayout(self)
@@ -108,19 +174,11 @@ class ChainView(QWidget):
             self.hook = viewpick.ClickHook(self.plotter, self.on_click)
             if navview is not None:
                 try:
-                    self.navview = navview.attach(self.plotter)               # installed last: it sees the mouse first
+                    self.navview = navview.attach(self.plotter, cube=True)    # installed last: it sees the mouse first.  The cube is the part window's (top right, with its arrows and Home)
                     self.nav = self.navview.hook
                 except Exception:                                            # noqa: BLE001
                     self.navview = self.nav = None
             self.drag_hook = KeyDragHook(self)                                # installed after the others: it sees the mouse first, as the assembly's drag hook does
-            row = QHBoxLayout()
-            row.setContentsMargins(4, 2, 4, 2)
-            for text, which in (("Iso", "iso"), ("Top", "xy"), ("Front", "xz"), ("Side", "yz"), ("Fit", "fit")):
-                b = QPushButton(text)
-                b.clicked.connect(lambda _c=False, w=which: self.set_view(w))
-                row.addWidget(b)
-            row.addStretch(1)
-            lay.addLayout(row)
         except Exception as ex:                                              # noqa: BLE001
             lay.addWidget(QLabel(f"The 3D view could not start: {ex}"))
 
@@ -179,12 +237,17 @@ class ChainView(QWidget):
             pass
 
     def fit_view(self):
+        """The model (the input, the path and the links) fills the view from the direction it looks now: the same fit as the part and assembly windows' Zoom to Fit (F)."""
         b = self.fit_bounds
         if b is not None:
-            self.plotter.reset_camera(bounds=b)
-            self.plotter.camera.zoom(1.2)
+            view3d.fit_box(self.plotter, (b[0], b[2], b[4]), (b[1], b[3], b[5]), 1.25)
         else:
             self.plotter.reset_camera()
+
+    def zoom_fit(self):
+        if self.plotter is not None:
+            self.fit_view()
+            self.plotter.render()
 
     # ------------------------------------------------------------------ drawing
     @view3d.one_draw                                         # drawn once at the end, not after every piece (AUD-2)
@@ -237,85 +300,19 @@ class ChainView(QWidget):
                     pass
                 import pyvista as pv
                 pl.add_mesh(pv.PolyData(pts), color=PATH_COL, point_size=11, render_points_as_spheres=True, pickable=False, reset_camera=False)
+            self.dots = None
             if self.vis["pins"]:
-                try:
-                    held = cc.pins_mm(tab.p)
-                except cc.ChainError:
-                    held = []
-                import pyvista as pv
-                pp = [h["P"] for h in held if h["mode"] == "pin"]
-                if pp:
-                    pl.add_mesh(pv.PolyData(np.array(pp)), color=PIN_COL, point_size=15, render_points_as_spheres=True, pickable=False, reset_camera=False)
-                lp = [h["P"] for h in held if h["mode"] == "lock"]
-                if lp:
-                    pl.add_mesh(pv.PolyData(np.array(lp)), color=LOCKPIN_COL, point_size=15, render_points_as_spheres=True, pickable=False, reset_camera=False)
-                    try:
-                        reach = 1.5 * cc.link_params(tab.p)["li"]
-                    except cc.ChainError:
-                        reach = 30.0
-                    for h in held:
-                        if h["mode"] == "lock" and h["dir"] is not None:
-                            D = h["dir"] / max(float(np.linalg.norm(h["dir"])), 1e-12)
-                            pl.add_mesh(line_poly(np.array([h["P"] - D * reach, h["P"] + D * reach])), color=LOCKPIN_COL, line_width=4, pickable=False, reset_camera=False)
+                self.draw_pins(pl, tab)
             fl = tab.p["contacts"].get("floor", {})
             if self.vis["floor"] and fl.get("on"):
                 import pyvista as pv
                 c = np.mean([(b[0::2] + b[1::2]) / 2 for b in allb], axis=0) if allb else np.zeros(3)
                 pl.add_mesh(pv.Plane(center=(c[0], c[1], float(fl.get("z", 0.0))), direction=(0, 0, 1), i_size=size * 1.6, j_size=size * 1.6), color=FLOOR_COL, opacity=0.35,
                             pickable=False, reset_camera=False)
-            links = tab.shown_links()
-            if not links and self.vis.get("start") and len(pts) >= 2:                  # nothing solved yet: the links where the solver will start them, the held ones in teal
-                try:
-                    lay = cc.path_layout(tab.p)
-                    x0 = lay["x0"]
-                    fr = cc.held_frames(tab.p, x0, cs.frames(x0, cs.width_ref(x0)))              # a lock is drawn turned the way it says
-                    allp = cc.placements({"x": x0, "frames": fr})
-                    try:
-                        kn = set(cc.held_links(tab.p, len(x0)))                       # only a pin or a lock is teal
-                    except cc.ChainError:
-                        kn = set()
-                    bad = set()
-                    try:
-                        hi = cc.bend_limits(cc.link_params(tab.p))[1]
-                        bad = set(int(i) for i in np.nonzero(cc.joint_bends(x0) > hi + 1e-6)[0])      # links where the path bends more than any two links can
-                    except Exception:                                            # noqa: BLE001
-                        pass
-                    groups = (([l for i, l in enumerate(allp) if i not in kn and i not in bad], START_COL), ([l for i, l in enumerate(allp) if i in kn and i not in bad], KEY_COL),
-                              ([l for i, l in enumerate(allp) if i in bad], BAD_COL))
-                    for pick, col in groups:
-                        if not pick:
-                            continue
-                        V, F = cc.chain_mesh(tab.p, pick)
-                        if len(F):
-                            m = to_poly(V, F)
-                            try:
-                                m = m.compute_normals(cell_normals=False, point_normals=True, split_vertices=False, inplace=False)
-                            except Exception:                                    # noqa: BLE001
-                                pass
-                            pl.add_mesh(m, color=col, smooth_shading=True, pickable=False, reset_camera=False, ambient=0.3, diffuse=0.8, specular=0.4, specular_power=30)
-                            shadow.append((m, None))
-                    sl = getattr(tab, "sel_link", None)
-                    if sl is not None and 0 <= sl < len(allp):                                  # the picked link: a halo a little larger than the link
-                        V, F = cc.chain_mesh(tab.p, [allp[sl]])
-                        if len(F):
-                            m = to_poly(V, F)
-                            c0 = np.array(allp[sl]["pos"], float)
-                            m = m.translate(-c0, inplace=False).scale(1.12, inplace=False).translate(c0, inplace=False)
-                            pl.add_mesh(m, color=SEL_COL, opacity=0.5, smooth_shading=True, pickable=False, reset_camera=False)
-                except cc.ChainError:
-                    pass
-            if links:
-                V, F = cc.chain_mesh(tab.p, links)
-                if len(F):
-                    m = to_poly(V, F)
-                    try:
-                        m = m.compute_normals(cell_normals=False, point_normals=True, split_vertices=False, inplace=False)
-                    except Exception:                                        # noqa: BLE001
-                        pass
-                    pl.add_mesh(m, color=LOCK_COL if tab.shown_locked() else LIVE_COL, smooth_shading=True, pickable=False, reset_camera=False, ambient=0.3, diffuse=0.8, specular=0.45,
-                                specular_power=30)
-                    allb.append(np.array(m.bounds, float))
-                    shadow.append((m, None))
+            self.live = None
+            got = tab.poses() if self.vis["links"] else None
+            if got is not None:
+                self.build_links(pl, tab, got[0], got[1], got[2], shadow, allb)
             if self.vis["path"] and tab.step == "chain":
                 self.draw_drag_axis(pl, tab)
             self.fit_bounds = None
@@ -328,6 +325,7 @@ class ChainView(QWidget):
                     self.shadow.update(shadow)
                 except Exception:                                            # noqa: BLE001
                     pass
+            self.shadow_items = shadow
             if fit or cam is None:
                 self.set_view("iso")
                 self.fit_view()
@@ -337,6 +335,90 @@ class ChainView(QWidget):
         except Exception:                                                    # noqa: BLE001
             import traceback
             tab.last_view_error = traceback.format_exc()
+
+    # ------------------------------------------------------------------ the links
+    def build_links(self, pl, tab, X, Q, kind, shadow, allb):
+        """The links as meshes that update_live moves: one mesh for the free links, one for the held ones (teal), and a halo round the picked one.  A locked chain is grey."""
+        try:
+            lk = cc.link_params(tab.p)
+        except cc.ChainError:
+            return
+        tpl = template(lk)
+        n = len(X)
+        R = mats_of(Q)
+        try:
+            held = {int(k) % n for k in cc.held_links(tab.p, n)}
+        except cc.ChainError:
+            held = set()
+        free = np.array([i for i in range(n) if i not in held], int)
+        keys = np.array(sorted(held), int)
+        base = {"live": LIVE_COL, "start": START_COL, "locked": LOCK_COL}[kind]
+        groups = []
+        for idx, col in ((free, base), (keys, LOCK_COL if kind == "locked" else KEY_COL)):
+            if not len(idx):
+                continue
+            m, nrm = group_mesh(tpl, R, X, idx)
+            a = pl.add_mesh(m, color=col, smooth_shading=True, pickable=False, reset_camera=False, ambient=0.3, diffuse=0.8, specular=0.45, specular_power=30)
+            groups.append({"idx": idx, "mesh": m, "nrm": nrm, "scale": 1.0, "actor": a})
+            shadow.append((m, None))
+            allb.append(np.array(m.bounds, float))
+        sl = getattr(tab, "sel_link", None)
+        if sl is not None and 0 <= sl < n:                                    # the picked link: a halo a little larger than the link
+            idx = np.array([sl], int)
+            m, nrm = group_mesh(tpl, R, X, idx, HALO)
+            a = pl.add_mesh(m, color=SEL_COL, opacity=0.5, smooth_shading=True, pickable=False, reset_camera=False)
+            groups.append({"idx": idx, "mesh": m, "nrm": nrm, "scale": HALO, "actor": a})
+        self.live = {"tpl": tpl, "n": n, "groups": groups}
+
+    def update_live(self, X, Q):
+        """The links have moved: their meshes take the new poses (the points are written in place, so nothing is made again) and the view is drawn."""
+        lv = self.live
+        if lv is None or self.plotter is None or len(X) != lv["n"]:
+            return
+        try:
+            R = mats_of(Q)
+            for g in lv["groups"]:
+                move_group(lv["tpl"], g, R, X)
+            self.update_pins()
+            self.plotter.render()
+        except Exception:                                                    # noqa: BLE001
+            import traceback
+            self.tab.last_view_error = traceback.format_exc()
+
+    def refresh_shadow(self):
+        """The soft shadow under the model again (made when the chain comes to rest, not at each step)."""
+        try:
+            self.shadow.update(self.shadow_items)
+        except Exception:                                                    # noqa: BLE001
+            pass
+
+    def draw_pins(self, pl, tab):
+        """A red dot at the held end of each pin; update_pins moves them while a pin is dragged."""
+        import pyvista as pv
+        P = self.pin_points(tab)
+        if len(P):
+            m = pv.PolyData(P)
+            a = pl.add_mesh(m, color=PIN_COL, point_size=15, render_points_as_spheres=True, pickable=False, reset_camera=False)
+            self.dots = (m, a)
+
+    @staticmethod
+    def pin_points(tab):
+        try:
+            held = cc.pins_mm(tab.p)
+        except cc.ChainError:
+            held = []
+        pp = [h["P"] for h in held if h["mode"] == "pin"]
+        return np.array(pp, float).reshape(-1, 3)
+
+    def update_pins(self):
+        d = getattr(self, "dots", None)
+        if d is None:
+            return
+        P = self.pin_points(self.tab)
+        if len(P) == d[0].n_points:
+            d[0].points[:] = P
+            d[0].GetPoints().Modified()
+            d[0].Modified()
 
     # ------------------------------------------------------------------ the axis a drag is held to
     def draw_drag_axis(self, pl, tab):
@@ -358,7 +440,7 @@ class ChainView(QWidget):
         return self.navview.ed if self.navview is not None else navview.ViewEd(self.plotter)
 
     def can_drag(self):
-        return self.plotter is not None and self.ed() is not None and self.mode is None and self.tab.step == "chain" and not self.tab.shown_links()
+        return self.plotter is not None and self.ed() is not None and self.mode is None and self.tab.drag_ok()
 
     def link_at(self, x, y):
         """The index of the link whose centre is nearest to the pixel, if it lies within about half a link of it on the screen, else None."""
@@ -405,7 +487,7 @@ class ChainView(QWidget):
         self.drag = D.KeyDrag(kind, pt, v, f, x, y, D.view_vectors(self.plotter.camera), ed.ray, ed.to_screen)
         self.last_t = 0.0
         d0 = self.tab.drag0 or {}
-        self.tab.say(self.drag.say() + ("  The link is now a lock." if d0.get("made_lock") else "  The pin stays: this turns its flat side." if d0.get("pin_turn") else ""))
+        self.tab.say(self.drag.say() + ("  The link is now a lock." if d0.get("made_lock") else "  The pin stays: this turns the link about its pin." if d0.get("pin_turn") else ""))
         return True
 
     def drag_move(self, x, y, axis=None, force=False):
@@ -429,8 +511,10 @@ class ChainView(QWidget):
             return
         if commit:
             self.tab.link_drag_apply(*dr.cur)
-            self.tab.say("")
         self.tab.link_drag_end(commit)
+        if commit:
+            self.tab.say(self.tab.IDLE_HINT)
+        self.refresh_shadow()
 
     # ------------------------------------------------------------------ picking
     def ray(self, x, y):
@@ -464,7 +548,7 @@ class ChainView(QWidget):
 class KeyDragHook(QObject):
     """Dragging links in the Chain view as components are dragged in the assembly (assembly.DragHook): left-drag moves the link under the cursor, right-drag rotates it; hold X, Y or Z during
     the drag to keep to that axis (a move slides along it, a rotation turns about it) while the key is held; Esc cancels the drag.  A press that does not move is a plain click: it picks the
-    link under it.  The middle button still moves the view.  It does nothing while a click is being waited for (a new point, a new place), outside the Chain step, and while a solved chain is shown."""
+    link under it.  The middle button still moves the view.  It does nothing while a click is being waited for (a new point, a new place), outside the Chain step, and while the chain is locked."""
 
     AXIS_KEYS = {Qt.Key.Key_X: 0, Qt.Key.Key_Y: 1, Qt.Key.Key_Z: 2}
     THRESH = 4.0
@@ -531,6 +615,9 @@ class KeyDragHook(QObject):
                 return False
             if t == QEvent.Type.MouseButtonPress and ev.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
                 x, y = self.xy(obj, ev)
+                cube = getattr(v.nav, "cube", None)
+                if cube is not None and cube.hit(x, y) is not None:               # a press on the view cube is the cube's
+                    return False
                 self.press = {"btn": ev.button(), "x": x, "y": y}
                 self.on, self.cancelled, self.last = False, False, (x, y)
                 try:

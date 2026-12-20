@@ -1,13 +1,13 @@
-"""chain_tab.py - the Chain Generator window: an input assembly in the 3D view, a chain laid along a rough path, hung under gravity until it is at rest, and locked in that position.
+"""chain_tab.py - the Chain Generator window: an input assembly in the 3D view and a chain of links that is simulated live, so that it can be moved about until it looks right, and then locked.
 
-A ribbon across the top has the steps in the order they are done - Input, Chain, Solve, Output - and the step that is lit has its panel on the left.  The Chain step holds all that makes the
-chain: the link, the path with the number of links, and the held links (pins and locks).  Right: the 3D view (chain_view.py) with the input faded, the path and its points, the links, and the
-held ones in teal; a link is picked with a click and moved or turned by dragging it.  The Chain step takes clicks in the view (a point on the surface of the input, or on the floor).
-Solve runs on another thread with a progress bar and Cancel; Lock keeps the position in the project (and makes it out of date when the path, the link, the pins, the contacts, gravity or the
-input change afterwards).  The Output step saves an assembly of the input and the locked links, which is also what the Workbench block gives to the next block.
+A ribbon across the top has the steps - Input, Chain, Output - and the step that is lit has its panel on the left.  The Chain step holds all that makes the chain: the link, the path with the
+number of links (where the chain starts), the Simulation (Float keeps its shape so that it can be moved, Run lets gravity pull it down; Settle now, Lock this position, Unlock) and the held
+links (pins and locks).  Right: the 3D view (chain_view.py) with the input faded, the path, and the links moving as the physics (chain_sim.py over chain_physics.py) moves them.  A link is
+moved and turned in the view as a component is in the assembly: left-drag moves, right-drag turns, X, Y or Z held keeps to that axis.  Lock keeps the position the chain is in at that moment,
+settled or not; it is out of date when the path, the link, the pins, the contacts, gravity or the input change afterwards.  The Output step saves an assembly of the input and the locked
+links, which is also what the Workbench block gives to the next block.
 
-The engine is chain_core.py (the project, the input assembly, the output) over chain_solver.py (position based dynamics on the link centres).  Nothing here is needed to run them: the window
-has a synchronous solve_now() / lock_now() the tests use."""
+The window has a synchronous sim_step(frames) / lock_now() the tests use; nothing else is needed to run the simulation without a person."""
 import json
 import os
 import time
@@ -16,12 +16,15 @@ import numpy as np
 from PyQt6.QtCore import QEventLoop, QPointF, QRectF, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
-                             QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                             QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 import chain_core as cc
 import chain_icons
+import chain_physics as cp
+import chain_sim as sm
 import chain_solver as cs
 import chain_view as cv
+import pose_math as pm
 import ui_kit as K
 import unitctl
 
@@ -30,11 +33,9 @@ SEG_CSS = (f"QPushButton {{ padding:4px 10px; border:1px solid {K.LINE}; backgro
            f"QPushButton:hover:!checked {{ background:{K.BG}; }}")
 # the steps of the ribbon: key, name, what it is for
 STEPS = [("input", "Input", "The assembly the chain hangs in (optional), what it may touch, and the floor."),
-         ("chain", "Chain", "The link, the path it runs along and how many links it has, and the links that are held: pins and locks."),
-         ("solve", "Solve", "Let the chain hang until it is at rest, look at the checks, then lock that position."),
+         ("chain", "Chain", "The link, the path it starts along, the simulation, and the links that are held: pins and locks.  Lock the position when it looks right."),
          ("output", "Output", "The assembly of the input and the locked chain: saved as a file, or given on to the next block.")]
-GRAVITY = [("Down (-Z)", (0.0, 0.0, -1.0)), ("Up (+Z)", (0.0, 0.0, 1.0)), ("Toward -Y", (0.0, -1.0, 0.0)), ("Toward +Y", (0.0, 1.0, 0.0)), ("Toward -X", (-1.0, 0.0, 0.0)),
-           ("Toward +X", (1.0, 0.0, 0.0))]
+TICK_MS = 16                                              # the simulation is stepped about 60 times a second while the Chain is on screen
 
 
 def fmt(mm):
@@ -72,27 +73,6 @@ def seg(options, current, on_pick):
 def seg_set(w, value):
     for b in w.group.buttons():
         b.setChecked(b.property("value") == value)
-
-
-class SolveJob(QThread):
-    """The solver on a thread of its own.  progress() is called by the solver; it returns False after stop is set, which makes the solver finish at once with what it has."""
-    done = pyqtSignal(object, str)
-
-    def __init__(self, job, polish):
-        super().__init__()
-        self.job, self.polish = job, polish
-        self.it, self.total, self.stop = 0, 1, False
-
-    def progress(self, it, total):
-        self.it, self.total = it, total
-        return not self.stop
-
-    def run(self):
-        try:
-            res = cc.run_job(self.job, self.progress, self.polish)
-            self.done.emit(res, "")
-        except Exception as ex:                                              # noqa: BLE001
-            self.done.emit(None, str(ex) or ex.__class__.__name__)
 
 
 class LoadJob(QThread):
@@ -159,10 +139,20 @@ class LinkPreview(QWidget):
 
 class ChainTab(QWidget):
     KIND = "chain"
+    IDLE_HINT = "Drag to move, right-drag to turn; hold X, Y or Z to lock to an axis."          # (the assembly's words)
 
     @property
     def nav(self):
         return getattr(getattr(self, "view", None), "nav", None)
+
+    @property
+    def plotter(self):
+        """The 3D view (the main window's Zoom to Fit, F, is enabled by it)."""
+        return getattr(getattr(self, "view", None), "plotter", None)
+
+    def zoom_fit(self):
+        """Zoom to Fit (F): the input, the path and the links fill the view."""
+        self.view.zoom_fit()
 
     def __init__(self, host=None, path=None):
         super().__init__()
@@ -185,13 +175,16 @@ class ChainTab(QWidget):
         self.wb = None
         self.last_output = None
         self.last_view_error = None
-        self.result = None                                       # the last Solve (not kept in the project; the lock is)
-        self.result_sig = None
-        self.cancelled = False
-        self.job = None
+        self.sim = None                                          # the live chain (chain_sim.Session), or None: locked, nothing to lay yet, or the physics library is missing
+        self.sim_key = None                                      # what the chain was started from (path, link, count): another one starts it again
+        self.hold_key = None                                     # the held links, the contacts and gravity the live chain has been given
+        self.sim_error = ""                                      # why there is no live chain (said in the Simulation fold)
+        self.sim_start = None                                    # the links of a lock that was just undone: the live chain starts from them, once
+        self.was_settled = False
+        self.check_at = (-1, None)                               # (tick, the checks) of the live chain: made every few ticks
+        self.sim_t = 0.0                                         # the clock of the last tick
+        self.sim_n = 0                                           # ticks (the readouts are made every few)
         self.last_key = None
-        self.sig_at_start = None
-        self.t0 = 0.0
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -226,7 +219,6 @@ class ChainTab(QWidget):
             self.stack.add_page(key, pg)
         self.build_input()
         self.build_chain()
-        self.build_solve()
         self.build_output()
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -238,7 +230,7 @@ class ChainTab(QWidget):
         sp.setSizes([430, 700])
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self.escape).setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.timer = QTimer(self)
-        self.timer.setInterval(150)
+        self.timer.setInterval(TICK_MS)
         self.timer.timeout.connect(self.tick)
         unitctl.on_change(self.units_changed)
         self.destroyed.connect(lambda *a: unitctl.off_change(self.units_changed))
@@ -341,9 +333,10 @@ class ChainTab(QWidget):
         f = pg.form
         self.fold_link = K.Fold("Link", True)
         self.fold_path = K.Fold("Path", True)
+        self.fold_sim = K.Fold("Simulation", True)
         self.fold_held = K.Fold("Held links", True)
         self.fold_info = {}
-        for fd in (self.fold_link, self.fold_path, self.fold_held):
+        for fd in (self.fold_link, self.fold_path, self.fold_sim, self.fold_held):
             fd.toggled.connect(lambda _on: self.fold_titles())
             f.addRow(fd)
         # ---- the link
@@ -422,6 +415,34 @@ class ChainTab(QWidget):
         self.lbl_path.setWordWrap(True)
         self.lbl_path.setStyleSheet(f"color:{K.WARN};")
         pf.addRow(self.lbl_path)
+        # ---- the simulation
+        sf_ = self.fold_sim.form
+        self.seg_sim = seg([("float", "Float"), ("run", "Run")], "float", self.sim_mode_picked)
+        self.seg_sim.setToolTip("Float: no gravity and heavy damping, so the chain keeps its shape and can be moved about.  Run: gravity pulls the chain down and it swings until it is at rest.")
+        self.lbl_sim_status = QLabel("")
+        self.lbl_sim_status.setStyleSheet(f"color:{K.MUTED};")
+        row = QHBoxLayout()
+        row.addWidget(self.seg_sim, 1)
+        row.addWidget(self.lbl_sim_status, 1)
+        sf_.addRow("Mode", row)
+        self.ed_g = self.edit("g", "1", width=70, tip="Gravity in g (1 = Earth), pulling down (-Z) while the mode is Run")
+        self.ed_g.editingFinished.connect(self.sim_edited)
+        sf_.addRow("Gravity", self.ed_g)
+        self.ed_damp = self.edit("damping", "1.5", width=70, tip="How hard the links are slowed down: larger settles sooner and swings less")
+        self.ed_damp.editingFinished.connect(self.sim_edited)
+        sf_.addRow("Damping", self.ed_damp)
+        self.btn_settle = self.button("Settle now", self.settle_clicked, "Run with gravity at full speed until the chain stops moving")
+        self.btn_lock = self.button("Lock this position", self.lock_clicked, "Keep the links where they are now, settled or not.  They stay until you unlock.")
+        self.btn_unlock = self.button("Unlock", self.unlock_clicked, "Forget the locked position and let the chain move again from it")
+        r3 = QHBoxLayout()
+        for b_ in (self.btn_settle, self.btn_lock, self.btn_unlock):
+            r3.addWidget(b_)
+        r3.addStretch(1)
+        sf_.addRow(r3)
+        self.lbl_result = QLabel("")
+        self.lbl_result.setWordWrap(True)
+        self.lbl_result.setTextFormat(Qt.TextFormat.RichText)
+        sf_.addRow(self.lbl_result)
         # ---- the held links
         hf = self.fold_held.form
         self.tbl_pins = self.table(["Link", "Hold", "X", "Y", "Z"], 80)
@@ -437,7 +458,7 @@ class ChainTab(QWidget):
         sf.setContentsMargins(0, 0, 0, 0)
         self.box_form = sf
         self.seg_hold = seg([("free", "Free"), ("pin", "Pin"), ("lock", "Lock")], "free", self.hold_picked)
-        self.seg_hold.setToolTip("Free: the link hangs with the chain.  Pin: one end of the link is held at a point and the link swings about it.  Lock: the link is held where it is, with its direction and its flat side.")
+        self.seg_hold.setToolTip("Free: the link moves with the chain.  Pin: one end of the link is held at a point and the link swings about it.  Lock: the link is held where it is, with its direction and its flat side.")
         sf.addRow("Hold", self.seg_hold)
         self.ed_pl = []
         w = QWidget()
@@ -453,76 +474,24 @@ class ChainTab(QWidget):
         h.addStretch(1)
         sf.addRow("Place", w)
         self.row_place = w
-        self.ed_turn = {}
+        self.ed_turn = []
         w = QWidget()
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
-        for lab, key, tip in (("Heading", "h", "Which way the chain runs through the locked link, turned about the vertical (degrees, from +X)"), ("Tilt", "t", "How far that direction is tipped up (positive) or down"),
-                              ("Roll", "r", "How the flat side of the link faces, turned about the direction of the chain")):
-            e = self.edit(f"turn_{key}", width=56, tip=tip)
+        for c in "xyz":
+            e = self.edit(f"turn_{c}", width=76, tip=f"How the locked link is turned about X, Y and Z (degrees), as in the assembly: it is turned about X first, then Y, then Z, all about the world axes")
             e.editingFinished.connect(self.turn_edited)
-            h.addWidget(QLabel(lab))
             h.addWidget(e)
-            self.ed_turn[key] = e
+            self.ed_turn.append(e)
         h.addWidget(QLabel("deg"))
         h.addStretch(1)
-        sf.addRow("Direction", w)
+        sf.addRow("Turn", w)
         self.row_turn = w
         self.lbl_end = QLabel("")
         self.lbl_end.setWordWrap(True)
         self.lbl_end.setStyleSheet(f"color:{K.MUTED};")
         sf.addRow(self.lbl_end)
         hf.addRow(self.box_sel)
-
-    def build_solve(self):
-        pg = self.pages["solve"]
-        f = pg.form
-        self.cmb_gravity = QComboBox()
-        for label, _v in GRAVITY:
-            self.cmb_gravity.addItem(label)
-        self.cmb_gravity.currentIndexChanged.connect(self.gravity_changed)
-        f.addRow("Gravity", self.cmb_gravity)
-        self.seg_orient = seg([("alt", "Alternating"), ("free", "Free (experimental)")], "alt", self.orient_picked)
-        self.seg_orient.setToolTip("Alternating: neighbouring links are square to each other.  Free: every link turns about its own axis as its wires and what it lies on allow, and may sit part of the way into the next.")
-        f.addRow("Link orientation", self.seg_orient)
-        self.ed_alpha = self.edit("alpha", "0.3", width=70, tip="Smoothing of the turns while the chain settles, 0.02 to 1.  Smaller is calmer and slower; 1 is none.  It falls during the run so the motion dies out.")
-        self.ed_alpha.editingFinished.connect(self.solve_settings_edited)
-        f.addRow("Smoothing", self.ed_alpha)
-        self.chk_polish = QCheckBox("Move crossing wires apart afterwards")
-        self.chk_polish.setChecked(True)
-        self.chk_polish.setToolTip("After the chain is at rest, links whose wires pass through each other are pushed apart and it settles again.")
-        f.addRow(self.chk_polish)
-        self.ed_seconds = self.edit("seconds", "90", width=70, tip="The longest the solver may run")
-        self.ed_seconds.editingFinished.connect(self.solve_settings_edited)
-        self.ed_steps = self.edit("steps", "6000", width=70, tip="The most steps the solver may take")
-        self.ed_steps.editingFinished.connect(self.solve_settings_edited)
-        f.addRow("Time limit (s)", self.ed_seconds)
-        f.addRow("Step limit", self.ed_steps)
-        self.btn_solve = self.button("Solve", self.start_solve, "Let the chain hang from the path until it is at rest")
-        self.btn_cancel = self.button("Cancel", self.cancel_solve, "Stop now and keep what it has")
-        self.btn_cancel.setEnabled(False)
-        row = QHBoxLayout()
-        row.addWidget(self.btn_solve)
-        row.addWidget(self.btn_cancel)
-        row.addStretch(1)
-        f.addRow(row)
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 100)
-        self.bar.setValue(0)
-        self.bar.setTextVisible(False)
-        self.bar.setMaximumHeight(8)
-        f.addRow(self.bar)
-        self.lbl_result = QLabel("")
-        self.lbl_result.setWordWrap(True)
-        self.lbl_result.setTextFormat(Qt.TextFormat.RichText)
-        f.addRow(self.lbl_result)
-        self.btn_lock = self.button("Lock this position", self.lock_clicked, "Keep the links where they are now.  They stay until you unlock or lock again.")
-        self.btn_unlock = self.button("Unlock", self.unlock_clicked, "Forget the locked position")
-        row2 = QHBoxLayout()
-        row2.addWidget(self.btn_lock)
-        row2.addWidget(self.btn_unlock)
-        row2.addStretch(1)
-        f.addRow(row2)
 
     def build_output(self):
         pg = self.pages["output"]
@@ -578,7 +547,8 @@ class ChainTab(QWidget):
 
     def reset_state(self):
         self.drop_loader()
-        self.scene, self.result, self.result_sig, self.pick, self.cancelled = None, None, None, None, False
+        self.scene, self.pick = None, None
+        self.sim, self.sim_key, self.hold_key, self.sim_error, self.sim_start = None, None, None, "", None
         self.sel_link, self.drag0 = None, None
 
     def save_copy(self):
@@ -619,7 +589,7 @@ class ChainTab(QWidget):
         self.path = folder
         self.reset_state()
         self.load_scene()
-        self.step = "solve" if self.p.get("lock") else "chain" if not self.p["path"]["points"] else "solve"
+        self.step = "chain"
         self.dirty = False
 
     def load_example(self, confirm=True):
@@ -637,7 +607,7 @@ class ChainTab(QWidget):
         self.load_scene()
         self.set_step("chain", refresh=False)
         self.refresh_all(fit=True)
-        self.say("The example: two posts with a bar between them, and a chain pinned to the tops of the posts.  Go to Solve to hang it.")
+        self.say("The example: two posts with a bar between them, and a chain pinned to the tops of the posts.  Move links about, or press Run to let it hang.")
         return True
 
     # ------------------------------------------------------------------ the Workbench block
@@ -854,9 +824,7 @@ class ChainTab(QWidget):
         """The window is closed: the threads end first (a thread that is deleted while it runs ends the program)."""
         self.timer.stop()
         self.gen += 1
-        if self.job is not None:
-            self.job.stop = True
-            self.job.wait(15000)
+        self.sim = None
         for j in ([self.loader] if self.loader is not None else []) + list(self.old_loaders):
             try:
                 j.done.disconnect()
@@ -876,6 +844,8 @@ class ChainTab(QWidget):
         if key != self.step:
             self.pick = None
             self.ghost = None
+            if key == "chain" and self.sim is not None:
+                self.say(self.IDLE_HINT)
         self.step = key
         self.ribbon.select(key, emit=False)
         self.stack.show_key(key)
@@ -905,13 +875,13 @@ class ChainTab(QWidget):
         self.arm()
 
     def fill_all(self):
-        """Every widget of every step from the project (the pages are made once and filled again from the data)."""
+        """Every widget of every step from the project (the pages are made once and filled again from the data).  The live chain is brought up to date with the project first."""
+        self.sync_sim()
         self.last_key = self.state_key()
         self.busy = True
         try:
             self.fill_input()
             self.fill_chain()
-            self.fill_solve()
             self.fill_output()
         finally:
             self.busy = False
@@ -954,16 +924,16 @@ class ChainTab(QWidget):
 
 
 
-    def fill_solve(self):
-        g = tuple(float(v) for v in self.p.get("gravity", (0, 0, -1)))
-        k = next((i for i, (_l, v) in enumerate(GRAVITY) if np.allclose(v, g)), 0)
-        self.cmb_gravity.setCurrentIndex(k)
-        S = self.p.get("solve", {})
-        seg_set(self.seg_orient, "free" if S.get("free") else "alt")
-        self.ed_alpha.setText(unitctl.num(S.get("alpha", 0.3), 4))
-        self.ed_alpha.setEnabled(bool(S.get("free")))
-        self.ed_seconds.setText(unitctl.num(S.get("seconds", 90.0), 6))
-        self.ed_steps.setText(str(int(S.get("steps", 6000))))
+    def sim_settings(self):
+        """(mode, gravity in g, damping) of the simulation, from the project."""
+        S = self.p.setdefault("sim", {})
+        return (S.get("mode") if S.get("mode") in sm.MODES else "float", max(float(S.get("g", 1.0)), 0.0), max(float(S.get("damping", 1.5)), 0.0))
+
+    def fill_sim(self):
+        mode, g, damp = self.sim_settings()
+        seg_set(self.seg_sim, mode)
+        self.ed_g.setText(unitctl.num(g, 4))
+        self.ed_damp.setText(unitctl.num(damp, 4))
 
     def fill_output(self):
         self.chk_only.setChecked(bool(self.p["output"].get("chain_only")))
@@ -974,7 +944,7 @@ class ChainTab(QWidget):
         if not src and self.wb is not None:
             self.lbl_input.setText("No input assembly (optional).  Wire a Part, Assembly, Truss or Fence block into this block's Source cell and press Import in the Input step.")
         elif not src:
-            self.lbl_input.setText("No input assembly (optional).  The chain can also hang free: lay a path and solve.")
+            self.lbl_input.setText("No input assembly (optional).  The chain can also hang free: lay a path and press Run.")
         else:
             n = len(self.scene.bodies) if self.scene is not None else 0
             bad = f"  ({len(self.scene.errors)} could not be built)" if self.scene is not None and self.scene.errors else ""
@@ -991,20 +961,22 @@ class ChainTab(QWidget):
         col = {"none": K.MUTED, "locked": K.GOOD, "stale": K.WARN}[st]
         self.lbl_lock.setStyleSheet(f"color:{col}; font-weight:600;")
         self.lbl_lock.setText(text)
-        self.btn_unlock.setEnabled(st != "none")
-        have = self.fresh_result() is not None
-        self.btn_lock.setEnabled(have and self.job is None)
-        self.btn_solve.setEnabled(self.job is None and self.loader is None)
-        self.btn_solve.setToolTip("Let the chain hang from the path until it is at rest" if self.loader is None else "The input is still loading")
-        self.btn_cancel.setEnabled(self.job is not None)
+        locked = bool(self.p.get("lock"))
+        live = self.sim is not None
+        self.btn_unlock.setEnabled(locked)
+        self.btn_lock.setEnabled(live and not locked)
+        self.btn_settle.setEnabled(live and not locked)
+        for w in (self.seg_sim, self.ed_g, self.ed_damp):                # a locked chain does not move: the simulation's settings wait for Unlock
+            w.setEnabled(not locked)
         self.btn_del_pt.setEnabled(self.tbl_path.currentRow() >= 0)
         self.update_chain_readouts()
+        self.update_sim_status()
         self.lbl_result.setText(self.result_html())
         lk = self.p.get("lock")
         n = len(lk["links"]) if lk else 0
         alone = self.p["output"].get("chain_only") or not self.p.get("source")
         self.lbl_output.setText(f"The output is {'the chain alone' if alone else 'the input assembly and the chain'}: {n} links, all of one link part." if n
-                                else "Nothing to give on yet: solve the chain and lock it.")
+                                else "Nothing to give on yet: lock the chain in the Chain step.")
         self.btn_save_asm.setEnabled(n > 0)
 
     def update_chain_readouts(self):
@@ -1033,7 +1005,7 @@ class ChainTab(QWidget):
             except Exception:                                                              # noqa: BLE001
                 bent = 0
             if bent:
-                msg = f"{bent} link{'s' if bent != 1 else ''} start{'' if bent != 1 else 's'} bent more than two links can bend (red in the view); the solver straightens {'them' if bent != 1 else 'it'}."
+                msg = f"{bent} link{'s' if bent != 1 else ''} start{'' if bent != 1 else 's'} bent more than two links can bend; the simulation straightens {'them' if bent != 1 else 'it'}."
             self.line(self.fold_path, self.lbl_path, msg)
         else:
             self.lbl_spacing.setText("")
@@ -1047,7 +1019,7 @@ class ChainTab(QWidget):
         if lk is not None:
             style = f"{'Custom' if lk['custom'] else cs.STYLES[lk['style']][0]}, wire {lt(lk['d'], 4)}"
         self.fold_info = {self.fold_link: ("Link", style), self.fold_path: ("Path", f"{len(self.p['path']['points'])} points" + (f", {n} links" if n else "")),
-                          self.fold_held: ("Held links", f"{len(pins)} held" if pins else "none held")}
+                          self.fold_sim: ("Simulation", f"{self.sim_settings()[0].capitalize()}"), self.fold_held: ("Held links", f"{len(pins)} held" if pins else "none held")}
         self.fold_titles()
 
     def units_changed(self, *a):
@@ -1061,27 +1033,29 @@ class ChainTab(QWidget):
         self.view.draw(fit)
 
     # ------------------------------------------------------------------ what the view shows
-    def fresh_result(self):
-        """The last Solve when it is of the chain as it is now (nothing it depends on was changed since), else None."""
-        if self.result is not None and self.result_sig == cc.signature(self.p):
-            return self.result
+    def poses(self):
+        """(X (n, 3) mm, Q (n, 4) quaternions (x, y, z, w), kind) of the links the view draws: the locked ones, else the live chain, else the links where the path starts them (kind "locked", "live",
+        "start"); None when the path lays none."""
+        lk = self.p.get("lock")
+        if lk and lk.get("links"):
+            return np.array([k["pos"] for k in lk["links"]], float), sm.quats_from_rv(lk["links"]), "locked"
+        if self.sim is not None:
+            X, Q = self.sim.poses()
+            return X, Q, "live"
+        got = self.layout()
+        if got is not None and len(got[1]["x0"]):
+            A, W, Z = got[2]
+            return np.asarray(got[1]["x0"], float), sm.quats_of(A, W, Z), "start"
         return None
 
-    def shown_links(self):
-        r = self.fresh_result()
-        if r is not None:
-            return r["links"]
-        lk = self.p.get("lock")
-        return lk["links"] if lk else []
-
     def shown_locked(self):
-        return self.fresh_result() is None and bool(self.p.get("lock"))
+        return bool(self.p.get("lock"))
 
     # ------------------------------------------------------------------ editing the input and contacts
     def state_key(self):
         """What the person edits, as text (to tell an edit from a field that was only visited)."""
         p = self.p
-        return json.dumps([p["path"], p["link"], p["count"], p["pins"], p["contacts"], p.get("gravity"), p.get("solve"), p["output"], p.get("name")], sort_keys=True, default=str)
+        return json.dumps([p["path"], p["link"], p["count"], p["pins"], p["contacts"], p.get("gravity"), p.get("sim"), p["output"], p.get("name")], sort_keys=True, default=str)
 
     def changed(self, view=True):
         """Something of the project changed: it is not saved, the lock may be out of date, the picture and the readouts follow."""
@@ -1090,6 +1064,7 @@ class ChainTab(QWidget):
             return
         self.last_key = key
         self.touch()
+        self.sync_sim()
         self.update_readouts()
         if view:
             self.refresh_view(fit=False)
@@ -1153,20 +1128,20 @@ class ChainTab(QWidget):
         return self.lay_cache[1]
 
     def n_links(self):
-        got = self.layout()
-        return len(got[1]["x0"]) if got is not None else 0
+        got = self.poses()
+        return len(got[0]) if got is not None else 0
 
     def link_centres(self):
-        got = self.layout()
-        return None if got is None else got[1]["x0"]
+        got = self.poses()
+        return None if got is None else got[0]
 
     def frame_of(self, j):
-        """(centre, direction along the chain, flat side) of link j as the path lays it, or None."""
-        got = self.layout()
-        if got is None or not (0 <= j < len(got[1]["x0"])) or len(got[1]["x0"]) < 2:
+        """(centre, direction along the chain, flat side) of link j as the view shows it now (live, locked, or where the path starts it), or None."""
+        got = self.poses()
+        if got is None or not (0 <= j < len(got[0])) or len(got[0]) < 2:
             return None
-        A, _W, Z = got[2]
-        return np.array(got[1]["x0"][j], float), np.array(A[j], float), np.array(Z[j], float)
+        R = cp.matrix_from_quat(got[1][j])
+        return np.array(got[0][j], float), R[:, 0].copy(), R[:, 2].copy()
 
     def link_frame(self, j):
         fr = self.frame_of(j)
@@ -1214,6 +1189,7 @@ class ChainTab(QWidget):
     def fill_chain(self):
         self.fill_link()
         self.fill_path()
+        self.fill_sim()
         self.fill_held()
 
     def fill_link(self):
@@ -1322,7 +1298,12 @@ class ChainTab(QWidget):
             P = None
             if pin is not None and pin.get("point") is not None:
                 P = pin["point"]
-            elif fr is not None:
+            elif pin is not None:
+                try:
+                    P = cc.pins_mm(self.p, n)[r]["P"]
+                except (cc.ChainError, IndexError):
+                    P = None
+            if P is None and fr is not None:
                 P = fr[0]
             for e, v in zip(self.ed_pl, P if P is not None else ["", "", ""]):
                 e.setText(fmt(v) if v != "" else "")
@@ -1330,20 +1311,17 @@ class ChainTab(QWidget):
             self.lbl_pl_unit.setText(unitctl.length_unit())
             self.box_form.setRowVisible(self.row_turn, lock)
             if lock:
-                dr = np.array(pin.get("dir") if pin.get("dir") else (fr[1] if fr is not None else (1.0, 0.0, 0.0)), float)
-                hd, tl = cc.dir_to_ht(dr)
-                fd = cc.ht_to_dir(hd, tl)
-                ax = pin.get("axis")
-                roll = cc.roll_for(fd, ax) if ax else 0.0
-                for key, v in (("h", hd), ("t", tl), ("r", roll)):
-                    self.ed_turn[key].setText(unitctl.num(v, 4))
+                got = self.poses()
+                q = sm.quat_from_dir_axis(pin.get("dir"), pin.get("axis"), got[1][j] if got is not None else None)
+                for e, v in zip(self.ed_turn, sm.turn_of(q)):
+                    e.setText(unitctl.num(v, 4))
             if pin is not None and not lock:
                 side = cc.pin_side(pin)
                 self.lbl_end.setText(f"Pinned end: toward the {'start' if side < 0 else 'end'}.  Click the loop at the other end in the view to pin that end instead.")
             elif lock:
-                self.lbl_end.setText("The link is held where it is.  Right-drag it in the view to turn it.")
+                self.lbl_end.setText("The link is held where it is.  Drag it in the view to move it, right-drag to turn it; hold X, Y or Z to keep to an axis.")
             else:
-                self.lbl_end.setText("Drag the link in the view to move the chain through a new place, or make it a Pin or a Lock to hold it.")
+                self.lbl_end.setText("Drag the link in the view to pull the chain, or make it a Pin or a Lock to hold it.")
         finally:
             self.busy = was
 
@@ -1611,7 +1589,7 @@ class ChainTab(QWidget):
             self.refresh_view(fit=False)
 
     def place_edited(self):
-        """X, Y or Z of the place of the picked pin or lock was typed over: the link goes there, and the path with it."""
+        """X, Y or Z of the place of the picked pin or lock was typed over: the link is held there."""
         if self.busy or self.sel_link is None:
             return
         j = self.sel_link
@@ -1624,27 +1602,18 @@ class ChainTab(QWidget):
             self.say("A place is three numbers.", True)
             self.fill_sel()
             return
-        d = self.begin_move(j)
-        if d is None:
-            self.fill_sel()
-            return
         pin = self.p["pins"][r]
-        if pin.get("hold") == "lock" and np.allclose(q, d["centre"], atol=1e-3):
-            self.fill_sel()
-            return
-        centre = q if pin.get("hold") == "lock" else q - cc.pin_side(pin) * d["dir"] * self.half_straight()
-        before = self.step_snapshot(d)
-        self.put_link(d, centre)
-        ok, why = self.move_applied()
-        if not ok:
-            self.restore_step(before, d)
-            self.say(why, True)
-        self.reselect(d, centre if ok else None)
+        fr = self.frame_of(j)
+        pin["point"] = [round(float(c), 3) for c in q]
+        if pin.get("hold") == "lock":
+            pin["centre"] = list(pin["point"])
+        elif fr is not None:
+            pin["centre"] = [round(float(c - cc.pin_side(pin) * a * self.half_straight()), 3) for c, a in zip(q, fr[1])]
         self.refill()
         self.changed()
 
     def turn_edited(self):
-        """Heading, tilt or roll of the picked lock was typed over."""
+        """X, Y or Z of the turn of the picked lock was typed over."""
         if self.busy or self.sel_link is None:
             return
         j = self.sel_link
@@ -1653,20 +1622,14 @@ class ChainTab(QWidget):
             return
         pin = self.p["pins"][r]
         try:
-            h = float(self.ed_turn["h"].text().replace(",", "."))
-            t = float(self.ed_turn["t"].text().replace(",", "."))
-            ro = float(self.ed_turn["r"].text().replace(",", ".") or "0")
-            if abs(t) > 89.0:
-                raise ValueError
+            rx, ry, rz = [float(e.text().replace(",", ".")) for e in self.ed_turn]
         except ValueError:
-            self.say("Heading, tilt and roll are numbers of degrees; the tilt is between -89 and 89.", True)
+            self.say("A turn is three numbers of degrees.", True)
             self.fill_sel()
             return
-        nd = cc.ht_to_dir(h, t)
-        fr = self.frame_of(j)
-        dirv = -nd if (fr is not None and float(nd @ fr[1]) < 0) else nd
-        pin["dir"] = [round(float(c), 5) for c in dirv]
-        pin["axis"] = [round(float(c), 5) for c in cc.flat_axis(nd, ro)]
+        R = pm.euler_matrix(rx, ry, rz)
+        pin["dir"] = [round(float(c), 5) for c in R[:, 0]]
+        pin["axis"] = [round(float(c), 5) for c in R[:, 2]]
         self.refill()
         self.changed()
 
@@ -1679,161 +1642,126 @@ class ChainTab(QWidget):
             except cc.ChainError:
                 pass
 
-    def snap(self):
-        return json.loads(json.dumps([self.p["path"], self.p["pins"], self.p["count"]]))
-
-    def begin_move(self, i):
-        """What a move of link i works on: where it is, which path point goes with it (the one at the link, or a new one made where it is dropped), the pin or lock it has."""
-        got = self.layout()
-        fr = self.frame_of(i)
-        if got is None or fr is None:
-            return None
-        n = len(got[1]["x0"])
-        kn = np.asarray(got[1]["kn"])
-        at = np.nonzero(kn == i)[0]
-        if len(kn) != len(self.p["path"]["points"]):                  # (points on top of each other were dropped by the layout: the numbers do not match, so a new point is made)
-            at = np.zeros(0, int)
-        had = self.ghost is not None
-        self.key_snapshot()
-        return {"j": i, "r": self.pin_at(i, n), "pt": int(at[0]) if len(at) else None, "ins_at": int(np.sum(kn < i)), "centre": fr[0], "dir": fr[1], "flat": fr[2],
-                "snap": self.snap(), "ghost_new": not had, "kind": "move"}
-
-    def step_snapshot(self, d):
-        return (self.snap(), d["pt"])
-
-    def restore_step(self, before, d):
-        s, d["pt"] = before
-        self.p["path"], self.p["pins"], self.p["count"] = json.loads(json.dumps(s[0])), json.loads(json.dumps(s[1])), json.loads(json.dumps(s[2]))
-
-    def put_link(self, d, centre):
-        """Link d["j"] has its centre at `centre`: the path point that goes with it moves there (a new point is made the first time for a link that is not on one), and the pin or lock on it follows."""
-        pt = [round(float(c), 3) for c in centre]
-        old = self.ends()
-        pts = self.p["path"]["points"]
-        if d["pt"] is None:
-            cc.add_point(self.p, pt, d["ins_at"])
-            d["pt"] = d["ins_at"]
-        else:
-            pts[d["pt"]] = pt
-        if d["r"] >= 0:
-            pin = self.p["pins"][d["r"]]
-            pin["centre"] = list(pt)
-            if pin.get("hold") == "lock":
-                pin["point"] = list(pt)
-            else:
-                pin["point"] = [round(float(c + cc.pin_side(pin) * a * self.half_straight()), 3) for c, a in zip(pt, d["dir"])]
-        self.follow_ends(old)
-
-    def move_applied(self):
-        """After a link was put somewhere: the chain must still be laid (the links reach each other) and a fixed number of links must still fit.  (True, "") or (False, why)."""
-        if self.layout() is None:
-            return False, "The links cannot be laid through there."
-        if self.p["count"].get("mode") == "fixed":
-            try:
-                lo, hi = cc.count_bounds(self.p)
-            except cc.ChainError:
-                return False, "The links cannot be laid through there."
-            n = int(self.p["count"].get("n", 30))
-            if n < lo:
-                return False, f"At full reach: with {n} links the chain can't go further."
-            if n > hi:
-                return False, f"At its closest: with {n} links the chain can't be shorter."
-        return True, ""
-
-    def reselect(self, d, near):
-        """After a move the picked link is the one on the pin or lock, else the one nearest to where the link was put."""
-        pins = self.p.get("pins") or []
-        if 0 <= d["r"] < len(pins):
-            try:
-                self.sel_link = self.link_index(pins[d["r"]])
-                return
-            except (TypeError, ValueError):
-                pass
-        xs = self.link_centres()
-        if near is not None and xs is not None and len(xs):
-            self.sel_link = int(np.argmin(np.linalg.norm(xs - np.array(near, float), axis=1)))
+    def drag_ok(self):
+        """A link can be dragged: the chain is live (not locked), the Chain step is on and the view is not waiting for a click."""
+        return self.sim is not None and not self.p.get("lock") and self.step == "chain" and self.pick is None
 
     def link_drag_begin(self, i, kind):
-        """A link is taken in the view.  Returns what the drag works on: (centre, direction, flat side), the flat side None for a move.  A turn works on a lock: a link that is free or pinned
-        becomes a lock where it is (Esc gives it back), because a link is turned by holding both its ends in the direction it is turned to.  None when this drag cannot start."""
+        """A link is taken in the view.  Returns what the drag works on: (centre, direction, flat side), the flat side None for a move.  A move pulls a free link (the chain follows, and lets go
+        when the button is let go), moves the point a pin holds, or moves a lock.  A turn turns a lock; a pin is turned about its point while the button is down; a free link becomes a lock
+        where it is (Esc gives it back), because a link is turned by holding it.  None when this drag cannot start."""
+        s = self.sim
         n = self.n_links()
-        if not (0 <= i < n):
+        if s is None or not (0 <= i < n):
             return None
         self.pick_link(i)
-        d = self.begin_move(i)
-        if d is None:
+        fr = self.frame_of(i)
+        if fr is None:
             return None
         pins = self.p["pins"]
         r = self.pin_at(i, n)
-        lock = r >= 0 and pins[r].get("hold") == "lock"
-        d["made_lock"] = False
-        d["pin_turn"] = False
-        if kind == "rotate" and r >= 0 and not lock:                     # a pin stays a pin: a turn aims its peg, which is the way the flat side of its link faces
-            d["kind"], d["pin_turn"] = kind, True
-            self.drag0 = d
-            ax = pins[r].get("axis")
-            return d["centre"], d["dir"], np.array(ax, float) if ax else d["flat"]
-        if kind == "rotate" and not lock:
-            entry = self.held_entry(i, n, "lock")                        # the snapshot of begin_move was taken before this: Esc puts the pin or the free link back
-            if r >= 0:
-                pins[r] = entry
-            else:
-                pins.append(entry)
-            pins.sort(key=lambda q: self.link_index(q, n))
-            d["r"] = r = self.pin_at(i, n)
-            d["made_lock"] = True
-            lock = True
-            self.refill()
-        d["kind"] = kind
+        hold = "free" if r < 0 else "lock" if pins[r].get("hold") == "lock" else "pin"
+        d = {"j": i, "r": r, "kind": kind, "hold": hold, "centre": fr[0], "dir": fr[1], "flat": fr[2], "snap": json.loads(json.dumps(pins)), "made_lock": False, "pin_turn": False, "grab": False}
+        if hold == "pin":
+            try:
+                d["pin0"] = np.array(cc.pins_mm(self.p, n)[r]["P"], float)
+            except (cc.ChainError, IndexError):
+                d["pin0"] = fr[0].copy()
+            d["cen0"] = np.array(pins[r]["centre"], float) if pins[r].get("centre") is not None else fr[0].copy()
+        s.dragging = True
+        s.wake()
         self.drag0 = d
-        if lock:
-            pin = pins[r]
-            return d["centre"], np.array(pin["dir"] if pin.get("dir") else d["dir"], float), np.array(pin["axis"], float) if pin.get("axis") else d["flat"]
-        return d["centre"], d["dir"], None
+        if kind == "move":
+            if hold == "free":
+                s.world.grab(i, (0.0, 0.0, 0.0), fr[0])
+                d["grab"] = True
+            return fr[0], fr[1], None
+        if hold == "pin":                                                # turned about its point while the button is down
+            d["pin_turn"] = True
+            return fr[0], fr[1], fr[2]
+        if hold == "free":
+            entry = self.held_entry(i, n, "lock")
+            pins.append(entry)
+            pins.sort(key=lambda q: self.link_index(q, n))
+            d["r"] = self.pin_at(i, n)
+            d["made_lock"] = True
+            s.sync_holds(self.p)
+            self.hold_key = self.live_key()
+            self.refill()
+            self.refresh_view(fit=False)
+            return fr[0], fr[1], fr[2]
+        pin = pins[r]
+        return fr[0], np.array(pin["dir"], float) if pin.get("dir") else fr[1], np.array(pin["axis"], float) if pin.get("axis") else fr[2]
 
     def link_drag_apply(self, pt, v, f):
-        """The link being dragged is at pt, runs in direction v and faces f (chain_drag.KeyDrag.cur): the project follows, unless the chain cannot go that far."""
-        d = self.drag0
-        if d is None:
+        """The link being dragged is at pt, runs in direction v and faces f (chain_drag.KeyDrag.cur): the world follows."""
+        d, s = self.drag0, self.sim
+        if d is None or s is None:
             return
-        before = self.step_snapshot(d)
+        pins = self.p["pins"]
+        r, i = d["r"], d["j"]
+        pt = np.asarray(pt, float)
         if d["kind"] == "move":
-            self.put_link(d, pt)
-        elif 0 <= d["r"] < len(self.p["pins"]):
-            pin = self.p["pins"][d["r"]]
-            if d.get("pin_turn"):                                         # only the flat side: square to the way the link runs, whatever way it was turned to
-                a_ = np.array(d["dir"], float)
-                q = np.array(f, float) - float(np.dot(f, a_)) * a_
-                if float(np.linalg.norm(q)) > 1e-6:
-                    pin["axis"] = [round(float(c), 5) for c in q / float(np.linalg.norm(q))]
-            else:
-                pin["dir"] = [round(float(c), 5) for c in v]
-                if f is not None:
-                    pin["axis"] = [round(float(c), 5) for c in f]
-        ok, why = self.move_applied()
-        if not ok:
-            self.restore_step(before, d)
-            self.line(self.fold_path, self.lbl_reach, why)
-        else:
-            self.line(self.fold_path, self.lbl_reach, "")
-        self.reselect(d, pt if ok else None)
+            if d["hold"] == "free":
+                s.world.grab_to(pt)
+            elif 0 <= r < len(pins):
+                pin = pins[r]
+                if d["hold"] == "pin":
+                    delta = pt - d["centre"]
+                    pin["point"] = [round(float(c), 3) for c in d["pin0"] + delta]
+                    pin["centre"] = [round(float(c), 3) for c in d["cen0"] + delta]
+                else:
+                    pin["point"] = [round(float(c), 3) for c in pt]
+                    pin["centre"] = list(pin["point"])
+                s.sync_holds(self.p)
+        elif d["pin_turn"]:
+            q = sm.quat_from_dir_axis(v, f)
+            a = cp.matrix_from_quat(q)[:, 0]
+            c = d["pin0"] - cc.pin_side(pins[r]) * a * self.half_straight()
+            s.world.lock(i, c, q)
+            s._temp.add(i)
+        elif 0 <= r < len(pins):
+            pins[r]["dir"] = [round(float(c), 5) for c in v]
+            if f is not None:
+                pins[r]["axis"] = [round(float(c), 5) for c in f]
+            s.sync_holds(self.p)
+        self.hold_key = self.live_key()
+        self.last_key = self.state_key()
+        self.touch()
+        s.wake()
         self.refill()
-        self.changed()
+        self.update_readouts()
 
     def link_drag_end(self, commit=True):
-        """The drag is over.  Not committed (Esc): everything goes back to where it was."""
+        """The drag is over.  Not committed (Esc): the held links go back to what they were (a move of a free link cannot be taken back: the chain has moved)."""
         d, self.drag0 = self.drag0, None
-        self.line(self.fold_path, self.lbl_reach, "")
-        if d is not None and not commit:
-            s = d["snap"]
-            self.p["path"], self.p["pins"], self.p["count"] = s[0], s[1], s[2]
-            if d["ghost_new"]:
-                self.ghost = None
-            self.sel_link = d["j"]
-            self.refill()
-            self.changed()
-            self.say("Drag cancelled.")
+        s = self.sim
+        if d is None:
+            return
+        i = d["j"]
+        if s is not None:
+            s.dragging = False
+            if d["grab"]:
+                s.world.release()
+            if i in s._temp:
+                s._temp.discard(i)
+                s.world.unlock(i)
+            if not commit:
+                self.p["pins"] = d["snap"]
+                s.sync_holds(self.p)
+            else:
+                if d["hold"] == "lock":
+                    s.stop_where_it_is(i)                                  # a lock pulled beyond what the chain allows stays where the chain stopped it
+                s.write_back(self.p)
+            self.hold_key = self.live_key()
+            s.wake()
+        self.sel_link = i
+        self.last_key = self.state_key()
+        self.refill()
+        self.update_readouts()
         self.refresh_view(fit=False)
+        if not commit:
+            self.say("Drag cancelled.")
 
     def view_picked(self, mode, pt):
         """A click in the view took this point (mm)."""
@@ -1848,170 +1776,244 @@ class ChainTab(QWidget):
             self.changed()
             self.say(f"Point {len(self.p['path']['points'])} added.")
 
-    # ------------------------------------------------------------------ solving
-    def gravity_changed(self, *a):
-        if self.busy:
-            return
-        self.p["gravity"] = list(GRAVITY[self.cmb_gravity.currentIndex()][1])
-        self.changed()
+    # ------------------------------------------------------------------ the simulation
+    def start_key(self):
+        """What the live chain is started from: another path, link or count starts it again."""
+        return json.dumps([self.p["path"], self.p["link"], self.p["count"]], sort_keys=True, default=str)
 
-    def orient_picked(self, value):
-        if self.busy:
-            return
-        S = self.p["solve"]
-        if value == "free":
-            S["free"] = True
-        else:
-            S.pop("free", None)
-        self.fill_solve()
-        self.changed()
+    def live_key(self):
+        """What the live chain is given while it runs: the held links, the contacts, gravity and the input."""
+        return json.dumps([self.p["pins"], self.p["contacts"], self.p.get("gravity"), id(self.scene)], sort_keys=True, default=str)
 
-    def solve_settings_edited(self):
+    def sync_sim(self):
+        """The live chain follows the project: it is made (from the path, or from the position that was just unlocked) when there is none or the path, the link or the count changed; the held
+        links, the contacts and gravity are given to it while it runs.  None while the chain is locked, the path is not laid, or the input is still loading."""
+        if self.p.get("lock"):
+            self.sim, self.sim_key, self.sim_error = None, None, ""
+            return
+        if not self.p["path"]["points"]:
+            self.sim, self.sim_key, self.sim_error = None, None, ""
+            return
+        if not cp.available():
+            self.sim, self.sim_error = None, "The physics library is missing, so the chain cannot be simulated here: " + str(cp.error() or "chain_phys is not built for this system.")
+            return
+        if self.p.get("source") and self.scene is None:                          # the input is loading: the chain starts when it is there (load_done)
+            self.sim, self.sim_key, self.sim_error = None, None, ""
+            return
+        key = self.start_key()
+        moved = False
+        if self.sim is None or key != self.sim_key:
+            if self.sim is None and key == self.sim_key and self.sim_error:       # it could not be made from this, and nothing has changed
+                return
+            self.sim_key = key
+            try:
+                self.sim = sm.Session(self.p, self.scene, start=self.sim_start)
+                self.sim_error = ""
+            except (cc.ChainError, ValueError, IndexError) as ex:
+                self.sim, self.sim_error = None, str(ex)
+            self.sim_start = None
+            self.hold_key = self.live_key()
+            self.sim_t, moved = 0.0, True
+        elif self.live_key() != self.hold_key:
+            self.hold_key = self.live_key()
+            self.sim.sync_obstacles(self.p, self.scene)
+            self.sim.world.gravity_direction(self.p.get("gravity", (0.0, 0.0, -1.0)))
+            self.sim.sync_holds(self.p)
+            moved = True
+        if self.sim is not None:
+            mode, g, damp = self.sim_settings()
+            if (self.sim.mode, self.sim.user_g, self.sim.damping) != (mode, g, damp):
+                self.sim.set_mode(mode, g, damp)
+                moved = True
+            if moved:
+                self.sim.wake()
+                self.was_settled = False
+        self.start_timer()
+
+    def start_timer(self):
+        """The simulation is stepped by a timer while the window is on screen (OPARA_CHAIN_NO_TIMER=1: not at all, so that a test steps it by hand with sim_step)."""
+        if self.sim is not None and self.view.plotter is not None and not os.environ.get("OPARA_CHAIN_NO_TIMER") and not self.timer.isActive():
+            self.timer.start()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self.sim_t = 0.0
+        self.start_timer()
+
+    def hideEvent(self, ev):
+        super().hideEvent(ev)
+        self.timer.stop()
+
+    def sim_mode_picked(self, v):
         if self.busy:
             return
-        S = self.p["solve"]
+        self.p.setdefault("sim", {})["mode"] = v
+        self.changed(view=False)
+
+    def sim_edited(self):
+        if self.busy:
+            return
+        S = self.p.setdefault("sim", {})
         try:
-            S["seconds"] = max(float(self.ed_seconds.text().replace(",", ".")), 1.0)
-            S["steps"] = max(int(float(self.ed_steps.text())), 100)
-            a = float(self.ed_alpha.text().replace(",", ".")) if self.ed_alpha.text().strip() else 0.3
-            S["alpha"] = min(max(a, 0.02), 1.0)
+            g = float(self.ed_g.text().replace(",", "."))
+            damp = float(self.ed_damp.text().replace(",", "."))
+            if g < 0 or damp < 0:
+                raise ValueError
+            S["g"], S["damping"] = g, damp
         except ValueError:
-            self.say("The limits are numbers.", True)
-        self.fill_solve()
-        self.touch()
+            self.say("Gravity and damping are numbers of 0 or more.", True)
+        self.fill_sim()
+        self.changed(view=False)
 
-    def make_job(self):
-        """The job for the solver (read on this thread), or None with the reason said."""
-        bad = cc.problems_of(self.p)
-        if bad:
-            self.say("Not ready: " + "; ".join(bad), True)
-            return None
-        if self.p.get("source") and self.scene is None:
-            if self.loader is not None:
-                self.wait_input()
-            else:
-                self.load_scene(wait=True)
+    def settle_clicked(self, sync=False):
+        """Settle now: Run with gravity at full speed until the chain stops moving (or 1800 steps).  sync: wait for it here (tests and scripts); else the timer runs it in pieces."""
+        s = self.sim
+        if s is None or self.p.get("lock"):
+            return False
+        self.p.setdefault("sim", {})["mode"] = "run"
+        self.busy = True
         try:
-            return cc.prepare(self.p, self.scene)
-        except cc.ChainError as ex:
-            self.say(str(ex), True)
-            return None
-
-    def start_solve(self):
-        if self.job is not None:
-            return
-        job = self.make_job()
-        if job is None:
-            return
-        self.pick = None
-        self.arm()
-        self.cancelled = False
-        self.sig_at_start = cc.signature(self.p)
-        self.t0 = time.time()
-        self.job = SolveJob(job, self.chk_polish.isChecked())
-        self.job.done.connect(self.solve_done)
-        self.bar.setRange(0, 100)
-        self.bar.setValue(0)
-        self.say(f"Solving {job['n']} links...")
+            self.fill_sim()
+        finally:
+            self.busy = False
+        mode, g, damp = self.sim_settings()
+        s.set_mode(mode, g, damp)
+        s.settle_now()
+        self.touch()
+        self.last_key = self.state_key()
+        if sync:
+            while s.step_fast(60):
+                pass
+            self.after_step(True)
+        else:
+            self.say("Settling...")
         self.update_readouts()
-        self.job.start()
-        self.timer.start()
+        return True
 
     def tick(self):
-        j = self.job
-        if j is None:
-            self.timer.stop()
+        """About 60 times a second while the window is on screen: the live chain takes the steps the time since the last tick is worth (not while it is at rest, locked, or hidden)."""
+        s = self.sim
+        if s is None or self.p.get("lock") or not self.isVisible():
+            self.sim_t = 0.0
             return
-        self.bar.setValue(int(100 * min(j.it / max(j.total, 1), 1.0)))
-
-    def cancel_solve(self):
-        if self.job is not None:
-            self.job.stop = True
-            self.cancelled = True
-            self.say("Stopping...")
-
-    def solve_done(self, res, err):
-        j, self.job = self.job, None
-        self.timer.stop()
-        if j is not None:
-            j.wait()
-            j.deleteLater()
-        self.bar.setValue(100 if res is not None else 0)
-        if res is None:
-            self.say(f"The chain could not be solved: {err}", True)
-            self.update_readouts()
+        now = time.monotonic()
+        dt = (now - self.sim_t) if self.sim_t else 1.0 / 60.0
+        self.sim_t = now
+        if s.fast_left > 0:
+            s.step_fast(40)
+        elif s.settled and not s.dragging:
             return
-        if self.sig_at_start != cc.signature(self.p):
-            self.say("The chain was changed while it was solving: the result is not used.  Solve again.", True)
-            self.update_readouts()
-            return
-        self.apply_result(res)
-        self.say(("Stopped early.  " if self.cancelled else "") + f"Solved in {time.time() - self.t0:.0f} s.")
+        else:
+            s.step(int(min(max(round(dt * 60.0), 1), 3)))
+        self.after_step()
 
-    def apply_result(self, res):
-        self.result, self.result_sig = res, cc.signature(self.p)
-        self.update_readouts()
-        self.refresh_view(fit=False)
-
-    def solve_now(self, polish=True):
-        """Solve on this thread (for the tests and for scripts).  Returns the result, or None when it could not be solved."""
-        job = self.make_job()
-        if job is None:
+    def sim_step(self, frames=1):
+        """Take `frames` steps here and now (the tests and scripts; the window does it by itself while it is on screen).  Returns the physics' numbers, or None when there is no live chain."""
+        s = self.sim
+        if s is None:
             return None
-        self.cancelled = False
-        try:
-            res = cc.run_job(job, None, polish)
-        except cc.ChainError as ex:
-            self.say(f"The chain could not be solved: {ex}", True)
-            return None
-        self.apply_result(res)
-        return res
+        s.step(frames)
+        self.after_step(True)
+        return s.world.stats()
+
+    def after_step(self, force=False):
+        """The view takes the new poses; a lock that the physics held back is written into the project; the status line is made again every few steps and when the chain comes to rest."""
+        s = self.sim
+        if s is None:
+            return
+        X, Q = s.poses()
+        self.view.update_live(X, Q)
+        self.sim_n += 1
+        if s.write_back(self.p):
+            self.hold_key = self.live_key()
+            self.last_key = self.state_key()
+            self.touch()
+            if self.sim_n % 3 == 0 or force:
+                self.refill()
+        flip = s.settled != self.was_settled
+        if flip or force or self.sim_n % 8 == 0:
+            self.was_settled = s.settled
+            self.update_sim_status()
+            if flip or force:
+                self.lbl_result.setText(self.result_html())
+                if flip and s.settled:
+                    self.view.refresh_shadow()
+            if flip and s.settled and s.fast_left == 0 and self.msg.text() == "Settling...":
+                self.say("")
+
+    def update_sim_status(self):
+        if self.p.get("lock"):
+            text = "Locked"
+        elif self.sim is not None:
+            text = self.sim.status_text()
+        elif self.sim_error:
+            text = "Not running"
+        elif self.loader is not None:
+            text = "Loading the input..."
+        else:
+            text = "Add points to the path to start"
+        self.lbl_sim_status.setText(text)
 
     def result_html(self):
-        r = self.fresh_result()
-        if r is None:
-            if self.result is not None:
-                return f"<span style='color:{K.WARN}'>The last result is out of date: something it was solved from has changed.  Solve again.</span>"
-            return f"<span style='color:{K.MUTED}'>Not solved yet.</span>"
-        v = r["check"]
-        head = (f"<b style='color:{K.GOOD}'>The chain is at rest and the checks pass.</b>" if v["ok"] else f"<b style='color:{K.BAD}'>The checks found problems:</b>")
+        """The checks of the chain as it is: of the locked position, or of the live chain once it is at rest."""
+        lk = self.p.get("lock")
+        if lk:
+            v, what = lk.get("check") or {}, "locked"
+        elif self.sim is not None:
+            if not self.sim.settled:
+                return f"<span style='color:{K.MUTED}'>The checks are made when the chain is at rest, or when you lock it.</span>"
+            v, what = self.sim.check(), "live"
+        elif self.sim_error:
+            return f"<span style='color:{K.WARN}'>{self.sim_error}</span>"
+        else:
+            return ""
+        if not v:
+            return ""
+        head = f"<b style='color:{K.GOOD}'>The checks pass.</b>" if v.get("ok") else f"<b style='color:{K.BAD}'>The checks found problems:</b>"
         lines = [head]
-        if not v["ok"]:
-            lines += [f"&bull; {x}" for x in v["problems"]]
+        if not v.get("ok"):
+            lines += [f"&bull; {x}" for x in v.get("problems", [])]
         lines += [f"<span style='color:{K.WARN}'>&bull; {x}</span>" for x in v.get("warnings", [])]
-        u = unitctl.length_unit()
-        lines.append(f"<span style='color:{K.MUTED}'>{v['links']} links; wires clear each other by {v['clearance']:.2f} (1 = touching, under {cs.OK_CLEAR:g} is crossing); the largest bend used was {v['bend']:.0f} deg; "
-                     f"neighbouring links are turned {v.get('turn_min', 90):.0f} to {v.get('turn_max', 90):.0f} deg from each other; "
-                     f"pins and locks hold to {v['pin_miss']:.2f} wire diameters; {v['penetration']:.2f} wire diameters into an obstacle; {v.get('steps', 0)} steps"
-                     + (", crossing wires pushed apart" if r.get("cleaned") else "") + f".  Lowest link at {fmt(float(np.min(r['x'][:, 2])))} {u} (Z).</span>")
+        lines.append(f"<span style='color:{K.MUTED}'>{v.get('links', 0)} links; wires clear each other by {v.get('clearance', 1.0):.2f} (1 = touching, under {sm.OK_CLEAR:g} is crossing); "
+                     f"pins and locks hold to {v.get('pin_miss', 0.0):.2f} wire diameters; {v.get('penetration', 0.0):.2f} wire diameters into an obstacle.</span>")
         return "<br>".join(lines)
 
     # ------------------------------------------------------------------ lock
     def lock_now(self, force=False):
-        """Keep the last result as the locked position.  False (and a line saying why) when there is none, or it has problems and force is off."""
-        r = self.fresh_result()
-        if r is None:
-            self.say("Solve the chain first: there is no up-to-date result to lock.", True)
+        """Keep the chain where it is now as the locked position, settled or not.  False (and a line saying why) when there is no live chain, or the checks found problems and force is off."""
+        if self.p.get("lock"):
+            self.say("The chain is locked already: Unlock it first.", True)
             return False
+        s = self.sim
+        if s is None:
+            self.say("Nothing to lock yet: " + (self.sim_error or "lay a path first."), True)
+            return False
+        s.write_back(self.p)
+        res = s.result()
         try:
-            cc.lock(self.p, r, force=force)
+            cc.lock(self.p, res, force=force)
         except cc.ChainError as ex:
             self.say(str(ex), True)
             return False
-        self.result, self.result_sig = None, None
+        lk = self.p["lock"]
+        lk["settled"], lk["speed"] = bool(s.settled), round(float(s.speed), 2)
+        self.sim, self.sim_key = None, None
         self.touch()
+        self.last_key = self.state_key()
+        self.refill()
         self.update_readouts()
         self.refresh_view(fit=False)
-        self.say(f"Locked: {len(self.p['lock']['links'])} links keep this position.")
+        self.say("Unlock to move the chain again.")
         return True
 
     def lock_clicked(self):
-        r = self.fresh_result()
-        if r is None:
-            self.say("Solve the chain first: there is no up-to-date result to lock.", True)
+        s = self.sim
+        if s is None:
+            self.say("Nothing to lock yet: " + (self.sim_error or "lay a path first."), True)
             return
-        if not r["check"]["ok"]:
-            ans = QMessageBox.question(self, "Lock with problems", "The checks found problems:\n\n- " + "\n- ".join(r["check"]["problems"]) + "\n\nLock this position anyway?")
+        v = s.check()
+        if not v["ok"]:
+            ans = QMessageBox.question(self, "Lock with problems", "The checks found problems:\n\n- " + "\n- ".join(v["problems"]) + "\n\nLock this position anyway?")
             if ans != QMessageBox.StandardButton.Yes:
                 return
             self.lock_now(force=True)
@@ -2019,11 +2021,16 @@ class ChainTab(QWidget):
         self.lock_now()
 
     def unlock_clicked(self):
+        lk = self.p.get("lock")
         cc.unlock(self.p)
+        self.sim_start = lk["links"] if lk else None
+        self.sim_key = None
         self.touch()
+        self.sync_sim()
+        self.refill()
         self.update_readouts()
         self.refresh_view(fit=False)
-        self.say("Unlocked: the chain has no position kept.")
+        self.say("Unlocked: the chain moves again from the position it was locked in.")
 
     # ------------------------------------------------------------------ the output
     def only_toggled(self, on):
