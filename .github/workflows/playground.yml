@@ -61,6 +61,24 @@ jobs:
           & "$py\python.exe" -m pip freeze | Set-Content requirements-lock.txt
           Copy-Item "$py\pythonw.exe" "$py\OpenPara.exe"          # the process shows up as OpenPara.exe
 
+      - name: Native libraries (the Chain physics DLL)
+        shell: pwsh
+        run: |
+          # chain_phys.dll is built here, with Visual Studio's compiler, and is not stored in the repository: it lands in addons_src\chain\native, so addon-chain.zip (and its fingerprint) carry it.
+          # A failure is a warning, not the end of the build: the Chain Generator is a development add-on and the rest of the program is fine without it.
+          $ErrorActionPreference = "Continue"
+          $out = & python addons_src\chain\native\build.py windows 2>&1
+          $code = $LASTEXITCODE
+          Write-Host ($out | Out-String)
+          $dll = "addons_src\chain\native\chain_phys.dll"
+          if ($code -ne 0 -or -not (Test-Path $dll)) {
+            $t = ($out | Out-String); if ($t.Length -gt 3000) { $t = $t.Substring($t.Length - 3000) }
+            $t = $t -replace "%", "%25" -replace "`r", "" -replace "`n", "%0A"
+            Write-Host "::warning title=chain_phys.dll was not built (exit $code)::$t"
+          } else {
+            Get-Item $dll | Format-Table Name, Length
+          }
+
       - name: Program files
         shell: pwsh
         run: |
@@ -142,6 +160,14 @@ jobs:
           $out = & $py test_remote_link.py 2>&1
           Write-Host "---- test_remote_link.py on Windows (last lines) ----"
           Write-Host (($out | Select-Object -Last 12) | Out-String)
+          # 2a2. the Chain physics library (built by the step "Native libraries") loads and runs on this Windows; its test says so in an annotation.  Never fails the build.
+          $out = & $py test_chain_physics.py 2>&1
+          $code = $LASTEXITCODE
+          $t = ($out | Select-Object -Last 14 | Out-String)
+          Write-Host "---- test_chain_physics.py on Windows (last lines) ----"
+          Write-Host $t
+          $t = $t -replace "%", "%25" -replace "`r", "" -replace "`n", "%0A"
+          if ($code -eq 0) { Write-Host "::notice title=Chain physics test on Windows passed::$t" } else { Write-Host "::warning title=Chain physics test on Windows failed (exit $code)::$t" }
           # 2b. the Annotator's AI packages (torch, torchvision, ultralytics, OpenCV ...) really load from the add-on folder, after Qt (as in the program)
           Push-Location build\OpenPara\app
           $out = & $py -c "import addons; addons.activate(); from PyQt6 import QtWidgets; import cv2, torch, torchvision; from ultralytics import YOLO; print('ai ok', torch.__version__)" 2>&1

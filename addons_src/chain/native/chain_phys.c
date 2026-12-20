@@ -1,6 +1,7 @@
 /* chain_phys.c - the chain physics of OpenPara's Chain Generator (rigid links, wire collision, position-based dynamics with small substeps).
    Plain C (no Python headers), loaded with ctypes (chain_physics.py).  GPL-3.0 like the rest of OpenPara.
-   Build:  python build.py   (gcc -O3 -shared -fPIC for Linux; zig cc for the Windows DLL)
+   Build:  python build.py [linux|windows]   (gcc -O3 for Linux; for Windows cl /MT from Visual Studio, else MinGW gcc, else zig cc).  The libraries are not in the repository:
+           the Windows build job of GitHub compiles chain_phys.dll before the add-on is zipped.
    Units: mm, s.  z is up, gravity is -z.  A link is the centreline of a stadium in the local xy plane (x along the link) with a wire of radius AR.
    Everything that has a length (margins, pushes, step limits) scales with the wire diameter, so other chains behave like the 4.826 mm one the numbers were tuned on. */
 #include <math.h>
@@ -8,6 +9,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#define CW_API __declspec(dllexport)          /* a Windows DLL exports only what is marked: exactly the cw_ functions below */
+#else
+#define CW_API __attribute__((visibility("default")))
+#endif
 #define CW_VERSION 1
 #define KARC 10
 #define VN (2 * (KARC + 1))
@@ -101,11 +107,11 @@ static void segSeg(const double *p1, const double *q1, const double *p2, const d
 }
 
 /* ------------------------------------------------------------------ the world */
-int cw_version(void) { return CW_VERSION; }
+CW_API int cw_version(void) { return CW_VERSION; }
 
 static double *dz(size_t n) { return (double *)calloc(n ? n : 1, sizeof(double)); }
 
-void cw_free(World *W) {
+CW_API void cw_free(World *W) {
     if (!W) return;
     double *ds[] = {W->X, W->Q, W->V, W->Om, W->Xp, W->Qp, W->Xi, W->invM, W->lockPos, W->lockQuat, W->PV, W->PM, W->PH, W->pd, W->kd, W->kdPrev, W->pinEnd, W->pinTarget,
                     W->planes, W->bars, W->tri, W->triN, W->triBox, W->cn, W->c1, W->c2, W->cs1, W->cs2, W->clam, W->snapX[0], W->snapX[1], W->snapQ[0], W->snapQ[1]};
@@ -115,14 +121,14 @@ void cw_free(World *W) {
     free(W);
 }
 
-void cw_defaults(World *W) {
+CW_API void cw_defaults(World *W) {
     double s = W->sc;
     W->g = 9810; W->gdir[0] = 0; W->gdir[1] = 0; W->gdir[2] = -1; W->dt = 1.0 / 60; W->nsub = 20; W->iters = 2; W->cLin = 1.5; W->cAng = 3; W->mu = 0.3;
     W->maxPush = 0.3 * s; W->vmax = 4000 * s; W->lockStep = 0.5 * s; W->lockTurn = 0.01; W->jointMax = W->PITCH + 0.3 * s;
     W->blockDepth = 0.7 * s; W->hardDepth = 1.0 * s; W->lkDepth = 1.0 * s; W->guard = 1; W->relaxing = 0;
 }
 
-World *cw_new(int N, double len, double wid, double wire) {
+CW_API World *cw_new(int N, double len, double wid, double wire) {
     if (N < 1) return NULL;
     World *W = (World *)calloc(1, sizeof(World));
     W->N = N; W->LEN = len; W->WID = wid; W->WIRE = wire; W->AR = wire / 2; W->HL = (len - wid) / 2; W->RHO = wid / 2;
@@ -159,24 +165,24 @@ World *cw_new(int N, double len, double wid, double wire) {
 }
 
 /* which: 0 X, 1 Q, 2 V, 3 Om, 4 lockPos, 5 lockQuat, 6 stats, 7 PV (world loop vertices), 8 invM */
-double *cw_array(World *W, int which) {
+CW_API double *cw_array(World *W, int which) {
     switch (which) {
     case 0: return W->X; case 1: return W->Q; case 2: return W->V; case 3: return W->Om; case 4: return W->lockPos; case 5: return W->lockQuat;
     case 6: return W->stat; case 7: return W->PV; case 8: return W->invM; default: return NULL;
     }
 }
 /* which: 0 kin, 1 isLock, 2 hooked, 3 blockedLock */
-uint8_t *cw_flags(World *W, int which) {
+CW_API uint8_t *cw_flags(World *W, int which) {
     switch (which) { case 0: return W->kin; case 1: return W->isLock; case 2: return W->hooked; case 3: return W->blockedLock; default: return NULL; }
 }
-double cw_get(World *W, int id) {
+CW_API double cw_get(World *W, int id) {
     switch (id) {
     case 0: return W->AR; case 1: return W->HL; case 2: return W->RHO; case 3: return W->PITCH; case 4: return W->RB; case 5: return W->sc; case 6: return W->MARGIN;
     case 7: return W->nc; case 8: return W->dt * W->steps; default: return 0;
     }
 }
 /* ids: 0 g, 1 dt, 2 nsub, 3 iters, 4 cLin, 5 cAng, 6 mu, 7 maxPush, 8 vmax, 9 lockStep, 10 lockTurn, 11 jointMax, 12 blockDepth, 13 hardDepth, 14 lkDepth, 15 guard */
-void cw_param(World *W, int id, double v) {
+CW_API void cw_param(World *W, int id, double v) {
     switch (id) {
     case 0: W->g = v; break; case 1: W->dt = v; break; case 2: W->nsub = (int)v; break; case 3: W->iters = (int)v; break; case 4: W->cLin = v; break; case 5: W->cAng = v; break;
     case 6: W->mu = v; break; case 7: W->maxPush = v; break; case 8: W->vmax = v; break; case 9: W->lockStep = v; break; case 10: W->lockTurn = v; break; case 11: W->jointMax = v; break;
@@ -186,18 +192,18 @@ void cw_param(World *W, int id, double v) {
 }
 
 /* ------------------------------------------------------------------ holds */
-void cw_set_pins(World *W, int n, const int *link, const double *end, const double *target) {
+CW_API void cw_set_pins(World *W, int n, const int *link, const double *end, const double *target) {
     if (n > W->N) n = W->N;
     W->npin = n;
     for (int k = 0; k < n; k++) { W->pinLink[k] = link[k]; W->pinEnd[k] = end[k]; for (int c = 0; c < 3; c++) W->pinTarget[3 * k + c] = target[3 * k + c]; }
 }
-void cw_set_grab(World *W, int link, const double *local, const double *target) {
+CW_API void cw_set_grab(World *W, int link, const double *local, const double *target) {
     W->grabLink = link;
     if (link >= 0) for (int c = 0; c < 3; c++) { W->grabLocal[c] = local[c]; W->grabTarget[c] = target[c]; }
 }
-void cw_grab_target(World *W, const double *target) { for (int c = 0; c < 3; c++) W->grabTarget[c] = target[c]; }
+CW_API void cw_grab_target(World *W, const double *target) { for (int c = 0; c < 3; c++) W->grabTarget[c] = target[c]; }
 /* locked links are kinematic bodies that glide to lockPos/lockQuat; seat = 1 puts them there at once */
-void cw_seat_locks(World *W, int seat) {
+CW_API void cw_seat_locks(World *W, int seat) {
     for (int i = 0; i < W->N; i++) {
         W->kin[i] = W->isLock[i];
         if (W->isLock[i]) {
@@ -209,21 +215,21 @@ void cw_seat_locks(World *W, int seat) {
 }
 
 /* ------------------------------------------------------------------ obstacles */
-void cw_clear_obstacles(World *W) {
+CW_API void cw_clear_obstacles(World *W) {
     W->nplane = 0; W->nbar = 0; W->ntri = 0; free(W->planes); free(W->bars); free(W->tri); free(W->triN); free(W->triBox); free(W->triStamp); free(W->cellStart); free(W->cellTri);
     W->planes = W->bars = W->tri = W->triN = W->triBox = NULL; W->triStamp = W->cellStart = W->cellTri = NULL;
 }
-void cw_set_planes(World *W, int n, const double *pn) {            /* point(3), unit normal(3) per plane; the free side is where n . (x - point) > 0 */
+CW_API void cw_set_planes(World *W, int n, const double *pn) {            /* point(3), unit normal(3) per plane; the free side is where n . (x - point) > 0 */
     free(W->planes); W->planes = dz(6 * n); W->nplane = n;
     for (int k = 0; k < n; k++) {
         for (int c = 0; c < 6; c++) W->planes[6 * k + c] = pn[6 * k + c];
         double l = len3(W->planes[6 * k + 3], W->planes[6 * k + 4], W->planes[6 * k + 5]); if (l > 0) for (int c = 3; c < 6; c++) W->planes[6 * k + c] /= l;
     }
 }
-void cw_set_bars(World *W, int n, const double *abr) {             /* a(3), b(3), radius per bar (a capsule) */
+CW_API void cw_set_bars(World *W, int n, const double *abr) {             /* a(3), b(3), radius per bar (a capsule) */
     free(W->bars); W->bars = dz(7 * n); W->nbar = n; memcpy(W->bars, abr, sizeof(double) * 7 * n);
 }
-void cw_set_mesh(World *W, int nv, const double *V, int nf, const int32_t *F) {      /* the triangles of every body of the input assembly, one list */
+CW_API void cw_set_mesh(World *W, int nv, const double *V, int nf, const int32_t *F) {      /* the triangles of every body of the input assembly, one list */
     free(W->tri); free(W->triN); free(W->triBox); free(W->triStamp); free(W->cellStart); free(W->cellTri);
     W->tri = W->triN = W->triBox = NULL; W->triStamp = W->cellStart = W->cellTri = NULL; W->ntri = 0;
     if (nf <= 0 || nv <= 0) return;
@@ -553,7 +559,7 @@ static void substep(World *W, double h) {
 }
 
 /* ------------------------------------------------------------------ hooks: two hooked links are linked (|linking number| = 1); a wire crossing changes it */
-double cw_linking(World *W, int a, int b) {
+CW_API double cw_linking(World *W, int a, int b) {
     worldVerts(W, a); worldVerts(W, b);
     const double *P = W->PV; size_t A = (size_t)a * VN * 3, B = (size_t)b * VN * 3; double tot = 0;
     for (int i = 0; i < VN; i++) {
@@ -576,7 +582,7 @@ double cw_linking(World *W, int a, int b) {
     }
     return tot / (4 * PI_);
 }
-void cw_mark_hooked(World *W) {          /* remember which neighbouring links are linked now: only those are protected from coming apart */
+CW_API void cw_mark_hooked(World *W) {          /* remember which neighbouring links are linked now: only those are protected from coming apart */
     memset(W->hooked, 0, W->N);
     for (int i = 0; i < W->N - 1; i++) W->hooked[i] = fabs(cw_linking(W, i, i + 1)) > 0.5 ? 1 : 0;
     W->haveSnap = 0; W->sinceRevert = 99;
@@ -621,7 +627,7 @@ static void stepFrame(World *W) {
 
 /* the numbers the checks of a result need: out[0] the least distance between the wires of two links in wire diameters (1 = touching), out[1] the deepest a wire is in an obstacle (mm),
    out[2] how far a pin is from its point (mm), out[3] how many joints that were linked are not any more, out[4] the longest distance between neighbouring centres in taut spacings */
-void cw_check(World *W, double *out) {
+CW_API void cw_check(World *W, double *out) {
     detect(W);
     double minGap = W->MARGIN, deep = 0, AR = W->AR, P1[3], P2[3];
     for (int c = 0; c < W->nc; c++) {
@@ -642,11 +648,11 @@ void cw_check(World *W, double *out) {
     double mp = 0; for (int i = 0; i < W->N - 1; i++) { double d = len3(W->X[3 * i + 3] - W->X[3 * i], W->X[3 * i + 4] - W->X[3 * i + 1], W->X[3 * i + 5] - W->X[3 * i + 2]) / W->PITCH; if (d > mp) mp = d; }
     out[4] = mp;
 }
-void cw_step(World *W, int frames) { for (int f = 0; f < frames; f++) stepFrame(W); }
-void cw_relax(World *W, int frames) {          /* settle the starting overlaps with gravity off and heavy damping, then restore */
+CW_API void cw_step(World *W, int frames) { for (int f = 0; f < frames; f++) stepFrame(W); }
+CW_API void cw_relax(World *W, int frames) {          /* settle the starting overlaps with gravity off and heavy damping, then restore */
     double g = W->g; W->g = 0; W->relaxing = 1;
     for (int f = 0; f < frames; f++) stepFrame(W);
     W->g = g; W->relaxing = 0; memset(W->V, 0, sizeof(double) * 3 * W->N); memset(W->Om, 0, sizeof(double) * 3 * W->N);
 }
 /* the step the guard last left behind: used by the tab to know a hook was held back */
-void cw_reset_guard(World *W) { W->haveSnap = 0; W->sinceRevert = 99; memset(W->kstall, 0, sizeof(int) * W->N); memset(W->blkF, 0, sizeof(int) * W->N); memset(W->kdPrev, 0, sizeof(double) * W->N); W->dPrev = 0; }
+CW_API void cw_reset_guard(World *W) { W->haveSnap = 0; W->sinceRevert = 99; memset(W->kstall, 0, sizeof(int) * W->N); memset(W->blkF, 0, sizeof(int) * W->N); memset(W->kdPrev, 0, sizeof(double) * W->N); W->dPrev = 0; }

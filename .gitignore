@@ -13,3 +13,8 @@ __pycache__/
 !test_data/**/*.gpa
 gpd_error.log
 __pycache__/
+
+# the chain physics libraries are built, not stored: the Windows build job compiles chain_phys.dll (addons_src/chain/native/build.py)
+addons_src/chain/native/chain_phys.dll
+addons_src/chain/native/chain_phys.so
+addons_src/chain/native/built_from.txt
