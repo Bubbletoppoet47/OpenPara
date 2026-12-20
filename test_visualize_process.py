@@ -19,7 +19,7 @@ tmp = tempfile.mkdtemp()
 inst = os.path.join(tmp, "addons", "render")
 os.makedirs(os.path.join(inst, "site", "mitsuba"))
 os.makedirs(os.path.join(inst, "site", "imageio_ffmpeg"))
-for n in ("render_core.py",):
+for n in ("render_core.py", "render_wear.py"):
     shutil.copy(os.path.join(SRC, n), inst)
 open(os.path.join(inst, "site", "mitsuba", "__init__.py"), "w").write(
     "__version__ = 'stand-in'\n\ndef set_variant(v):\n    raise RuntimeError('stand-in Mitsuba imported from site/')\n")

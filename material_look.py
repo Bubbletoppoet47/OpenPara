@@ -28,6 +28,9 @@ LOOKS = [
 ]
 DEFAULT_LOOK = ((0.70, 0.72, 0.75), 0.45, 0.0)
 KEYS = ("color", "roughness", "metallic")
+ALL_KEYS = KEYS + ("wear",)          # a look may also carry a surface wear (rust / worn paint); only Visualize sets it, a Display tab does not
+WEAR_KINDS = ("rust", "paint")
+WEAR_DEFAULT = {"kind": "rust", "amount": 0.35, "scale": 1.0, "seed": 1, "edge": 1.0}
 
 
 def look_of(material_name):
@@ -64,6 +67,31 @@ def colour(v):
     return [min(1.0, max(0.0, x)) for x in c]
 
 
+def wear(v):
+    """A surface wear as it is kept: {"kind": "rust" | "paint", "amount": 0..1, "scale": 0.25..4, "seed": 1..9999, "edge": 0..3}, or None for "no wear"
+    (anything that is not a dict with a known kind).  Numbers that are missing or not numbers take their usual value."""
+    if not isinstance(v, dict) or v.get("kind") not in WEAR_KINDS:
+        return None
+
+    def num(k, lo, hi):
+        x = number_in(v.get(k), lo, hi)
+        return WEAR_DEFAULT[k] if x is None else x
+    return {"kind": v["kind"], "amount": num("amount", 0.0, 1.0), "scale": num("scale", 0.25, 4.0), "seed": int(num("seed", 1, 9999)), "edge": num("edge", 0.0, 3.0)}
+
+
+def number_in(v, lo, hi):
+    """A float clamped to lo..hi, or None for not set / not a number."""
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    if x != x:
+        return None
+    return min(hi, max(lo, x))
+
+
 def explicit(store):
     """What a Display store sets by itself: {"color", "roughness", "metallic"} with only the keys that are set (None / absent = left to the material)."""
     out = {}
@@ -79,13 +107,18 @@ def explicit(store):
     return out
 
 
+def copy_value(k, v):
+    """A look value copied (a colour is a list, a wear a dict)."""
+    return list(v) if k == "color" else (dict(v) if k == "wear" else v)
+
+
 def combine(*looks):
     """Partial looks laid over each other: later ones win, key by key."""
     out = {}
     for lk in looks:
-        for k in KEYS:
+        for k in ALL_KEYS:
             if lk and lk.get(k) is not None:
-                out[k] = list(lk[k]) if k == "color" else lk[k]
+                out[k] = copy_value(k, lk[k])
     return out
 
 

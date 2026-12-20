@@ -38,6 +38,10 @@ both typed as numbers from 0 to 1. They come from the part: its <b>Display</b> t
 assembly the component's own Display setting wins over its part's. What you set here wins over all of that, and says so under the boxes;
 <b>Restore original</b> (or a right-click on one box) takes it back. <b>Update from original</b> brings a changed part look in
 and keeps what you set here.</li>
+<li><b>Surface wear</b> (in each body's and each group's box): <b>Rust</b> treats the colour, metallic and roughness as bare metal that rusts;
+<b>Painted wear</b> treats them as paint that chips (edges first) and shows rusty metal. <b>Amount</b> is the share of the surface that is worn,
+counted over the whole group; <b>Pattern size</b> and <b>Seed</b> change the pattern, and <b>Edge wear</b> (paint) how much sooner edges wear.
+Crevices, edges and up-facing faces go first. A group shares its wear like its colour.</li>
 <li><b>Sun and sky:</b> date, clock time, UTC offset, latitude and longitude give the real position of the sun; the readout shows its height
 and direction. <b>Use this computer's date and time now</b> takes the date, the time and the UTC offset from the clock, and <b>Place</b> sets the
 latitude, longitude and UTC offset of a city (Mesa, Phoenix, Tucson, Los Angeles, London, Tokyo ...); typing other numbers makes it Custom. <b>North direction</b> says where north is in the model. <b>Sun shadows</b> off leaves only soft sky light. <b>Even light</b>
@@ -106,6 +110,9 @@ cannot close the program, and Stop ends it at once.</li>
 <li>The first line of the log says how it runs: <b>cuda</b> is the graphics card, <b>llvm</b> the fast processor mode, <b>scalar</b> the slow one.</li>
 <li>Looks are colour, roughness and metallic only: no glass, textures or bumps. The 3D view shows the colour; metallic and roughness are seen in
 Preview and in the render.</li>
+<li>Surface wear is seen only in the pictures and videos (<b>Quick still</b>, <b>Quick video</b> and <b>Render</b>), not in the live Previs or Preview view. It is made at the
+start of each render (a few seconds for a small model, longer for a large one) and it changes colour, roughness and metallic only: there is no relief.
+The finest speckle is as small as the cubes it is made of, which grow with the size of the model.</li>
 <li>With a transparent background the floor is still a solid plane when it is on, and the picture has no shadow of its own on nothing:
 turn the floor on to catch the shadow.</li>
 <li>Curved faces are drawn from the same mesh as the 3D view, so a very close camera may show facets.</li>

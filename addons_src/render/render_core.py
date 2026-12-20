@@ -23,6 +23,8 @@ import sys
 
 import numpy as np
 
+import render_wear as rw
+
 
 def use_addon_packages():
     """The packages this add-on needs (Mitsuba, Drjit, imageio-ffmpeg) are installed into the add-on's own  site/  folder (see addons.py), which the
@@ -145,6 +147,9 @@ def build(sc, cam, T, tmp):
         write_ply(p, z["v"], z["n"], z["f"])
         d[f"body{i}"] = {"type": "ply", "filename": p, "bsdf": {"type": "principled", "base_color": _rgb(b["color"]), "roughness": max(0.02, float(b["roughness"])),
                                                               "metallic": float(b["metallic"])}}
+        worn = rw.bsdf(sc, i, T)                       # rust / worn paint, baked by rw.prepare before the first picture (None: this body has none)
+        if worn is not None:
+            d[f"body{i}"]["bsdf"] = worn
     return d, info
 
 
@@ -350,6 +355,7 @@ def render_cameras(sc, out_dir, names=None, say=print, tmp=None):
     tmp = tmp or tempfile.mkdtemp(prefix="gpd_render_")
     os.makedirs(out_dir, exist_ok=True)
     stop = _stopper(sc)
+    rw.prepare(sc, tmp, mi, say)
     files = []
     cams = [c for c in sc["cameras"] if names is None or c["name"] in names]
     for k, cam in enumerate(cams):
@@ -478,6 +484,7 @@ def render_video(sc, out_dir, say=print, tmp=None):
         with open(hf, "w") as fh:
             fh.write(hx)
     stop = _stopper(sc)
+    rw.prepare(sc, tmp, mi, say)
     import time
     t0, rendered = time.time(), 0
     for i, cam in enumerate(frames):

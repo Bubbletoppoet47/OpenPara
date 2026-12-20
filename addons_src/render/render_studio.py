@@ -2634,7 +2634,7 @@ class RenderStudio(QMainWindow):
         names = [n for n, _s, _m in self.bodies]
         mats = {n: m for n, _s, m in self.bodies}
         # ---- link several bodies: pick them in the list, then Link
-        self.app_lay.addWidget(note_label("Bodies in a group share colour, metallic and roughness: change one and the rest follow. Pick two or more bodies below "
+        self.app_lay.addWidget(note_label("Bodies in a group share colour, metallic, roughness and surface wear: change one and the rest follow. Pick two or more bodies below "
                                           "(Ctrl or Shift click), then Link selected."))
         self.app_find = QLineEdit()
         self.app_find.setPlaceholderText("Find a body by name")
@@ -2750,6 +2750,7 @@ class RenderStudio(QMainWindow):
         cb.clicked.connect(lambda _=False, n=name, b=cb: self.pick_body_color(n, b))
         rough = self.look_box(name, "roughness", ap["roughness"], "0 = a mirror, 1 = completely matt.")
         met = self.look_box(name, "metallic", ap["metallic"], "0 = paint or plastic, 1 = bare metal.")
+        wear = self.wear_rows(f, name, ap, what)
         reset = QPushButton("Restore original")
         reset.setToolTip(f"Takes away what was set here for {what}: it looks as the part (or the assembly) says again - its Display tab, else its material.")
         reset.clicked.connect(lambda _=False, n=name: self.reset_body(n))
@@ -2759,7 +2760,78 @@ class RenderStudio(QMainWindow):
         f.addRow("Roughness", rough)
         f.addRow(where)
         f.addRow(reset)
-        return {"color": cb, "roughness": rough, "metallic": met, "where": where, "reset": reset}
+        return dict({"color": cb, "roughness": rough, "metallic": met, "where": where, "reset": reset}, **wear)
+
+    WEAR_CHOICES = (("none", "None"), ("rust", "Rust"), ("paint", "Painted wear"))
+
+    def wear_rows(self, f, name, ap, what):
+        """Surface wear (rust, or paint that chips and shows rusty metal), added to form `f`: the kind, how much, the size of the pattern, its seed and (for
+        paint) how much more the edges wear.  It is made when a picture is rendered (Quick still, Quick video, Render), not in the live view.  Returns the controls."""
+        w = ap.get("wear") or {}
+        kind = QComboBox()
+        for key, text in self.WEAR_CHOICES:
+            kind.addItem(text, key)
+        kind.setCurrentIndex(max(0, kind.findData(w.get("kind", "none"))))
+        kind.setToolTip(f"Rust, or paint that chips (the edges first) and shows rusty metal, on {what}. Rust uses the colour, metallic and roughness above as bare metal; "
+                        "painted wear uses them as the paint. It shows in the rendered pictures, not in the live view.")
+        amt = dspin(0, 100, round(100 * float(w.get("amount", 0.35))), 5, 0, 72)             # a typed number, like Metallic and Roughness
+        amt.setSuffix(" %")
+        amt.setToolTip("How much of the surface is worn, in per cent: 0 = none, 100 = nearly all of it. Crevices, edges and up-facing faces go first.")
+        scale = dspin(0.25, 4.0, float(w.get("scale", 1.0)), 0.25, 2, 72)
+        scale.setToolTip("The size of the pattern: 1 = patches of about 10 cm, 0.5 = half that, 2 = twice.")
+        seed = QSpinBox()
+        seed.setRange(1, 9999)
+        seed.setValue(int(w.get("seed", 1)))
+        seed.setFixedWidth(72)
+        seed.setKeyboardTracking(False)
+        seed.setToolTip("Another number, another pattern with the same amount.")
+        edge = dspin(0.0, 3.0, float(w.get("edge", 1.0)), 0.25, 2, 72)
+        edge.setToolTip("Painted wear: how much sooner the paint wears off at edges. 0 = no more than elsewhere.")
+        lab_amt, lab_scale, lab_seed, lab_edge = QLabel("Amount"), QLabel("Pattern size"), QLabel("Seed"), QLabel("Edge wear")
+        f.addRow("Surface wear", kind)
+        f.addRow(lab_amt, amt)
+        f.addRow(lab_scale, scale)
+        f.addRow(lab_seed, seed)
+        f.addRow(lab_edge, edge)
+        ctl = {"wear_kind": kind, "wear_amount": amt, "wear_scale": scale, "wear_seed": seed, "wear_edge": edge,
+               "wear_rows": [(lab_amt, amt), (lab_scale, scale), (lab_seed, seed), (lab_edge, edge)]}
+        kind.currentIndexChanged.connect(lambda _i, n=name: self.wear_kind_changed(n))
+        amt.valueChanged.connect(lambda v, n=name: self.wear_field_changed(n, "amount", v / 100.0))
+        scale.valueChanged.connect(lambda v, n=name: self.wear_field_changed(n, "scale", v))
+        seed.valueChanged.connect(lambda v, n=name: self.wear_field_changed(n, "seed", v))
+        edge.valueChanged.connect(lambda v, n=name: self.wear_field_changed(n, "edge", v))
+        self.wear_rows_shown(ctl, w.get("kind", "none"))
+        return ctl
+
+    def wear_rows_shown(self, ctl, kind):
+        """Amount, Pattern size and Seed show when there is a wear, Edge wear only for painted wear."""
+        for k, (lab, wd) in enumerate(ctl["wear_rows"]):
+            on = kind != "none" and (k < 3 or kind == "paint")
+            lab.setVisible(on)
+            wd.setVisible(on)
+
+    def wear_kind_changed(self, name):
+        if getattr(self, "loading", False):
+            return
+        c = self.app_ctrl[name]
+        kind = c["wear_kind"].currentData()
+        if rs.set_wear_field(self.proj, name, "kind", kind):
+            w = rs.wear_of(self.proj, name) or {}
+            for key, k, conv in (("wear_amount", "amount", lambda v: round(100 * v)), ("wear_scale", "scale", float), ("wear_seed", "seed", int), ("wear_edge", "edge", float)):
+                if k in w:
+                    c[key].blockSignals(True)
+                    c[key].setValue(conv(w[k]))
+                    c[key].blockSignals(False)
+        self.wear_rows_shown(c, kind)
+        self.show_source_note(name)
+        self.mark("none")                                          # wear is made when a picture is rendered: nothing to draw again in the live view
+
+    def wear_field_changed(self, name, field, value):
+        if getattr(self, "loading", False):
+            return
+        if rs.set_wear_field(self.proj, name, field, value):
+            self.show_source_note(name)
+            self.mark("none")
 
     # ---- the look groups
     def app_selected(self):
@@ -2851,7 +2923,7 @@ class RenderStudio(QMainWindow):
         if c is None:
             return
         over = rs.overridden(self.proj, name)
-        names = {"color": "colour", "metallic": "metallic", "roughness": "roughness"}
+        names = {"color": "colour", "metallic": "metallic", "roughness": "roughness", "wear": "surface wear"}
         grp = name in rs.group_map(self.proj)
         c["where"].setText(("Set for the group: " + ", ".join(names[k] for k in over) + ". The rest comes from each part." if over else
                             "All from each part: its Display tab, else its material.") if grp else
@@ -2884,6 +2956,17 @@ class RenderStudio(QMainWindow):
             c[k].blockSignals(True)
             c[k].setValue(ap[k])
             c[k].blockSignals(False)
+        if key in (None, "wear"):                                   # the wear controls show what the project says now
+            w = ap.get("wear") or {}
+            c["wear_kind"].blockSignals(True)
+            c["wear_kind"].setCurrentIndex(max(0, c["wear_kind"].findData(w.get("kind", "none"))))
+            c["wear_kind"].blockSignals(False)
+            for ck, k2, conv in (("wear_amount", "amount", lambda v: round(100 * v)), ("wear_scale", "scale", float), ("wear_seed", "seed", int), ("wear_edge", "edge", float)):
+                if k2 in w:
+                    c[ck].blockSignals(True)
+                    c[ck].setValue(conv(w[k2]))
+                    c[ck].blockSignals(False)
+            self.wear_rows_shown(c, w.get("kind", "none"))
         self.show_source_note(name)
         self.mark()
 

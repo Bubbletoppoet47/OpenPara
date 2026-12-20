@@ -29,7 +29,7 @@ import material_look as ml
 #   proj["appearance"][body]   the two together: what is drawn and rendered
 LOOKS = ml.LOOKS
 DEFAULT_LOOK = ml.DEFAULT_LOOK
-LOOK_KEYS = ml.KEYS
+LOOK_KEYS = ml.ALL_KEYS            # colour, roughness, metallic and the surface wear (rust / worn paint)
 
 
 def default_appearance(material_name):
@@ -56,7 +56,7 @@ def refresh_appearance(proj):
 def set_override(proj, name, key, value):
     """Sets one key of a body's look in Visualize (colour: [r, g, b]; metallic / roughness: 0..1).  A value that is not valid is ignored.
     For a body in a look group the group is set (so every member follows)."""
-    v = ml.colour(value) if key == "color" else ml.number(value)
+    v = ml.colour(value) if key == "color" else (ml.wear(value) if key == "wear" else ml.number(value))
     if key not in LOOK_KEYS or v is None:
         return False
     g = group_map(proj).get(name)
@@ -91,11 +91,38 @@ def clear_override(proj, name, key=None):
     refresh_appearance(proj)
 
 
+def wear_of(proj, name):
+    """The surface wear a body is drawn with (a copy), or None."""
+    w = (proj.get("appearance") or {}).get(name, {}).get("wear")
+    return dict(w) if w else None
+
+
+def set_wear_field(proj, name, field, value):
+    """Changes one field of a body's surface wear: "kind" ("none", "rust" or "paint"), "amount", "scale", "seed" or "edge".  Choosing a kind for a body
+    that has none starts it with the usual numbers; "none" takes the wear away.  For a body in a look group the group is set.  False when nothing changed."""
+    cur = wear_of(proj, name)
+    if field == "kind":
+        if value in (None, "", "none"):
+            if cur is None:
+                return False
+            clear_override(proj, name, "wear")
+            return True
+        if value not in ml.WEAR_KINDS or (cur is not None and cur["kind"] == value):
+            return False
+        return set_override(proj, name, "wear", dict(cur or ml.WEAR_DEFAULT, kind=value))
+    if cur is None or field not in ("amount", "scale", "seed", "edge"):
+        return False
+    new = ml.wear(dict(cur, **{field: value}))
+    if new is None or new == cur:
+        return False
+    return set_override(proj, name, "wear", new)
+
+
 def overridden(proj, name):
     """The keys of a body's look that are set in Visualize (for a body in a look group: set in its group), in the order colour, metallic, roughness."""
     g = group_map(proj).get(name)
     o = (g.get("look") if g is not None else (proj.get("look_over") or {}).get(name)) or {}
-    return [k for k in ("color", "metallic", "roughness") if k in o]
+    return [k for k in ("color", "metallic", "roughness", "wear") if k in o]
 
 
 # ---------------------------------------------------------------------------------------------- look groups
@@ -195,7 +222,7 @@ def make_group(proj, names, name=None):
     nm = name or (bases.pop() if len(bases) == 1 else (parents.pop().rsplit("/", 1)[-1] if len(parents) == 1 and "" not in parents else "Group"))
     nm = _free_group_name(proj, nm)
     proj.setdefault("look_groups", []).append({"id": gid, "name": nm, "members": list(names),
-                                               "look": {k: (list(first[k]) if k == "color" else first[k]) for k in LOOK_KEYS if k in first}})
+                                               "look": {k: ml.copy_value(k, first[k]) for k in LOOK_KEYS if k in first}})
     refresh_appearance(proj)
     return gid
 
@@ -309,7 +336,7 @@ def legacy_overrides(appearance, bodies):
         if not ap:
             continue
         d = {}
-        for k in LOOK_KEYS:
+        for k in ml.KEYS:
             v = ap.get(k)
             if v is None:
                 continue
@@ -592,6 +619,7 @@ def scene_for_render(proj, bodies, meshes, folder, overrides=None):
     up = up_vector(proj.get("up", "+Z"))
     pt = lambda p: [float(x) for x in R @ np.array(p, float)]
     sc = {"bodies": [], "cameras": []}
+    gmap = group_map(proj)
     for i, ((name, _s, _m), (v, n, f)) in enumerate(zip(bodies, meshes)):
         if not len(v):
             continue
@@ -599,6 +627,9 @@ def scene_for_render(proj, bodies, meshes, folder, overrides=None):
         np.savez(p, v=(v @ R.T).astype(np.float32), n=(n @ R.T).astype(np.float32), f=f.astype(np.int32))
         ap = proj["appearance"].get(name) or default_appearance("")
         sc["bodies"].append({"name": name, "mesh": p, "color": ap["color"], "roughness": ap["roughness"], "metallic": ap["metallic"]})
+        if ap.get("wear") and ap["wear"].get("amount", 0) > 0:      # rust / worn paint: the renderer bakes it (render_wear.py); a group wears as one
+            sc["bodies"][-1]["wear"] = dict(ap["wear"])
+            sc["bodies"][-1]["wear_group"] = gmap[name]["id"] if name in gmap else name
     for c in proj["cameras"]:
         sc["cameras"].append({"name": c["name"], "origin": pt(c["origin"]), "target": pt(c["target"]), "up": pt(c.get("up", [0, 0, 1])), "fov": c["fov"]})
     sc["sun"] = dict(proj["sun"])
