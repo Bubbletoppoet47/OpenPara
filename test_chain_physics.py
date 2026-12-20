@@ -6,7 +6,8 @@ to a pose, a grab for dragging, gravity, a floor, the triangles of an input asse
   - a lock can still be moved when the chain is pulled tight (the case that used to seize up);
   - a floor and the triangles of a body hold the chain up, with no link more than a little way into them;
   - the pins hold their points, the checks see what is wrong (a pin out of reach), a locked pose is what write_back gives to the project;
-  - the speed: the example's 31 links, and 100 links, take a few milliseconds a frame.
+  - the speed: the example's 31 links, and 100 links, take a few milliseconds a frame;
+  - both finished libraries are in the add-on (the Windows DLL as well, read here as a file, so a Linux check sees a missing or stale one too) and were built from this chain_phys.c.
 python test_chain_physics.py"""
 import os
 import sys
@@ -15,6 +16,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "addons_src", "chain"))
+
+import hashlib
+import re
+import struct
 
 import numpy as np
 
@@ -36,6 +41,58 @@ def finish():
     print("OK chain physics" if not FAILS else "FAIL chain physics")
     sys.exit(1 if FAILS else 0)
 
+
+# ------------------------------------------------------------------------------------------------------------------------------------ the finished libraries travel with the add-on
+NATIVE = os.path.join(HERE, "addons_src", "chain", "native")
+
+
+def dll_exports(path):
+    """(machine, exported names) of a Windows DLL, read from the file itself."""
+    with open(path, "rb") as f:
+        b = f.read()
+    pe = struct.unpack_from("<I", b, 0x3C)[0]
+    assert b[pe:pe + 4] == b"PE\0\0", "not a PE file"
+    machine, nsec, _, _, _, optsize, _ = struct.unpack_from("<HHIIIHH", b, pe + 4)
+    opt = pe + 24
+    assert struct.unpack_from("<H", b, opt)[0] == 0x20B, "not a 64-bit PE file"
+    export_rva = struct.unpack_from("<I", b, opt + 112)[0]
+    secs = []
+    for i in range(nsec):
+        o = opt + optsize + 40 * i
+        vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", b, o + 8)
+        secs.append((vaddr, max(vsize, rsize), rptr))
+
+    def off(rva):
+        for va, size, ptr in secs:
+            if va <= rva < va + size:
+                return rva - va + ptr
+        raise ValueError("rva outside the sections")
+
+    e = off(export_rva)
+    n_names, names_rva = struct.unpack_from("<II", b, e + 24)[0], struct.unpack_from("<I", b, e + 32)[0]
+    names = []
+    for i in range(n_names):
+        o = off(struct.unpack_from("<I", b, off(names_rva) + 4 * i)[0])
+        names.append(b[o:b.index(b"\0", o)].decode())
+    return machine, set(names)
+
+
+dll_path = os.path.join(NATIVE, "chain_phys.dll")
+need = set(re.findall(r"lib\.(cw_\w+)", open(os.path.join(HERE, "addons_src", "chain", "chain_physics.py")).read()))
+ok(len(need) >= 20, f"the loader names {len(need)} functions of the library")
+ok(os.path.exists(dll_path), "the Windows library chain_phys.dll is in the add-on's native folder")
+if os.path.exists(dll_path):
+    try:
+        machine, names = dll_exports(dll_path)
+        ok(machine == 0x8664, f"chain_phys.dll is a 64-bit x86 Windows library (machine {machine:#x})")
+        ok(need <= names, f"chain_phys.dll exports every function the loader uses (missing: {sorted(need - names) or 'none'})")
+    except Exception as e:                                         # noqa: BLE001
+        ok(False, f"chain_phys.dll could be read as a Windows library ({e})")
+ok(os.path.exists(os.path.join(NATIVE, "chain_phys.so")), "the Linux library chain_phys.so is in the add-on's native folder")
+src_hash = hashlib.sha256(open(os.path.join(NATIVE, "chain_phys.c"), "rb").read()).hexdigest()
+stamps = dict(line.split(" ", 1) for line in open(os.path.join(NATIVE, "built_from.txt")).read().split("\n") if line.strip()) if os.path.exists(os.path.join(NATIVE, "built_from.txt")) else {}
+for lib in ("chain_phys.so", "chain_phys.dll"):
+    ok(stamps.get(lib) == src_hash, f"{lib} was built from this chain_phys.c (run native/build.py linux windows when the C changes)")
 
 ok(cp.available(), f"the physics library is there and loads ({cp.library_path()}; {cp.error() or 'no error'})")
 if not cp.available():
