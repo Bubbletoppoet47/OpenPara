@@ -886,6 +886,34 @@ settle()
 ok(tab.scene is not None and len(tab.scene.bodies) == 3 and "Posts and bar" in tab.lbl_input.text(), f"the example has its input ('{tab.lbl_input.text()}')")
 ok(tab.step == "chain" and tab.sim is not None and tab.sim.n == 31 and tab.n_links() == 31, f"and a live chain of 31 links, on the Chain step ({tab.step})")
 ok(tab.lst_bodies.count() == 3 and all(tab.lst_bodies.item(i).checkState() == Qt.CheckState.Checked for i in range(3)), "the three parts are listed, all ticked")
+# the input is drawn as the assembly window draws it: the part's colour at full opacity, with its edge lines; the "Fade the input" option is off until it is ticked
+import view3d as _v3
+view.vis["fade"] = False
+tab.refresh_view()
+settle()
+bodies = tab.scene.bodies
+look = lambda a: (tuple(round(float(c), 3) for c in a.prop.color.float_rgb), round(float(a.prop.opacity), 3))
+ok(len(view.groups) == 3 and all(look(a) == (tuple(round(float(c), 3) for c in _v3.part_rgb()), 1.0) for a, _m in view.groups), f"the input is drawn in the program's part colour at full opacity ({[look(a) for a, _m in view.groups]})")
+n_full = len(view.plotter.renderer.actors)
+bodies[0].color, bodies[1].opacity = (0.8, 0.1, 0.1), 0.5
+tab.refresh_view()
+settle()
+ok(all(abs(x - y) < 0.01 for x, y in zip(look(view.groups[0][0])[0], (0.8, 0.1, 0.1))) and look(view.groups[0][0])[1] == 1.0 and look(view.groups[1][0])[1] == 0.5, f"a part's own colour and opacity are used ({look(view.groups[0][0])}, {look(view.groups[1][0])})")
+view.vis["fade"] = True
+tab.refresh_view()
+settle()
+n_fade = len(view.plotter.renderer.actors)
+ok(look(view.groups[0][0])[1] == cv.FADE and abs(look(view.groups[1][0])[1] - 0.5 * cv.FADE) < 1e-3 and n_fade == n_full - 3, f"'Fade the input' draws it faded, without its lines ({look(view.groups[0][0])[1]}, {look(view.groups[1][0])[1]}; {n_full - n_fade} actors fewer)")
+view.vis["fade"] = False
+tab.p["contacts"]["ignore"] = [bodies[2].id]
+tab.refresh_view()
+settle()
+ok(look(view.groups[2][0])[1] == 0.12, f"a part the chain does not feel is drawn very faint ({look(view.groups[2][0])[1]})")
+tab.p["contacts"]["ignore"] = []
+bodies[0].color, bodies[1].opacity = None, 1.0
+tab.refresh_view()
+settle()
+ok(not dict((k, d) for k, _l, d, _t in cv.SETTINGS_KEYS)["fade"] == "1", "the fade option is off by default")
 tab.set_step("input")
 sim_ex = tab.sim
 tab.lst_bodies.item(2).setCheckState(Qt.CheckState.Unchecked)

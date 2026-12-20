@@ -25,7 +25,6 @@ try:
 except Exception:                            # noqa: BLE001
     navview = None
 
-BODY_COL = (0.74, 0.78, 0.84)
 LOCK_COL = (0.55, 0.60, 0.68)
 LIVE_COL = (0.95, 0.62, 0.18)
 PATH_COL = (0.17, 0.49, 0.91)
@@ -38,7 +37,7 @@ GHOST_COL = (0.23, 0.29, 0.39)                        # the path as it was befor
 LOCKPIN_COL = (0.0, 0.54, 0.48)                       # a locked link: teal (a pin is red)
 FLOOR_COL = (0.60, 0.80, 0.62)
 FADE = 0.35
-SETTINGS_KEYS = (("input", "The input assembly", "1", "Draws the assembly the chain touches"), ("fade", "Fade the input", "1", "Draws the input faded so that the chain is easier to see"),
+SETTINGS_KEYS = (("input", "The input assembly", "1", "Draws the assembly the chain touches"), ("fade", "Fade the input", "0", "Draws the input faded so that the chain is easier to see"),
                  ("path", "The path and its points", "1", "The line you laid and its points"), ("links", "The links", "1", "Draws the links of the chain"),
                  ("pins", "Pins", "1", "Where the chain is held"),
                  ("floor", "The floor", "1", "The plane the chain rests on, when it is on"))
@@ -249,6 +248,25 @@ class ChainView(QWidget):
             self.fit_view()
             self.plotter.render()
 
+    def add_edges(self, pl, b):
+        """The lines of a body, as the assembly window draws them over its parts: sharp edges dark, tangent ones light."""
+        try:
+            import motionlines
+            import outlines
+            import settings
+            polys, sharp = b.edges()
+            ml = motionlines.build(polys, sharp)
+            if ml is None:
+                return
+            ea = pl.add_mesh(ml, scalars="rgb", rgb=True, line_width=outlines.WIDTH_PER_LINE_PX * settings.get("line_px"), pickable=False, reset_camera=False)
+            try:
+                pp = settings.PULL_PX                                        # lines pulled a little towards the viewer, so a joint between two parts shows its line
+                ea.mapper.SetRelativeCoincidentTopologyLineOffsetParameters(-pp, -pp)
+            except Exception:                                                # noqa: BLE001
+                pass
+        except Exception:                                                    # noqa: BLE001
+            pass
+
     # ------------------------------------------------------------------ drawing
     @view3d.one_draw                                         # drawn once at the end, not after every piece (AUD-2)
     def draw(self, fit=False):
@@ -275,9 +293,24 @@ class ChainView(QWidget):
                         continue
                     m = to_poly(V, F)
                     ignored = b.id in (tab.p["contacts"].get("ignore") or [])
-                    a = pl.add_mesh(m, color=BODY_COL, opacity=0.12 if ignored else (FADE if self.vis["fade"] else 1.0), smooth_shading=False, pickable=True, show_edges=False,
+                    faded = self.vis["fade"]
+                    opa = 0.12 if ignored else b.opacity * (FADE if faded else 1.0)
+                    if view3d.shading_on():                                  # the shaded look of the part and assembly windows: smooth normals, Phong
+                        try:
+                            m.cell_data["face"] = b.face_ids()
+                            view3d.smooth_normals(m, np.asarray(m.cell_data["face"]))
+                        except Exception:                                    # noqa: BLE001
+                            pass
+                    a = pl.add_mesh(m, color=tuple(b.color) if b.color else view3d.part_rgb(), opacity=opa, smooth_shading=False, pickable=True, show_edges=False,
                                     reset_camera=False, **view3d.surface_style())
+                    if view3d.shading_on():
+                        try:
+                            a.prop.interpolation = "Phong"
+                        except Exception:                                    # noqa: BLE001
+                            pass
                     self.groups.append((a, m))
+                    if not ignored and not faded:
+                        self.add_edges(pl, b)
                     shadow.append((m, None))
                     allb.append(np.array(m.bounds, float))
             pts = np.array(tab.p["path"]["points"], float).reshape(-1, 3)

@@ -100,6 +100,15 @@ shutil.rmtree(out, ignore_errors=True)
 text_small = asm_of(Box(40, 40, 40), "Cube")
 sc = cc.Scene(text_small)
 b = sc.bodies[0]
+# the look the assembly window gives a component: its colour (None: the program's part colour) and opacity, the face of each triangle, and the edge lines
+V0, F0 = b.mesh()
+ids = b.face_ids()
+ok(b.color is None and abs(b.opacity - 1.0) < 1e-9, f"a body has its component's colour (none set: the program's part colour) and opacity ({b.color}, {b.opacity})")
+ok(len(ids) == len(F0) and len(set(ids.tolist())) == 6, f"every triangle knows its face: {len(ids)} triangles on {len(set(ids.tolist()))} faces of the cube")
+polys0, sharp0 = b.edges()
+ok(len(polys0) == 12 and sharp0 is not None and bool(np.all(sharp0)), f"the 12 edges of the cube, all sharp ({len(polys0)} lines)")
+ok(all(np.all(np.abs(q) <= 20.0 + 1e-6) for q in polys0), "and they lie on the cube, where the assembly puts it")
+ok(b.edges() is b.edges(), "the edges are found once per body")
 
 
 class Counting:

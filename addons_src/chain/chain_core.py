@@ -166,6 +166,10 @@ class Body:
         self.R, self.t = self.T[:3, :3], self.T[:3, 3]
         self._mesh = None
         self._size = None
+        self._face_ids = None
+        self._edges = None
+        self.color = None                 # the colour the assembly window gives this component (None: the program's part colour), 0..1 each
+        self.opacity = 1.0                # the component's opacity times its part's
 
     def to_world(self, pts):
         return np.asarray(pts, float).reshape(-1, 3) @ self.R.T + self.t
@@ -175,7 +179,7 @@ class Body:
         if self._mesh is not None:
             return self._mesh
         from build123d import Vector
-        V, F, off = [], [], 0
+        V, F, ids, off = [], [], [], 0
         tol = max(0.05, float(self.size()) / 400.0)                          # once per body: the bounding box of a solid is the slow part of the whole load
         for i, f in enumerate(self.solid.faces()):
             try:
@@ -197,12 +201,31 @@ class Body:
                 pass
             V.append(P)
             F.append(T + off)
+            ids.append(np.full(len(T), i, np.int64))
             off += len(P)
         if not V:
             self._mesh = (np.zeros((0, 3)), np.zeros((0, 3), np.int64))
+            self._face_ids = np.zeros(0, np.int64)
         else:
             self._mesh = (self.to_world(np.vstack(V)), np.vstack(F))
+            self._face_ids = np.concatenate(ids)
         return self._mesh
+
+    def face_ids(self):
+        """The face of the solid each triangle of mesh() belongs to (what smooth shading needs)."""
+        self.mesh()
+        return self._face_ids
+
+    def edges(self):
+        """([polylines in the assembly's frame], [sharp?]) of the solid's edges, the lines the assembly window draws over its parts; ([], None) when they cannot be made.  The part's
+        own edges are found once per solid (copies of a part share them) and moved to where this component is."""
+        if self._edges is None:
+            try:
+                polys, sharp = _solid_edges(self.solid, self.doc)
+                self._edges = ([self.to_world(q) for q in polys], sharp)
+            except Exception:                                                # noqa: BLE001
+                self._edges = ([], None)
+        return self._edges
 
     def size(self):
         """The longest side of the solid's bounding box, measured once (the bounding box of a solid is the slow part of the whole load)."""
@@ -213,6 +236,29 @@ class Body:
             except Exception:                                                # noqa: BLE001
                 self._size = 100.0
         return self._size
+
+
+_EDGE_CACHE = collections.OrderedDict()
+
+
+def _solid_edges(solid, doc):
+    """(polylines in the part's own coordinates, sharp flags in the same order) of a solid: what the assembly window draws as its lines.  Kept for the last few solids."""
+    key = id(solid)
+    with _CACHE_LOCK:
+        hit = _EDGE_CACHE.get(key)
+    if hit is not None and hit[0] is solid:
+        return hit[1], hit[2]
+    import motionlines
+    polys = [np.asarray(q, float) for q in doc.edge_lines(solid)]
+    try:
+        sharp = motionlines.edge_sharpness(solid)
+    except Exception:                                                        # noqa: BLE001
+        sharp = None
+    with _CACHE_LOCK:
+        _EDGE_CACHE[key] = (solid, polys, sharp)                             # the solid is kept too, so that its id cannot be used by another
+        while len(_EDGE_CACHE) > 80:
+            _EDGE_CACHE.popitem(last=False)
+    return polys, sharp
 
 
 class Scene:
@@ -251,12 +297,21 @@ class Scene:
                 if d is None:
                     self.errors.append(f"{c['name']}: its part could not be loaded")
                 continue
-            self.bodies.append(Body(c, d, self.asm.T4(c)))
+            b = Body(c, d, self.asm.T4(c))
+            try:                                                             # what the assembly window does (base_color, opacity_of): the component's own, else the part's
+                base = L.part_base(c)
+                pd = base.display if base is not None else {}
+                b.color = c.get("color") or pd.get("color")
+                b.opacity = float(c.get("opacity", 1.0)) * float(pd.get("opacity", 1.0))
+            except Exception:                                                # noqa: BLE001
+                pass
+            self.bodies.append(b)
 
     def prepare_meshes(self):
         """Make the mesh of every body now (what the window draws), so that drawing is quick; this is the other slow part of a load, and the part a thread does."""
         for b in self.bodies:
             b.mesh()
+            b.edges()
         return self
 
     def body(self, cid):
