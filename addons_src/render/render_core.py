@@ -23,7 +23,13 @@ import sys
 
 import numpy as np
 
-import render_wear as rw
+# The program starts this file with its bundled Python (python render_core.py ...), which does NOT put the file's own folder on the path
+# (an embedded Python reads its ._pth file and runs isolated), so the modules next to it have to be found by putting the folder there.
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import render_wear as rw  # noqa: E402
 
 
 def use_addon_packages():

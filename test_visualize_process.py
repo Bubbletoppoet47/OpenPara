@@ -29,7 +29,7 @@ sc = {"cameras": [{"name": "A", "origin": [1, 1, 1], "target": [0, 0, 0], "up": 
 scp = os.path.join(tmp, "scene.json")
 json.dump(sc, open(scp, "w"))
 env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-res = subprocess.run([sys.executable, "-u", os.path.join(inst, "render_core.py"), scp, os.path.join(tmp, "out")], cwd=inst, env=env,
+res = subprocess.run([sys.executable, "-I", "-u", os.path.join(inst, "render_core.py"), scp, os.path.join(tmp, "out")], cwd=inst, env=env,
                      capture_output=True, text=True, timeout=120)
 out = res.stdout + res.stderr
 ok("No module named" not in out, out[-400:])
@@ -37,7 +37,7 @@ ok("stand-in Mitsuba imported from site/" in out or "could not start in any mode
 ok(res.returncode != 0, "the stand-in cannot render, so the run ends with an error, in words")
 
 # from another working folder too (the program starts it with the add-on's folder as the working folder, but the path must not depend on it)
-res = subprocess.run([sys.executable, "-u", os.path.join(inst, "render_core.py"), scp, os.path.join(tmp, "out")], cwd=tmp, env=env,
+res = subprocess.run([sys.executable, "-I", "-u", os.path.join(inst, "render_core.py"), scp, os.path.join(tmp, "out")], cwd=tmp, env=env,
                      capture_output=True, text=True, timeout=120)
 ok("No module named" not in res.stdout + res.stderr)
 
