@@ -7,6 +7,7 @@ import traceback
 from PyQt6.QtCore import QObject, QThread, QTimer, Qt, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QProgressBar, QPushButton, QVBoxLayout
 
+import diag
 from tasks import Cancelled
 
 
@@ -19,6 +20,7 @@ class Worker(QObject):
         super().__init__()
         self.fn = fn
         self.cancel = False
+        self.label = "task"                 # what the diagnostic recording calls this job (the window sets it)
 
     def cb(self, stage, frac=None):
         if self.cancel:
@@ -27,7 +29,8 @@ class Worker(QObject):
 
     def run(self):
         try:
-            res = self.fn(self.cb)
+            with diag.worker(self.label):
+                res = self.fn(self.cb)
         except Cancelled:
             self.failed.emit("Cancelled", True)
         except Exception as ex:
@@ -157,6 +160,8 @@ class JobMixin:
         self.tick_timer.start(250)
         self.thread = QThread(self)
         self.worker = Worker(fn)
+        self.worker.label = name
+        diag.note("job", f"task asked for: {name}")
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.progress.connect(self.on_progress)
@@ -209,6 +214,7 @@ class JobMixin:
     def job_failed(self, name, msg, cancelled):
         self.end_job()
         self.job_cancelled = cancelled
+        diag.note("job" if cancelled else "error", f"task {name}: " + ("cancelled" if cancelled else f"failed: {str(msg).strip()[-600:]}"))
         if cancelled:
             self.statusBar().showMessage(f"{name} cancelled - the mesh is unchanged.")
             self.last_error = ""

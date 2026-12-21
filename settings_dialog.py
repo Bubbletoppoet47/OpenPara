@@ -1,7 +1,7 @@
 """File > Settings: typed values (no sliders), in sections, with a small live picture for the drawing settings."""
 import math
 
-from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtCore import QPointF, QRectF, QTimer, Qt
 from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
@@ -452,9 +452,6 @@ class SettingsDialog(QDialog):
         solver_note.setStyleSheet("color:#506080;")
         solver_note.setWordWrap(True)
         self.section("Assembly", [("drag_solver", None)], extra=solver_note)
-        self.slow = QCheckBox("Record the moments when the window stops answering (slow.log in OpenPara's data folder)")
-        self.slow.setChecked(bool(settings.get("slow_log")))
-        self.slow.setToolTip("Each entry says when, for how long, and which lines of the program the window was in. For finding what makes it freeze.")
         self.cores_note = QLabel("")
         self.cores_note.setStyleSheet("color:#506080;")
         self.cores_note.setWordWrap(True)
@@ -462,8 +459,8 @@ class SettingsDialog(QDialog):
         pl = QVBoxLayout(perf_extra)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.addWidget(self.cores_note)
-        pl.addWidget(self.slow)
         self.section("Performance", [("autosave_s", None), ("cores", None)], extra=perf_extra)
+        self.section("Diagnostics", [], extra=self.diagnostics_widget())
         self.sections.setCurrentRow(0)
 
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Apply | QDialogButtonBox.StandardButton.Cancel)
@@ -475,6 +472,104 @@ class SettingsDialog(QDialog):
         bb.button(QDialogButtonBox.StandardButton.Apply).clicked.connect(self.apply)
         outer.addWidget(bb)
         self.update_previews()
+
+    def diagnostics_widget(self):
+        """Settings > Diagnostics: the recording of what the program does (diag.py), and the buttons that act on it at once."""
+        import diag
+        self.diag = QCheckBox("Record what the program is doing (solvers, 3D navigation, freezes, errors)")
+        self.diag.setChecked(bool(settings.get("diag_record")))
+        self.diag.setToolTip("Writes down when things happen and how long they take. Turns on with OK or Apply, and stays on the next time the program starts.")
+        what = QLabel("It writes down what you opened and pressed, every solve, mesh and load (when it began and ended, where it is, how much work it really did), every turn, pan and "
+                      "zoom of a 3D view (steps per second, time per drawing, how big the view was), each moment the window stopped answering and the lines of code it was "
+                      "in, and every error. It never records a model, a sketch, typed text or the contents of a file.\n"
+                      "Ctrl+Alt+M marks a moment while you record (say, when a solver seems stuck). Save report makes one text file to send.")
+        what.setWordWrap(True)
+        what.setStyleSheet("color:#5e6877;")
+        self.diag_state = QLabel("")
+        self.diag_state.setWordWrap(True)
+        self.slow = QCheckBox("Also write each moment the window stops answering to slow.log (the short form)")
+        self.slow.setChecked(bool(settings.get("slow_log")))
+        self.slow.setToolTip("Each entry says when, for how long, and which lines of the program the window was in. The recording above has the same moments with more around them.")
+        self.b_mark, self.b_save, self.b_folder, self.b_clear = (QPushButton("Mark a moment..."), QPushButton("Save report as text file..."),
+                                                                 QPushButton("Open the data folder"), QPushButton("Clear the recording"))
+        self.b_mark.clicked.connect(lambda: diag.mark_dialog(self))
+        self.b_save.clicked.connect(self.save_diag_report)
+        self.b_folder.clicked.connect(self.open_diag_folder)
+        self.b_clear.clicked.connect(self.clear_diag)
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(self.diag)
+        v.addWidget(what)
+        v.addWidget(self.diag_state)
+        row = QHBoxLayout()
+        for b in (self.b_mark, self.b_save):
+            row.addWidget(b)
+        row.addStretch(1)
+        v.addLayout(row)
+        row2 = QHBoxLayout()
+        for b in (self.b_folder, self.b_clear):
+            row2.addWidget(b)
+        row2.addStretch(1)
+        v.addLayout(row2)
+        v.addSpacing(10)
+        v.addWidget(self.slow)
+        self.diag_timer = QTimer(self)
+        self.diag_timer.setInterval(1000)
+        self.diag_timer.timeout.connect(self.update_diag_state)
+        self.diag_timer.start()
+        self.diag.toggled.connect(lambda _on: self.update_diag_state())
+        self.diag_note = ""
+        self.update_diag_state()
+        return w
+
+    def update_diag_state(self):
+        import diag
+        st = diag.status()
+        if st["on"]:
+            import time
+            mins = int((time.time() - st["since"]) // 60)
+            n_s, n_e, n_j = st["stalls"], st["errors"], st["running"]
+            txt = (f"Recording for {mins} min: {st['entries']:,} entries, the window stopped answering {n_s} time{'s' if n_s != 1 else ''}, "
+                   f"{n_e} different error{'s' if n_e != 1 else ''}, {n_j} job{'s' if n_j != 1 else ''} running.")
+        elif self.diag.isChecked():
+            txt = "It starts when you press OK or Apply."
+        else:
+            txt = "Not recording." + (" The run before this one is still kept and goes into the report." if st["has_previous"] else "")
+        if self.diag_note:
+            txt += "  " + self.diag_note
+        self.diag_state.setText(txt)
+        self.b_mark.setEnabled(bool(st["on"]))
+        self.b_clear.setEnabled(bool(st["on"] or st["entries"] or st["has_previous"]))
+        self.b_save.setEnabled(bool(st["on"] or st["entries"] or st["has_previous"]))
+
+    def save_diag_report(self):
+        import os
+        import diag
+        from PyQt6.QtCore import QStandardPaths
+        from PyQt6.QtWidgets import QFileDialog
+        start = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or os.path.expanduser("~")
+        path, _ = QFileDialog.getSaveFileName(self, "Save the report", os.path.join(start, diag.default_report_name()), "Text file (*.txt)")
+        if not path:
+            return
+        try:
+            diag.save_report(path)
+            self.diag_note = f"Saved {os.path.basename(path)} ({os.path.getsize(path) // 1024:,} KB)."
+        except OSError as ex:
+            self.diag_note = f"Could not save: {ex}"
+        self.update_diag_state()
+
+    def open_diag_folder(self):
+        import diag
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(diag.data_folder()))
+
+    def clear_diag(self):
+        import diag
+        diag.clear()
+        self.diag_note = "Cleared."
+        self.update_diag_state()
 
     def section(self, title, rows, top=None, extra=None):
         self.sections.addItem(title.replace("&&", "&"))
@@ -531,6 +626,7 @@ class SettingsDialog(QDialog):
         out["shadow"] = self.shadow.isChecked()
         out["shading"] = self.shading.isChecked()
         out["slow_log"] = self.slow.isChecked()
+        out["diag_record"] = self.diag.isChecked()
         out["reopen_tabs"] = self.reopen.isChecked()
         return out
 
@@ -544,6 +640,7 @@ class SettingsDialog(QDialog):
         self.shadow.setChecked(bool(d["shadow"]))
         self.shading.setChecked(bool(d["shading"]))
         self.slow.setChecked(bool(d["slow_log"]))
+        self.diag.setChecked(bool(d["diag_record"]))
         self.reopen.setChecked(bool(d["reopen_tabs"]))
 
     def apply(self):

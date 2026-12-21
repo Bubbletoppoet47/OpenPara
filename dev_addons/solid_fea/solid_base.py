@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, Q
                              QVBoxLayout, QWidget)
 
 import addons
+import diag
 import ext
 import settings
 import sim_project
@@ -1845,12 +1846,21 @@ class SolidBase(QWidget):
         self.invalidate()
         self.colour()
 
+    def diag_size(self):
+        """', mesh of N nodes and M elements' for the diagnostic recording (empty before there is a mesh)."""
+        try:
+            q = self.mesh_q
+            return f"; mesh of {len(q['nodes']):,} nodes and {len(q['tets']):,} elements" if q is not None else ""
+        except Exception:                                                              # noqa: BLE001
+            return ""
+
     def run_job(self, fn, done, title, plan=None):
         """Runs fn(progress, cancel) on a worker thread, then done(result) here.  `plan`: [(stage, size)] the stages it is expected to go through (for the
         progress bar's time estimate; see solid_progress.plan_for)."""
         if self.job is not None:
             return False
         self.say(title + "...")
+        diag.note("job", f"{type(self).__name__}: {title} asked for" + self.diag_size())
         self.job_page = "mesh" if title.lower().startswith("mesh") else "solve"        # which page shows the progress: the Mesh page for a mesh, the Results page for the rest
         trk = solid_progress.Tracker()
         if plan:
@@ -1904,17 +1914,21 @@ class SolidBase(QWidget):
     def job_note(self, text):
         """What a running job reports (the status line); the log keeps each new message once."""
         self.status_lbl.setText(text)
+        diag.note("stage", f"{getattr(self.job, 'title', 'job')}: {text}", every=1.0, key="job-note")
         if not self.events or self.events[-1][2] != str(text):
             self.log_event("note", text)
 
     def note_job(self, title, trk, t0, ok):
         """A job is over: its time and the stages it went through (what the diagnostics report prints)."""
+        diag.note("job", f"{type(self).__name__}: {title} {'finished' if ok else 'did not finish'} in {time.monotonic() - t0:.2f} s; stages: "
+                  + ", ".join(f"{k} {sec:.1f} s" for k, sz, sec in (getattr(trk, 'done', None) or [])[:12]))
         self.job_log.append({"title": title, "ok": bool(ok), "seconds": time.monotonic() - t0,
                              "stages": [(k, float(sz), float(sec)) for k, sz, sec in (getattr(trk, "done", None) or [])]})
         if len(self.job_log) > JOB_LIMIT:
             del self.job_log[:len(self.job_log) - JOB_LIMIT]
 
     def failed(self, msg, cancelled=False):
+        diag.note("job" if cancelled else "error", f"{type(self).__name__}: " + ("cancelled" if cancelled else "a job failed:\n" + msg.strip()[-1500:]))
         self.say(msg.strip().splitlines()[-1] if msg.strip() else "Failed.")
         self.last_error = msg
         self.log_event("error", msg)

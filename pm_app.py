@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QWidgetAction, QApplication, QFr
                              QInputDialog, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QToolBar,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+import diag
 import paths
 import ext
 import ui_kit
@@ -2665,7 +2666,9 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
                 if hl.actor is not None:
                     hl.clear(render=True)
                 return
+            t_pick = diag.tick()
             it = self.what_is_under(x, y)
+            diag.since("hover pick (part view)", t_pick)
             key = None if it is None else (it["kind"], it.get("idx"))
             if key == hl.key and (hl.actor is not None or key is None):
                 return

@@ -15,6 +15,7 @@ import time
 import traceback
 
 import numpy as np
+import diag
 from PyQt6.QtCore import QLineF, QPointF, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QCursor, QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -193,6 +194,14 @@ def run_heat(mesh, res, heat, cancel=None):
     except Exception:                                                                 # noqa: BLE001
         res["heat_error"] = "The temperature solve hit an error:\n" + traceback.format_exc()
     return res
+
+
+def _mesh_size(mesh):
+    """'12,345 nodes, 24,000 triangles' of a mesh dict (for the diagnostic recording)."""
+    try:
+        return f"{len(mesh['nodes']):,} nodes, {len(mesh['tris']):,} triangles"
+    except Exception:                                                                 # noqa: BLE001
+        return "size unknown"
 
 
 class SolveWorker(QThread):
@@ -1657,6 +1666,8 @@ class CFDTab(sim_meshhost.Mesh2DHost, QWidget):
         self.plot.tol = setup["tol"]
         self.bar.setRange(0, 0 if setup["until"] else 1000)       # a busy bar when there is no step limit
         self.worker = SolveWorker(self.mesh, setup, refine, heat)
+        diag.note("job", f"CFD solve asked for: tolerance {setup.get('tol', 0):g}, " + ("until it settles" if setup.get("until") else "a limited number of steps")
+                  + (", with automatic refinement" if refine else "") + (", with the temperature solve" if heat else "") + f"; mesh {_mesh_size(self.mesh)}")
         self.worker.newmesh.connect(self.on_newmesh)
         self.worker.stall.connect(self.on_stall)
         self.worker.progress.connect(self.on_progress)
@@ -1689,6 +1700,8 @@ class CFDTab(sim_meshhost.Mesh2DHost, QWidget):
             self.prog_lbl.setText("Stopping after the current step...")
 
     def on_progress(self, step, mx, t, du, dp, dt_, sec):
+        diag.note("stage", f"CFD step {step}{' of at most %d' % mx if mx > 0 else ''}: change velocity {du:.2e}, pressure {dp:.2e}, {sec:.2f} s per step",
+                  every=3.0, key="cfd-step")
         if mx > 0:
             self.bar.setValue(int(1000 * step / max(mx, 1)))
         extra = f", turbulence {dt_:.2e}" if dt_ > 0 else ""
@@ -1699,6 +1712,7 @@ class CFDTab(sim_meshhost.Mesh2DHost, QWidget):
 
     def on_stall(self, info):
         """The solver thread is waiting: the change per step has stopped improving."""
+        diag.note("stage", f"CFD asks whether to go on: {info.get('kind')} after {info.get('step')} steps")
         w = self.worker
         kind = ("is growing: the run is getting worse" if info["kind"] == "diverging" else
                 "has stopped improving")
@@ -1739,6 +1753,7 @@ class CFDTab(sim_meshhost.Mesh2DHost, QWidget):
         self.enable_buttons()
 
     def on_failed(self, text, user):
+        diag.note("job", "CFD solve failed: " + (text.strip().splitlines()[-1] if text.strip() else "?"))
         self.bar.setRange(0, 1000)
         self.finish_worker()
         self.status("Solve failed.")
@@ -1748,6 +1763,7 @@ class CFDTab(sim_meshhost.Mesh2DHost, QWidget):
             QMessageBox.warning(self, "Solve", "The program hit an error. Please copy this and send it to me:\n\n" + text)
 
     def on_done(self, res):
+        diag.note("job", f"CFD solve result: {res.get('status')} after {res.get('steps')} steps, t = {res.get('t', 0):.4g} s")
         self.finish_worker()
         self.result = res
         self.bar.setRange(0, 1000)

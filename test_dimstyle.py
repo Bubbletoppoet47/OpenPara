@@ -87,8 +87,8 @@ settings.reset()
 
 # ---- the settings window
 dlg = settings_dialog.SettingsDialog()
-assert dlg.sections.count() == 9 and [dlg.sections.item(i).text() for i in range(9)] == ["General", "Curves & Surfaces", "Outlines", "Dimensions", "3D View", "Picking & Snapping", "Navigation", "Assembly", "Performance"]
-assert dlg.pages.count() == 9
+assert dlg.sections.count() == 10 and [dlg.sections.item(i).text() for i in range(10)] == ["General", "Curves & Surfaces", "Outlines", "Dimensions", "3D View", "Picking & Snapping", "Navigation", "Assembly", "Performance", "Diagnostics"]
+assert dlg.pages.count() == 10
 imgs = {}
 for st in settings.ARROW_STYLES:
     dlg.fields["arrow_style"].set_value(st)
@@ -112,7 +112,7 @@ for pv in (dlg.curve, dlg.surf, dlg.line, dlg.dimprev):
     assert pv.height() <= 240
 assert all(len(settings_dialog.HINTS[k]) <= 80 for k in settings_dialog.HINTS), "brief explanations"
 # (a setting that is a tick box has its own words and its tooltip instead of a line under it)
-ticks = {"hover_general": dlg.hover_general, "shadow": dlg.shadow, "shading": dlg.shading, "slow_log": dlg.slow, "reopen_tabs": dlg.reopen}
+ticks = {"hover_general": dlg.hover_general, "shadow": dlg.shadow, "shading": dlg.shading, "slow_log": dlg.slow, "diag_record": dlg.diag, "reopen_tabs": dlg.reopen}
 assert set(settings.SPEC) - {"hover"} - set(ticks) <= set(settings_dialog.HINTS), "every setting has its line"
 assert all(b.text() and b.toolTip() for b in ticks.values()), "and every tick box says what it does"
 print("window ok")

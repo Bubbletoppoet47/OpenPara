@@ -1,0 +1,1695 @@
+"""
+diag.py - Settings > Diagnostics: a recording of what the program is doing, kept as a text file that can be sent back.
+
+It records METADATA only: when something happened, what it was called, how long it took and how big it was.  It never records a model, a sketch,
+typed text, a file's contents or a password.  A file name appears only where the program itself says it (a tab's name, an error message), with the
+user's name in the path replaced.
+
+What is recorded (every line has a clock time and the seconds since the recording began):
+  session   the computer and the program: versions, cores, memory, the graphics card, the screens, the settings that are not the default
+  tab       the tab, page or window that was opened; the dialogs and their text (a message box says what it says)
+  click     a button, menu entry or key (F-keys, Esc, Enter, Delete and every Ctrl / Alt shortcut; letters you type are NOT recorded)
+  status    what the status line said
+  job       every background thread (a solver, a mesh, a loader): start, end, seconds, and how much of that the computer really worked (cpu)
+  stage     where a long job is: its own progress text and, every few seconds, the lines of code it is in (the same place twice = stuck there)
+  nav       each turn / pan / zoom of the 3D view: how long it lasted, steps per second, the time of a step and of a drawing, the model's size
+  render    a drawing of a 3D view that took long
+  pick      a pick or hover that took long
+  stall     the window stopped answering: how long, and the lines of code it was in (and every other thread), so what was blocking it
+  error     an error that was not caught, a Qt or library warning, a line the program wrote to its error output
+  sample    every few seconds: processor use, memory, drawings per second, running jobs
+  mark      the moments you marked yourself (Ctrl+Alt+M)
+
+The recording is kept in the data folder (diag_run.log for this run, diag_prev.log for the run before, so that a freeze that ends in "End task" is
+still there afterwards) and is limited in size.  report_text() makes the one text file: what stands out first, then the timeline.
+
+Nothing here may ever be the reason something else fails: every entry point swallows its own errors, and with the recording off each call returns at
+once (a flag test).  No Qt import at the top: the module can be imported before the application exists.
+"""
+import atexit
+import collections
+import faulthandler
+import logging
+import os
+import platform
+import re
+import sys
+import threading
+import time
+import traceback
+import weakref
+
+import paths
+
+NAME_RUN = "diag_run.log"
+NAME_PREV = "diag_prev.log"
+NAME_STALL = "diag_stall.txt"             # faulthandler: every thread's Python stack while the window thread is stuck inside a library call
+NAME_STALL_PREV = "diag_stall_prev.txt"
+MEM_LINES = 30000                         # entries kept in memory (the report's timeline)
+FILE_CAP = 5_000_000                      # bytes of the file of one run; past it the older half of the entries goes
+STALL_S = 0.2                             # the window did not answer for this long: a stall
+SLOW_RENDER_S = 0.15                      # a drawing of a 3D view this slow is written down
+SLOW_STEP_S = 0.12                        # a hover / pick / pivot search this slow is written down
+NAV_IDLE_S = 0.6                          # a turn, pan or zoom is over when no step came for this long
+JOB_SAMPLE_FIRST_S = 3.0                  # a job running this long gets its lines of code looked at ...
+JOB_SAMPLE_EVERY_S = 5.0                  # ... and then every this many seconds
+FH_TIMEOUT_S = 4.0                        # faulthandler dumps every stack when the window has not beaten for this long (a library call that keeps Python's lock)
+SAMPLE_EVERY_S = 5.0
+
+_lock = threading.RLock()
+_S = {"on": False, "t0": 0.0, "wall0": 0.0, "fh": None, "fh_stall": None, "size": 0, "path": None, "fh_t": 0.0, "tab": "", "sampling": False, "dog": None,
+      "hooked": False, "filter": None, "app": None, "ended": None, "fh_ok": True, "cpu0": 0.0, "last_sample": 0.0, "quiet_t": 0.0, "tee": None, "atexit": False}
+_lines = collections.deque(maxlen=MEM_LINES)             # (seconds since start, wall clock, kind, text)
+_counts = collections.Counter()
+_last = {}                                               # throttle key -> [time, suppressed count]
+_stalls = []                                             # {"t", "seconds", "where", "text"}
+_errors = collections.OrderedDict()                      # first line -> [count, first time, full text]
+_jobs = {}                                               # id -> record (see _job_begin)
+_job_done = []                                           # finished job records (the last 400)
+_navs = []                                               # finished navigation bursts (the last 300)
+_cur_nav = [None]
+_stats = {}                                              # name -> [count, total s, max s, slow count]
+_render = {"n": 0, "sum": 0.0, "max": 0.0, "slow": 0, "bins": [0, 0, 0, 0, 0], "t": 0.0, "n_int": 0, "sum_int": 0.0, "max_int": 0.0}
+_plotters = []                                           # [weakref(plotter), label, [(render window ref, observer ids)]]
+_gl = {"text": None}
+_marks = []                                              # (seconds, text)
+_patches = []                                            # (owner, name, original) to put back
+_tl = threading.local()
+_HOME = os.path.expanduser("~")
+_BIN_EDGES = (0.016, 0.033, 0.1, 0.25)                   # drawing times: under 16 ms, 33 ms, 100 ms, 250 ms, more
+
+
+# ------------------------------------------------------------------------------------------------------ small helpers
+def is_on():
+    return _S["on"]
+
+
+def tick():
+    """The start of something to time: a number to give to nav_step / since (0.0 when nothing is recorded, so the call costs nothing)."""
+    return time.perf_counter() if _S["on"] else 0.0
+
+
+def data_folder():
+    return paths.user_dir()
+
+
+def _path(name):
+    return os.path.join(paths.user_dir(), name)
+
+
+def scrub(text, limit=None):
+    """The text with the user's name taken out of every path, control characters removed and, with `limit`, cut short."""
+    try:
+        s = str(text)
+        if _HOME and len(_HOME) > 3:
+            s = s.replace(_HOME, "~").replace(_HOME.replace("\\", "/"), "~")
+        s = re.sub(r"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/\s\"']+", r"\1<user>", s)
+        s = re.sub(r"(/home/|/Users/)[^/\s\"']+", r"\1<user>", s)
+        s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
+        if limit and len(s) > limit:
+            s = s[:limit] + f"... (+{len(s) - limit} characters)"
+        return s
+    except Exception:                                    # noqa: BLE001
+        return ""
+
+
+def _clock(wall):
+    return time.strftime("%H:%M:%S", time.localtime(wall)) + f".{int((wall % 1) * 1000):03d}"
+
+
+def _fmt(rec):
+    rel, wall, kind, text = rec
+    first, *rest = str(text).split("\n")
+    out = f"{_clock(wall)} {rel:9.3f}s  {kind:<7} {first}"
+    for r in rest:
+        out += "\n" + " " * 31 + r
+    return out
+
+
+def _short_frames(frame, n=8, skip_self=True):
+    """The innermost n lines of code of a thread: 'file.py:123 name', innermost first."""
+    out = []
+    try:
+        for f in traceback.walk_stack(frame):
+            fn = f[0].f_code.co_filename
+            if skip_self and os.path.basename(fn) == "diag.py":
+                continue
+            parts = fn.replace("\\", "/").split("/")
+            nm = "/".join(parts[-2:]) if "site-packages" in fn and len(parts) > 1 else parts[-1]
+            out.append(f"{nm}:{f[1]} {f[0].f_code.co_name}")
+            if len(out) >= n:
+                break
+    except Exception:                                    # noqa: BLE001
+        pass
+    return out
+
+
+def _mb(n):
+    return f"{n / 1048576.0:,.0f} MB"
+
+
+def rss_bytes():
+    """The memory this process holds now (psutil when there is one, else the platform's own answer); 0 when unknown."""
+    try:
+        import psutil
+        return psutil.Process().memory_info().rss
+    except Exception:                                    # noqa: BLE001
+        pass
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+
+            class PMC(ctypes.Structure):
+                _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD), ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                            ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+            pmc = PMC()
+            pmc.cb = ctypes.sizeof(PMC)
+            ctypes.windll.psapi.GetProcessMemoryInfo(ctypes.windll.kernel32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb)
+            return int(pmc.WorkingSetSize)
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except Exception:                                    # noqa: BLE001
+        return 0
+
+
+def _ram():
+    try:
+        import psutil
+        m = psutil.virtual_memory()
+        return m.total, m.available
+    except Exception:                                    # noqa: BLE001
+        pass
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong), ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong), ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong), ("sullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            ms = MS()
+            ms.dwLength = ctypes.sizeof(MS)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms))
+            return ms.ullTotalPhys, ms.ullAvailPhys
+        info = {}
+        with open("/proc/meminfo") as f:
+            for ln in f:
+                k, _, v = ln.partition(":")
+                info[k] = int(v.split()[0]) * 1024
+        return info.get("MemTotal", 0), info.get("MemAvailable", 0)
+    except Exception:                                    # noqa: BLE001
+        return 0, 0
+
+
+# ------------------------------------------------------------------------------------------------------ the entries
+def _open_run(rotate=True):
+    """diag_run.log -> diag_prev.log (and the same for the stall dump), then a new diag_run.log."""
+    try:
+        for cur, prev in ((NAME_RUN, NAME_PREV), (NAME_STALL, NAME_STALL_PREV)):
+            c = _path(cur)
+            if os.path.exists(c):
+                if rotate:
+                    os.replace(c, _path(prev))
+                else:
+                    os.remove(c)
+    except OSError:
+        pass
+    _S["fh"] = open(_path(NAME_RUN), "w", encoding="utf-8", buffering=1, errors="replace")
+    _S["size"] = 0
+
+
+def _raw(text):
+    """One line of the file that is not an entry (the header lines start with '# ')."""
+    fh = _S["fh"]
+    if fh is None:
+        return
+    try:
+        fh.write(text + "\n")
+        _S["size"] += len(text) + 1
+    except (OSError, ValueError):
+        pass
+
+
+def _trim_file():
+    """The file passed its size: the first lines (the header) and the newer half stay."""
+    try:
+        fh = _S["fh"]
+        fh.close()
+        with open(_path(NAME_RUN), encoding="utf-8", errors="replace") as f:
+            lines = f.read().split("\n")
+        notice = "# (older entries of this run were dropped here to keep the file small)"
+        head = [x for x in lines[:60] if x.startswith("# ") and x != notice]
+        body = [x for x in lines[len([1 for x in lines[:60] if x.startswith("# ")]):]]
+        keep = head + [notice] + body[len(body) // 2:]
+        with open(_path(NAME_RUN), "w", encoding="utf-8") as f:
+            f.write("\n".join(keep))
+        _S["fh"] = open(_path(NAME_RUN), "a", encoding="utf-8", buffering=1, errors="replace")
+        _S["size"] = os.path.getsize(_path(NAME_RUN))
+    except Exception:                                    # noqa: BLE001
+        _S["fh"] = None
+
+
+def _add(t, kind, text):
+    rel = t - _S["t0"]
+    rec = (rel, _S["wall0"] + rel, kind, scrub(text, 6000))
+    with _lock:
+        _lines.append(rec)
+        _counts[kind] += 1
+        fh = _S["fh"]
+        if fh is not None:
+            s = _fmt(rec)
+            try:
+                fh.write(s + "\n")
+                _S["size"] += len(s) + 1
+            except (OSError, ValueError):
+                _S["fh"] = None
+            if _S["size"] > FILE_CAP:
+                _trim_file()
+
+
+def note(kind, text="", every=None, key=None):
+    """One entry.  `every`: at most one entry per `key` (default: the kind and the first words) in that many seconds; the others are counted and the
+    next entry says how many there were."""
+    if not _S["on"] or getattr(_tl, "busy", False):
+        return
+    _tl.busy = True
+    try:
+        t = time.monotonic()
+        text = str(text)
+        if every is not None:
+            k = (kind, key if key is not None else text[:40])
+            with _lock:
+                prev = _last.get(k)
+                if prev is not None and t - prev[0] < every:
+                    prev[1] += 1
+                    return
+                skipped = prev[1] if prev else 0
+                _last[k] = [t, 0]
+                if len(_last) > 2000:
+                    _last.clear()
+            if skipped:
+                text += f"   (+{skipped} like it in the last {every:g} s)"
+        _add(t, kind, text)
+    except Exception:                                    # noqa: BLE001
+        pass
+    finally:
+        _tl.busy = False
+
+
+def mark(text=""):
+    """The person marks a moment (a freeze they are in, something that looked wrong)."""
+    if not _S["on"]:
+        return False
+    t = time.monotonic()
+    _marks.append((t - _S["t0"], scrub(text, 400)))
+    note("mark", ">>> " + (scrub(text, 400) or "(a marked moment)") + " <<<")
+    return True
+
+
+def stat(name, seconds, slow=SLOW_STEP_S, detail=""):
+    """The time of one run of something that happens often (a hover pick, a pivot search); the report lists count / average / longest, and a slow one is
+    also written down."""
+    if not _S["on"]:
+        return
+    try:
+        with _lock:
+            st = _stats.setdefault(name, [0, 0.0, 0.0, 0])
+            st[0] += 1
+            st[1] += seconds
+            st[2] = max(st[2], seconds)
+            if seconds >= slow:
+                st[3] += 1
+        if seconds >= slow:
+            note("pick", f"{name} took {seconds * 1000:.0f} ms" + (f"  {detail}" if detail else ""), every=1.0, key=name)
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
+def since(name, t0, slow=SLOW_STEP_S, detail=""):
+    """stat() for something started with tick()."""
+    if _S["on"] and t0:
+        stat(name, time.perf_counter() - t0, slow, detail)
+
+
+class _Null:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+_NULL = _Null()
+
+
+class _Timer:
+    def __init__(self, name, slow, detail):
+        self.name, self.slow, self.detail, self.t0 = name, slow, detail, 0.0
+
+    def __enter__(self):
+        self.t0 = time.perf_counter()
+        return self
+
+    def __exit__(self, *a):
+        stat(self.name, time.perf_counter() - self.t0, self.slow, self.detail)
+        return False
+
+
+def timed(name, slow=SLOW_STEP_S, detail=""):
+    """with diag.timed('hover pick'): ...   (nothing is done when the recording is off)"""
+    return _Timer(name, slow, detail) if _S["on"] else _NULL
+
+
+# ------------------------------------------------------------------------------------------------------ errors
+def _exc_text(et, ev, tb, limit=14):
+    try:
+        return "".join(traceback.format_exception(et, ev, tb, limit=-limit)).rstrip()
+    except Exception:                                    # noqa: BLE001
+        return f"{getattr(et, '__name__', et)}: {ev}"
+
+
+def _error(where, text):
+    first = ""
+    for ln in reversed(str(text).strip().splitlines()):
+        if ln.strip():
+            first = ln.strip()
+            break
+    k = scrub(first, 160)
+    with _lock:
+        e = _errors.get(k)
+        if e is None:
+            _errors[k] = [1, time.monotonic() - _S["t0"], scrub(text, 3000), where]
+            if len(_errors) > 300:
+                _errors.popitem(last=False)
+        else:
+            e[0] += 1
+    if e is None:
+        note("error", f"{where}: {text}")
+    else:
+        note("error", f"{where}: {first}   (the same error again, {e[0]} times so far)", every=5.0, key=k)
+
+
+def _hook_exc(et, ev, tb):
+    try:
+        if not issubclass(et, (KeyboardInterrupt, SystemExit)):
+            _error("uncaught error", _exc_text(et, ev, tb))
+    except Exception:                                    # noqa: BLE001
+        pass
+    prev = _S.get("prev_exc")
+    (prev or sys.__excepthook__)(et, ev, tb)
+
+
+def _hook_thread_exc(args):
+    try:
+        _error(f"error in thread {getattr(args.thread, 'name', '?')}", _exc_text(args.exc_type, args.exc_value, args.exc_traceback))
+    except Exception:                                    # noqa: BLE001
+        pass
+    prev = _S.get("prev_thr")
+    if prev is not None:
+        prev(args)
+
+
+def _hook_unraisable(args):
+    try:
+        _error("error that could not be raised", f"{args.err_msg or ''} {getattr(args.object, '__qualname__', args.object)!r}\n"
+               + _exc_text(args.exc_type, args.exc_value, args.exc_traceback))
+    except Exception:                                    # noqa: BLE001
+        pass
+    prev = _S.get("prev_unr")
+    if prev is not None:
+        prev(args)
+
+
+def _qt_message(mode, ctx, msg):
+    try:
+        name = getattr(mode, "name", str(mode))
+        if "Debug" not in name and "Info" not in name:
+            note("qt", f"{name}: {msg}", every=2.0, key=str(msg)[:60])
+            if "Critical" in name or "Fatal" in name:
+                _error("Qt " + name, msg)
+    except Exception:                                    # noqa: BLE001
+        pass
+    prev = _S.get("prev_qt")
+    try:
+        if prev is not None:
+            prev(mode, ctx, msg)
+        else:
+            _tl.qt = True
+            try:
+                (sys.__stderr__ or sys.stderr).write(str(msg) + "\n")
+            finally:
+                _tl.qt = False
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
+class _LogHandler(logging.Handler):
+    def emit(self, record):
+        try:
+            if record.name.startswith("diag"):
+                return
+            msg = record.getMessage()
+            note("log", f"{record.levelname} {record.name}: {msg}", every=2.0, key=msg[:60])
+            if record.levelno >= logging.ERROR:
+                _error(f"logged error ({record.name})", msg + ("\n" + "".join(traceback.format_exception(*record.exc_info)) if record.exc_info else ""))
+        except Exception:                                # noqa: BLE001
+            pass
+
+
+class _Tee:
+    """sys.stdout / sys.stderr while recording: everything goes on to the real stream; the lines are also written down (30 a second at most)."""
+
+    def __init__(self, orig, kind):
+        self._o, self._k, self._buf, self._tokens, self._t = orig, kind, "", 30.0, time.monotonic()
+
+    def write(self, s):
+        n = self._o.write(s)
+        try:
+            if _S["on"] and not getattr(_tl, "qt", False) and isinstance(s, str):
+                self._buf += s
+                if "\n" in self._buf:
+                    *done, self._buf = self._buf.split("\n")
+                    for ln in done:
+                        if ln.strip():
+                            now = time.monotonic()
+                            self._tokens = min(30.0, self._tokens + (now - self._t) * 30.0)
+                            self._t = now
+                            if self._tokens >= 1.0:
+                                self._tokens -= 1.0
+                                note(self._k, ln.rstrip()[:400])
+                if len(self._buf) > 4000:
+                    self._buf = self._buf[-400:]
+        except Exception:                                # noqa: BLE001
+            pass
+        return n
+
+    def flush(self):
+        return self._o.flush()
+
+    def __getattr__(self, name):
+        return getattr(self._o, name)
+
+
+# ------------------------------------------------------------------------------------------------------ jobs: every background thread
+def _job_begin(kind, name, ident=None):
+    rec = {"kind": kind, "name": name, "t0": time.monotonic(), "t1": None, "ident": ident, "cpu": None, "state": "running", "last_sample": 0.0, "last_where": None,
+           "same": 0}
+    with _lock:
+        _jobs[id(rec)] = rec
+    note("job", f"start  {name}")
+    return rec
+
+
+def _job_end(rec, why="done"):
+    if rec["t1"] is not None:
+        return
+    rec["t1"] = time.monotonic()
+    rec["state"] = why
+    with _lock:
+        _jobs.pop(id(rec), None)
+        _job_done.append(rec)
+        if len(_job_done) > 400:
+            del _job_done[:100]
+    wall = rec["t1"] - rec["t0"]
+    cpu = f", worked {rec['cpu']:.1f} s of it (this thread alone)" if rec["cpu"] is not None else ""
+    note("job", f"{why:<6} {rec['name']}: {wall:.2f} s{cpu}")
+
+
+def _job_title(obj):
+    n = type(obj).__name__
+    t = getattr(obj, "title", None)
+    if isinstance(t, str) and t:
+        n += f" ({t})"
+    elif type(obj).__name__ == "QThread":
+        try:
+            p = obj.parent()
+            if p is not None:
+                n += f" of {type(p).__name__}"
+        except Exception:                                # noqa: BLE001
+            pass
+    return n
+
+
+def _wrap_run(cls_owner, name):
+    """cls_owner.run is replaced by a version that notes the thread it runs on (to look at its lines of code) and the processor time it used."""
+    orig = cls_owner.__dict__.get(name)
+    if orig is None or getattr(orig, "_diag", False):
+        return
+
+    def run(self, *a, **k):
+        rec = getattr(self, "_diag_rec", None)
+        if rec is None or not _S["on"]:
+            return orig(self, *a, **k)
+        rec["ident"] = threading.get_ident()
+        c0 = time.thread_time()
+        try:
+            return orig(self, *a, **k)
+        finally:
+            rec["cpu"] = time.thread_time() - c0
+    run._diag = True
+    run.__name__ = getattr(orig, "__name__", "run")
+    try:
+        setattr(cls_owner, name, run)
+        _patches.append((cls_owner, name, orig))
+    except (TypeError, AttributeError):
+        pass
+
+
+def _owner_with_run(cls):
+    for c in cls.__mro__:
+        if "run" in c.__dict__:
+            return None if c.__module__ in ("PyQt6.QtCore", "builtins", "threading") else c
+    return None
+
+
+def _qthread_start(orig):
+    def start(self, *a, **k):
+        if _S["on"]:
+            try:
+                rec = _job_begin("qthread", _job_title(self))
+                self._diag_rec = rec
+                o = _owner_with_run(type(self))
+                if o is not None:
+                    _wrap_run(o, "run")
+                self.finished.connect(lambda r=rec: _job_end(r, "done"))
+            except Exception:                            # noqa: BLE001
+                pass
+        return orig(self, *a, **k)
+    return start
+
+
+def _thread_start(orig):
+    def start(self):
+        try:
+            nm = getattr(self, "name", "") or ""
+            if _S["on"] and not nm.startswith(("diag-", "ThreadPoolExecutor", "pydevd", "QueueFeederThread")):
+                tgt = getattr(self, "_target", None)
+                rec = _job_begin("thread", f"thread {nm}" + (f" ({getattr(tgt, '__qualname__', tgt)})" if tgt is not None else ""))
+                inner = self.run
+
+                def run(rec=rec, inner=inner):
+                    rec["ident"] = threading.get_ident()
+                    c0 = time.thread_time()
+                    try:
+                        return inner()
+                    finally:
+                        rec["cpu"] = time.thread_time() - c0
+                        _job_end(rec, "done")
+                self.run = run
+        except Exception:                                # noqa: BLE001
+            pass
+        return orig(self)
+    return start
+
+
+class _Worker:
+    def __init__(self, label):
+        self.label, self.rec, self.c0 = label, None, 0.0
+
+    def __enter__(self):
+        self.adopted = False
+        with _lock:                                       # a plain QThread that was started for this: it becomes this job (one record, not two)
+            for r in _jobs.values():
+                if r["kind"] == "qthread" and r["ident"] is None and r["name"].startswith("QThread"):
+                    r["name"], r["ident"], self.rec, self.adopted = f"{self.label} (on its own thread)", threading.get_ident(), r, True
+                    break
+        if not self.adopted:
+            self.rec = _job_begin("task", self.label, threading.get_ident())
+        self.c0 = time.thread_time()
+        return self
+
+    def __exit__(self, et, ev, tb):
+        self.rec["cpu"] = time.thread_time() - self.c0
+        if not self.adopted:
+            _job_end(self.rec, "failed" if et else "done")
+        return False
+
+
+def worker(label):
+    """with diag.worker('FEA solve'): ...   inside a thread that is not a QThread subclass (a Worker moved to a thread): its start, end, processor time, and
+    the lines of code it is in while it runs."""
+    return _Worker(label) if _S["on"] else _NULL
+
+
+def _process_start(orig):
+    def start(self, *a, **k):
+        if _S["on"]:
+            try:
+                prog, args = (a[0], list(a[1]) if len(a) > 1 and not isinstance(a[1], int) and not hasattr(a[1], "name") else []) \
+                    if a and isinstance(a[0], str) else (self.program(), self.arguments())
+                label = os.path.basename(str(prog)) + " " + " ".join(os.path.basename(str(x)) if os.sep in str(x) or "/" in str(x) else str(x) for x in args[:4])
+                rec = _job_begin("process", f"process {label.strip()}")
+                self.finished.connect(lambda code, status, r=rec: (rec.__setitem__("cpu", None), note("job", f"process exit code {code}"), _job_end(r, "done")))
+                self.errorOccurred.connect(lambda err, r=rec: note("error", f"process error {getattr(err, 'name', err)}: {label.strip()}"))
+            except Exception:                            # noqa: BLE001
+                pass
+        return orig(self, *a, **k)
+    return start
+
+
+def _popen_init(orig):
+    def init(self, *a, **k):
+        if _S["on"]:
+            try:
+                args = a[0] if a else k.get("args", "")
+                parts = args if isinstance(args, (list, tuple)) else str(args).split()
+                note("job", "subprocess " + " ".join(os.path.basename(str(x)) for x in list(parts)[:4]))
+            except Exception:                            # noqa: BLE001
+                pass
+        return orig(self, *a, **k)
+    return init
+
+
+def _status_message(orig):
+    def show(self, text, *a, **k):
+        if _S["on"]:
+            try:
+                note("status", text, every=1.0, key="s:" + str(text)[:40])
+            except Exception:                            # noqa: BLE001
+                pass
+        return orig(self, text, *a, **k)
+    return show
+
+
+_MISSING = object()
+
+
+def _patch(owner, name, make):
+    """owner.name is replaced by make(original).  What is put back later is the class's own entry (a sip method is a descriptor: the value getattr gives
+    for it cannot stand in its place)."""
+    try:
+        raw = owner.__dict__.get(name, _MISSING)
+        orig = getattr(owner, name)
+        setattr(owner, name, make(orig))
+        _patches.append((owner, name, raw))
+        return True
+    except Exception:                                    # noqa: BLE001
+        return False
+
+
+# ------------------------------------------------------------------------------------------------------ the 3D views: drawings and navigation
+def scene_info(plotter):
+    """How big what a plotter shows is: actors, points, cells (looked at only when a turn / pan / zoom begins)."""
+    try:
+        acts = plotter.renderer.GetActors()
+        n, pts, cells = 0, 0, 0
+        acts.InitTraversal()
+        for _ in range(min(acts.GetNumberOfItems(), 3000)):
+            a = acts.GetNextActor()
+            if a is None:
+                break
+            if not a.GetVisibility():
+                continue
+            n += 1
+            m = a.GetMapper()
+            d = m.GetInput() if m is not None and hasattr(m, "GetInput") else None
+            if d is not None:
+                pts += d.GetNumberOfPoints()
+                cells += d.GetNumberOfCells()
+        return {"actors": n, "points": pts, "cells": cells}
+    except Exception:                                    # noqa: BLE001
+        return {}
+
+
+def _scene_text(s):
+    return f"{s.get('actors', 0)} actors, {s.get('points', 0):,} points, {s.get('cells', 0):,} cells" if s else "size unknown"
+
+
+def _gl_report(rw):
+    try:
+        txt = rw.ReportCapabilities()
+        out = []
+        for key in ("OpenGL vendor string", "OpenGL renderer string", "OpenGL version string"):
+            m = re.search(re.escape(key) + r":\s*(.+)", txt)
+            if m:
+                out.append(m.group(1).strip())
+        return " | ".join(out)
+    except Exception:                                    # noqa: BLE001
+        return ""
+
+
+def register_plotter(plotter, label=""):
+    """A 3D view announces itself (NavHook does, always); when the recording runs its drawings are timed."""
+    try:
+        _plotters[:] = [p for p in _plotters if p[0]() is not None]
+        for p in _plotters:
+            if p[0]() is plotter:
+                return
+        ent = [weakref.ref(plotter), label or "view", []]
+        _plotters.append(ent)
+        if _S["on"]:
+            _observe(ent)
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
+def _observe(ent):
+    pl = ent[0]()
+    if pl is None or ent[2]:
+        return
+    try:
+        rw = pl.render_window
+        if rw is None:
+            return
+        label = ent[1]
+        t = [0.0]
+
+        def start(*_a):
+            t[0] = time.perf_counter()
+
+        def end(*_a):
+            if t[0]:
+                _render_done(label, time.perf_counter() - t[0])
+                t[0] = 0.0
+        ids = (rw.AddObserver("StartEvent", start), rw.AddObserver("EndEvent", end))
+        ent[2].append((weakref.ref(rw), ids))
+        if _gl["text"] is None:
+            _gl["text"] = _gl_report(rw) or ""
+            if _gl["text"]:
+                note("session", "graphics: " + _gl["text"])
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
+def _unobserve(ent):
+    for rwr, ids in ent[2]:
+        rw = rwr()
+        if rw is not None:
+            for i in ids:
+                try:
+                    rw.RemoveObserver(i)
+                except Exception:                        # noqa: BLE001
+                    pass
+    ent[2].clear()
+
+
+def _render_done(label, dt):
+    if not _S["on"]:
+        return
+    with _lock:
+        r = _render
+        r["n"] += 1
+        r["sum"] += dt
+        r["max"] = max(r["max"], dt)
+        r["n_int"] += 1
+        r["sum_int"] += dt
+        r["max_int"] = max(r["max_int"], dt)
+        b = 0
+        while b < 4 and dt >= _BIN_EDGES[b]:
+            b += 1
+        r["bins"][b] += 1
+        r["t_end"], r["last"] = time.perf_counter(), dt
+        cur = _cur_nav[0]
+        if cur is not None:
+            cur["draws"] += 1
+            cur["draw_sum"] += dt
+            cur["draw_max"] = max(cur["draw_max"], dt)
+        if dt >= SLOW_RENDER_S:
+            r["slow"] += 1
+    if dt >= SLOW_RENDER_S:
+        note("render", f"drawing of {label} took {dt * 1000:.0f} ms", every=1.0, key="render:" + label)
+
+
+def nav_step(plotter, kind, t0):
+    """One step of a turn / pan / zoom of a 3D view (t0 from tick() at the start of the step: the whole handling is timed, the pick for the point
+    to zoom to and the camera arithmetic as well as the drawing).  Steps close together are one gesture, written down when it is over."""
+    if not _S["on"] or not t0:
+        return
+    try:
+        now = time.perf_counter()
+        dt = now - t0
+        with _lock:
+            cur = _cur_nav[0]
+            if cur is not None and (cur["kind"] != kind or now - cur["last"] > NAV_IDLE_S):
+                _nav_close_locked()
+                cur = None
+            if cur is None:
+                cur = _cur_nav[0] = {"kind": kind, "t_wall": time.time(), "t0": t0, "last": now, "last_start": t0, "n": 0, "sum": 0.0, "max": 0.0, "gap": 0.0,
+                                     "draws": 0, "draw_sum": 0.0, "draw_max": 0.0, "scene": scene_info(plotter), "label": type(plotter).__name__}
+                if _render.get("t_end", 0.0) >= t0:                  # the drawing of this very step came before the gesture was begun
+                    cur["draws"], cur["draw_sum"], cur["draw_max"] = 1, _render["last"], _render["last"]
+            else:
+                cur["gap"] = max(cur["gap"], t0 - cur["last"])
+            cur["n"] += 1
+            cur["sum"] += dt
+            cur["max"] = max(cur["max"], dt)
+            cur["last"] = now
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
+def _nav_close_locked():
+    cur, _cur_nav[0] = _cur_nav[0], None
+    if cur is None or cur["n"] == 0:
+        return
+    span = max(cur["last"] - cur["t0"], 1e-6)
+    cur["span"] = span
+    cur["steps_per_s"] = cur["n"] / span if cur["n"] > 1 else 0.0
+    _navs.append(cur)
+    if len(_navs) > 300:
+        del _navs[:60]
+    avg = cur["sum"] / cur["n"]
+    dav = cur["draw_sum"] / cur["draws"] if cur["draws"] else 0.0
+    slow = (cur["n"] > 3 and cur["steps_per_s"] < 12.0) or cur["max"] >= 0.25
+    text = (f"{cur['kind']:<6} {span:.2f} s, {cur['n']} steps" + (f" ({cur['steps_per_s']:.0f} per second)" if cur["n"] > 1 else "")
+            + f", a step took {avg * 1000:.0f} ms on average and {cur['max'] * 1000:.0f} ms at most"
+            + (f", a drawing {dav * 1000:.0f} ms / {cur['draw_max'] * 1000:.0f} ms" if cur["draws"] else "")
+            + (f", the longest wait between steps {cur['gap'] * 1000:.0f} ms" if cur["n"] > 1 else "")
+            + f"; the view holds {_scene_text(cur['scene'])}" + ("   <- SLOW" if slow else ""))
+    cur["slow"] = slow
+    # written outside the lock's reach of the sampler: note() takes it again, which an RLock allows
+    note("nav", text)
+
+
+def nav_flush():
+    with _lock:
+        _nav_close_locked()
+
+
+# ------------------------------------------------------------------------------------------------------ the window's own pulse: stalls
+def _other_threads(skip_ident):
+    out = []
+    try:
+        names = {t.ident: t.name for t in threading.enumerate()}
+        with _lock:
+            jobs = {r["ident"]: r["name"] for r in _jobs.values() if r["ident"]}
+        for ident, fr in sys._current_frames().items():
+            if ident == skip_ident or ident == threading.get_ident():
+                continue
+            nm = names.get(ident, "")
+            if nm.startswith("diag-"):
+                continue
+            where = _short_frames(fr, 3)
+            if where:
+                out.append(f"  thread {jobs.get(ident) or nm or ident}: " + "  <-  ".join(where))
+    except Exception:                                    # noqa: BLE001
+        pass
+    return out[:8]
+
+
+def _make_dog():
+    import perf
+
+    class Dog(perf.SlowWatch):
+        """SlowWatch that hands each stall to the recording, with the stack taken at the start of the stall and again every second of it."""
+
+        def __init__(self):
+            super().__init__(threshold=STALL_S, beat_ms=50)
+            self.samples, self.others, self.t_stall, self.t_re = [], None, 0.0, 0.0
+
+        def watch(self):
+            while self.running:
+                time.sleep(0.03)
+                try:
+                    now = time.monotonic()
+                    late = now - self.last - self.beat_ms / 1000.0
+                    if late > self.threshold:
+                        fr = sys._current_frames().get(self.main_id)
+                        if fr is None:
+                            continue
+                        if not self.samples:
+                            self.samples.append((late, _short_frames(fr, 9)))
+                            self.others = _other_threads(self.main_id)
+                            self.t_re = now
+                        elif now - self.t_re >= 1.0 and len(self.samples) < 4:
+                            self.t_re = now
+                            self.samples.append((late, _short_frames(fr, 9)))
+                except Exception:                        # noqa: BLE001
+                    pass
+
+        def beat(self):
+            now = time.monotonic()
+            gap = now - self.last - self.beat_ms / 1000.0
+            if gap >= self.threshold:
+                try:
+                    _stall(gap, list(self.samples), self.others)
+                except Exception:                        # noqa: BLE001
+                    pass
+            self.last, self.samples, self.others = now, [], None
+            if _S["fh_ok"] and now - _S["fh_t"] > 0.5:
+                _arm_fh(now)
+    return Dog()
+
+
+def _stall(gap, samples, others):
+    """The window thread was away for `gap` seconds."""
+    where = samples[0][1][0] if samples and samples[0][1] else "(not caught: the window thread kept Python's other threads waiting)"
+    lines = []
+    for i, (late, fr) in enumerate(samples):
+        lines.append(f"  after {late:.1f} s, the window was in:" if i else "  at the start of the stall the window was in:")
+        lines += [f"      {x}" for x in fr]
+        if i >= 1 and fr == samples[i - 1][1]:
+            lines[-len(fr) - 1] = f"  after {late:.1f} s: the same lines of code"
+            del lines[-len(fr):]
+    if not lines:
+        lines.append("  (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)")
+    if others:
+        lines.append("  the other threads at that moment:")
+        lines += [f"  {x}" for x in others]
+    asleep = "   (longer than a minute: was the computer asleep?)" if gap > 60 else ""
+    with _lock:
+        _stalls.append({"t": time.monotonic() - _S["t0"], "seconds": gap, "where": where, "text": "\n".join(lines), "tab": _S["tab"]})
+        if len(_stalls) > 500:
+            del _stalls[:100]
+    note("stall", f"the window did not answer for {gap:.2f} s  (tab: {_S['tab'] or 'none'}){asleep}\n" + "\n".join(lines))
+
+
+def _arm_fh(now):
+    fh = _S["fh_stall"]
+    if fh is None:
+        return
+    try:
+        _S["fh_t"] = now
+        if fh.tell() > 400_000:
+            fh.seek(0)
+            fh.truncate()
+        faulthandler.dump_traceback_later(FH_TIMEOUT_S, repeat=True, file=fh)
+    except Exception:                                    # noqa: BLE001
+        _S["fh_ok"] = False
+
+
+# ------------------------------------------------------------------------------------------------------ the sampler thread
+_job_ids_seen = set()
+
+
+def _sampler():
+    while _S["sampling"]:
+        time.sleep(1.0)
+        try:
+            _tick()
+        except Exception:                                # noqa: BLE001
+            pass
+
+
+def _tick():
+    if not _S["on"]:
+        return
+    now = time.monotonic()
+    with _lock:
+        cur = _cur_nav[0]
+        if cur is not None and time.perf_counter() - cur["last"] > NAV_IDLE_S:
+            _nav_close_locked()
+        jobs = list(_jobs.values())
+    frames = None
+    active = 0
+    for rec in jobs:
+        age = now - rec["t0"]
+        active += 1
+        if rec["ident"] is None or age < JOB_SAMPLE_FIRST_S:
+            continue
+        if now - rec["last_sample"] < JOB_SAMPLE_EVERY_S:
+            continue
+        rec["last_sample"] = now
+        frames = frames if frames is not None else sys._current_frames()
+        fr = frames.get(rec["ident"])
+        if fr is None:
+            continue
+        where = _short_frames(fr, 5)
+        if not where:
+            continue
+        if where == rec["last_where"]:
+            rec["same"] += 1
+            if rec["same"] <= 3 or rec["same"] % 6 == 0:
+                note("stage", f"{rec['name']} ({age:.0f} s): still in the same place (seen {rec['same'] + 1} times, {rec['same'] * JOB_SAMPLE_EVERY_S:.0f} s): {where[0]}")
+        else:
+            rec["same"] = 0
+            note("stage", f"{rec['name']} ({age:.0f} s): in " + "  <-  ".join(where))
+        rec["last_where"] = where
+    # the pulse of the program
+    if now - _S["last_sample"] >= SAMPLE_EVERY_S:
+        wall = now - _S["last_sample"] if _S["last_sample"] else SAMPLE_EVERY_S
+        _S["last_sample"] = now
+        cpu = time.process_time()
+        pct = 100.0 * (cpu - _S["cpu0"]) / max(wall, 1e-6)
+        _S["cpu0"] = cpu
+        with _lock:
+            n, s, m = _render["n_int"], _render["sum_int"], _render["max_int"]
+            _render["n_int"], _render["sum_int"], _render["max_int"] = 0, 0.0, 0.0
+        quiet = (n == 0 and active == 0 and pct < 15.0)
+        if quiet and now - _S["quiet_t"] < 60.0:
+            return
+        _S["quiet_t"] = now
+        txt = (f"processor {pct:.0f} % (100 = one core), memory {_mb(rss_bytes())}, {threading.active_count()} threads, {active} job{'s' if active != 1 else ''} running"
+               + (f", {n / wall:.0f} drawings per second (average {s / n * 1000:.0f} ms, longest {m * 1000:.0f} ms)" if n else ""))
+        note("sample", txt)
+
+
+
+# ------------------------------------------------------------------------------------------------------ the windows: tabs, dialogs, buttons, keys
+def _event_filter_class():
+    """-> (the filter class, hook_widget, attach_existing).  The filter sees every event of the program, so it looks at the type first and only a few types further."""
+    from PyQt6.QtCore import QEvent, QObject, Qt
+    from PyQt6.QtGui import QKeySequence
+    from PyQt6.QtWidgets import QAbstractButton, QDialog, QMenu, QMessageBox, QStackedWidget, QTabWidget
+
+    seen = weakref.WeakSet()
+    ET = QEvent.Type
+    WATCH = {ET.MouseButtonRelease, ET.KeyPress, ET.Show}
+    PLAIN_KEYS = {int(Qt.Key.Key_Escape), int(Qt.Key.Key_Return), int(Qt.Key.Key_Enter), int(Qt.Key.Key_Delete), int(Qt.Key.Key_Backspace), int(Qt.Key.Key_Tab)}
+    F_LO, F_HI = int(Qt.Key.Key_F1), int(Qt.Key.Key_F35)
+    MODIFIER_KEYS = {int(Qt.Key.Key_Control), int(Qt.Key.Key_Alt), int(Qt.Key.Key_Shift), int(Qt.Key.Key_Meta), int(Qt.Key.Key_AltGr)}
+    MODS = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+
+    def outermost(tw):
+        p = tw.parentWidget()
+        while p is not None:
+            if isinstance(p, QTabWidget):
+                return False
+            p = p.parentWidget()
+        return True
+
+    def tab_changed(tw, i):
+        try:
+            if i < 0:
+                return
+            w = tw.widget(i)
+            cls = type(w).__name__ if w is not None else "?"
+            if isinstance(tw, QTabWidget):
+                nm = tw.tabText(i).replace("&", "")
+                if outermost(tw):
+                    _S["tab"] = nm
+                note("tab", f"{nm}  ({cls})" + ("" if outermost(tw) else "   [inside a tab]"))
+            else:
+                note("page", f"{cls}", every=0.2, key="page:" + cls)
+        except Exception:                                # noqa: BLE001
+            pass
+
+    def action_done(act):
+        try:
+            note("click", "menu: " + act.text().replace("&", "").split("\t")[0])
+        except Exception:                                # noqa: BLE001
+            pass
+
+    def hook_widget(obj):
+        """Connects a tab widget / stack / menu that is already on the screen (or one that is just being shown)."""
+        if obj in seen:
+            return
+        if isinstance(obj, QTabWidget):
+            seen.add(obj)
+            obj.currentChanged.connect(lambda i, o=obj: tab_changed(o, i))
+        elif isinstance(obj, QStackedWidget):
+            if isinstance(obj.parent(), QTabWidget):     # the stack inside a tab widget: the tab widget says it
+                return
+            seen.add(obj)
+            obj.currentChanged.connect(lambda i, o=obj: tab_changed(o, i))
+        elif isinstance(obj, QMenu):
+            seen.add(obj)
+            obj.triggered.connect(action_done)
+
+    def attach_existing(app):
+        for w in app.allWidgets():
+            hook_widget(w)
+            if isinstance(w, QTabWidget) and outermost(w) and w.currentIndex() >= 0 and w.isVisible():
+                _S["tab"] = w.tabText(w.currentIndex()).replace("&", "")
+                note("tab", f"{_S['tab']}  ({type(w.currentWidget()).__name__})   [open when the recording began]")
+
+    class Filter(QObject):
+        def eventFilter(self, obj, ev):
+            try:
+                t = ev.type()
+                if t not in WATCH:
+                    return False
+                if t == ET.MouseButtonRelease:
+                    if isinstance(obj, QAbstractButton) and ev.button() == Qt.MouseButton.LeftButton and obj.isEnabled() and obj.rect().contains(ev.position().toPoint()):
+                        txt = (obj.text() or obj.toolTip() or obj.objectName() or type(obj).__name__).replace("&", "").strip().split("\n")[0]
+                        note("click", f"button '{txt[:60]}'  in {type(obj.window()).__name__}" + (f" / {_S['tab']}" if _S["tab"] else ""), every=0.15, key="b:" + txt)
+                elif t == ET.KeyPress:
+                    if not ev.isAutoRepeat():
+                        k = int(ev.key())
+                        if k not in MODIFIER_KEYS and (F_LO <= k <= F_HI or k in PLAIN_KEYS or ev.modifiers() & MODS):
+                            try:
+                                name = QKeySequence(ev.keyCombination()).toString()
+                            except Exception:            # noqa: BLE001
+                                name = str(k)
+                            where = type(obj.window()).__name__ if hasattr(obj, "window") else "?"
+                            note("click", f"key {name}  in {where}" + (f" / {_S['tab']}" if _S["tab"] else ""), every=0.1, key="k:" + name)
+                else:
+                    if isinstance(obj, (QTabWidget, QStackedWidget, QMenu)):
+                        hook_widget(obj)
+                    elif isinstance(obj, QDialog) and obj.isWindow():
+                        extra = ""
+                        if isinstance(obj, QMessageBox):
+                            extra = ": " + (obj.text() or "").replace("\n", " ")[:300]
+                        note("dialog", f"opened {type(obj).__name__} '{obj.windowTitle()[:80]}'{extra}")
+            except Exception:                            # noqa: BLE001
+                pass
+            return False
+    return Filter, hook_widget, attach_existing
+
+
+def _app_state(state):
+    note("session", "the program is now " + getattr(state, "name", str(state)).replace("Application", "").lower())
+
+
+# ------------------------------------------------------------------------------------------------------ the session header
+def _versions():
+    out = []
+    try:
+        import version
+        import channel
+        out.append(f"OpenPara {version.__version__}  ({channel.name_of_channel()} build)")
+        try:
+            import json
+            with open(os.path.join(channel.HERE, "channel.json"), encoding="utf-8") as f:
+                extra = json.load(f)
+            out.append("build file: " + ", ".join(f"{k}={v}" for k, v in extra.items() if isinstance(v, (str, int, float))))
+        except Exception:                                # noqa: BLE001
+            pass
+    except Exception:                                    # noqa: BLE001
+        out.append("OpenPara (version unknown)")
+    out.append(f"Python {platform.python_version()} ({platform.architecture()[0]}), {platform.platform()}")
+    for mod, label in (("PyQt6.QtCore", None), ("vtk", "VTK"), ("numpy", "numpy"), ("scipy", "scipy"), ("pyvista", "pyvista"), ("OCP", "OpenCascade (OCP)"),
+                       ("torch", "torch"), ("psutil", "psutil")):
+        m = sys.modules.get(mod)
+        if m is None:
+            continue
+        try:
+            if mod == "PyQt6.QtCore":
+                out.append(f"Qt {m.qVersion()}, PyQt6 {m.PYQT_VERSION_STR}")
+            elif mod == "vtk":
+                out.append(f"VTK {m.vtkVersion.GetVTKVersion()}")
+            else:
+                out.append(f"{label} {getattr(m, '__version__', '?')}")
+        except Exception:                                # noqa: BLE001
+            pass
+    return out
+
+
+def system_lines():
+    out = _versions()
+    try:
+        import perf
+        n = os.cpu_count() or 1
+        aff = perf.current_affinity()
+        import settings
+        out.append(f"Cores: {n} on this computer, the program may use {aff if aff else n}  (Settings: {perf.describe(settings.get('cores'))})")
+    except Exception:                                    # noqa: BLE001
+        out.append(f"Cores: {os.cpu_count()}")
+    tot, avail = _ram()
+    if tot:
+        out.append(f"Memory: {_mb(tot)} in the computer, {_mb(avail)} free now; this program holds {_mb(rss_bytes())}")
+    try:
+        from PyQt6.QtGui import QGuiApplication
+        for i, s in enumerate(QGuiApplication.screens()):
+            g = s.geometry()
+            out.append(f"Screen {i + 1}: {g.width()} x {g.height()}, scale {s.devicePixelRatio():g}, {s.refreshRate():.0f} Hz")
+    except Exception:                                    # noqa: BLE001
+        pass
+    if _gl["text"]:
+        out.append("Graphics: " + _gl["text"])
+    try:
+        import settings
+        d = settings.defaults()
+        diff = [f"{k}={settings.get(k)}" for k in sorted(d) if settings.get(k) != d[k] and k != "diag_record"]
+        out.append("Settings that are not the default: " + (", ".join(diff) if diff else "none"))
+    except Exception:                                    # noqa: BLE001
+        pass
+    try:
+        import addons
+        act = [a for a in addons.known() if addons.is_active(a)]
+        vs = []
+        for a in act:
+            try:
+                vs.append(f"{a} {addons.info(a).get('version', '')}".strip())
+            except Exception:                            # noqa: BLE001
+                vs.append(a)
+        out.append("Add-ons on: " + (", ".join(vs) if vs else "none"))
+    except Exception:                                    # noqa: BLE001
+        pass
+    env = sorted(f"{k}={scrub(v, 60)}" for k, v in os.environ.items() if k.startswith("OPARA_") and k != "OPARA_USER_DIR")
+    if env:
+        out.append("Environment: " + ", ".join(env))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------ switching it on and off
+def start(fh_stall=True, sampler=True):
+    """Begin recording (from the window's thread, after the QApplication exists).  -> True when it is on."""
+    with _lock:
+        if _S["on"]:
+            return True
+        try:
+            _open_run()
+        except OSError:
+            _S["fh"] = None
+        _S.update(t0=time.monotonic(), wall0=time.time(), ended=None, tab="", fh_ok=bool(fh_stall), last_sample=0.0, cpu0=time.process_time(), quiet_t=0.0)
+        _lines.clear()
+        _counts.clear()
+        _last.clear()
+        _stalls.clear()
+        _errors.clear()
+        _jobs.clear()
+        _job_done.clear()
+        _navs.clear()
+        _stats.clear()
+        _marks.clear()
+        _cur_nav[0] = None
+        _render.update(n=0, sum=0.0, max=0.0, slow=0, bins=[0, 0, 0, 0, 0], n_int=0, sum_int=0.0, max_int=0.0)
+        _gl["text"] = None
+        _S["on"] = True
+    header = [f"# OpenPara recording, started {time.strftime('%Y-%m-%d %H:%M:%S')} (computer's clock), process {os.getpid()}"]
+    header += ["# " + scrub(ln, 600) for ln in system_lines()]
+    _S["header"] = header
+    for ln in header:
+        _raw(ln)
+    note("session", "recording started")
+    _install(fh_stall, sampler)
+    if not _S["atexit"]:
+        _S["atexit"] = True
+        atexit.register(_at_exit)
+    return True
+
+
+def stop(why="recording turned off"):
+    """End recording: the hooks go, the file gets its closing line."""
+    with _lock:
+        if not _S["on"]:
+            return
+    _nav_flush_safe()
+    note("session", why)
+    _uninstall()
+    with _lock:
+        _S["on"] = False
+        _S["ended"] = time.time()
+        _raw(f"# end ({why}) {time.strftime('%Y-%m-%d %H:%M:%S')}")
+        fh, _S["fh"] = _S["fh"], None
+        try:
+            if fh is not None:
+                fh.close()
+        except OSError:
+            pass
+
+
+def _nav_flush_safe():
+    try:
+        nav_flush()
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
+def _at_exit():
+    if _S["on"]:
+        stop("the program was closed")
+
+
+def _install(fh_stall, sampler):
+    if _S["hooked"]:
+        return
+    _S["hooked"] = True
+    try:
+        _S["prev_exc"], sys.excepthook = sys.excepthook, _hook_exc
+        _S["prev_thr"], threading.excepthook = threading.excepthook, _hook_thread_exc
+        _S["prev_unr"], sys.unraisablehook = sys.unraisablehook, _hook_unraisable
+        logging.getLogger().addHandler(_log_handler)
+        t_out = _Tee(sys.stdout, "out") if sys.stdout is not None else None
+        t_err = _Tee(sys.stderr, "err") if sys.stderr is not None else None
+        if t_out is not None:
+            sys.stdout = t_out
+        if t_err is not None:
+            sys.stderr = t_err
+        _S["tee"] = (t_out, t_err)
+        import subprocess
+        _patch(subprocess.Popen, "__init__", _popen_init)
+    except Exception:                                    # noqa: BLE001
+        pass
+    app = None
+    try:
+        from PyQt6.QtCore import QThread, QProcess, qInstallMessageHandler
+        from PyQt6.QtWidgets import QApplication, QStatusBar
+        _S["prev_qt"] = qInstallMessageHandler(_qt_message)
+        _patch(QThread, "start", _qthread_start)
+        _patch(QProcess, "start", _process_start)
+        _patch(QStatusBar, "showMessage", _status_message)
+        app = QApplication.instance()
+    except Exception:                                    # noqa: BLE001
+        app = None
+    if app is not None:
+        try:
+            _S["app"] = app
+            cls, _hook, attach = _event_filter_class()
+            flt = _S["filter"] = cls(app)
+            app.installEventFilter(flt)
+            attach(app)
+            app.applicationStateChanged.connect(_app_state)
+            app.aboutToQuit.connect(_at_exit)
+            for ent in _plotters:
+                _observe(ent)
+            dog = _S["dog"] = _make_dog()
+            dog.start()
+            try:
+                import settings
+                settings.on_change(_settings_changed)
+            except Exception:                            # noqa: BLE001
+                pass
+        except Exception:                                # noqa: BLE001
+            pass
+    if fh_stall and _S["fh_ok"]:
+        try:
+            _S["fh_stall"] = open(_path(NAME_STALL), "w", encoding="utf-8", errors="replace")
+            _arm_fh(time.monotonic())
+        except OSError:
+            _S["fh_ok"] = False
+    if sampler:
+        _S["sampling"] = True
+        threading.Thread(target=_sampler, name="diag-sampler", daemon=True).start()
+    _patch(threading.Thread, "start", _thread_start)             # last: the threads this module starts itself are not jobs
+
+
+def _uninstall():
+    _S["sampling"] = False
+    try:
+        faulthandler.cancel_dump_traceback_later()
+    except Exception:                                    # noqa: BLE001
+        pass
+    fh, _S["fh_stall"] = _S["fh_stall"], None
+    try:
+        if fh is not None:
+            fh.close()
+    except OSError:
+        pass
+    dog, _S["dog"] = _S["dog"], None
+    if dog is not None:
+        try:
+            dog.stop()
+        except Exception:                                # noqa: BLE001
+            pass
+    app, flt = _S.get("app"), _S.get("filter")
+    if app is not None and flt is not None:
+        try:
+            app.removeEventFilter(flt)
+            app.applicationStateChanged.disconnect(_app_state)
+            app.aboutToQuit.disconnect(_at_exit)
+        except Exception:                                # noqa: BLE001
+            pass
+    _S["filter"] = None
+    for ent in _plotters:
+        _unobserve(ent)
+    try:
+        from PyQt6.QtCore import qInstallMessageHandler
+        qInstallMessageHandler(_S.get("prev_qt"))
+    except Exception:                                    # noqa: BLE001
+        pass
+    for owner, name, raw in reversed(_patches):
+        try:
+            if raw is _MISSING:
+                delattr(owner, name)
+            else:
+                setattr(owner, name, raw)
+        except Exception:                                # noqa: BLE001
+            pass
+    _patches.clear()
+    try:
+        if sys.excepthook is _hook_exc:
+            sys.excepthook = _S.get("prev_exc") or sys.__excepthook__
+        if threading.excepthook is _hook_thread_exc:
+            threading.excepthook = _S.get("prev_thr") or threading.__excepthook__
+        if sys.unraisablehook is _hook_unraisable:
+            sys.unraisablehook = _S.get("prev_unr") or sys.__unraisablehook__
+        logging.getLogger().removeHandler(_log_handler)
+        t_out, t_err = _S.get("tee") or (None, None)
+        if t_out is not None and sys.stdout is t_out:
+            sys.stdout = t_out._o
+        if t_err is not None and sys.stderr is t_err:
+            sys.stderr = t_err._o
+        _S["tee"] = None
+    except Exception:                                    # noqa: BLE001
+        pass
+    _S["hooked"] = False
+
+
+_log_handler = _LogHandler(level=logging.WARNING)
+
+
+def _settings_changed(keys):
+    try:
+        if _S["on"]:
+            import settings
+            for k in keys:
+                if k != "diag_record":
+                    v = settings.get(k)
+                    note("setting", f"{k} = {v}")
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
+_followed = {"on": False}
+
+
+def follow_settings():
+    """The window calls this once: the setting 'diag_record' (Settings > Diagnostics) starts and stops the recording from now on, and is applied now."""
+    try:
+        import settings
+        if not _followed["on"]:
+            _followed["on"] = True
+            settings.on_change(_changed)
+        _changed(["diag_record"])
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
+def _changed(keys):
+    try:
+        import settings
+        if "diag_record" in keys:
+            want = bool(settings.get("diag_record"))
+            if want and not _S["on"]:
+                start(fh_stall=os.environ.get("OPARA_DIAG_NO_FH") != "1")
+            elif not want and _S["on"]:
+                stop("recording turned off in Settings")
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
+# ------------------------------------------------------------------------------------------------------ what the Settings page shows
+def status():
+    """{'on', 'since', 'entries', 'stalls', 'errors', 'jobs', 'navs', 'file', 'bytes'} for the Settings page."""
+    with _lock:
+        return {"on": _S["on"], "since": _S["wall0"] if _S["on"] else None, "entries": len(_lines), "stalls": len(_stalls), "errors": len(_errors),
+                "jobs": len(_jobs), "running": len(_jobs), "navs": len(_navs), "marks": len(_marks), "file": _path(NAME_RUN), "bytes": _S["size"],
+                "has_previous": os.path.exists(_path(NAME_PREV))}
+
+
+def clear():
+    """Forget what was recorded so far (the recording itself goes on when it is on)."""
+    with _lock:
+        _lines.clear()
+        _counts.clear()
+        _stalls.clear()
+        _errors.clear()
+        _job_done.clear()
+        _navs.clear()
+        _stats.clear()
+        _marks.clear()
+        _render.update(n=0, sum=0.0, max=0.0, slow=0, bins=[0, 0, 0, 0, 0], n_int=0, sum_int=0.0, max_int=0.0)
+        if _S["on"] and _S["fh"] is not None:
+            try:
+                _S["fh"].close()
+            except OSError:
+                pass
+            try:
+                _S["fh"] = open(_path(NAME_RUN), "w", encoding="utf-8", buffering=1, errors="replace")
+                _S["size"] = 0
+                for ln in _S.get("header") or []:
+                    _raw(ln)
+            except OSError:
+                _S["fh"] = None
+    for p in (NAME_PREV, NAME_STALL_PREV):
+        try:
+            os.remove(_path(p))
+        except OSError:
+            pass
+    if _S["on"]:
+        _raw(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the recording was cleared here")
+        note("session", "the recording was cleared")
+
+
+def mark_dialog(parent=None):
+    """Asks what just happened and marks the moment."""
+    try:
+        from PyQt6.QtWidgets import QInputDialog
+        text, ok = QInputDialog.getText(parent, "Mark this moment", "What just happened? (you can leave this empty)")
+        if ok:
+            mark(text)
+            return True
+    except Exception:                                    # noqa: BLE001
+        pass
+    return False
+
+
+# ------------------------------------------------------------------------------------------------------ the report
+IMPORTANT = {"stall", "error", "qt", "mark", "job", "tab", "dialog", "session", "setting", "nav", "stage", "log", "render", "pick", "click"}
+
+
+def _fmt_dur(s):
+    s = int(s)
+    return f"{s // 3600} h {s % 3600 // 60} min" if s >= 3600 else f"{s // 60} min {s % 60} s" if s >= 60 else f"{s} s"
+
+
+def _standing_out():
+    out = []
+    with _lock:
+        stalls, errors, navs, jobs_done, running = list(_stalls), list(_errors.items()), list(_navs), list(_job_done), list(_jobs.values())
+        stats, render = dict(_stats), dict(_render)
+        marks = list(_marks)
+    now = time.monotonic()
+    if stalls:
+        tot = sum(s["seconds"] for s in stalls)
+        mx = max(stalls, key=lambda s: s["seconds"])
+        out.append(f"The window stopped answering {len(stalls)} time{'s' if len(stalls) != 1 else ''} ({tot:.1f} s in all; the longest {mx['seconds']:.1f} s at "
+                   f"{_fmt_dur(mx['t'])} into the recording, in tab '{mx['tab'] or 'none'}').")
+        where = collections.Counter(s["where"] for s in stalls)
+        for w, c in where.most_common(5):
+            sec = sum(s["seconds"] for s in stalls if s["where"] == w)
+            out.append(f"    {c} x {sec:.1f} s in {w}")
+    else:
+        out.append("The window never stopped answering for longer than %.1f s." % STALL_S)
+    if running:
+        for r in running:
+            out.append(f"A job is still running: {r['name']}, {now - r['t0']:.0f} s so far" + (f", where it was last seen: {r['last_where'][0]}" if r["last_where"] else "") + ".")
+    if jobs_done:
+        by = collections.OrderedDict()
+        for r in jobs_done:
+            nm = re.sub(r"\s*\(.*", "", r["name"]) if r["kind"] != "task" else r["name"]
+            b = by.setdefault(nm, [0, 0.0, 0.0, 0.0, 0])
+            w = r["t1"] - r["t0"]
+            b[0] += 1
+            b[1] += w
+            b[2] = max(b[2], w)
+            b[3] += r["cpu"] or 0.0
+            b[4] += 0 if r["state"] == "done" else 1
+        out.append("Background jobs that ended (count, total, longest, processor time of the job's own thread, failed). The helper threads of a maths library "
+                   "are not in that time; the 'processor' lines show the whole program:")
+        for nm, b in sorted(by.items(), key=lambda kv: -kv[1][1])[:12]:
+            out.append(f"    {nm}: {b[0]} x, {b[1]:.1f} s, longest {b[2]:.1f} s, worked {b[3]:.1f} s" + (f", {b[4]} failed" if b[4] else ""))
+    slow_nav = [n for n in navs if n.get("slow")]
+    if navs:
+        out.append(f"3D navigation: {len(navs)} gestures, {len(slow_nav)} slow (under 12 steps a second, or one step over 0.25 s).")
+        for n in sorted(slow_nav, key=lambda n: -n["max"])[:5]:
+            out.append(f"    {n['kind']} {n['span']:.1f} s, {n['n']} steps, longest step {n['max'] * 1000:.0f} ms; {_scene_text(n['scene'])}")
+    if render["n"]:
+        b = render["bins"]
+        out.append(f"Drawings of 3D views: {render['n']}, average {render['sum'] / render['n'] * 1000:.0f} ms, longest {render['max'] * 1000:.0f} ms; "
+                   f"under 16 ms: {b[0]}, 16-33: {b[1]}, 33-100: {b[2]}, 100-250: {b[3]}, over 250: {b[4]}.")
+    if stats:
+        out.append("Timed operations (count, average, longest, slow ones):")
+        for nm, st in sorted(stats.items(), key=lambda kv: -kv[1][1])[:10]:
+            out.append(f"    {nm}: {st[0]} x, {st[1] / st[0] * 1000:.0f} ms on average, {st[2] * 1000:.0f} ms longest, {st[3]} slow")
+    if errors:
+        out.append(f"{len(errors)} different error{'s' if len(errors) != 1 else ''}:")
+        for k, e in errors[:12]:
+            out.append(f"    {e[0]} x  {e[3]}: {k}")
+    if marks:
+        out.append(f"Marked moments: " + "; ".join(f"{_fmt_dur(t)} '{x or 'marked'}'" for t, x in marks[:10]))
+    return out
+
+
+def _around_marks(lines, before=10.0, after=3.0, cap=40):
+    """For each marked moment (the first ten): what happened in the `before` seconds before it and the `after` seconds after, the newest `cap` entries of that."""
+    out = []
+    idx = [i for i, r in enumerate(lines) if r[2] == "mark"]
+    for i in idx[:10]:
+        t = lines[i][0]
+        near = [r for r in lines if t - before <= r[0] <= t + after]
+        left = max(0, len(near) - cap)
+        out.append(f"--- the {before:.0f} s before and the {after:.0f} s after the mark at {_clock(lines[i][1])} ---")
+        if left:
+            out.append(f"    ({left} older entries of that time are left out here; they are in the timeline below)")
+        out += [_fmt(r) for r in near[left:]]
+    return out
+
+
+def _previous_run():
+    p = _path(NAME_PREV)
+    if not os.path.exists(p):
+        return []
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            raw = f.read().split("\n")
+    except OSError:
+        return []
+    raw = [x for x in raw if x != ""]
+    if not raw:
+        return []
+    ended = [x for x in raw[-3:] if x.startswith("# end")]
+    out = ["", "THE RUN BEFORE THIS ONE", "=" * 23]
+    out.append(("It ended normally: " + ended[-1][2:]) if ended else
+               "It did NOT end normally: the file stops without its closing line, so the program was stopped from outside (End task, a crash, power) or the window was frozen "
+               "when it was stopped. The last entries are the ones that matter.")
+    head = [x for x in raw if x.startswith("# ")][:14]
+    out += head
+    body = [x for x in raw if not x.startswith("# ")]
+    out.append(f"(last {min(len(body), 160)} of {len(body)} lines)")
+    out += body[-160:]
+    sp = _path(NAME_STALL_PREV)
+    try:
+        if os.path.exists(sp) and os.path.getsize(sp) > 0:
+            with open(sp, encoding="utf-8", errors="replace") as f:
+                txt = f.read()
+            out += ["", "Every thread's lines of code while the window was stuck (library level, no clock times; the last ones of that run):", scrub(txt[-9000:])]
+    except OSError:
+        pass
+    return out
+
+
+def _stall_dumps():
+    p = _path(NAME_STALL)
+    try:
+        if os.path.exists(p) and os.path.getsize(p) > 0:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                txt = f.read()
+            return ["", "WHILE THE WINDOW WAS STUCK INSIDE A LIBRARY CALL", "=" * 47,
+                    "The window did not answer for several seconds, and its own watch could not look because the library held Python's lock. Every thread's lines of code, "
+                    "newest first within each dump, in the order they were taken (no clock times):", scrub(txt[-14000:])]
+    except OSError:
+        pass
+    return []
+
+
+def report_text(max_timeline=5000):
+    """The whole report as one text."""
+    with _lock:
+        lines = list(_lines)
+        on = _S["on"]
+        t0 = _S["wall0"]
+    _nav_flush_safe()
+    now = time.time()
+    out = ["OPENPARA DIAGNOSTIC REPORT", "=" * 26,
+           f"Made {time.strftime('%Y-%m-%d %H:%M:%S')} (the computer's clock).  "
+           + (f"Recording since {time.strftime('%H:%M:%S', time.localtime(t0))} ({_fmt_dur(now - t0)}), {len(lines)} entries." if on or lines else "Nothing is being recorded now."),
+           "This file holds metadata only: times, names, durations and sizes of what the program did. No models, sketches, typed text or file contents.",
+           "Lines are: clock time, seconds since the recording began, the kind of entry, then what it says.", "", "THIS COMPUTER AND PROGRAM", "=" * 25]
+    out += system_lines()
+    if on or lines:
+        out += ["", "WHAT STANDS OUT", "=" * 15] + _standing_out()
+        am = _around_marks(lines)
+        if am:
+            out += ["", "AROUND THE MOMENTS YOU MARKED", "=" * 29] + am
+    out += _stall_dumps()
+    out += _previous_run()
+    if lines:
+        keep = lines
+        note_short = ""
+        if len(lines) > max_timeline:
+            tail = len(lines) - max_timeline // 2
+            keep = [r for i, r in enumerate(lines) if i >= tail or r[2] in IMPORTANT and r[2] != "click"]
+            if len(keep) > max_timeline:
+                keep = keep[-max_timeline:]
+            note_short = f"  (shortened: {len(keep)} of {len(lines)} entries; the newest are all there, older ones only the important kinds)"
+        out += ["", "TIMELINE OF THIS RUN" + note_short, "=" * 20]
+        out += [_fmt(r) for r in keep]
+    return "\n".join(out) + "\n"
+
+
+def default_report_name():
+    return f"OpenPara diagnostics {time.strftime('%Y-%m-%d %H%M')}.txt"
+
+
+def save_report(path):
+    """Writes the report to `path` (UTF-8 text).  -> the path."""
+    txt = report_text()
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(txt)
+    return path

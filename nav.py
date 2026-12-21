@@ -20,6 +20,7 @@ import time
 import numpy as np
 from PyQt6.QtCore import QEvent, QObject, Qt
 
+import diag
 import paths
 import navpivot
 
@@ -363,6 +364,7 @@ class NavHook(QObject):
         user_style: the view's own mouse style is replaced by an empty one (a left drag moves nothing); False leaves the viewer's style as it is."""
         super().__init__(plotter)
         self.pl, self.app = plotter, app
+        diag.register_plotter(plotter, type(app).__name__)          # the recording (Settings > Diagnostics) times this view's drawings
         self.owns_right = owns_right
         self.mode = None                     # "rotate" | "pan" | "zoom" while the middle button is down
         self.last = None
@@ -457,10 +459,12 @@ class NavHook(QObject):
         fn = getattr(self.app, "nav_feature", None)
         if fn is None:
             return
+        t0 = diag.tick()
         try:
             f = fn(px, py)
         except Exception:
             f = None
+        diag.since("pivot search (start of a turn)", t0)
         self.pivot = f
         if f is not None:
             try:
@@ -499,6 +503,7 @@ class NavHook(QObject):
             return h[3]
         fn = getattr(self.app, "nav_surface", None)
         pt = None
+        t0 = diag.tick()
         try:
             if fn is not None:
                 pt = fn(px, py)
@@ -509,6 +514,7 @@ class NavHook(QObject):
         except Exception:
             pt = None
         pt = None if pt is None else np.asarray(pt, float)
+        diag.since("surface pick (zoom point)", t0)
         self._hit = (px, py, now, pt)
         return pt
 
@@ -571,7 +577,9 @@ class NavHook(QObject):
                 px, py = self.xy(obj, ev)
                 steps = ev.angleDelta().y() / 120.0
                 if steps:
+                    t0 = diag.tick()
                     self.zoom(self.wheel_step() ** (-steps * self.wheel_sign), px, py)
+                    diag.nav_step(self.pl, "wheel", t0)
                 return True
             if t == QEvent.Type.MouseButtonPress:
                 px, py = self.xy(obj, ev)
@@ -602,12 +610,14 @@ class NavHook(QObject):
                 if self.mode:
                     dx, dy = px - self.last[0], py - self.last[1]
                     self.last = (px, py)
+                    t0 = diag.tick()
                     if self.mode == "rotate":
                         self.rotate(dx, dy)
                     elif self.mode == "pan":
                         self.pan(dx, dy)
                     else:
                         self.zoom(math.exp(dy * 0.006))
+                    diag.nav_step(self.pl, self.mode, t0)
                     return True
                 if self.press_pos is not None and math.hypot(px - self.press_pos[0], py - self.press_pos[1]) > 4:
                     self.moved = True

@@ -61,6 +61,7 @@ SPEC = {
     "autosave_s": (60.0, 5.0, 86400.0, "AutoSave every"),                    # seconds; the dialog shows minutes:seconds
     "cores": (0, 0, 512, "Cores OpenPara may use"),                          # 0 = Auto (all but one core for calculations); see perf.py
     "slow_log": (False, False, True, "Record slow moments of the window"),   # perf.SlowWatch writes slow.log in the user's data folder
+    "diag_record": (False, False, True, "Record what the program is doing"), # diag.py: the recording of solvers, navigation, freezes and errors (Settings > Diagnostics)
     "drag_solver": ("current", None, DRAG_SOLVERS, "Assembly drag solver"),          # assembly.py drag_begin: which solver follows the mouse while a component is dragged
     "reopen_tabs": (True, False, True, "Reopen my tabs after an update"),     # session.py: the documents that were open come back after an update / restart
 }

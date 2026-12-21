@@ -13,6 +13,7 @@ import numpy as np
 from PyQt6.QtCore import QEvent, QObject
 from PyQt6.QtGui import QImage, QPainter
 
+import diag
 import legend_draw
 import result_style
 import settings
@@ -426,7 +427,9 @@ class SolidView:
                 if hl.actor is not None:
                     hl.clear(render=True)
                 return None
+            t_pick = diag.tick()
             it = self.what_is_under(x, y)
+            diag.since("hover pick (analysis view)", t_pick)
             key = None if it is None else (it["kind"], it["idx"])
             if key == hl.key and (hl.actor is not None or key is None):
                 return it

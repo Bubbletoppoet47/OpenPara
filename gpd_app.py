@@ -130,6 +130,13 @@ class AppShell(QMainWindow):
         self.timer.start(1500)
         self._title_next = 0.0
         perf.follow_settings()                        # the core limit and the slow-moment log follow Settings > Performance
+        self.rec_label = QLabel("  \u25cf Recording  ")
+        self.rec_label.setStyleSheet("color:#d6453d;font-weight:bold;")
+        self.rec_label.setToolTip("The diagnostic recording is on (Settings > Diagnostics). Ctrl+Alt+M marks a moment. Turn it off or save the report in Settings > Diagnostics.")
+        self.statusBar().addPermanentWidget(self.rec_label)
+        import diag
+        diag.follow_settings()                        # Settings > Diagnostics: the recording of what the program does (diag.py)
+        self.update_rec_indicator()
 
     def add_gl_anchor(self):
         """The first 3D tab used to make the whole window close and open again: Qt re-creates a window that is already on screen the first time
@@ -531,6 +538,9 @@ class AppShell(QMainWindow):
             add(hm, "Open the updater (earlier builds, repair)...", lambda: self.updates.open_updater())
         add(hm, "Open the data folder", self.open_data_folder)
         add(hm, "Show the error log...", self.show_error_log)
+        import diag
+        self.acts["mark"] = add(hm, "Mark a moment for the recording...", lambda: diag.mark_dialog(self), "Ctrl+Alt+M")
+        self.acts["mark"].setEnabled(diag.is_on())
         self.addon_commands(hm, "help", add)
         if channel.is_playground():
             hm.addSeparator()
@@ -790,8 +800,20 @@ class AppShell(QMainWindow):
         import settings_dialog
         settings_dialog.SettingsDialog(self).exec()
 
+    def update_rec_indicator(self):
+        """The red 'Recording' mark in the status bar and the Help entry that marks a moment follow the recording."""
+        import diag
+        on = diag.is_on()
+        if hasattr(self, "rec_label"):
+            self.rec_label.setVisible(on)
+        a = self.acts.get("mark")
+        if a is not None:
+            a.setEnabled(on)
+
     def settings_changed(self, keys):
         """File > Settings was applied: every open document redraws with the new values."""
+        if "diag_record" in keys:
+            QTimer.singleShot(0, self.update_rec_indicator)               # (the recording is switched on / off by a listener that runs after this one)
         for i in range(self.tabs.count()):
             w = self.tabs.widget(i)
             if hasattr(w, "settings_changed"):

@@ -12,6 +12,7 @@ The live simulation tab is never changed by a run; a case is put on its screen o
 """
 import itertools
 import os
+import time
 import queue as _queue
 import threading
 import traceback
@@ -24,6 +25,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, Q
                              QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
                              QSpinBox, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+import diag
 import study_core as core
 
 
@@ -79,7 +81,10 @@ class CaseWorker(QThread):
             if self.halt:
                 break
             head = f"Case {spec['label']} ({i + 1} of {self.n}): "
-            case = run_one(spec, lambda t, head=head: self.progress.emit(head + str(t)), lambda: self.stop)
+            diag.note("job", f"parametric study: {head.strip()} starts")
+            t_case = time.monotonic()
+            case = run_one(spec, lambda t, head=head: (diag.note("stage", head + str(t), every=2.0, key="study-case"), self.progress.emit(head + str(t))), lambda: self.stop)
+            diag.note("job", f"parametric study: {head.strip()} {'stopped' if case is None else 'done'} in {time.monotonic() - t_case:.1f} s")
             if case is None:
                 stopped = True
                 break

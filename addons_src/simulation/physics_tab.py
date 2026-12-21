@@ -13,6 +13,7 @@ import time
 import traceback
 
 import numpy as np
+import diag
 from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
@@ -117,6 +118,7 @@ class TaskDialog(QDialog):
         self.worker.failed.connect(lambda t, user: self.end(("user" if user else "bug", t)))
 
     def on_progress(self, text, v):
+        diag.note("stage", f"{self.windowTitle()}: {text} ({v / 10:.0f} %)", every=2.0, key="task-progress")
         self.lbl.setText(text)
         self.bar.setValue(v)
 
@@ -129,6 +131,7 @@ class TaskDialog(QDialog):
         self.cancel()
 
     def end(self, outcome):
+        diag.note("job", f"{self.windowTitle()}: {outcome[0]}" + (f" - {str(outcome[1]).strip().splitlines()[-1][:300]}" if outcome[0] in ("user", "bug") and outcome[1] else ""))
         self.outcome = outcome
         self.worker.wait()
         self.accept()
