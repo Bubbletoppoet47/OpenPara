@@ -1,0 +1,7 @@
+{
+ "key": "wb_controls",
+ "name": "Controls",
+ "choice": "option 5 (feedback loop with block in feedback path), N3: output arrowhead 1.1, node centred at x=(18.4+21.7)/2=20.05",
+ "hue": "ana purple #7352b2 block, feedback block body #cbd3e0, junction white with cross",
+ "lines": "0.6 ink, outline 0.53"
+}

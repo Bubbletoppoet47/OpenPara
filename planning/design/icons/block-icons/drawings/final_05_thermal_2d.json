@@ -1,0 +1,15 @@
+{
+ "key": "wb_thermal2d",
+ "status": "chosen 2026-12-20 21:57, not applied",
+ "decision": "2D section (icon #4, shifted dx=-0.985) + thermometer at 0.6 size (height 11.46, hue cut), overlap 1.75, thermometer bottom at y=23.3, thermometer centre x=13.995, in front of the section",
+ "section_layer": "final_05_thermal_2d_section.svg",
+ "thermometer_layer": "final_05_thermal_2d_thermometer.svgfrag",
+ "params": {
+  "overlap": 1.75,
+  "bottom": 23.3,
+  "section_dx": -0.9849999999999994,
+  "thermometer_cx": 13.995,
+  "k": 0.6,
+  "height": 11.46
+ }
+}

@@ -1,0 +1,17 @@
+{
+ "key": "wb_coupled",
+ "status": "chosen 2026-12-20 22:49, not applied",
+ "decision": "3D beam (icon #1 light, centred at x=12) + waves (0.6, gradient, black border) on the left + thermometer (0.6) on the right, gap 0.5 between waves and thermometer, the pair centred at x=12, both bottoms at y=20.93; draw order beam, waves, thermometer",
+ "layers": [
+  "final_08_coupled_beam.svgfrag (hue ana)",
+  "final_08_coupled_waves.svg (gradient)",
+  "final_08_coupled_thermometer.svgfrag (hue cut)"
+ ],
+ "params": {
+  "gap": 0.5,
+  "waves_outer_left": 5.675000000000001,
+  "thermometer_cx": 16.465,
+  "beam_centre": 12.0,
+  "thermometer_overlap_with_beam": 2.995000000000001
+ }
+}

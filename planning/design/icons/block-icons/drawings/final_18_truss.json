@@ -1,0 +1,8 @@
+{
+ "key": "wb_truss",
+ "twin": "tab_truss",
+ "name": "Truss Generator",
+ "choice": "Warren box truss (hollow members, thin 0.2 ink outline) with blue sketch lines, long round-ended dashes 1.6 / gap 1.0, separate corners, even dashes",
+ "params": "tru11.dashed_style(('dash',1.6,0,1.0,'round'), Hfix=13.2): box 15.6x13.2 centre-line, members tc 1.6 / tw 1.15, sketch line 0.5 FEAT #3369d3",
+ "scripts": "tru2.py frame/build, tru6.py hollow, tru7.py, tru10.py, tru11.py"
+}

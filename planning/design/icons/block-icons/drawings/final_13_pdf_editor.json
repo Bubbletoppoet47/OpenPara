@@ -1,0 +1,8 @@
+{
+ "key": "wb_pdf",
+ "name": "PDF Editor",
+ "choice": "A page with PDF band, Inter Bold lettering (outlined), cap 3.4",
+ "page": "x4.5 y2 w15 h20 fold 5, flap #dfe5ee, outline 0.53",
+ "band": "red #b54c4a y14-19",
+ "lines": "x7-14 at y8.5,11 (second 0.6), 0.5"
+}

@@ -1,0 +1,16 @@
+{
+ "key": "wb_motor",
+ "twin": "tab_motor",
+ "name": "Motor Control",
+ "choice": "photo-based chamfered brushless motor, isometric, dark blue body #0f4a6e, pale shaft #f3fbff",
+ "proportions": {
+  "L": 1.97,
+  "chamfer_r": 0.81,
+  "chamfer_h": 0.27,
+  "shaft_r": 0.2,
+  "shaft_tip": 1.33,
+  "hub_r": 0.36
+ },
+ "script": "mot3.py (draw_motor, fit_cam)",
+ "removed": "holes, blue marker"
+}

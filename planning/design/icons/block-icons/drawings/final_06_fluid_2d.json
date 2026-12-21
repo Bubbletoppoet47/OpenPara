@@ -1,0 +1,13 @@
+{
+ "key": "tab_cfd / 2D Fluid Flow",
+ "status": "chosen 2026-12-20 22:00, not applied",
+ "decision": "2D section (icon #4, shifted) + the 3D Fluid Flow waves (gradient family blue to navy, black border) at 0.6 size, overlap 1.75, waves' outer bottom edge at y=23.3 (same as the 2D thermometer)",
+ "section_layer": "final_06_fluid_2d_section.svg",
+ "wave_layer": "final_06_fluid_2d_waves.svg (needs kit gradient support)",
+ "params": {
+  "overlap": 1.75,
+  "bottom": 23.3,
+  "scale": 0.6,
+  "border": 0.45
+ }
+}

@@ -1,0 +1,8 @@
+{
+ "key": "wb_thermal3d",
+ "status": "chosen, not applied",
+ "decision": "I-beam (option 4 light) + thermometer, scale 0.60, overlap 4.5 grid, thermometer in front; beam hue ana, thermometer hue cut (needs second-hue support in kit)",
+ "beam_layer": "final_02_thermal_3d_beam.svgfrag",
+ "thermometer_layer": "final_02_thermal_3d_thermometer.svgfrag",
+ "build": "thermal4.build(0.60, key, overlap=4.5)"
+}

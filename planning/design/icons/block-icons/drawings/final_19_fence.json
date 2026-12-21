@@ -1,0 +1,8 @@
+{
+ "key": "wb_fence",
+ "twin": "tab_fence",
+ "name": "Fencing Generator",
+ "choice": "chicken-wire hexagon mesh, sharp (mitred) corners, wire 0.45 FEAT #3369d3, cut flush to the rectangle x2..22 y3.8..20.2 (vertical/horizontal cuts), no posts",
+ "params": "fen5.mesh_flush(0.45): hexagon R 2.7 centred (12,12), rings buffered mitre, union, clipped to rect",
+ "scripts": "fen1.py, fen3.py, fen5.py"
+}

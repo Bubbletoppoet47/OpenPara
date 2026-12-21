@@ -1,0 +1,22 @@
+{
+ "key": "wb_fluid3d",
+ "status": "chosen 2026-12-20 21:40, not applied",
+ "decision": "same I-beam as #1/#2 (beam layer = final_02_thermal_3d_beam.svgfrag) + three gradient waves (family blue -> ink navy, left to right), black (ink) border, size 0.6 of option c, anchored on the outer top-left corner of the 0.75 version",
+ "wave_layer": "final_03_fluid_3d_waves.svg (full SVG with linearGradient; needs kit gradient support)",
+ "params": {
+  "scale": 0.6,
+  "thickness": 0.69,
+  "amp": 0.48,
+  "wavelength": 3.42,
+  "line_gap": 1.9799999999999998,
+  "border": 0.45,
+  "fixed_outer_top_left": [
+   12.268749999999999,
+   13.017500000000002
+  ],
+  "gradient": [
+   "#3369d3",
+   "#10204d"
+  ]
+ }
+}

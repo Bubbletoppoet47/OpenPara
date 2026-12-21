@@ -1,0 +1,7 @@
+{
+ "key": "wb_visualize",
+ "name": "Visualize",
+ "choice": "camera aperture (6 lit purple blades, pinwheel), white hexagonal opening, Part icon cube centred, shadow at 0.35 of the accurate length, opacity 0.30",
+ "params": "R 10.6, opening RH 7.6, cube rc 3.6 (gap 3.5), shadow along -key (-0.25,-0.80,0.55) x0.35",
+ "scripts": "vis3.py aperture_parts, vis4.py part_cube, vis7.py make2"
+}

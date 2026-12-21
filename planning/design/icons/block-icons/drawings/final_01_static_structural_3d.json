@@ -1,0 +1,28 @@
+{
+ "icon": "tab_solid / 3D Static Structural",
+ "light_toward_(u,v,z)": [
+  -0.25,
+  -0.8,
+  0.55
+ ],
+ "fill": [
+  0.6,
+  -0.3,
+  0.74
+ ],
+ "weights": {
+  "key": 0.75,
+  "fill": 0.15,
+  "ambient": 0.15
+ },
+ "camera": "true isometric (45 deg, 35.264 deg)",
+ "beam_px": {
+  "W": 24.5,
+  "L": 87.7,
+  "H": 89.7,
+  "TF": 6.2,
+  "TW": 6.8
+ },
+ "hue": "ana",
+ "status": "chosen by Ian 2026-12-20 21:11 (option 4); not applied to the program yet"
+}

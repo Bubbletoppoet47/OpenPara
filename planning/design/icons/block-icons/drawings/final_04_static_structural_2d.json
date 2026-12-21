@@ -1,0 +1,7 @@
+{
+ "key": "tab_fea / 2D Static Structural",
+ "status": "chosen 2026-12-20 21:52, not applied",
+ "decision": "the 3D beam's own cross-section (W 5.74, H 21, flange 1.45, web 1.59 on the 24 grid), purple fill (kit ana tone #7352b2), irregular triangle mesh R1 (even size 1.2, seed 1, 50 elements, min angle 34.6 deg), inner lines ink 0.16, outline ink 0.53, all lines the family navy #10204d",
+ "generator": "realmesh.make(1.2, 1.2, R=4.0, seed=1)",
+ "svg": "final_04_static_structural_2d.svg"
+}

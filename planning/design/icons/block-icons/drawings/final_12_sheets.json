@@ -1,0 +1,6 @@
+{
+ "key": "wb_sheets / Sheets",
+ "status": "chosen 2026-12-20 23:59, not applied",
+ "decision": "4x4 sheet (x 3-21, y 4-20), every cell including the header in a reversed green gradient (dark top-left to light bottom-right, 7 steps along c+r: #2c7a56 #2f9a6c #4fb085 #7cc8a4 #a9dcc3 #d6efe2 #eaf6ef), thin grid lines 0.3, outline 0.53, folded top-right corner 6x6 at 45 degrees (1.5 blocks) in white; cells and lines clipped along the cut",
+ "svg": "final_12_sheets.svg (raw SVG)"
+}

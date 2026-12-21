@@ -39,3 +39,7 @@ Blue is the thing being made or the main action (features, sketch, new, save, un
 ## Where
 
 `icon_common.py`, `icon_kit.py` (`_ensure` registers it), `icon_shapes.py`, `icon_set.py`, `dev_addons/{drawings/dr_icons.py, assembly2d/a2d_icons.py, sheets/sh_icons.py, documents/dc_icons.py, workbench/wb_kit.py}`, `addons_src/render/vis_icons.py`. Tests: `test_icon_kit.py` (the shared drawings are one drawing under every key).
+
+## Block icons chosen one by one
+
+The Workbench block icons chosen on 2026-12-20 to 21 (beams, Part, assemblies, Sheets, PDF, Controls, Circuits, Motor, Visualize, Truss, Fence) are saved in [`block-icons/`](block-icons/README.md). They are not applied to the program yet.

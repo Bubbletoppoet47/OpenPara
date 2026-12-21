@@ -1,0 +1,6 @@
+{
+ "key": "tab_part / Part",
+ "status": "chosen 2026-12-20 23:39 (shaded cube, white top), not applied",
+ "decision": "cube, flat body fills with tone overlays from the structural beam's light (key (-0.25,-0.80,0.55), fill (0.6,-0.3,0.74), weights 0.75/0.15/0.15, B0 0.5): top face white (p), left face = the beam's front (brightness 0.79), right face = the beam's outer sides (0.24); outlines stroke-width 0.8 round joins; hue feat",
+ "svg_fragment": "final_09_part.svgfrag"
+}
