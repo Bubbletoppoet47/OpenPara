@@ -1,0 +1,360 @@
+OPENPARA DIAGNOSTIC REPORT
+==========================
+Made 2026-12-21 09:01:02 (the computer's clock).  Recording since 09:00:46 (15 s), 69 entries.
+This file holds metadata only: times, names, durations and sizes of what the program did. No models, sketches, typed text or file contents.
+Lines are: clock time, seconds since the recording began, the kind of entry, then what it says.
+
+THIS COMPUTER AND PROGRAM
+=========================
+OpenPara 0.8.6  (release build)
+Python 3.13.18 (64bit), Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39
+Qt 6.12.1, PyQt6 6.12.1
+numpy 2.5.3
+pyvista 0.49.3
+psutil 7.2.2
+Cores: 2 on this computer, the program may use 2  (Settings: Auto: 2 cores; calculations use 1, the window keeps 1)
+Memory: 8,024 MB in the computer, 7,226 MB free now; this program holds 540 MB
+Screen 1: 800 x 800, scale 1, 60 Hz
+Graphics: Mesa | llvmpipe (LLVM 20.1.2, 256 bits) | 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5
+Settings that are not the default: none
+Add-ons on: none
+
+WHAT STANDS OUT
+===============
+The window stopped answering 33 times (11.9 s in all; the longest 2.4 s at 12 s into the recording, in tab 'Bracket 3D FEA').
+    19 x 5.6 s in plotting/plotter.py:2566 render
+    11 x 2.4 s in (not caught: the window thread kept Python's other threads waiting)
+    1 x 1.3 s in <frozen importlib._bootstrap_external>:1680 _fill_cache
+    1 x 0.2 s in demo.py:68 <module>
+    1 x 2.4 s in demo.py:53 refresh_results
+Background jobs that ended (count, total, longest, processor time of the job's own thread, failed). The helper threads of a maths library are not in that time; the 'processor' lines show the whole program:
+    Job: 1 x, 10.8 s, longest 10.8 s, worked 1.3 s
+3D navigation: 2 gestures, 2 slow (under 12 steps a second, or one step over 0.25 s).
+    rotate 7.4 s, 25 steps, longest step 432 ms; 1 actors, 249,002 points, 498,000 cells
+    wheel 2.2 s, 6 steps, longest step 385 ms; 1 actors, 249,002 points, 498,000 cells
+Drawings of 3D views: 31, average 288 ms, longest 411 ms; under 16 ms: 0, 16-33: 0, 33-100: 0, 100-250: 11, over 250: 20.
+1 different error:
+    1 x  uncaught error: numpy.linalg.LinAlgError: Matrix is not positive definite
+Marked moments: 12 s 'the solver bar has not moved for a long time'
+
+AROUND THE MOMENTS YOU MARKED
+=============================
+--- the 10 s before and the 3 s after the mark at 09:00:59.151 ---
+    (15 older entries of that time are left out here; they are in the timeline below)
+09:00:52.312     6.017s  stall   the window did not answer for 0.22 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:52.403     6.108s  sample  processor 170 % (100 = one core), memory 539 MB, 3 threads, 1 job running, 3 drawings per second (average 288 ms, longest 411 ms)
+09:00:52.573     6.278s  stall   the window did not answer for 0.21 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:52.846     6.551s  render  drawing of FEA3DView took 253 ms   (+3 like it in the last 1 s)
+09:00:52.847     6.552s  stall   the window did not answer for 0.22 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:53.132     6.837s  stall   the window did not answer for 0.24 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:53.416     7.121s  stall   the window did not answer for 0.23 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:53.749     7.454s  stall   the window did not answer for 0.28 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:54.060     7.765s  render  drawing of FEA3DView took 290 ms   (+3 like it in the last 1 s)
+09:00:54.061     7.765s  stall   the window did not answer for 0.26 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:54.379     8.084s  stall   the window did not answer for 0.27 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:54.645     8.350s  stall   the window did not answer for 0.22 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:54.904     8.608s  stall   the window did not answer for 0.21 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:55.164     8.869s  render  drawing of FEA3DView took 240 ms   (+3 like it in the last 1 s)
+09:00:55.164     8.869s  stall   the window did not answer for 0.21 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:55.429     9.134s  stall   the window did not answer for 0.21 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:56.404    10.109s  nav     rotate 7.43 s, 25 steps (3 per second), a step took 297 ms on average and 432 ms at most, a drawing 277 ms / 411 ms, the longest wait between steps 0 ms; the view holds 1 actors, 249,002 points, 498,000 cells   <- SLOW
+09:00:56.404    10.109s  stage   Job (Solve) (8 s): still in the same place (seen 2 times, 5 s): demo.py:42 wait_for_matrix
+09:00:57.405    11.110s  sample  processor 104 % (100 = one core), memory 539 MB, 3 threads, 1 job running, 2 drawings per second (average 262 ms, longest 313 ms)
+09:00:58.750    12.455s  job     done   Job (Solve): 10.75 s, worked 1.3 s of it (this thread alone)
+09:00:58.750    12.455s  stall   the window did not answer for 2.39 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     demo.py:53 refresh_results
+                                     demo.py:70 <module>
+                                 after 1.2 s: the same lines of code
+                                 after 2.3 s: the same lines of code
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:59.151    12.856s  mark    >>> the solver bar has not moved for a long time <<<
+09:00:59.154    12.859s  error   uncaught error: Traceback (most recent call last):
+                                 File "/tmp/diag_rec/demo.py", line 77, in <module>
+                                   np.linalg.cholesky(np.zeros((3, 3)))
+                                   ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+                                 File "/usr/local/lib/python3.13/site-packages/numpy/linalg/_linalg.py", line 887, in cholesky
+                                   r = gufunc(a, signature=signature)
+                                 File "/usr/local/lib/python3.13/site-packages/numpy/linalg/_linalg.py", line 147, in _raise_linalgerror_nonposdef
+                                   raise LinAlgError("Matrix is not positive definite")
+                               numpy.linalg.LinAlgError: Matrix is not positive definite
+09:00:59.155    12.860s  err     Traceback (most recent call last):
+09:00:59.155    12.860s  err       File "/tmp/diag_rec/demo.py", line 77, in <module>
+09:00:59.155    12.860s  err         np.linalg.cholesky(np.zeros((3, 3)))
+09:00:59.155    12.860s  err         ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+09:00:59.155    12.860s  err       File "/usr/local/lib/python3.13/site-packages/numpy/linalg/_linalg.py", line 887, in cholesky
+09:00:59.155    12.860s  err         r = gufunc(a, signature=signature)
+09:00:59.155    12.860s  err       File "/usr/local/lib/python3.13/site-packages/numpy/linalg/_linalg.py", line 147, in _raise_linalgerror_nonposdef
+09:00:59.155    12.860s  err         raise LinAlgError("Matrix is not positive definite")
+09:00:59.155    12.860s  err     numpy.linalg.LinAlgError: Matrix is not positive definite
+09:00:59.472    13.177s  render  drawing of FEA3DView took 317 ms   (+1 like it in the last 1 s)
+09:00:59.473    13.177s  stall   the window did not answer for 0.32 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:81 <module>
+09:00:59.837    13.542s  stall   the window did not answer for 0.31 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:81 <module>
+09:01:00.253    13.958s  stall   the window did not answer for 0.37 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:81 <module>
+09:01:00.620    14.324s  render  drawing of FEA3DView took 335 ms   (+2 like it in the last 1 s)
+09:01:00.620    14.325s  stall   the window did not answer for 0.32 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:81 <module>
+09:01:00.992    14.697s  stall   the window did not answer for 0.32 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:81 <module>
+09:01:01.325    15.030s  stall   the window did not answer for 0.28 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:81 <module>
+
+TIMELINE OF THIS RUN
+====================
+09:00:46.340     0.045s  session recording started
+09:00:46.393     0.098s  qt      QtWarningMsg: This plugin does not support propagateSizeHints()
+09:00:46.395     0.100s  session the program is now active
+09:00:47.212     0.917s  job     subprocess xset -q
+09:00:47.399     1.104s  sample  processor 13 % (100 = one core), memory 316 MB, 3 threads, 0 jobs running
+09:00:47.895     1.600s  session graphics: Mesa | llvmpipe (LLVM 20.1.2, 256 bits) | 4.5 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5
+09:00:47.895     1.600s  tab     Bracket 3D FEA  (QWidget)
+09:00:47.896     1.601s  stall   the window did not answer for 1.34 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     <frozen importlib._bootstrap_external>:1680 _fill_cache
+                                     <frozen importlib._bootstrap_external>:1637 find_spec
+                                     <frozen importlib._bootstrap_external>:1534 _get_spec
+                                     <frozen importlib._bootstrap_external>:1560 find_spec
+                                     <frozen importlib._bootstrap>:1265 _find_spec
+                                     <frozen importlib._bootstrap>:1331 _find_and_load_unlocked
+                                     <frozen importlib._bootstrap>:1369 _find_and_load
+                                     <frozen importlib._bootstrap>:488 _call_with_frames_removed
+                                     <frozen importlib._bootstrap>:1432 _handle_fromlist
+                                 after 1.2 s, the window was in:
+                                     plotting/plotter.py:2566 render
+                                     plotting/plotter.py:8808 show
+                                     pyvista/_deprecate_positional_args.py:204 inner_f
+                                     demo.py:31 <module>
+09:00:47.998     1.703s  click   button 'Solve'  in QMainWindow / Bracket 3D FEA
+09:00:47.999     1.704s  job     Fea3DWindow: Solve asked for; mesh of 41,210 nodes and 26,880 elements
+09:00:47.999     1.704s  job     start  Job (Solve)
+09:00:48.382     2.086s  render  drawing of FEA3DView took 382 ms
+09:00:48.382     2.087s  stall   the window did not answer for 0.38 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:38 assemble_stiffness  <-  demo.py:49 run
+09:00:48.782     2.487s  stall   the window did not answer for 0.35 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:38 assemble_stiffness  <-  demo.py:49 run
+09:00:49.213     2.918s  stall   the window did not answer for 0.38 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:38 assemble_stiffness  <-  demo.py:49 run
+09:00:49.609     3.314s  render  drawing of FEA3DView took 375 ms   (+2 like it in the last 1 s)
+09:00:49.610     3.315s  stall   the window did not answer for 0.35 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:38 assemble_stiffness  <-  demo.py:49 run
+09:00:49.884     3.589s  stall   the window did not answer for 0.22 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:50.192     3.897s  stall   the window did not answer for 0.26 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:50.455     4.160s  stall   the window did not answer for 0.21 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:50.708     4.413s  render  drawing of FEA3DView took 232 ms   (+3 like it in the last 1 s)
+09:00:50.708     4.413s  stall   the window did not answer for 0.20 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:50.969     4.674s  stall   the window did not answer for 0.21 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:51.231     4.936s  stall   the window did not answer for 0.21 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:51.403     5.107s  stage   Job (Solve) (3 s): in demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:51.494     5.198s  stall   the window did not answer for 0.21 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     demo.py:68 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:51.768     5.473s  render  drawing of FEA3DView took 254 ms   (+3 like it in the last 1 s)
+09:00:51.769     5.474s  stall   the window did not answer for 0.23 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:52.040     5.745s  stall   the window did not answer for 0.22 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:52.312     6.017s  stall   the window did not answer for 0.22 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:52.403     6.108s  sample  processor 170 % (100 = one core), memory 539 MB, 3 threads, 1 job running, 3 drawings per second (average 288 ms, longest 411 ms)
+09:00:52.573     6.278s  stall   the window did not answer for 0.21 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:52.846     6.551s  render  drawing of FEA3DView took 253 ms   (+3 like it in the last 1 s)
+09:00:52.847     6.552s  stall   the window did not answer for 0.22 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:53.132     6.837s  stall   the window did not answer for 0.24 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:53.416     7.121s  stall   the window did not answer for 0.23 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:53.749     7.454s  stall   the window did not answer for 0.28 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:54.060     7.765s  render  drawing of FEA3DView took 290 ms   (+3 like it in the last 1 s)
+09:00:54.061     7.765s  stall   the window did not answer for 0.26 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:54.379     8.084s  stall   the window did not answer for 0.27 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:54.645     8.350s  stall   the window did not answer for 0.22 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:54.904     8.608s  stall   the window did not answer for 0.21 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:55.164     8.869s  render  drawing of FEA3DView took 240 ms   (+3 like it in the last 1 s)
+09:00:55.164     8.869s  stall   the window did not answer for 0.21 s  (tab: Bracket 3D FEA)
+                                 (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)
+09:00:55.429     9.134s  stall   the window did not answer for 0.21 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:65 <module>
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:56.404    10.109s  nav     rotate 7.43 s, 25 steps (3 per second), a step took 297 ms on average and 432 ms at most, a drawing 277 ms / 411 ms, the longest wait between steps 0 ms; the view holds 1 actors, 249,002 points, 498,000 cells   <- SLOW
+09:00:56.404    10.109s  stage   Job (Solve) (8 s): still in the same place (seen 2 times, 5 s): demo.py:42 wait_for_matrix
+09:00:57.405    11.110s  sample  processor 104 % (100 = one core), memory 539 MB, 3 threads, 1 job running, 2 drawings per second (average 262 ms, longest 313 ms)
+09:00:58.750    12.455s  job     done   Job (Solve): 10.75 s, worked 1.3 s of it (this thread alone)
+09:00:58.750    12.455s  stall   the window did not answer for 2.39 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     demo.py:53 refresh_results
+                                     demo.py:70 <module>
+                                 after 1.2 s: the same lines of code
+                                 after 2.3 s: the same lines of code
+                                 the other threads at that moment:
+                                   thread Job (Solve): demo.py:42 wait_for_matrix  <-  demo.py:45 solve_cg  <-  demo.py:50 run
+09:00:59.151    12.856s  mark    >>> the solver bar has not moved for a long time <<<
+09:00:59.154    12.859s  error   uncaught error: Traceback (most recent call last):
+                                 File "/tmp/diag_rec/demo.py", line 77, in <module>
+                                   np.linalg.cholesky(np.zeros((3, 3)))
+                                   ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+                                 File "/usr/local/lib/python3.13/site-packages/numpy/linalg/_linalg.py", line 887, in cholesky
+                                   r = gufunc(a, signature=signature)
+                                 File "/usr/local/lib/python3.13/site-packages/numpy/linalg/_linalg.py", line 147, in _raise_linalgerror_nonposdef
+                                   raise LinAlgError("Matrix is not positive definite")
+                               numpy.linalg.LinAlgError: Matrix is not positive definite
+09:00:59.155    12.860s  err     Traceback (most recent call last):
+09:00:59.155    12.860s  err       File "/tmp/diag_rec/demo.py", line 77, in <module>
+09:00:59.155    12.860s  err         np.linalg.cholesky(np.zeros((3, 3)))
+09:00:59.155    12.860s  err         ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+09:00:59.155    12.860s  err       File "/usr/local/lib/python3.13/site-packages/numpy/linalg/_linalg.py", line 887, in cholesky
+09:00:59.155    12.860s  err         r = gufunc(a, signature=signature)
+09:00:59.155    12.860s  err       File "/usr/local/lib/python3.13/site-packages/numpy/linalg/_linalg.py", line 147, in _raise_linalgerror_nonposdef
+09:00:59.155    12.860s  err         raise LinAlgError("Matrix is not positive definite")
+09:00:59.155    12.860s  err     numpy.linalg.LinAlgError: Matrix is not positive definite
+09:00:59.472    13.177s  render  drawing of FEA3DView took 317 ms   (+1 like it in the last 1 s)
+09:00:59.473    13.177s  stall   the window did not answer for 0.32 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:81 <module>
+09:00:59.837    13.542s  stall   the window did not answer for 0.31 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:81 <module>
+09:01:00.253    13.958s  stall   the window did not answer for 0.37 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:81 <module>
+09:01:00.620    14.324s  render  drawing of FEA3DView took 335 ms   (+2 like it in the last 1 s)
+09:01:00.620    14.325s  stall   the window did not answer for 0.32 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:81 <module>
+09:01:00.992    14.697s  stall   the window did not answer for 0.32 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:81 <module>
+09:01:01.325    15.030s  stall   the window did not answer for 0.28 s  (tab: Bracket 3D FEA)
+                                 at the start of the stall the window was in:
+                                     plotting/plotter.py:2566 render
+                                     demo.py:81 <module>
