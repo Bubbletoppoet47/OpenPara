@@ -13,6 +13,7 @@ from build123d import Compound, Location, Plane
 
 import asm_model as am
 import cfg_ids
+import diag
 import evaluate
 import naming as nmg
 import pm_model as pm
@@ -218,64 +219,71 @@ def sub_doc(ctx, p, cfg=None, text=None, cfg_id=None):
     cache = ctx.__dict__.setdefault("sub_cache", {})
     key = (p, cfg, cfg_id, hash(text))
     if key in cache:
+        diag.cache("Assembly: sub-assembly", True)
         return cache[key]
-    import asm_patterns
-    L = Loader(p, getattr(ctx, "shell", None), stack + ((_ident(ctx.path),) if getattr(ctx, "path", None) else ()) + (p,))
-    L.path = p
-    a = am.Assembly.from_json(text)
-    L.asm = a
-    L.wire(a)
-    cfg = cfg_ids.name_of(a.cfg, cfg_id) or cfg                       # the configuration is found by its id first (a rename leaves it), then by its name
-    if cfg and cfg in a.cfg["names"] and cfg != a.cfg["active"]:
-        a.cfg_apply(cfg)
+    diag.cache("Assembly: sub-assembly", False)
+    _step = diag.timed("Assembly: build a sub-assembly", slow=0.3, detail=os.path.basename(str(p)))
+    _step.__enter__()
     try:
-        asm_patterns.rebuild_derived(L)
-        a.solve()
-        asm_patterns.rebuild_derived(L)
-    except am.MateError:
-        pass
-    solids, items, names = [], [], []
-    total, missing = 0, []                                            # the parts that should be drawn, and those that have no shape (and why): the window says so
-    for c in a.components:
-        if c.get("hidden") or c.get("suppressed"):
-            continue
-        src = (a.root(c) or c) if c.get("derived") else c
-        d = L.part_doc(src) if src is not None else None
-        if d is None:
-            total += 1
-            missing.append((c["name"], "its file was not found"))
-            continue
-        if getattr(d, "is_sub", False):
-            total += d.total
-            missing += [(f"{c['name']}/{nm}", why) for nm, why in d.missing]
-        else:
-            total += 1
-        if d.solid is None:
-            if not getattr(d, "is_sub", False):
-                missing.append((c["name"], no_shape_reason(d) or "it has no shape"))
-            continue
-        T = a.T4(c)
-        placed = place(d.solid, T)
-        nmg.prefixed(d.solid, placed, c["id"])                       # a face of a part inside the sub-assembly is called <component>/<its name in the part>
-        solids.append(placed)
-        pr = d.mass_pr() if getattr(d, "is_sub", False) else evaluate.mass_properties(d.solid, d.material["density"])
-        if pr is not None:
-            items.append((pr, T))
-        names.append(c["name"])
-    doc = SubDoc()
-    doc.sub_path = p
-    doc.cfg = {"active": a.cfg["active"], "names": list(a.cfg["names"]), "cols": [], "cells": {}}
-    if a.cfg.get("ids"):
-        doc.cfg["ids"] = dict(a.cfg["ids"])
-    doc.leaf_names = names
-    doc.total, doc.missing = total, missing
-    doc.solid = nmg.union(solids, Compound(solids)) if solids else None
-    doc._mass = combine(items)
-    doc.leaf_bodies = bodies_of(L, a)
-    doc.leaf_looks = looks_of(L, a)
-    doc.hidden_faces = buried_faces(doc.solid) if doc.solid is not None else set()
-    doc.material = {"name": "Assembly", "density": (doc._mass["mass"] / doc._mass["volume"] * 1e9) if doc._mass else 1.0}
-    if len(cache) > 20:
-        cache.clear()
-    cache[key] = doc
-    return doc
+        import asm_patterns
+        L = Loader(p, getattr(ctx, "shell", None), stack + ((_ident(ctx.path),) if getattr(ctx, "path", None) else ()) + (p,))
+        L.path = p
+        a = am.Assembly.from_json(text)
+        L.asm = a
+        L.wire(a)
+        cfg = cfg_ids.name_of(a.cfg, cfg_id) or cfg                       # the configuration is found by its id first (a rename leaves it), then by its name
+        if cfg and cfg in a.cfg["names"] and cfg != a.cfg["active"]:
+            a.cfg_apply(cfg)
+        try:
+            asm_patterns.rebuild_derived(L)
+            a.solve()
+            asm_patterns.rebuild_derived(L)
+        except am.MateError:
+            pass
+        solids, items, names = [], [], []
+        total, missing = 0, []                                            # the parts that should be drawn, and those that have no shape (and why): the window says so
+        for c in a.components:
+            if c.get("hidden") or c.get("suppressed"):
+                continue
+            src = (a.root(c) or c) if c.get("derived") else c
+            d = L.part_doc(src) if src is not None else None
+            if d is None:
+                total += 1
+                missing.append((c["name"], "its file was not found"))
+                continue
+            if getattr(d, "is_sub", False):
+                total += d.total
+                missing += [(f"{c['name']}/{nm}", why) for nm, why in d.missing]
+            else:
+                total += 1
+            if d.solid is None:
+                if not getattr(d, "is_sub", False):
+                    missing.append((c["name"], no_shape_reason(d) or "it has no shape"))
+                continue
+            T = a.T4(c)
+            placed = place(d.solid, T)
+            nmg.prefixed(d.solid, placed, c["id"])                       # a face of a part inside the sub-assembly is called <component>/<its name in the part>
+            solids.append(placed)
+            pr = d.mass_pr() if getattr(d, "is_sub", False) else evaluate.mass_properties(d.solid, d.material["density"])
+            if pr is not None:
+                items.append((pr, T))
+            names.append(c["name"])
+        doc = SubDoc()
+        doc.sub_path = p
+        doc.cfg = {"active": a.cfg["active"], "names": list(a.cfg["names"]), "cols": [], "cells": {}}
+        if a.cfg.get("ids"):
+            doc.cfg["ids"] = dict(a.cfg["ids"])
+        doc.leaf_names = names
+        doc.total, doc.missing = total, missing
+        doc.solid = nmg.union(solids, Compound(solids)) if solids else None
+        doc._mass = combine(items)
+        doc.leaf_bodies = bodies_of(L, a)
+        doc.leaf_looks = looks_of(L, a)
+        doc.hidden_faces = buried_faces(doc.solid) if doc.solid is not None else set()
+        doc.material = {"name": "Assembly", "density": (doc._mass["mass"] / doc._mass["volume"] * 1e9) if doc._mass else 1.0}
+        if len(cache) > 20:
+            cache.clear()
+        cache[key] = doc
+        return doc
+    finally:
+        _step.__exit__(None, None, None)

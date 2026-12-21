@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QFileDi
 
 import asm_cfg_follow
 import asm_links as al
+import diag
 import asm_measure
 import asm_model as am
 import asm_refs
@@ -499,10 +500,12 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
             if d is not None:
                 return d
         hit = self.part_cache.get(("embedded", key))
+        diag.cache("Assembly: embedded part", hit is not None and hit[0] is ent["doc"])
         if hit is None or hit[0] is not ent["doc"]:
             try:
-                d = pm.Document.from_json(json.dumps(ent["doc"]))
-                d.rebuild()
+                with diag.timed("Assembly: rebuild an embedded part from its history", slow=0.3, detail=str(c.get("name") or key)):
+                    d = pm.Document.from_json(json.dumps(ent["doc"]))
+                    d.rebuild()
             except Exception:
                 return None
             hit = (ent["doc"], d)
@@ -532,10 +535,12 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         except OSError:
             return None
         hit = self.part_cache.get(p)
+        diag.cache("Assembly: part file", hit is not None and hit[0] == mt)
         if hit is None or hit[0] != mt:
             try:
-                d = pm.Document.from_json(open(p, encoding="utf-8").read())
-                d.rebuild()
+                with diag.timed("Assembly: rebuild a part from its file", slow=0.3, detail=os.path.basename(p)):
+                    d = pm.Document.from_json(open(p, encoding="utf-8").read())
+                    d.rebuild()
             except Exception:
                 return None
             hit = (mt, d)
@@ -547,6 +552,7 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         if c.get("derived"):
             c = self.asm.root(c) or c
         key = (c["path"], c.get("config"), c.get("config_id"))
+        diag.cache("Assembly: part_doc memo", key in self.doc_memo)
         if key in self.doc_memo:
             return self.doc_memo[key]
         if c["path"].lower().endswith(".gpa") and am.is_embedded(c["path"]):

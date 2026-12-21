@@ -55,6 +55,13 @@ JOB_SAMPLE_FIRST_S = 3.0                  # a job running this long gets its lin
 JOB_SAMPLE_EVERY_S = 5.0                  # ... and then every this many seconds
 FH_TIMEOUT_S = 4.0                        # faulthandler dumps every stack when the window has not beaten for this long (a library call that keeps Python's lock)
 SAMPLE_EVERY_S = 5.0
+TRACE_EVERY_S = 0.25                      # while the window does not answer, its lines of code are taken this often (the whole time it lasts) ...
+TRACE_MAX = 4000                          # ... at most this many per stall (past that every second one is dropped)
+STACK_DEPTH = 30                          # lines of code kept of each look
+LONG_S = 2.0                              # a stall this long gets the table of where its time went
+LIVE_AT_S = 2.0                           # a stall still going after this long is written down at once ("STILL STUCK"), again at 10 s, then every LIVE_EVERY_S
+LIVE_EVERY_S = 30.0
+DETAIL_S = 1.0                            # from this long on a stall also gets the processor time of every thread
 
 _lock = threading.RLock()
 _S = {"on": False, "t0": 0.0, "wall0": 0.0, "fh": None, "fh_stall": None, "size": 0, "path": None, "fh_t": 0.0, "tab": "", "sampling": False, "dog": None,
@@ -62,7 +69,9 @@ _S = {"on": False, "t0": 0.0, "wall0": 0.0, "fh": None, "fh_stall": None, "size"
 _lines = collections.deque(maxlen=MEM_LINES)             # (seconds since start, wall clock, kind, text)
 _counts = collections.Counter()
 _last = {}                                               # throttle key -> [time, suppressed count]
-_stalls = []                                             # {"t", "seconds", "where", "text"}
+_stalls = []                                             # {"t", "seconds", "where", "text", ... (see _stall)}
+_active = {}                                             # thread id -> the timed steps open on that thread (diag.timed), outermost first
+_caches = {}                                             # name -> [hits, misses]  (diag.cache)
 _errors = collections.OrderedDict()                      # first line -> [count, first time, full text]
 _jobs = {}                                               # id -> record (see _job_begin)
 _job_done = []                                           # finished job records (the last 400)
@@ -254,7 +263,7 @@ def _trim_file():
 
 def _add(t, kind, text):
     rel = t - _S["t0"]
-    rec = (rel, _S["wall0"] + rel, kind, scrub(text, 6000))
+    rec = (rel, _S["wall0"] + rel, kind, scrub(text, 16000 if kind == "stall" else 6000))
     with _lock:
         _lines.append(rec)
         _counts[kind] += 1
@@ -315,15 +324,20 @@ def stat(name, seconds, slow=SLOW_STEP_S, detail=""):
     if not _S["on"]:
         return
     try:
+        if callable(detail):                                 # worked out only for a slow one or a new longest (it can be a costly count)
+            old = _stats.get(name)
+            detail = detail() if seconds >= slow or old is None or seconds > old[2] else ""
         with _lock:
-            st = _stats.setdefault(name, [0, 0.0, 0.0, 0])
+            st = _stats.setdefault(name, [0, 0.0, 0.0, 0, ""])
             st[0] += 1
             st[1] += seconds
-            st[2] = max(st[2], seconds)
+            if seconds > st[2]:
+                st[2], st[4] = seconds, str(detail)[:80]
             if seconds >= slow:
                 st[3] += 1
         if seconds >= slow:
-            note("pick", f"{name} took {seconds * 1000:.0f} ms" + (f"  {detail}" if detail else ""), every=1.0, key=name)
+            took = f"{seconds:.1f} s" if seconds >= 1.0 else f"{seconds * 1000:.0f} ms"
+            note("step" if seconds >= 1.0 else "pick", f"{name} took {took}" + (f"  {detail}" if detail else ""), every=1.0, key=name)
     except Exception:                                    # noqa: BLE001
         pass
 
@@ -335,6 +349,8 @@ def since(name, t0, slow=SLOW_STEP_S, detail=""):
 
 
 class _Null:
+    detail = ""
+
     def __enter__(self):
         return self
 
@@ -349,18 +365,50 @@ class _Timer:
     def __init__(self, name, slow, detail):
         self.name, self.slow, self.detail, self.t0 = name, slow, detail, 0.0
 
+    def label(self):
+        d = self.detail
+        return self.name + (f" ({d})" if d and not callable(d) else "")        # (a callable detail is not called here: this runs on the watcher's thread)
+
     def __enter__(self):
         self.t0 = time.perf_counter()
+        try:
+            _active.setdefault(threading.get_ident(), []).append(self)        # the steps open on this thread: a stall says which of them it was in
+        except Exception:                                # noqa: BLE001
+            pass
         return self
 
     def __exit__(self, *a):
-        stat(self.name, time.perf_counter() - self.t0, self.slow, self.detail)
+        dt = time.perf_counter() - self.t0
+        try:
+            st = _active.get(threading.get_ident())
+            if st:
+                if st[-1] is self:
+                    st.pop()
+                elif self in st:
+                    st.remove(self)
+        except Exception:                                # noqa: BLE001
+            pass
+        stat(self.name, dt, self.slow, self.detail)
         return False
 
 
 def timed(name, slow=SLOW_STEP_S, detail=""):
-    """with diag.timed('hover pick'): ...   (nothing is done when the recording is off)"""
+    """with diag.timed('hover pick') as t: ...   (nothing is done when the recording is off).  Its count, total, average and longest go in the report, one
+    that took `slow` seconds is also written down, and a stall says which timed steps were open while it lasted.  `t.detail = '...'` adds what is known only later."""
     return _Timer(name, slow, detail) if _S["on"] else _NULL
+
+
+def cache(name, hit):
+    """One use of a cache: a hit or a miss (the report lists both counts, so it shows whether a rebuild started from nothing)."""
+    if not _S["on"]:
+        return
+    try:
+        c = _caches.get(name)
+        if c is None:
+            c = _caches.setdefault(name, [0, 0])
+        c[0 if hit else 1] += 1
+    except Exception:                                    # noqa: BLE001
+        pass
 
 
 # ------------------------------------------------------------------------------------------------------ errors
@@ -515,6 +563,9 @@ def _job_end(rec, why="done"):
             del _job_done[:100]
     wall = rec["t1"] - rec["t0"]
     cpu = f", worked {rec['cpu']:.1f} s of it (this thread alone)" if rec["cpu"] is not None else ""
+    if rec.get("cpu_s") is not None:
+        cpu = (f", its processes together worked {rec['cpu_s']:.0f} s ({rec['cpu_s'] / max(wall, 1e-6):.1f} cores on average, up to {rec.get('peak_n', 1)} processes, "
+               f"up to {rec.get('peak_mb', 0) / 1048576.0:,.0f} MB)")
     note("job", f"{why:<6} {rec['name']}: {wall:.2f} s{cpu}")
 
 
@@ -641,7 +692,9 @@ def _process_start(orig):
                 prog, args = (a[0], list(a[1]) if len(a) > 1 and not isinstance(a[1], int) and not hasattr(a[1], "name") else []) \
                     if a and isinstance(a[0], str) else (self.program(), self.arguments())
                 label = os.path.basename(str(prog)) + " " + " ".join(os.path.basename(str(x)) if os.sep in str(x) or "/" in str(x) else str(x) for x in args[:4])
+                label = " ".join(label.split())[:90]     # one line: an argument can be a whole script
                 rec = _job_begin("process", f"process {label.strip()}")
+                self.started.connect(lambda r=rec, q=self: r.__setitem__("pid", int(q.processId())))
                 self.finished.connect(lambda code, status, r=rec: (rec.__setitem__("cpu", None), note("job", f"process exit code {code}"), _job_end(r, "done")))
                 self.errorOccurred.connect(lambda err, r=rec: note("error", f"process error {getattr(err, 'name', err)}: {label.strip()}"))
             except Exception:                            # noqa: BLE001
@@ -870,6 +923,92 @@ def nav_flush():
 
 
 # ------------------------------------------------------------------------------------------------------ the window's own pulse: stalls
+# ------------------------------------------------------------------------------------------------------ looking at a stall
+_STD = os.path.dirname(os.__file__).replace("\\", "/").lower()
+_names = {}
+
+
+def _is_own(fn):
+    """True for the program's own lines of code (its files and its add-ons); False for Python's own, the libraries and generated code."""
+    f = str(fn).replace("\\", "/").lower()
+    return not (f.startswith("<") or f.startswith(_STD) or "site-packages" in f or "dist-packages" in f)
+
+
+def _nm(fn):
+    n = _names.get(fn)
+    if n is None:
+        parts = str(fn).replace("\\", "/").split("/")
+        n = "/".join(parts[-2:]) if "site-packages" in str(fn) and len(parts) > 1 else parts[-1]
+        if len(_names) > 3000:
+            _names.clear()
+        _names[fn] = n
+    return n
+
+
+def _lab(fr):
+    """'file.py:123 name' of one (file, line, function)."""
+    return f"{_nm(fr[0])}:{fr[1]} {fr[2]}"
+
+
+def _stack(frame, depth=STACK_DEPTH):
+    """The innermost `depth` lines of code of a thread as (file, line, function), innermost first."""
+    out = []
+    try:
+        for f, ln in traceback.walk_stack(frame):
+            co = f.f_code
+            if os.path.basename(co.co_filename) == "diag.py":
+                continue
+            out.append((co.co_filename, ln, co.co_name))
+            if len(out) >= depth:
+                break
+    except Exception:                                    # noqa: BLE001
+        pass
+    return out
+
+
+def _steps_open(ident):
+    """The labels of the timed steps (diag.timed) open on a thread, outermost first."""
+    try:
+        lst = _active.get(ident)
+        return [t.label() for t in list(lst)] if lst else []
+    except Exception:                                    # noqa: BLE001
+        return []
+
+
+def _psutil():
+    try:
+        import psutil
+        return psutil
+    except Exception:                                    # noqa: BLE001
+        return None
+
+
+def _snap(detail=False):
+    """The program's own counters now: memory, disk and pipe I/O, page faults and, with `detail`, the processor time of every thread ({thread id: s})."""
+    out = {}
+    ps = _psutil()
+    if ps is None:
+        rss = rss_bytes()
+        if rss:
+            out["rss"] = rss
+        return out
+    try:
+        p = ps.Process()
+        mi = p.memory_info()
+        out["rss"] = mi.rss
+        out["pf"] = getattr(mi, "num_page_faults", None)
+        try:
+            io = p.io_counters()
+            out.update(rb=io.read_bytes, wb=io.write_bytes, rc=io.read_count, wc=io.write_count)
+        except Exception:                                # noqa: BLE001
+            pass
+        if detail:
+            out["thr"] = {t.id: t.user_time + t.system_time for t in p.threads()}
+    except Exception:                                    # noqa: BLE001
+        pass
+    return out
+
+
 def _other_threads(skip_ident):
     out = []
     try:
@@ -890,71 +1029,365 @@ def _other_threads(skip_ident):
     return out[:8]
 
 
+def _begin(dog, now):
+    """The first look at a stall: what to measure it against."""
+    fh = _S["fh_stall"]
+    try:
+        pos = fh.tell() if fh is not None else None
+    except Exception:                                    # noqa: BLE001
+        pos = None
+    return {"beat": dog.last, "t_det": now, "samples": [], "idx": {}, "lab": [], "sidx": {}, "slab": [], "t_last": 0.0, "res0": _snap(), "thr0": None, "thr_t": 0.0,
+            "others": [], "t_oth": 0.0, "live_next": LIVE_AT_S, "fh_pos": pos, "tab0": _S["tab"], "lk": threading.Lock(), "done": False}
+
+
+def _take(cur, frame, ident, now):
+    """One look at the window thread: its lines of code and the timed steps it is in (kept as numbers into the stall's own lists)."""
+    ids = []
+    for fr in _stack(frame):
+        i = cur["idx"].get(fr)
+        if i is None:
+            i = cur["idx"][fr] = len(cur["lab"])
+            cur["lab"].append((fr, _is_own(fr[0])))
+        ids.append(i)
+    sids = []
+    for s in _steps_open(ident):
+        i = cur["sidx"].get(s)
+        if i is None:
+            i = cur["sidx"][s] = len(cur["slab"])
+            cur["slab"].append(s)
+        sids.append(i)
+    if len(cur["samples"]) >= TRACE_MAX:
+        del cur["samples"][1::2]
+    cur["samples"].append((now, tuple(ids), tuple(sids)))
+
+
+def _live(dog, cur, now, late):
+    """A stall that is still going is written down while it lasts (a freeze that ends in End Task never writes its closing entry)."""
+    n = cur["live_next"]
+    cur["live_next"] = 10.0 if n < 10.0 else 30.0 if n < 30.0 else n + LIVE_EVERY_S
+    where, step = "(not seen yet)", "none"
+    if cur["samples"]:
+        _, ids, sids = cur["samples"][-1]
+        pick = next((cur["lab"][j][0] for j in ids if cur["lab"][j][1]), None) or (cur["lab"][ids[0]][0] if ids else None)
+        if pick:
+            where = _lab(pick)
+        if sids:
+            step = cur["slab"][sids[-1]]
+    pct = 100.0 * (time.process_time() - dog.pcpu_last) / max(now - dog.last, 1e-6)
+    note("stall", f"STILL STUCK: the window has not answered for {late:.0f} s  (tab: {_S['tab'] or 'none'})\n"
+                  f"  in {where}\n  innermost timed step open: {step}\n"
+                  f"  the program used {pct:.0f} % of one core since it began (100 = one core), memory {_mb(rss_bytes())}")
+
+
+def _look(dog, cur, now, late):
+    with cur["lk"]:
+        if cur["done"]:
+            return
+        if late >= DETAIL_S and cur["thr0"] is None:
+            cur["thr0"], cur["thr_t"] = _snap(True).get("thr") or {}, now
+        if now - cur["t_last"] >= TRACE_EVERY_S:
+            cur["t_last"] = now
+            fr = sys._current_frames().get(dog.main_id)
+            if fr is not None:
+                _take(cur, fr, dog.main_id, now)
+        if not cur["others"] or (late >= LONG_S and now - cur["t_oth"] >= 5.0 and len(cur["others"]) < 12):
+            cur["t_oth"] = now
+            cur["others"].append(_other_threads(dog.main_id))
+        if late >= cur["live_next"]:
+            _live(dog, cur, now, late)
+
+
 def _make_dog():
     import perf
 
     class Dog(perf.SlowWatch):
-        """SlowWatch that hands each stall to the recording, with the stack taken at the start of the stall and again every second of it."""
+        """SlowWatch that hands each stall to the recording: the window thread's lines of code taken four times a second for as long as the stall lasts, the timed
+        steps it was in, the processor time of the window thread and of the whole program, and a line written at once for a stall that is still going."""
 
         def __init__(self):
             super().__init__(threshold=STALL_S, beat_ms=50)
-            self.samples, self.others, self.t_stall, self.t_re = [], None, 0.0, 0.0
+            self.lk = threading.Lock()
+            self.cur = None
+            self.pcpu_last, self.tcpu_last = time.process_time(), time.thread_time()
+
+        def start(self):
+            self.pcpu_last, self.tcpu_last = time.process_time(), time.thread_time()
+            super().start()
 
         def watch(self):
             while self.running:
                 time.sleep(0.03)
                 try:
                     now = time.monotonic()
-                    late = now - self.last - self.beat_ms / 1000.0
-                    if late > self.threshold:
-                        fr = sys._current_frames().get(self.main_id)
-                        if fr is None:
+                    with self.lk:
+                        late = now - self.last - self.beat_ms / 1000.0
+                        if late <= self.threshold:
                             continue
-                        if not self.samples:
-                            self.samples.append((late, _short_frames(fr, 9)))
-                            self.others = _other_threads(self.main_id)
-                            self.t_re = now
-                        elif now - self.t_re >= 1.0 and len(self.samples) < 4:
-                            self.t_re = now
-                            self.samples.append((late, _short_frames(fr, 9)))
+                        cur = self.cur
+                        if cur is None or cur["beat"] != self.last:
+                            cur = self.cur = _begin(self, now)
+                    _look(self, cur, now, late)
                 except Exception:                        # noqa: BLE001
                     pass
 
         def beat(self):
             now = time.monotonic()
-            gap = now - self.last - self.beat_ms / 1000.0
+            with self.lk:
+                last, self.last = self.last, now
+                gap = now - last - self.beat_ms / 1000.0
+                cur, self.cur = self.cur, None
+            p_cpu, w_cpu = time.process_time() - self.pcpu_last, time.thread_time() - self.tcpu_last
             if gap >= self.threshold:
                 try:
-                    _stall(gap, list(self.samples), self.others)
+                    if cur is not None:
+                        with cur["lk"]:
+                            cur["done"] = True
+                    _stall(gap, cur, last, now, self.main_id, p_cpu, w_cpu)
                 except Exception:                        # noqa: BLE001
                     pass
-            self.last, self.samples, self.others = now, [], None
+            self.pcpu_last, self.tcpu_last = time.process_time(), time.thread_time()
             if _S["fh_ok"] and now - _S["fh_t"] > 0.5:
                 _arm_fh(now)
     return Dog()
 
 
-def _stall(gap, samples, others):
-    """The window thread was away for `gap` seconds."""
-    where = samples[0][1][0] if samples and samples[0][1] else "(not caught: the window thread kept Python's other threads waiting)"
-    lines = []
-    for i, (late, fr) in enumerate(samples):
-        lines.append(f"  after {late:.1f} s, the window was in:" if i else "  at the start of the stall the window was in:")
-        lines += [f"      {x}" for x in fr]
-        if i >= 1 and fr == samples[i - 1][1]:
-            lines[-len(fr) - 1] = f"  after {late:.1f} s: the same lines of code"
-            del lines[-len(fr):]
-    if not lines:
-        lines.append("  (its lines of code could not be read: the window held Python's other threads back the whole time; a stall of 4 s or more has a C-level dump at the end of the report)")
-    if others:
-        lines.append("  the other threads at that moment:")
-        lines += [f"  {x}" for x in others]
-    asleep = "   (longer than a minute: was the computer asleep?)" if gap > 60 else ""
+_FH_THREAD = re.compile(r"^(?:Current thread|Thread) 0x([0-9a-fA-F]+)")
+_FH_FRAME = re.compile(r'^\s+File "([^"]+)", line (\d+) in (\S+)')
+
+
+def _tally_dumps(text, main_id):
+    """The C-level dumps (faulthandler, one every FH_TIMEOUT_S while the window does not answer) in `text`: -> (how many, Counter of the window thread's innermost
+    own line, Counter of its innermost line of any kind)."""
+    n, own, top = 0, collections.Counter(), collections.Counter()
+    mine, got_top, got_own = False, False, False
+    for ln in text.split("\n"):
+        if ln.startswith("Timeout"):
+            n += 1
+            mine, got_top, got_own = False, False, False
+            continue
+        m = _FH_THREAD.match(ln)
+        if m:
+            try:
+                mine = int(m.group(1), 16) == main_id
+            except ValueError:
+                mine = False
+            continue
+        if mine:
+            f = _FH_FRAME.match(ln)
+            if f:
+                fr = (f.group(1), f.group(2), f.group(3))
+                if not got_top:
+                    top[_lab(fr)] += 1
+                    got_top = True
+                if not got_own and _is_own(fr[0]):
+                    own[_lab(fr)] += 1
+                    got_own = True
+    return n, own, top
+
+
+def _trigger(start_rel):
+    """What was clicked / opened just before a stall began: ('click menu: Update this system', seconds before) or (None, 0)."""
+    try:
+        with _lock:
+            for rel, _wall, kind, text in reversed(_lines):
+                if rel > start_rel + 0.05:
+                    continue
+                if start_rel - rel > 30.0:
+                    break
+                if kind in ("click", "tab", "dialog", "mark"):
+                    return f"{kind} " + str(text).split("\n")[0][:90], max(0.0, start_rel - rel)
+    except Exception:                                    # noqa: BLE001
+        pass
+    return None, 0.0
+
+
+def _top(counter, n):
+    return sorted(counter.items(), key=lambda kv: -kv[1])[:n]
+
+
+def _summarise(cur, gap, start_t, end_t):
+    """The look-ups of one stall as numbers: where the window thread was, how long, in each of the program's functions and timed steps."""
+    smp, lab, slab = cur["samples"], cur["lab"], cur["slab"]
+    if not smp:
+        return None
+    n = len(smp)
+    excl, inc, lib, stp = collections.Counter(), collections.Counter(), collections.Counter(), collections.Counter()
+    stl = {}                                             # step name -> Counter of its full labels (a step is named once, its detail says which one)
+    bk = 10.0 if gap <= 200.0 else gap / 20.0
+    buckets, cov = {}, 0.0
+    for i, (t, ids, sids) in enumerate(smp):
+        last = i + 1 >= n
+        w = max(0.0, min((end_t if last else smp[i + 1][0]) - t, 0.5 if last else 2.0))
+        cov += w
+        own_line, own_fn, seen = None, None, set()
+        for j in ids:
+            fr, own = lab[j]
+            if own:
+                fn = f"{_nm(fr[0])} {fr[2]}"
+                if own_line is None:
+                    own_line, own_fn = _lab(fr), fn
+                seen.add(fn)
+        excl[own_line or "(no line of the program in the innermost %d)" % STACK_DEPTH] += w
+        for fn in seen:
+            if fn not in ("gpd_app.py main", "gpd_app.py <module>"):
+                inc[fn] += w
+        if ids and not lab[ids[0]][1]:
+            lib[_lab(lab[ids[0]][0])] += w
+        by_name = {}
+        for k in set(sids):
+            by_name.setdefault(slab[k].split(" (", 1)[0], []).append(slab[k])
+        for nm, lbls in by_name.items():
+            stp[nm] += w
+            for lb in lbls:
+                stl.setdefault(nm, collections.Counter())[lb] += w
+        buckets.setdefault(int(max(0.0, t - start_t) // bk), collections.Counter())[own_fn or "(library code only)"] += w
+    return {"n": n, "covered": cov, "excl": _top(excl, 8), "inc": _top(inc, 10), "lib": _top(lib, 4), "steps": _top(stp, 8), "steps_all": dict(_top(stp, 20)), "step_labels": {k: _top(c, 3) + [len(c)] for k, c in stl.items() if k in dict(_top(stp, 8))},
+            "buckets": [(b * bk, (b + 1) * bk, _top(c, 3)) for b, c in sorted(buckets.items())[:20]], "bk": bk,
+            "first": [_lab(lab[j][0]) for j in smp[0][1]], "last": [_lab(lab[j][0]) for j in smp[-1][1]]}
+
+
+def _long_lines(S, gap):
+    """The tables of a long stall."""
+    def share(v):
+        return f"{v:.1f} s ({100.0 * v / max(gap, 1e-6):.0f} %)"
+    out = [f"  looked at {min(S['covered'], gap):.0f} of {gap:.0f} s ({S['n']} looks; the rest is the first 0.2 s and any time inside one library call that kept Python's lock)"]
+    if S["steps"]:
+        out.append("  the program's own timed steps that were open (a stall can be in several at once):")
+        for k, v in S["steps"]:
+            lb = S["step_labels"].get(k) or []
+            n_lb = lb[-1] if lb and isinstance(lb[-1], int) else 1
+            if n_lb <= 1:
+                out.append(f"      {lb[0][0] if lb and not isinstance(lb[0], int) else k}: {share(v)}")
+            else:
+                top = lb[0]
+                out.append(f"      {k}: {share(v)}, in {n_lb} different ones; the one open longest: {top[0][len(k):].strip(' ()') or top[0]} ({top[1]:.1f} s)")
+    else:
+        out.append("  no timed step of the program was open (nothing here is wired to say what it was doing beyond the lines of code)")
+    out.append("  where the time went, innermost line of the program's own code (the library call it was in is under the next heading):")
+    out += [f"      {k}   {share(v)}" for k, v in S["excl"]]
+    if S["lib"]:
+        out.append("  the library line at the top of the stack:")
+        out += [f"      {k}   {share(v)}" for k, v in S["lib"]]
+    out.append("  the program's functions on the stack, the whole time they were (a function that calls others counts their time too):")
+    out += [f"      {k}   {share(v)}" for k, v in S["inc"]]
+    if len(S["buckets"]) > 1:
+        out.append(f"  what the window was doing, every {S['bk']:.0f} s:")
+        for t0, t1, top in S["buckets"]:
+            tot = sum(v for _k, v in top) or 1.0
+            out.append(f"      {t0:.0f} - {t1:.0f} s: " + ", ".join(f"{k} {v:.1f} s" for k, v in top))
+    out.append("  the lines of code when it began (innermost first):")
+    out += [f"      {x}" for x in S["first"]]
+    if S["last"] and S["last"] != S["first"]:
+        out.append("  and at its last look:")
+        out += [f"      {x}" for x in S["last"][:12]]
+    return out
+
+
+def _res_lines(res0, res1, thr0, thr1, main_native, gap):
+    """Memory, disk and page faults during the stall (from 0.2 s into it), and the processor time of the other threads."""
+    out = []
+    bits = []
+    if res0.get("rss") and res1.get("rss"):
+        bits.append(f"memory {_mb(res0['rss'])} -> {_mb(res1['rss'])}")
+    if "rb" in res0 and "rb" in res1:
+        bits.append(f"disk and pipes: read {_mb(res1['rb'] - res0['rb'])} in {res1['rc'] - res0['rc']:,} calls, wrote {_mb(res1['wb'] - res0['wb'])} in {res1['wc'] - res0['wc']:,} calls")
+    if res0.get("pf") is not None and res1.get("pf") is not None:
+        bits.append(f"{res1['pf'] - res0['pf']:,} page faults")
+    if bits:
+        out.append("  " + "; ".join(bits))
+    if thr0 is not None and thr1:
+        names = {t.native_id: t.name for t in threading.enumerate()}
+        named, lib = {}, 0.0
+        for i, v in thr1.items():
+            if i == main_native:
+                continue
+            d = v - thr0.get(i, 0.0)
+            if d <= 0:
+                continue
+            if names.get(i):
+                named[names[i]] = named.get(names[i], 0.0) + d
+            else:
+                lib += d
+        tot = sum(named.values()) + lib
+        if tot >= 0.2:
+            parts = [f"{k} {v:.1f} s" for k, v in _top(named, 3) if v >= 0.05]
+            if lib >= 0.05:
+                parts.append(f"library threads (maths, VTK, OpenCascade) {lib:.1f} s")
+            out.append("  the other threads' processor time while it lasted: " + ", ".join(parts))
+    return out
+
+
+def _stall(gap, cur, last, now, main_id, p_cpu, w_cpu):
+    """The window thread was away for `gap` seconds (from the beat at `last` to `now`)."""
+    start_t = last + 0.05
+    start_rel = start_t - _S["t0"]
+    S = _summarise(cur, gap, start_t, now) if cur is not None else None
+    wall = max(now - last, 1e-6)
+    res1 = _snap(detail=gap >= DETAIL_S) if cur is not None else {}
+    lines = [f"  the window thread worked {w_cpu:.1f} s of it ({100.0 * w_cpu / wall:.0f} %); the whole program used {100.0 * p_cpu / wall:.0f} % of one core (100 = one core)"]
+    if cur is not None:
+        lines += _res_lines(cur["res0"], res1, cur["thr0"], res1.get("thr"), _S.get("main_native"), gap)
+    trig, before = _trigger(start_rel)
+    if trig:
+        lines.append(f"  just before it began: {trig}  ({before:.1f} s earlier)")
+    where = "(not caught: the window thread kept Python's other threads waiting)"
+    if S is not None and cur is not None:
+        ids0 = cur["samples"][0][1]
+        if gap >= LONG_S and S["excl"]:
+            where = S["excl"][0][0]                      # a long stall is named after where most of its time went, not where it began
+        elif ids0:
+            where = _lab(cur["lab"][ids0[0]][0])
+        if gap >= LONG_S:
+            lines += _long_lines(S, gap)
+        else:
+            picks, tprev = [], -9.0
+            for t, ids, _sids in cur["samples"]:
+                if not picks or (t - tprev >= 1.0 and len(picks) < 4):
+                    picks.append((t - start_t, [_lab(cur["lab"][j][0]) for j in ids[:9]]))
+                    tprev = t
+            for i, (late, fr) in enumerate(picks):
+                lines.append(f"  after {late:.1f} s, the window was in:" if i else "  at the start of the stall the window was in:")
+                lines += [f"      {x}" for x in fr]
+                if i >= 1 and fr == picks[i - 1][1]:
+                    lines[-len(fr) - 1] = f"  after {late:.1f} s: the same lines of code"
+                    del lines[-len(fr):]
+            if S["steps"]:
+                lines.append("  timed steps open: " + ", ".join(k for k, _v in S["steps"][:3]))
+    else:
+        lines.append("  (its lines of code could not be read: the window held Python's other threads back the whole time" + ("; a stall of 4 s or more has C-level dumps" if gap >= FH_TIMEOUT_S else "") + ")")
+    if cur is not None and cur["others"]:
+        tally = collections.Counter(x for snap in cur["others"] for x in snap)
+        m = len(cur["others"])
+        if gap >= LONG_S and m > 1:
+            lines.append(f"  the other threads (what each was in; {m} looks):")
+            lines += [f"  {x}" + (f"   [{c} of {m} looks]" if c != m else "") for x, c in _top(tally, 6)]
+        elif cur["others"][0]:
+            lines.append("  the other threads at that moment:")
+            lines += [f"  {x}" for x in cur["others"][0]]
+    if cur is not None and cur["fh_pos"] is not None and gap >= FH_TIMEOUT_S:
+        try:
+            p = _path(NAME_STALL)
+            if os.path.getsize(p) > cur["fh_pos"]:
+                with open(p, "rb") as f:
+                    f.seek(cur["fh_pos"])
+                    txt = f.read(3_000_000).decode("utf-8", "replace")
+                n, own, top = _tally_dumps(txt, main_id)
+                if n:
+                    lines.append(f"  C-level dumps while it lasted: {n} (one every {FH_TIMEOUT_S:g} s, taken even when Python's lock was held); the window thread's innermost line of the program:")
+                    lines += [f"      {k}: {c} of {n} dumps" for k, c in _top(own, 4)]
+        except Exception:                                # noqa: BLE001
+            pass
+    quiet = gap > 60 and p_cpu / wall < 0.05 and w_cpu / wall < 0.05
+    asleep = "   (the program used almost no processor in all that time: the computer may have been asleep, or the window was waiting on something outside the program)" if quiet else ""
+    tab = _S["tab"]
+    tab_note = f"; it was '{cur['tab0']}' when the stall began" if cur is not None and cur["tab0"] != tab and cur["tab0"] else ""
+    clock = f"from {_clock(_S['wall0'] + start_rel)[:8]} to {_clock(_S['wall0'] + now - _S['t0'])[:8]}, " if gap >= LONG_S else ""
     with _lock:
-        _stalls.append({"t": time.monotonic() - _S["t0"], "seconds": gap, "where": where, "text": "\n".join(lines), "tab": _S["tab"]})
+        _stalls.append({"t": start_rel, "seconds": gap, "where": where, "text": "\n".join(lines), "tab": tab, "trigger": trig, "steps": (S or {}).get("steps_all", {}),
+                        "w_cpu": w_cpu, "p_cpu": p_cpu, "wall": wall, "long": gap >= LONG_S, "clock": _clock(_S["wall0"] + start_rel)})
         if len(_stalls) > 500:
             del _stalls[:100]
-    note("stall", f"the window did not answer for {gap:.2f} s  (tab: {_S['tab'] or 'none'}){asleep}\n" + "\n".join(lines))
+    note("stall", f"the window did not answer for {gap:.2f} s  ({clock}tab: {tab or 'none'}{tab_note}){asleep}\n" + "\n".join(lines))
 
 
 def _arm_fh(now):
@@ -973,6 +1406,34 @@ def _arm_fh(now):
 
 # ------------------------------------------------------------------------------------------------------ the sampler thread
 _job_ids_seen = set()
+
+
+def _poll_procs(jobs):
+    """The processor time and memory of each process job (the renderer is one: a QProcess) and of every process it started, looked at every second so that one
+    that ends in between is not lost."""
+    ps = _psutil()
+    if ps is None:
+        return
+    for rec in jobs:
+        pid = rec.get("pid")
+        if not pid:
+            continue
+        try:
+            p = ps.Process(pid)
+            group = [p] + p.children(recursive=True)
+        except Exception:                                # noqa: BLE001
+            continue
+        mem, pids = 0, rec.setdefault("pids", {})
+        for q in group:
+            try:
+                ct = q.cpu_times()
+                pids[q.pid] = max(pids.get(q.pid, 0.0), ct.user + ct.system)
+                mem += q.memory_info().rss
+            except Exception:                            # noqa: BLE001
+                pass
+        rec["cpu_s"] = sum(pids.values())
+        rec["peak_mb"] = max(rec.get("peak_mb", 0), mem)
+        rec["peak_n"] = max(rec.get("peak_n", 0), len(group))
 
 
 def _sampler():
@@ -995,6 +1456,9 @@ def _tick():
         jobs = list(_jobs.values())
     frames = None
     active = 0
+    procs = [r for r in jobs if r.get("pid")]
+    if procs:
+        _poll_procs(procs)
     for rec in jobs:
         age = now - rec["t0"]
         active += 1
@@ -1028,12 +1492,29 @@ def _tick():
         with _lock:
             n, s, m = _render["n_int"], _render["sum_int"], _render["max_int"]
             _render["n_int"], _render["sum_int"], _render["max_int"] = 0, 0.0, 0.0
-        quiet = (n == 0 and active == 0 and pct < 15.0)
+        quiet = (n == 0 and active == 0 and pct < 15.0 and not procs)
         if quiet and now - _S["quiet_t"] < 60.0:
             return
         _S["quiet_t"] = now
         txt = (f"processor {pct:.0f} % (100 = one core), memory {_mb(rss_bytes())}, {threading.active_count()} threads, {active} job{'s' if active != 1 else ''} running"
                + (f", {n / wall:.0f} drawings per second (average {s / n * 1000:.0f} ms, longest {m * 1000:.0f} ms)" if n else ""))
+        try:
+            thr = _snap(True).get("thr")
+            if thr:                                          # which threads the processor time went to: the window thread, or the others
+                prev, _S["thr_prev"] = _S.get("thr_prev"), (now, thr)
+                if prev:
+                    dt, mn = max(now - prev[0], 1e-6), _S.get("main_native")
+                    d_all = sum(max(0.0, v - prev[1].get(i, 0.0)) for i, v in thr.items())
+                    d_main = max(0.0, thr.get(mn, 0.0) - prev[1].get(mn, 0.0))
+                    txt += f", the window thread {100.0 * d_main / dt:.0f} % and the other threads {100.0 * (d_all - d_main) / dt:.0f} %"
+            for rec in procs[:3]:                            # a process this program started (the renderer): its own processor use, all its processes together
+                if rec.get("cpu_s") is not None:
+                    prev, rec["cpu_prev"] = rec.get("cpu_prev"), (now, rec["cpu_s"])
+                    if prev:
+                        txt += (f"; {re.sub(chr(40) + '.*', '', rec['name'])[:44].strip()}: {100.0 * (rec['cpu_s'] - prev[1]) / max(now - prev[0], 1e-6):.0f} % of a core "
+                                f"(its processes together), {rec.get('peak_mb', 0) / 1048576.0:,.0f} MB")
+        except Exception:                                    # noqa: BLE001
+            pass
         note("sample", txt)
 
 
@@ -1047,7 +1528,7 @@ def _event_filter_class():
 
     seen = weakref.WeakSet()
     ET = QEvent.Type
-    WATCH = {ET.MouseButtonRelease, ET.KeyPress, ET.Show}
+    WATCH = {ET.MouseButtonRelease, ET.KeyPress, ET.Show, ET.MouseButtonDblClick, ET.ContextMenu}
     PLAIN_KEYS = {int(Qt.Key.Key_Escape), int(Qt.Key.Key_Return), int(Qt.Key.Key_Enter), int(Qt.Key.Key_Delete), int(Qt.Key.Key_Backspace), int(Qt.Key.Key_Tab)}
     F_LO, F_HI = int(Qt.Key.Key_F1), int(Qt.Key.Key_F35)
     MODIFIER_KEYS = {int(Qt.Key.Key_Control), int(Qt.Key.Key_Alt), int(Qt.Key.Key_Shift), int(Qt.Key.Key_Meta), int(Qt.Key.Key_AltGr)}
@@ -1076,6 +1557,18 @@ def _event_filter_class():
                 note("page", f"{cls}", every=0.2, key="page:" + cls)
         except Exception:                                # noqa: BLE001
             pass
+
+    def what(obj):
+        """'ClassName in Window / tab' of what was clicked (the viewport of a view is named after the view)."""
+        cls = type(obj).__name__
+        try:
+            par = obj.parent()
+            if cls == "QWidget" and par is not None:
+                cls = type(par).__name__
+            win = type(obj.window()).__name__
+        except Exception:                                # noqa: BLE001
+            win = "?"
+        return f"{cls} in {win}" + (f" / {_S['tab']}" if _S["tab"] else "")
 
     def action_done(act):
         try:
@@ -1116,6 +1609,11 @@ def _event_filter_class():
                     if isinstance(obj, QAbstractButton) and ev.button() == Qt.MouseButton.LeftButton and obj.isEnabled() and obj.rect().contains(ev.position().toPoint()):
                         txt = (obj.text() or obj.toolTip() or obj.objectName() or type(obj).__name__).replace("&", "").strip().split("\n")[0]
                         note("click", f"button '{txt[:60]}'  in {type(obj.window()).__name__}" + (f" / {_S['tab']}" if _S["tab"] else ""), every=0.15, key="b:" + txt)
+                elif t == ET.MouseButtonDblClick:
+                    if ev.button() == Qt.MouseButton.LeftButton:
+                        note("click", "double-click on " + what(obj), every=0.3, key="d:" + type(obj).__name__)
+                elif t == ET.ContextMenu:
+                    note("click", "right-click menu asked on " + what(obj), every=0.3, key="c:" + type(obj).__name__)
                 elif t == ET.KeyPress:
                     if not ev.isAutoRepeat():
                         k = int(ev.key())
@@ -1235,7 +1733,8 @@ def start(fh_stall=True, sampler=True):
             _open_run()
         except OSError:
             _S["fh"] = None
-        _S.update(t0=time.monotonic(), wall0=time.time(), ended=None, tab="", fh_ok=bool(fh_stall), last_sample=0.0, cpu0=time.process_time(), quiet_t=0.0)
+        _S.update(t0=time.monotonic(), wall0=time.time(), ended=None, tab="", fh_ok=bool(fh_stall), last_sample=0.0, cpu0=time.process_time(), quiet_t=0.0,
+                  main_native=threading.get_native_id(), thr_prev=None)
         _lines.clear()
         _counts.clear()
         _last.clear()
@@ -1245,6 +1744,8 @@ def start(fh_stall=True, sampler=True):
         _job_done.clear()
         _navs.clear()
         _stats.clear()
+        _caches.clear()
+        _active.clear()
         _marks.clear()
         _cur_nav[0] = None
         _render.update(n=0, sum=0.0, max=0.0, slow=0, bins=[0, 0, 0, 0, 0], n_int=0, sum_int=0.0, max_int=0.0)
@@ -1520,7 +2021,7 @@ def mark_dialog(parent=None):
 
 
 # ------------------------------------------------------------------------------------------------------ the report
-IMPORTANT = {"stall", "error", "qt", "mark", "job", "tab", "dialog", "session", "setting", "nav", "stage", "log", "render", "pick", "click"}
+IMPORTANT = {"stall", "step", "error", "qt", "mark", "job", "tab", "dialog", "session", "setting", "nav", "stage", "log", "render", "pick", "click"}
 
 
 def _fmt_dur(s):
@@ -1538,12 +2039,37 @@ def _standing_out():
     if stalls:
         tot = sum(s["seconds"] for s in stalls)
         mx = max(stalls, key=lambda s: s["seconds"])
-        out.append(f"The window stopped answering {len(stalls)} time{'s' if len(stalls) != 1 else ''} ({tot:.1f} s in all; the longest {mx['seconds']:.1f} s at "
-                   f"{_fmt_dur(mx['t'])} into the recording, in tab '{mx['tab'] or 'none'}').")
+        rec_len = max(now - _S["t0"], 1.0) if _S["t0"] else 0.0
+        out.append(f"The window stopped answering {len(stalls)} time{'s' if len(stalls) != 1 else ''} ({tot:.1f} s in all" + (f", {100.0 * tot / rec_len:.0f} % of the recording" if rec_len else "")
+                   + f"; the longest {mx['seconds']:.1f} s, starting at {_fmt_dur(mx['t'])} into the recording, in tab '{mx['tab'] or 'none'}').")
         where = collections.Counter(s["where"] for s in stalls)
         for w, c in where.most_common(5):
             sec = sum(s["seconds"] for s in stalls if s["where"] == w)
             out.append(f"    {c} x {sec:.1f} s in {w}")
+        trig = {}
+        for s in stalls:
+            if s.get("trigger"):
+                b = trig.setdefault(s["trigger"], [0, 0.0])
+                b[0] += 1
+                b[1] += s["seconds"]
+        if trig:
+            out.append("Frozen time by what was clicked or opened just before each stall began (count, seconds):")
+            for k, (c, sec) in sorted(trig.items(), key=lambda kv: -kv[1][1])[:6]:
+                out.append(f"    {k}: {c} x, {sec:.1f} s")
+        stp = collections.Counter()
+        for s in stalls:
+            for k, v in (s.get("steps") or {}).items():
+                stp[k] += v
+        if stp:
+            out.append("Frozen time by the program's own timed steps that were open (seconds; a stall can be in several steps at once, so these can add up to more than the total):")
+            for k, v in stp.most_common(8):
+                out.append(f"    {k}: {v:.1f} s")
+        big = [s for s in stalls if s["seconds"] >= 1.0 and s.get("wall")]
+        if big:
+            busy = sum(1 for s in big if s["w_cpu"] / s["wall"] >= 0.8)
+            idle = sum(1 for s in big if s["w_cpu"] / s["wall"] < 0.2)
+            out.append(f"Of the {len(big)} stall{'s' if len(big) != 1 else ''} of 1 s or more, the window thread was computing in {busy} (80 % or more of the time on the processor), "
+                       f"waiting in {idle} (under 20 %), in between in {len(big) - busy - idle}.")
     else:
         out.append("The window never stopped answering for longer than %.1f s." % STALL_S)
     if running:
@@ -1558,10 +2084,10 @@ def _standing_out():
             b[0] += 1
             b[1] += w
             b[2] = max(b[2], w)
-            b[3] += r["cpu"] or 0.0
+            b[3] += (r.get("cpu_s") if r.get("cpu_s") is not None else r["cpu"]) or 0.0
             b[4] += 0 if r["state"] == "done" else 1
         out.append("Background jobs that ended (count, total, longest, processor time of the job's own thread, failed). The helper threads of a maths library "
-                   "are not in that time; the 'processor' lines show the whole program:")
+                   "are not in that time (a process job shows all its processes together); the 'processor' lines show the whole program:")
         for nm, b in sorted(by.items(), key=lambda kv: -kv[1][1])[:12]:
             out.append(f"    {nm}: {b[0]} x, {b[1]:.1f} s, longest {b[2]:.1f} s, worked {b[3]:.1f} s" + (f", {b[4]} failed" if b[4] else ""))
     slow_nav = [n for n in navs if n.get("slow")]
@@ -1574,15 +2100,42 @@ def _standing_out():
         out.append(f"Drawings of 3D views: {render['n']}, average {render['sum'] / render['n'] * 1000:.0f} ms, longest {render['max'] * 1000:.0f} ms; "
                    f"under 16 ms: {b[0]}, 16-33: {b[1]}, 33-100: {b[2]}, 100-250: {b[3]}, over 250: {b[4]}.")
     if stats:
-        out.append("Timed operations (count, average, longest, slow ones):")
-        for nm, st in sorted(stats.items(), key=lambda kv: -kv[1][1])[:10]:
-            out.append(f"    {nm}: {st[0]} x, {st[1] / st[0] * 1000:.0f} ms on average, {st[2] * 1000:.0f} ms longest, {st[3]} slow")
+        out.append("Timed operations (count, total, average, longest, slow ones):")
+        for nm, st in sorted(stats.items(), key=lambda kv: -kv[1][1])[:14]:
+            long = f"{st[2]:.1f} s" if st[2] >= 1.0 else f"{st[2] * 1000:.0f} ms"
+            tot_s = f"{st[1]:.1f} s" if st[1] >= 1.0 else f"{st[1] * 1000:.0f} ms"
+            out.append(f"    {nm}: {st[0]} x, {tot_s} in all, {st[1] / st[0] * 1000:.0f} ms on average, {long} longest" + (f" ({st[4]})" if len(st) > 4 and st[4] else "") + f", {st[3]} slow")
+    with _lock:
+        caches = dict(_caches)
+    if caches:
+        out.append("Caches (hits / misses; a miss is work done again):")
+        for nm, (h, m) in sorted(caches.items(), key=lambda kv: -kv[1][1])[:10]:
+            out.append(f"    {nm}: {h:,} hits, {m:,} misses")
     if errors:
         out.append(f"{len(errors)} different error{'s' if len(errors) != 1 else ''}:")
         for k, e in errors[:12]:
             out.append(f"    {e[0]} x  {e[3]}: {k}")
     if marks:
         out.append(f"Marked moments: " + "; ".join(f"{_fmt_dur(t)} '{x or 'marked'}'" for t, x in marks[:10]))
+    return out
+
+
+def _long_freezes():
+    """Every stall of LONG_S or more with its table, longest first (the same text is in the timeline at the time it ended)."""
+    with _lock:
+        st = [s for s in _stalls if s.get("long")]
+    if not st:
+        return []
+    out = ["", "THE LONG FREEZES, MEASURED", "=" * 26,
+           f"Every stall of {LONG_S:.0f} s or more, longest first. The numbers are measured: the window thread's lines of code were taken {1 / TRACE_EVERY_S:.0f} times a second "
+           "for as long as it lasted, and the processor time is the program's own count."]
+    for i, s in enumerate(sorted(st, key=lambda s: -s["seconds"])[:8], 1):
+        out.append("")
+        out.append(f"{i}. {s.get('clock', '')[:8]}  {s['seconds']:.1f} s  (tab '{s['tab'] or 'none'}')")
+        out += str(s["text"]).split("\n")
+    if len(st) > 8:
+        out.append("")
+        out.append(f"({len(st) - 8} shorter ones are in the timeline)")
     return out
 
 
@@ -1641,8 +2194,9 @@ def _stall_dumps():
             with open(p, encoding="utf-8", errors="replace") as f:
                 txt = f.read()
             return ["", "WHILE THE WINDOW WAS STUCK INSIDE A LIBRARY CALL", "=" * 47,
-                    "The window did not answer for several seconds, and its own watch could not look because the library held Python's lock. Every thread's lines of code, "
-                    "newest first within each dump, in the order they were taken (no clock times):", scrub(txt[-14000:])]
+                    "Every few seconds that the window did not answer, the C-level watch (it works even when a library call keeps Python's lock) wrote every thread's lines of "
+                    "code. The tally of all of them is under each long freeze above; these are the newest ones, newest line first within each dump (no clock times):",
+                    scrub(txt[-6000:])]
     except OSError:
         pass
     return []
@@ -1664,6 +2218,7 @@ def report_text(max_timeline=5000):
     out += system_lines()
     if on or lines:
         out += ["", "WHAT STANDS OUT", "=" * 15] + _standing_out()
+        out += _long_freezes()
         am = _around_marks(lines)
         if am:
             out += ["", "AROUND THE MOMENTS YOU MARKED", "=" * 29] + am

@@ -17,6 +17,7 @@ from PyQt6.QtGui import QAction, QColor, QDrag, QFont, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QToolBar,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+import diag
 import ui_kit
 import wb_canvas as cv
 import wb_icons as ic
@@ -768,7 +769,8 @@ class WorkbenchTab(QWidget):
             err = "this kind is not wired into the workbench yet"
         else:
             try:
-                err = a.refresh(self, n, key) if action == "refresh" else a.update(self, n, key)
+                with diag.timed("Workbench step", slow=0.5, detail=f"{action} {n.cell_name(key)} of {n.title}"):
+                    err = a.refresh(self, n, key) if action == "refresh" else a.update(self, n, key)
             except Exception as ex:                          # noqa: BLE001
                 import traceback
                 err = f"{type(ex).__name__}: {ex}"
@@ -801,7 +803,8 @@ class WorkbenchTab(QWidget):
                 self.say(f"{what}: {s['action']} {s['name']} ...")
                 QApplication.processEvents()
                 err = self.run_step(s["node"], s["cell"], s["action"])
-                self.scene.refresh()
+                with diag.timed("Workbench: redraw the blocks", slow=0.3):
+                    self.scene.refresh()
                 if err:
                     failed.append((s["name"], err))
                     skip.add(s["node"])
@@ -835,8 +838,10 @@ class WorkbenchTab(QWidget):
         return done, failed
 
     def update_project(self, only=None):
-        self.sync_editors()
-        return self.run_plan(self.project.plan_update(only), "Update Project")
+        with diag.timed("Workbench: read the open editors back", slow=0.5):
+            self.sync_editors()
+        with diag.timed("Workbench: update the project", slow=1.0, detail="only some blocks" if only else "all blocks"):
+            return self.run_plan(self.project.plan_update(only), "Update Project")
 
     def update_node(self, nid):
         return self.update_project(only={nid})

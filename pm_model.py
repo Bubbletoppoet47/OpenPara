@@ -21,6 +21,7 @@ from build123d import Align, Axis, Box, Compound, Edge, Face, Location, Matrix, 
 from OCP.gp import gp_Trsf
 
 import cfg_ids
+import diag
 import naming as nmg
 import naming_tool as nmt
 import refgeo
@@ -260,7 +261,8 @@ class Document:
                 continue
             try:
                 before = solid
-                solid = self.run(f, solid)
+                with diag.timed("Part feature: " + str(f["kind"]), slow=0.5, detail=str(f.get("name") or f["id"])):
+                    solid = self.run(f, solid)
                 if solid is not None and solid is not before:
                     nmg.finish(solid, [before], f["id"])             # every face has a name after every feature (those no feature kind named are named by what they look like)
                 self.status[f["id"]] = "ok"
@@ -698,14 +700,16 @@ class Document:
     def join_add(self, f, solid, tool):
         """The part with `tool` added (merged into one body, or kept as a second body when the feature says "merge" is off)."""
         if f.get("merge", True):
-            out = solid + tool
+            with diag.timed("Part: boolean union", slow=0.5, detail=lambda: f"{len(solid.faces())} + {len(tool.faces())} faces"):
+                out = solid + tool
             nmg.after_op(out, [solid, tool], f["id"])
             return out
         out = Compound(solid.solids() + tool.solids())
         return nmg.union([solid, tool], out)
 
     def join_cut(self, f, solid, tool):
-        out = solid - tool
+        with diag.timed("Part: boolean cut", slow=0.5, detail=lambda: f"{len(solid.faces())} - {len(tool.faces())} faces"):
+            out = solid - tool
         nmg.after_op(out, [solid, tool], f["id"])
         return out
 

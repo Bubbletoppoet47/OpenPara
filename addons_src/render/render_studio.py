@@ -36,6 +36,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, Q
                              QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QButtonGroup, QScrollArea, QSizePolicy, QSlider, QSpinBox,
                              QStackedWidget, QTextBrowser, QTimeEdit, QToolBar, QToolButton, QVBoxLayout, QWidget, QDialogButtonBox)
 
+import diag
 import render_core as rc
 import ui_kit                                              # the program's shared look: the step ribbon and its panels
 import vis_icons
@@ -2295,7 +2296,8 @@ class RenderStudio(QMainWindow):
         keep = (copy.deepcopy(self.proj), self.bodies, self.meshes, self.src_name, self.snapshot, self.orig_path, self.src_tab)
         try:
             self.src_tab = tab
-            load()
+            with diag.timed("Visualize: load a model into the tab", slow=0.5, detail=str(name)):
+                load()
         except Exception as ex:
             self.proj, self.bodies, self.meshes, self.src_name, self.snapshot, self.orig_path, self.src_tab = keep
             self.refresh_source_label()
@@ -2443,7 +2445,8 @@ class RenderStudio(QMainWindow):
         """The model to show: a new project (default looks, lights and cameras) around these bodies.  Nothing changes when there is no solid."""
         if not bodies:
             raise ValueError("there is no solid to show yet (a part needs at least one feature such as an extrude; an assembly needs a visible part)")
-        meshes = [rs.mesh_of(b[1]) for b in bodies]
+        with diag.timed("Visualize: mesh the bodies", slow=0.5, detail=f"{len(bodies)} bodies"):
+            meshes = [rs.mesh_of(b[1]) for b in bodies]
         self.bodies, self.meshes = bodies, meshes
         self.proj = rs.new_project(bodies, meshes, path or "")
         self.proj["orig"] = path or ""

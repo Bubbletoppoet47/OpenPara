@@ -11,6 +11,8 @@
   9. the report: the sections, the marks and what came before them, the run before (ended normally / did not), clearing, the size limit
  10. Settings: the setting starts and stops it, the dialog's section and buttons, and the report as a text file
  11. a stall inside a library call (faulthandler writes every thread's lines of code)
+ 13. the detailed watchdog: a long stall's time by function, by timed step and by thread, the stall written while it lasts, the C-level dumps tallied, caches,
+     double-clicks, a started process's processor time
  12. the whole program window: the red mark, the Help entry and its shortcut, the setting turning the recording on and off, a window that starts with it on
 """
 import faulthandler
@@ -477,6 +479,191 @@ ok("most recent call first" in dump and "test_diag.py" in dump, "faulthandler wr
 ok("WHILE THE WINDOW WAS STUCK INSIDE A LIBRARY CALL" in diag.report_text(), "and the report has them")
 diag.stop()
 diag.FH_TIMEOUT_S = FH0
+faulthandler.dump_traceback_later(150, exit=True)
+
+# ============================================================ 13. the detailed watchdog: a long stall measured, not guessed
+try:
+    import psutil
+except Exception:                                            # noqa: BLE001
+    psutil = None
+diag.start(fh_stall=True)
+pump(300)
+
+
+def phase_a(sec):
+    t = time.time()
+    while time.time() - t < sec:
+        sum(range(3000))
+
+
+def phase_b(sec):
+    t = time.time()
+    while time.time() - t < sec:
+        sum(range(3000))
+
+
+FH1 = diag.FH_TIMEOUT_S
+diag.FH_TIMEOUT_S = 0.8
+pump(700)                                                    # a beat arms faulthandler with the short time (it re-arms at most every 0.5 s)
+diag.note("click", "menu: Test update")
+n_st = len(diag._stalls)
+evals = []
+evals_during = []
+live_in_file = []
+with diag.timed("Test step outer", slow=99, detail="outer"):
+    phase_a(1.7)
+    with diag.timed("Test step inner", slow=99, detail=lambda: evals.append(1) or "inner"):
+        phase_b(1.7)
+        live_in_file.append("STILL STUCK" in open(p(diag.NAME_RUN), encoding="utf-8", errors="replace").read())      # still inside the stall: its line is already in the file
+        live_in_file.append(any(t.startswith("STILL STUCK") for t in texts("stall")))
+        open_steps = diag._steps_open(threading.get_ident())
+        evals_during.append(len(evals))
+pump(400)
+ok(len(diag._stalls) == n_st + 1, "a 3.4 s busy stretch is one stall: %d" % (len(diag._stalls) - n_st))
+st = diag._stalls[-1]
+txt = st["text"]
+ok(st["long"] and 3.0 < st["seconds"] < 4.5, "it is a long stall of %.1f s" % st["seconds"])
+ok(live_in_file == [True, True], "the stall was written down WHILE it lasted (a freeze that ends in End Task keeps its line): " + str(live_in_file))
+ok(open_steps == ["Test step outer (outer)", "Test step inner"], "the timed steps open are known (a callable detail is not called on the watcher's thread): " + str(open_steps))
+ok(evals_during == [0] and len(evals) <= 1, "a detail that is a function is not worked out while the step runs (only once it ended, and only for a slow or the longest one): " + str((evals_during, len(evals))))
+import re as _re
+m = _re.search(r"test_diag.py phase_a\s+([\d.]+) s \((\d+) %\)", txt)
+m2 = _re.search(r"test_diag.py phase_b\s+([\d.]+) s \((\d+) %\)", txt)
+ok(m is not None and m2 is not None and 30 <= int(m.group(2)) <= 70 and 30 <= int(m2.group(2)) <= 70,
+   "the table has phase_a and phase_b at about half each: " + (m.group(0) if m else "-") + " / " + (m2.group(0) if m2 else "-"))
+ok(st["where"].startswith("test_diag.py:") and ("phase_a" in st["where"] or "phase_b" in st["where"]), "a long stall is named after where its time went: " + st["where"])
+m = _re.search(r"Test step outer \(outer\): ([\d.]+) s \((\d+) %\)", txt)
+m2 = _re.search(r"Test step inner: ([\d.]+) s \((\d+) %\)", txt)
+ok(m is not None and int(m.group(2)) >= 85 and m2 is not None and 30 <= int(m2.group(2)) <= 70, "the timed steps share the stall: outer all of it, inner about half: " + str(m and m.group(0)) + " / " + str(m2 and m2.group(0)))
+m = _re.search(r"looked at (\d+) of (\d+) s", txt)
+ok(m is not None and int(m.group(1)) >= 0.8 * int(m.group(2)), "the window thread was looked at for nearly all of it: " + (m.group(0) if m else "-"))
+ok("every 10 s" not in txt and "what the window was doing, every" not in txt, "a stall under 20 s has no 10 s rows (one bucket)")
+m = _re.search(r"the window thread worked ([\d.]+) s of it \((\d+) %\); the whole program used (\d+) %", txt)
+ok(m is not None and int(m.group(2)) >= 80 and int(m.group(3)) >= 80, "it says the window thread was computing (not waiting): " + (m.group(0) if m else txt[:120]))
+ok("just before it began: click menu: Test update" in txt and st["trigger"] == "click menu: Test update", "and what was clicked just before it: " + str(st["trigger"]))
+ok("C-level dumps while it lasted" in txt and "test_diag.py" in txt.split("C-level dumps while it lasted")[1], "the C-level dumps are tallied for the stall")
+rep = diag.report_text()
+ok("THE LONG FREEZES, MEASURED" in rep and "Frozen time by what was clicked or opened just before each stall began" in rep and "Frozen time by the program's own timed steps" in rep,
+   "the report has the long-freezes section and the two tables of frozen time")
+ok("Timed operations (count, total, average, longest, slow ones):" in rep and "Test step inner" in rep, "and the timed steps with their totals")
+ok(_re.search(r"Of the \d+ stalls? of 1 s or more, the window thread was computing in \d+", rep) is not None, "and how many stalls were computing and how many waiting")
+
+# one step name, many details: one row, and the one open longest is named
+diag.note("click", "menu: Test group")
+n_st = len(diag._stalls)
+for i in range(4):
+    with diag.timed("Test feature", slow=99, detail="Feat%d" % i):
+        phase_a(0.7 if i != 2 else 1.4)
+pump(400)
+st = diag._stalls[-1]
+ok(len(diag._stalls) == n_st + 1, "a rebuild of four features is one stall of %.1f s" % st["seconds"])
+m = _re.search(r"Test feature: ([\d.]+) s \((\d+) %\), in 4 different ones; the one open longest: Feat2 \(([\d.]+) s\)", st["text"])
+ok(m is not None and int(m.group(2)) >= 80, "the steps of one name are one row that names the longest: " + (m.group(0) if m else st["text"][:300]))
+ok("Test feature" in st["steps"] and st["steps"]["Test feature"] >= 2.0, "and the stall keeps seconds by step name: " + str(st["steps"]))
+
+# a stall spent waiting: the window thread is idle, another thread works
+done = []
+
+
+def burn():
+    t = time.time()
+    while time.time() - t < 1.6:
+        sum(range(3000))
+    done.append(1)
+
+
+th = threading.Thread(target=burn, name="burner")
+n_st = len(diag._stalls)
+th.start()
+time.sleep(1.6)
+th.join()
+pump(400)
+st = diag._stalls[-1]
+ok(len(diag._stalls) == n_st + 1 and st["w_cpu"] / st["wall"] < 0.3, "a window that only waits is told apart: the window thread worked %.0f %%" % (100 * st["w_cpu"] / st["wall"]))
+if psutil is not None:
+    ok("the other threads' processor time while it lasted: burner" in st["text"] or "burner" in st["text"], "and the other thread's processor time is named: " + [x for x in st["text"].split("\n") if "other threads' processor" in x][0:1].__str__())
+    ok("memory " in st["text"] and "disk and pipes: read" in st["text"], "and the memory and disk counters are in it")
+
+# steps and caches
+diag.cache("Test cache", True)
+diag.cache("Test cache", True)
+diag.cache("Test cache", False)
+ok(diag._caches["Test cache"] == [2, 1], "a cache's hits and misses are counted")
+ok("Test cache: 2 hits, 1 misses" in diag.report_text(), "and in the report")
+calls = []
+with diag.timed("Test slow step", slow=0.0, detail=lambda: calls.append(1) or "worked out"):
+    pass
+ok(len(calls) == 1 and diag._stats["Test slow step"][4] == "worked out", "a detail function runs for a slow step (and keeps the longest one's detail)")
+with diag.timed("Test slow step", slow=99.0, detail=lambda: calls.append(1) or "again"):
+    pass
+ok(len(calls) == 1, "and not for a fast one that is not the longest")
+t0 = time.perf_counter()
+with diag.timed("Test long step", slow=0.05, detail="the detail"):
+    time.sleep(0.12)
+ok(any(r[2] == "pick" and "Test long step took" in r[3] and "the detail" in r[3] for r in lines()), "a step slower than its limit is written down with its detail")
+with diag.timed("Test long step", slow=0.05, detail="over a second") as tt:
+    tt.detail = "set later"
+    time.sleep(1.05)
+ok(any(r[2] == "step" and "Test long step took 1." in r[3] and "set later" in r[3] for r in lines()), "a step of a second or more is a 'step' entry, with a detail set while it ran")
+
+# the asleep hint is only for a program that did nothing
+n0 = len(diag._stalls)
+t_now = time.monotonic()
+diag._stall(100.0, None, t_now - 100.0, t_now, threading.get_ident(), 99.0, 98.0)
+ok("asleep" not in diag._stalls[-1]["text"] and "asleep" not in " ".join(texts("stall")[-1:]), "a minute-long stall in which the program worked is NOT called sleep")
+diag._stall(100.0, None, t_now - 100.0, t_now, threading.get_ident(), 0.2, 0.1)
+ok("may have been asleep" in texts("stall")[-1], "one in which it did nothing may be")
+ok("could not be read" in diag._stalls[-1]["text"], "a stall that could not be looked at says so")
+
+# the C-level dumps, tallied
+fake = ("Timeout (0:00:04)!\nThread 0x00000000000004d2 (most recent call first):\n  File \"C:\\x\\Lib\\threading.py\", line 5 in wait\n\n"
+        "Thread 0x00000000000000ab (most recent call first):\n  File \"C:\\x\\Lib\\site-packages\\numpy\\a.py\", line 3 in f\n  File \"C:\\app\\pm_model.py\", line 701 in join_add\n  File \"C:\\app\\gpd_app.py\", line 9 in main\n\n"
+        "Timeout (0:00:04)!\nThread 0x00000000000000ab (most recent call first):\n  File \"C:\\app\\pm_model.py\", line 701 in join_add\n")
+n, own, top = diag._tally_dumps(fake, 0xAB)
+ok(n == 2 and own == {"pm_model.py:701 join_add": 2} and sum(top.values()) == 2 and "numpy/a.py:3 f" in top, "the dump tally: %d dumps, %s" % (n, dict(own)))
+
+# a very long stall keeps a bounded number of looks
+diag.TRACE_MAX = 6
+n0 = len(diag._stalls)
+phase_a(1.6)
+pump(400)
+st = diag._stalls[-1]
+ok(len(diag._stalls) == n0 + 1 and "phase_a" in st["text"], "with a limit of 6 looks one stall still gives its table: " + str(len(diag._stalls) - n0))
+diag.TRACE_MAX = 4000
+
+# what was double-clicked and what asked for a menu
+from PyQt6.QtGui import QContextMenuEvent
+btn13 = QPushButton("Run it")
+btn13.show()
+pump(100)
+n0 = len(lines("click"))
+QTest.mouseDClick(btn13, Qt.MouseButton.LeftButton)
+pump(60)
+QApplication.sendEvent(btn13, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(3, 3)))
+pump(60)
+new = texts("click")[n0:]
+ok(any(x.startswith("double-click on QPushButton") for x in new), "a double-click is written: " + str(new))
+ok(any(x.startswith("right-click menu asked on QPushButton") for x in new), "and a right-click menu being asked for")
+btn13.close()
+
+# a process this program started: its own processor use, all its processes together
+if psutil is not None:
+    from PyQt6.QtCore import QProcess
+    n0 = len(lines("job"))
+    pr = QProcess()
+    pr.start(sys.executable, ["-c", "import time\nt=time.time()\nwhile time.time()-t<3.2: sum(range(3000))"])
+    t_end = time.time() + 8
+    while pr.state() != QProcess.ProcessState.NotRunning and time.time() < t_end:
+        pump(100)
+    pump(200)
+    jt = texts("job")[n0:]
+    ended = [x for x in jt if x.startswith("done") and "its processes together worked" in x]
+    ok(bool(ended), "a started process ends with its processes' processor time: " + str(ended[-1:] or jt[-2:]))
+    if ended:
+        mw = _re.search(r"worked (\d+) s \(([\d.]+) cores", ended[-1])
+        ok(mw is not None and int(mw.group(1)) >= 1, "and it is a real number: " + mw.group(0))
+diag.FH_TIMEOUT_S = FH1
+diag.stop()
 faulthandler.dump_traceback_later(150, exit=True)
 
 # ============================================================ 12. the whole program window

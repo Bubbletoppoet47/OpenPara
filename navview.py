@@ -20,6 +20,7 @@ from collections import defaultdict
 
 import numpy as np
 
+import diag
 import nav
 import navpivot
 import view3d
@@ -173,7 +174,8 @@ def weld(P, T):
     """Join the points of P that sit at the same place (to a millionth of the size): returns the joined points and the triangles T in their numbers."""
     size = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
     q = np.round((P - P.min(axis=0)) / max(size * 1e-6, 1e-12)).astype(np.int64)
-    _, first, inv = np.unique(q, axis=0, return_index=True, return_inverse=True)
+    with diag.timed("Navigation model: join the points", slow=0.3, detail=f"{len(P):,} points"):
+        _, first, inv = np.unique(q, axis=0, return_index=True, return_inverse=True)
     inv = np.asarray(inv).reshape(-1)
     return P[first], inv[T]
 
@@ -334,7 +336,8 @@ class NavView:
         if m is False and self._models.get(key + "#") == stamp:
             return None
         try:
-            m = Model(actor)
+            with diag.timed("Navigation model of one object", slow=0.3, detail=lambda: f"{ds.GetNumberOfPoints():,} points, {ds.GetNumberOfCells():,} cells"):
+                m = Model(actor)
         except Exception:
             self._models[key], self._models[key + "#"] = False, stamp
             return None
@@ -344,10 +347,11 @@ class NavView:
     def models(self):
         live = self.actors()
         out = []
-        for a in live:
-            m = self.model(a)
-            if m is not None:
-                out.append((a, m))
+        with diag.timed("Navigation models of the view", slow=0.5, detail=f"{len(live)} objects"):
+            for a in live:
+                m = self.model(a)
+                if m is not None:
+                    out.append((a, m))
         keep = {a.GetAddressAsString("") for a in live}
         for k in [k for k in self._models if k.rstrip("#") not in keep]:
             self._models.pop(k, None)

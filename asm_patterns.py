@@ -8,6 +8,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont, QGuiApplication
 
 import asm_model as am
+import diag
 import unitctl
 
 AX = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}
@@ -103,6 +104,12 @@ def pattern_sources(a, pid, seen=None):
 
 
 def rebuild_derived(win):
+    """Make / update the derived components of all patterns (see _rebuild_derived); the recording times it."""
+    with diag.timed("Assembly: rebuild the patterns", slow=0.3, detail=lambda: f"{len(win.asm.patterns)} patterns"):
+        return _rebuild_derived(win)
+
+
+def _rebuild_derived(win):
     """Make / update the derived components of all patterns (stable ids, so dragging only changes their matrices).  A pattern may repeat the copies of
     another pattern (a mirror of a row), so the patterns are built in the order their sources are: copies of copies get their matrix from the copies
     made just before.  A pattern that is suppressed, or whose sources are (or form a loop), makes no copies."""

@@ -17,6 +17,7 @@ import numpy as np
 
 import asm_cfg_follow
 import cfg_ids
+import diag
 import naming as nmg
 import refgeo
 
@@ -911,7 +912,8 @@ class Assembly:
             if not (np.all(np.isfinite(pos)) and np.all(np.isfinite(rv))):
                 raise MateError(f"{(self.comp(cid) or {}).get('name', cid)} has a position or rotation that is not a number")
         try:
-            return self._solve_core(drag, weight, extra, iters, limit, grab)
+            with diag.timed("Assembly: solve the mates", slow=0.3, detail=lambda: f"{len(self.components)} components"):
+                return self._solve_core(drag, weight, extra, iters, limit, grab)
         except Exception as ex:
             for c in self.components:
                 if c["id"] in before:
