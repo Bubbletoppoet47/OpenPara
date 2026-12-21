@@ -11,6 +11,7 @@
   9. the report: the sections, the marks and what came before them, the run before (ended normally / did not), clearing, the size limit
  10. Settings: the setting starts and stops it, the dialog's section and buttons, and the report as a text file
  11. a stall inside a library call (faulthandler writes every thread's lines of code)
+ 14. reply time: each input's time to be answered, per action, with the code it was in (click, hover, wheel, menu, tab, key, a command)
  13. the detailed watchdog: a long stall's time by function, by timed step and by thread, the stall written while it lasts, the C-level dumps tallied, caches,
      double-clicks, a started process's processor time
  12. the whole program window: the red mark, the Help entry and its shortcut, the setting turning the recording on and off, a window that starts with it on
@@ -33,7 +34,7 @@ sys.path[:0] = [HERE, os.path.join(HERE, "shared")]
 
 import numpy as np
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QThread, Qt, qWarning
-from PyQt6.QtGui import QWheelEvent
+from PyQt6.QtGui import QMouseEvent, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QMainWindow, QMenu, QMessageBox, QPushButton, QTabWidget, QWidget, QLabel
 
@@ -664,6 +665,129 @@ if psutil is not None:
         ok(mw is not None and int(mw.group(1)) >= 1, "and it is a real number: " + mw.group(0))
 diag.FH_TIMEOUT_S = FH1
 diag.stop()
+faulthandler.dump_traceback_later(150, exit=True)
+
+# ============================================================ 14. reply time: how long each input takes to be answered, and in which code
+from PyQt6.QtCore import QEventLoop, QTimer
+from PyQt6.QtWidgets import QLineEdit
+
+
+def settle(ms=60):
+    """A real wait: the event loop blocks in it, and that is the moment an input counts as answered."""
+    lp = QEventLoop()
+    QTimer.singleShot(ms, lp.quit)
+    lp.exec()
+
+
+class SlowWheel(QWidget):
+    def wheelEvent(self, ev):
+        phase_a(0.12)
+
+
+diag.start(fh_stall=False)
+settle(150)
+w14 = QMainWindow()
+tabs14 = QTabWidget()
+tabs14.addTab(QWidget(), "First")
+tabs14.addTab(QWidget(), "Second")
+w14.setCentralWidget(tabs14)
+fast14 = QPushButton("Fast", w14)
+slow14 = QPushButton("Slow", w14)
+slow14.move(100, 10)
+slow14.clicked.connect(lambda: phase_a(0.35))
+menu14 = QMenu("Test14", w14)
+act14 = menu14.addAction("Run slow")
+act14.triggered.connect(lambda: phase_a(0.3))
+w14.menuBar().addMenu(menu14)
+hover14 = QWidget(w14)
+hover14.setMouseTracking(True)
+hover14.setGeometry(10, 60, 200, 100)
+wheel14 = SlowWheel(w14)
+wheel14.setGeometry(10, 170, 100, 50)
+edit14 = QLineEdit(w14)
+edit14.setGeometry(10, 230, 100, 30)
+w14.show()
+settle(150)
+diag.stop()
+diag.start(fh_stall=False)                                   # started with the window already on screen
+settle(100)
+diag._lat.clear()
+
+
+def row(start):
+    r = [x for x in diag.latency_rows() if x["action"].startswith(start)]
+    return r[0] if r else None
+
+
+for _i in range(5):
+    QTest.mouseClick(fast14, Qt.MouseButton.LeftButton)
+    settle(20)
+r = row("click on button 'Fast'")
+ok(r is not None and r["n"] == 5 and r["max"] < 0.5 and r["kind"] == "click", "five quick clicks are five answers of the same action: " + str(r and (r["n"], round(r["max"], 3))))
+ok(r is not None and r["feel"] in ("smooth", "mostly smooth"), "a quick button is smooth: " + str(r and r["feel"]))
+for _i in range(2):
+    QTest.mouseClick(slow14, Qt.MouseButton.LeftButton)
+    settle(40)
+r = row("click on button 'Slow'")
+ok(r is not None and r["n"] == 2 and r["max"] >= 0.33 and r["over"] == 2 and r["feel"] == "laggy", "a button that works 0.35 s is two slow answers and is laggy: " + str(r and (r["n"], round(r["max"], 2), r["over"], r["feel"])))
+w = r["worst"] if r else None
+ok(w is not None and w["n"] >= 6 and any("phase_a" in a for a, _b in w["fn"]) and "phase_a" in w["line"][0][0], "and the slowest answer names the code it was in: " + str(w and (w["n"], w["line"][:1], w["fn"][:1])))
+ok(r is not None and r["usual"] and "phase_a" in r["usual"][0][0], "and the function it is usually slow in: " + str(r and r["usual"]))
+ok(any("click on button 'Slow'" in t and "was answered after 0.3" in t and "phase_a" in t and "(limit 0.1 s)" in t for t in texts("lag")), "a slow answer is written down with its limit and its code: " + str(texts("lag")[:1]))
+def hover(widget, x, y):
+    """A mouse move sent straight to the widget (QTest.mouseMove goes through the window system, which the headless platforms do not always deliver)."""
+    QApplication.sendEvent(widget, QMouseEvent(QEvent.Type.MouseMove, QPointF(x, y), widget.mapToGlobal(QPointF(x, y)), Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+
+
+for _i in range(30):
+    hover(hover14, 20 + _i, 20)
+    settle(3)
+r = row("hover over")
+ok(r is not None and r["n"] >= 10 and r["kind"] == "move" and r["max"] < 0.5, "hovering is counted as moves: " + str(r and (r["action"], r["n"], round(r["max"], 3))))
+for _i in range(3):
+    QApplication.sendEvent(wheel14, QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(0, 0), QPoint(0, 120), Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+    settle(30)
+r = row("wheel on SlowWheel")
+ok(r is not None and r["n"] == 3 and r["kind"] == "wheel" and r["over"] == 3 and r["feel"] == "noticeable", "a wheel that takes 0.12 s is over its limit of 0.08 s: " + str(r and (r["n"], round(r["max"], 3), r["feel"])))
+menu14.triggered.emit(act14)
+act14.trigger()
+settle(40)
+r = row("menu: Run slow")
+ok(r is not None and r["kind"] == "menu" and r["n"] == 1 and r["max"] >= 0.28 and r["over"] == 0, "a menu entry is named by its text; 0.3 s is inside its limit of 1 s: " + str(r and (r["action"], round(r["max"], 2), r["over"])))
+tabs14.currentChanged.connect(lambda _i: phase_a(0.7))
+tabs14.setCurrentIndex(1)
+settle(40)
+r = row("opening the Second tab")
+ok(r is not None and r["kind"] == "tab" and r["max"] >= 0.65 and r["over"] == 1, "opening a tab is named by the tab, and 0.7 s is over its limit of 0.5 s: " + str(r and (r["action"], round(r["max"], 2), r["over"])))
+QTest.keyClicks(edit14, "qz")
+settle(30)
+r = row("typing in QLineEdit")
+ok(r is not None and r["kind"] == "key" and r["n"] >= 1, "typing in a field is counted, without the letters: " + str(r and r["action"]))
+ok(all("qz" not in x["action"] for x in diag.latency_rows()), "the letters typed are not in any name")
+with diag.action("Update Project"):
+    phase_b(0.4)
+r = row("Update Project")
+ok(r is not None and r["kind"] == "command" and r["max"] >= 0.38 and r["worst"] and any("phase_b" in a for a, _b in r["worst"]["fn"]), "a command the program runs itself is timed the same way: " + str(r and (round(r["max"], 2), r["worst"] and r["worst"]["fn"][:1])))
+rep = diag.report_text()
+ok("HOW FAST THE PROGRAM ANSWERED" in rep and "click on button 'Slow'" in rep and "the slowest: in" in rep and "phase_a" in rep, "the report has the section, the slow action and its code")
+ok("Answers to inputs:" in rep and "were slower than the limit" in rep, "and What stands out says how many answers were over their limit")
+rows14 = diag.latency_rows()
+ok(all(rows14[i]["excess"] >= rows14[i + 1]["excess"] for i in range(len(rows14) - 1)), "the rows are ordered by the time they spent over the limit")
+# two inputs before one answer: one wait, named after the stronger input
+diag._lat.clear()
+hover(hover14, 30, 30)
+QTest.mouseClick(slow14, Qt.MouseButton.LeftButton)
+settle(40)
+ok(row("click on button 'Slow'") is not None and row("hover over") is None, "a hover and a click before one answer are one wait named after the click: " + str([x["action"] for x in diag.latency_rows()]))
+diag.stop()
+n_rows = len(diag.latency_rows())
+QTest.mouseClick(slow14, Qt.MouseButton.LeftButton)
+settle(40)
+ok(diag._pend[0] is None and len(diag.latency_rows()) == n_rows, "with the recording off nothing waits and nothing is counted")
+diag.start(fh_stall=False)
+ok(diag.latency_rows() == [] and diag._pend[0] is None, "a new recording starts with no answers counted")
+diag.stop()
+w14.close()
 faulthandler.dump_traceback_later(150, exit=True)
 
 # ============================================================ 12. the whole program window

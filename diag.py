@@ -15,6 +15,8 @@ What is recorded (every line has a clock time and the seconds since the recordin
   nav       each turn / pan / zoom of the 3D view: how long it lasted, steps per second, the time of a step and of a drawing, the model's size
   render    a drawing of a 3D view that took long
   pick      a pick or hover that took long
+  lag       an input (click, key, hover, wheel, tab, menu entry) that took long to be answered: how long, the limit for its kind, the code it was in;
+            the report also counts every answer per action: HOW FAST THE PROGRAM ANSWERED
   stall     the window stopped answering: how long, and the lines of code it was in (and every other thread), so what was blocking it
   error     an error that was not caught, a Qt or library warning, a line the program wrote to its error output
   sample    every few seconds: processor use, memory, drawings per second, running jobs
@@ -62,6 +64,8 @@ LONG_S = 2.0                              # a stall this long gets the table of 
 LIVE_AT_S = 2.0                           # a stall still going after this long is written down at once ("STILL STUCK"), again at 10 s, then every LIVE_EVERY_S
 LIVE_EVERY_S = 30.0
 DETAIL_S = 1.0                            # from this long on a stall also gets the processor time of every thread
+LAG_NOTE_S = 0.15                         # an input answered this slowly is written down, with the code it was in
+LIMITS = {"move": 0.05, "drag": 0.05, "wheel": 0.08, "key": 0.1, "click": 0.1, "tab": 0.5, "menu": 1.0, "command": 1.0}   # seconds a person accepts for each kind of input
 
 _lock = threading.RLock()
 _S = {"on": False, "t0": 0.0, "wall0": 0.0, "fh": None, "fh_stall": None, "size": 0, "path": None, "fh_t": 0.0, "tab": "", "sampling": False, "dog": None,
@@ -72,6 +76,8 @@ _last = {}                                               # throttle key -> [time
 _stalls = []                                             # {"t", "seconds", "where", "text", ... (see _stall)}
 _active = {}                                             # thread id -> the timed steps open on that thread (diag.timed), outermost first
 _caches = {}                                             # name -> [hits, misses]  (diag.cache)
+_lat = {}                                                # action -> {"n", "sum", "max", "over", "excess", "times", "worst", "usual"}  (reply times)
+_pend = [None]                                           # the input that waits for its answer: {"t", "kind", "name", "tab", "n", "smp"}
 _errors = collections.OrderedDict()                      # first line -> [count, first time, full text]
 _jobs = {}                                               # id -> record (see _job_begin)
 _job_done = []                                           # finished job records (the last 400)
@@ -1113,6 +1119,223 @@ def _look(dog, cur, now, late):
             _live(dog, cur, now, late)
 
 
+# ------------------------------------------------------------------------------------------------------ reply time (latency)
+# What a person feels is not only the stalls of 0.2 s and more: it is how long every click, key, hover, turn of the wheel and tab takes to be answered.
+# An input that reaches the window starts a clock; the clock stops when the window is idle again (the event loop is about to wait: the handler, the
+# events queued behind it and the redrawing are all done).  Meanwhile the watcher looks at the window thread every 20 ms, so that a slow answer names the
+# code it was in.  Everything is kept per action (what was clicked, hovered, opened) as numbers: how many, the typical time, the slow ones, the worst.
+_RANK = {"move": 0, "wheel": 1, "drag": 1, "key": 2, "click": 3, "tab": 4, "menu": 5, "command": 6}
+_PHRASE = {"move": "hover over ", "drag": "drag in ", "wheel": "wheel on ", "click": "click on ", "key": "", "tab": "", "menu": "", "command": ""}
+_ROOT_FNS = {"gpd_app.py main", "gpd_app.py <module>", "diag.py _idle"}
+_LAT_KEEP = 400                                          # answer times kept per action (for the typical and the 95 % time)
+
+
+def _lat_begin(kind, name, tab=None):
+    """An input (or a command) starts waiting for its answer.  A second input before the first is answered adds to the same wait; a more specific one names it."""
+    try:
+        p = _pend[0]
+        if p is None:
+            _pend[0] = {"t": time.perf_counter(), "kind": kind, "name": name, "tab": _S["tab"] if tab is None else tab, "n": 1, "smp": [], "cpu": time.thread_time()}
+        else:
+            p["n"] += 1
+            if _RANK[kind] > _RANK[p["kind"]]:
+                p["kind"], p["name"] = kind, name
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
+def _lat_name(kind, name):
+    """What the input turned out to be (a menu entry, a tab): the wait that is going on gets that name, or starts if nothing was waiting."""
+    p = _pend[0]
+    if p is None:
+        _lat_begin(kind, name)
+    elif _RANK[kind] >= _RANK[p["kind"]]:
+        p["kind"], p["name"] = kind, name
+
+
+def _lat_sample(p, main_id):
+    """One look at the window thread for an input that is still waiting: the program's own innermost line, its functions, the library line under it, the open steps."""
+    if time.perf_counter() - p["t"] < 0.02 or len(p["smp"]) >= 600:
+        return
+    fr = sys._current_frames().get(main_id)
+    if fr is None:
+        return
+    st = _stack(fr)
+    own = [x for x in st if _is_own(x[0])]
+    line = _lab(own[0]) if own else None
+    fns = tuple(sorted({f"{_nm(f)} {fn}" for f, _ln, fn in own} - _ROOT_FNS))
+    lib = _lab(st[0]) if st and not _is_own(st[0][0]) else None
+    p["smp"].append((line, fns, lib, tuple(_steps_open(main_id))))
+
+
+def _lat_where(p):
+    """Where the waiting input's time went: the innermost line, the functions it passed through, the library line, the open steps (shares of the looks)."""
+    smp = [s for s in p["smp"] if s[0] is not None or s[1]]
+    n = len(smp)
+    if not n:
+        return {"n": 0}
+    c_line, c_fn, c_lib, c_step = collections.Counter(), collections.Counter(), collections.Counter(), collections.Counter()
+    for line, fns, lib, steps in smp:
+        c_line[line or "(library code only)"] += 1
+        for f in fns:
+            if not f.endswith(" <module>"):
+                c_fn[f] += 1
+        if lib:
+            c_lib[lib] += 1
+        for s in {x.split(" (", 1)[0] for x in steps}:
+            c_step[s] += 1
+
+    def top(c, k):
+        return [(a, round(100.0 * b / n)) for a, b in c.most_common(k)]
+    return {"n": n, "line": top(c_line, 2), "fn": top(c_fn, 3), "lib": top(c_lib, 1), "steps": top(c_step, 2)}
+
+
+def _where_text(w):
+    if not w or not w.get("n"):
+        return "no look of the code: it was inside one library call, or too short"
+    out = []
+    if w["line"]:
+        out.append("in " + ", ".join(f"{a} ({b} %)" for a, b in w["line"]))
+    if w["fn"]:
+        out.append("through " + ", ".join(a for a, _b in w["fn"]))
+    if w["lib"]:
+        out.append("library line " + w["lib"][0][0])
+    if w["steps"]:
+        out.append("steps: " + ", ".join(f"{a} ({b} %)" for a, b in w["steps"]))
+    return "; ".join(out) + f"   [{w['n']} looks]"
+
+
+def _usual_key(w):
+    """The function the answer was mostly in: the innermost own line's function (its line number dropped, so the same function counts as one)."""
+    try:
+        if w and w.get("line") and w["line"][0][0] != "(library code only)":
+            return re.sub(r":\d+ ", " ", w["line"][0][0], count=1)
+        if w and w.get("fn"):
+            return w["fn"][0][0]
+    except Exception:                                    # noqa: BLE001
+        pass
+    return None
+
+
+def _lat_record(p, dt):
+    kind = p["kind"]
+    key = _PHRASE[kind] + p["name"] + (f"  [{p['tab']}]" if p["tab"] and kind in ("move", "drag", "wheel", "click", "key") else "")
+    lim = LIMITS[kind]
+    w = _lat_where(p) if (dt >= LAG_NOTE_S or dt > lim) and p["smp"] else None
+    with _lock:
+        r = _lat.get(key)
+        if r is None:
+            if len(_lat) > 300:
+                return
+            r = _lat[key] = {"kind": kind, "n": 0, "sum": 0.0, "max": 0.0, "over": 0, "excess": 0.0, "times": [], "worst": None, "usual": collections.Counter(), "cpu_worst": 0.0}
+        r["n"] += 1
+        r["sum"] += dt
+        if len(r["times"]) < _LAT_KEEP:
+            r["times"].append(dt)
+        else:
+            r["times"][r["n"] % _LAT_KEEP] = dt
+        if dt > lim:
+            r["over"] += 1
+            r["excess"] += dt - lim
+            u = _usual_key(w)
+            if u:
+                r["usual"][u] += 1
+        if dt > r["max"]:
+            r["max"] = dt
+            r["worst"] = w
+            r["cpu_worst"] = 0.0
+    if dt >= LAG_NOTE_S:
+        note("lag", f"{key} was answered after {dt:.2f} s" + (f" (limit {lim:g} s)" if dt > lim else "") + (f"; {_where_text(w)}" if w else ""), every=1.0, key="lag:" + key)
+
+
+def _idle():
+    """The window's event loop is about to wait: whatever input was waiting has been answered."""
+    p = _pend[0]
+    if p is None:
+        return
+    _pend[0] = None
+    try:
+        if _S["on"]:
+            _lat_record(p, time.perf_counter() - p["t"])
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
+class _Action:
+    """`with diag.action("name"):` times a command the program runs itself (a test, a timer, a button's handler called from code) the way an input is timed."""
+    __slots__ = ("name", "kind")
+
+    def __init__(self, name, kind="command"):
+        self.name, self.kind = name, kind
+
+    def __enter__(self):
+        if _S["on"]:
+            _pend[0] = None
+            _lat_begin("command" if self.kind not in _RANK else self.kind, self.name, tab="")
+        return self
+
+    def __exit__(self, *_a):
+        _idle()
+        return False
+
+
+def action(name, kind="command"):
+    return _Action(name, kind)
+
+
+def _pct(times, q):
+    s = sorted(times)
+    return s[min(len(s) - 1, int(q * len(s)))] if s else 0.0
+
+
+def latency_rows():
+    """The reply times as rows, most time over the limit first: {"action", "kind", "n", "typical", "p95", "max", "limit", "over", "excess", "feel", "worst", "usual"}."""
+    out = []
+    with _lock:
+        for key, r in _lat.items():
+            if not r["n"]:
+                continue
+            lim = LIMITS[r["kind"]]
+            typ, p95 = _pct(r["times"], 0.5), _pct(r["times"], 0.95)
+            feel = "smooth" if r["max"] <= lim else ("mostly smooth" if p95 <= lim else ("noticeable" if p95 <= 3 * lim else "laggy"))
+            out.append({"action": key, "kind": r["kind"], "n": r["n"], "typical": typ, "p95": p95, "max": r["max"], "limit": lim, "over": r["over"], "excess": r["excess"],
+                        "feel": feel, "worst": r["worst"], "usual": r["usual"].most_common(2)})
+    out.sort(key=lambda x: (-x["excess"], -x["max"]))
+    return out
+
+
+def _ms(s):
+    return f"{s * 1000:.0f} ms" if s < 1.0 else f"{s:.1f} s"
+
+
+def _latency_lines():
+    rows = latency_rows()
+    if not rows:
+        return []
+    out = ["", "HOW FAST THE PROGRAM ANSWERED", "=" * 29,
+           "From the moment an input reached the window to the moment the window was idle again (the handler, the events behind it and the redrawing).",
+           "Limits: hover and drag 50 ms, wheel 80 ms, click and key 100 ms, opening a tab 0.5 s, a menu entry or a command 1 s.  feel: smooth = never over its limit;",
+           "mostly smooth = the usual answer is within it; noticeable = up to 3 times over; laggy = more.  'over' = answers slower than the limit.", ""]
+    bad = [r for r in rows if r["over"]]
+    fine = [r for r in rows if not r["over"]]
+    out.append(f"{'action':<54}{'times':>6}{'typical':>9}{'95 %':>9}{'worst':>9}{'over':>7}  feel")
+    for r in bad[:14]:
+        out.append(f"{r['action'][:53]:<54}{r['n']:>6}{_ms(r['typical']):>9}{_ms(r['p95']):>9}{_ms(r['max']):>9}{r['over']:>7}  {r['feel']}")
+        if r["worst"]:
+            out.append("      the slowest: " + _where_text(r["worst"]))
+        if r["usual"] and (not r["worst"] or r["usual"][0][0] != _usual_key(r["worst"])):
+            out.append("      most often slow in: " + ", ".join(f"{a} ({b}x)" for a, b in r["usual"]))
+    if len(bad) > 14:
+        out.append(f"  ... and {len(bad) - 14} more actions over their limit")
+    if fine:
+        fine.sort(key=lambda r: -r["max"])
+        for r in fine[:8]:
+            out.append(f"{r['action'][:53]:<54}{r['n']:>6}{_ms(r['typical']):>9}{_ms(r['p95']):>9}{_ms(r['max']):>9}{r['over']:>7}  {r['feel']}")
+        if len(fine) > 8:
+            out.append(f"{len(fine) - 8} more actions ({sum(r['n'] for r in fine[8:])} answers) were never over their limit; the slowest of them: {fine[8]['action'].strip()} {_ms(fine[8]['max'])}")
+    return out
+
+
 def _make_dog():
     import perf
 
@@ -1132,9 +1355,12 @@ def _make_dog():
 
         def watch(self):
             while self.running:
-                time.sleep(0.03)
+                time.sleep(0.02 if _pend[0] is not None else 0.03)
                 try:
                     now = time.monotonic()
+                    p = _pend[0]
+                    if p is not None:
+                        _lat_sample(p, self.main_id)
                     with self.lk:
                         late = now - self.last - self.beat_ms / 1000.0
                         if late <= self.threshold:
@@ -1545,6 +1771,7 @@ def _event_filter_class():
     seen = weakref.WeakSet()
     ET = QEvent.Type
     WATCH = {ET.MouseButtonRelease, ET.KeyPress, ET.Show, ET.MouseButtonDblClick, ET.ContextMenu}
+    INPUT = {ET.MouseButtonPress: "click", ET.MouseButtonDblClick: "click", ET.ContextMenu: "click", ET.MouseMove: "move", ET.Wheel: "wheel", ET.KeyPress: "key"}
     PLAIN_KEYS = {int(Qt.Key.Key_Escape), int(Qt.Key.Key_Return), int(Qt.Key.Key_Enter), int(Qt.Key.Key_Delete), int(Qt.Key.Key_Backspace), int(Qt.Key.Key_Tab)}
     F_LO, F_HI = int(Qt.Key.Key_F1), int(Qt.Key.Key_F35)
     MODIFIER_KEYS = {int(Qt.Key.Key_Control), int(Qt.Key.Key_Alt), int(Qt.Key.Key_Shift), int(Qt.Key.Key_Meta), int(Qt.Key.Key_AltGr)}
@@ -1568,6 +1795,7 @@ def _event_filter_class():
                 nm = tw.tabText(i).replace("&", "")
                 if outermost(tw):
                     _S["tab"] = nm
+                    _lat_name("tab", f"opening the {nm} tab")
                 note("tab", f"{nm}  ({cls})" + ("" if outermost(tw) else "   [inside a tab]"))
             else:
                 note("page", f"{cls}", every=0.2, key="page:" + cls)
@@ -1588,9 +1816,36 @@ def _event_filter_class():
 
     def action_done(act):
         try:
-            note("click", "menu: " + act.text().replace("&", "").split("\t")[0])
+            nm = "menu: " + act.text().replace("&", "").split("\t")[0]
+            note("click", nm)
+            _lat_name("menu", nm)
         except Exception:                                # noqa: BLE001
             pass
+
+    def input_began(t, obj, ev):
+        """An input reached a widget: the clock of its answer starts (the first input of a wait names it; the cheap path is a move while one waits)."""
+        if not obj.isWidgetType():                       # the window system's copy of the event (a QWindow); the widget under it names the wait
+            return
+        kind = INPUT[t]
+        p = _pend[0]
+        if p is not None and kind == "move":
+            p["n"] += 1
+            return
+        cls = type(obj).__name__
+        if cls == "QWidget":
+            par = obj.parent()
+            if par is not None:
+                cls = type(par).__name__
+        if kind == "move" and ev.buttons() != Qt.MouseButton.NoButton:
+            kind = "drag"
+        elif kind == "click" and isinstance(obj, QAbstractButton):
+            cls = "button '" + (obj.text() or obj.toolTip() or obj.objectName() or cls).replace("&", "").strip().split("\n")[0][:40] + "'"
+        elif kind == "key":
+            k = int(ev.key())
+            if k in MODIFIER_KEYS:
+                return
+            cls = "typing in " + cls if not (F_LO <= k <= F_HI or k in PLAIN_KEYS or ev.modifiers() & MODS) else "key " + QKeySequence(ev.keyCombination()).toString() + " in " + cls
+        _lat_begin(kind, cls)
 
     def hook_widget(obj):
         """Connects a tab widget / stack / menu that is already on the screen (or one that is just being shown)."""
@@ -1619,6 +1874,8 @@ def _event_filter_class():
         def eventFilter(self, obj, ev):
             try:
                 t = ev.type()
+                if t in INPUT:
+                    input_began(t, obj, ev)
                 if t not in WATCH:
                     return False
                 if t == ET.MouseButtonRelease:
@@ -1761,6 +2018,8 @@ def start(fh_stall=True, sampler=True):
         _navs.clear()
         _stats.clear()
         _caches.clear()
+        _lat.clear()
+        _pend[0] = None
         _active.clear()
         _marks.clear()
         _cur_nav[0] = None
@@ -1850,6 +2109,14 @@ def _install(fh_stall, sampler):
             flt = _S["filter"] = cls(app)
             app.installEventFilter(flt)
             attach(app)
+            try:
+                from PyQt6.QtCore import QAbstractEventDispatcher
+                disp = QAbstractEventDispatcher.instance()
+                if disp is not None:
+                    disp.aboutToBlock.connect(_idle)
+                    _S["disp"] = disp
+            except Exception:                            # noqa: BLE001
+                pass
             app.applicationStateChanged.connect(_app_state)
             app.aboutToQuit.connect(_at_exit)
             for ent in _plotters:
@@ -1893,6 +2160,13 @@ def _uninstall():
             dog.stop()
         except Exception:                                # noqa: BLE001
             pass
+    disp, _S["disp"] = _S.get("disp"), None
+    if disp is not None:
+        try:
+            disp.aboutToBlock.disconnect(_idle)
+        except Exception:                                # noqa: BLE001
+            pass
+    _pend[0] = None
     app, flt = _S.get("app"), _S.get("filter")
     if app is not None and flt is not None:
         try:
@@ -2037,7 +2311,7 @@ def mark_dialog(parent=None):
 
 
 # ------------------------------------------------------------------------------------------------------ the report
-IMPORTANT = {"stall", "step", "error", "qt", "mark", "job", "tab", "dialog", "session", "setting", "nav", "stage", "log", "render", "pick", "click"}
+IMPORTANT = {"stall", "lag", "step", "error", "qt", "mark", "job", "tab", "dialog", "session", "setting", "nav", "stage", "log", "render", "pick", "click"}
 
 
 def _fmt_dur(s):
@@ -2107,6 +2381,14 @@ def _standing_out():
         for nm, b in sorted(by.items(), key=lambda kv: -kv[1][1])[:12]:
             out.append(f"    {nm}: {b[0]} x, {b[1]:.1f} s, longest {b[2]:.1f} s, worked {b[3]:.1f} s" + (f", {b[4]} failed" if b[4] else ""))
     slow_nav = [n for n in navs if n.get("slow")]
+    lat = latency_rows()
+    if lat:
+        bad = [r for r in lat if r["over"]]
+        n_all = sum(r["n"] for r in lat)
+        n_over = sum(r["over"] for r in lat)
+        out.append(f"Answers to inputs: {n_all} answers to {len(lat)} different actions; {n_over} were slower than the limit for their kind ({len(bad)} actions); the list is in HOW FAST THE PROGRAM ANSWERED.")
+        for r in bad[:4]:
+            out.append(f"    {r['action'].strip()}: {r['over']} of {r['n']} over {_ms(r['limit'])}, typical {_ms(r['typical'])}, worst {_ms(r['max'])} ({r['feel']})")
     if navs:
         out.append(f"3D navigation: {len(navs)} gestures, {len(slow_nav)} slow (under 12 steps a second, or one step over 0.25 s).")
         for n in sorted(slow_nav, key=lambda n: -n["max"])[:5]:
@@ -2235,6 +2517,7 @@ def report_text(max_timeline=5000):
     if on or lines:
         out += ["", "WHAT STANDS OUT", "=" * 15] + _standing_out()
         out += _long_freezes()
+        out += _latency_lines()
         am = _around_marks(lines)
         if am:
             out += ["", "AROUND THE MOMENTS YOU MARKED", "=" * 29] + am
