@@ -1,0 +1,324 @@
+OPENPARA DIAGNOSTIC REPORT
+==========================
+Made 2026-12-21 11:12:51 (the computer's clock).  Recording since 11:12:41 (9 s), 14 entries.
+This file holds metadata only: times, names, durations and sizes of what the program did. No models, sketches, typed text or file contents.
+Lines are: clock time, seconds since the recording began, the kind of entry, then what it says.
+
+THIS COMPUTER AND PROGRAM
+=========================
+OpenPara 0.8.6  (release build)
+Python 3.13.18 (64bit), Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39
+Qt 6.12.1, PyQt6 6.12.1
+numpy 2.5.3
+scipy 1.18.1
+OpenCascade (OCP) 8.0.1.1
+psutil 7.2.2
+Cores: 2 on this computer, the program may use 2  (Settings: Auto: 2 cores; calculations use 1, the window keeps 1)
+Memory: 8,024 MB in the computer, 7,155 MB free now; this program holds 405 MB
+Screen 1: 800 x 800, scale 1, 60 Hz
+Settings that are not the default: none
+Add-ons on: none
+
+WHAT STANDS OUT
+===============
+The window stopped answering 1 time (7.9 s in all, 80 % of the recording; the longest 7.9 s, starting at 0 s into the recording, in tab 'none').
+    1 x 7.9 s in pm_model.py:1372 loop_wire
+Frozen time by what was clicked or opened just before each stall began (count, seconds):
+    click menu: Update this system (Workbench): 1 x, 7.9 s
+Frozen time by the program's own timed steps that were open (seconds; a stall can be in several steps at once, so these can add up to more than the total):
+    Part feature: extrude: 7.2 s
+    Part: boolean union: 0.5 s
+    Part feature: sketch: 0.3 s
+Of the 1 stall of 1 s or more, the window thread was computing in 1 (80 % or more of the time on the processor), waiting in 0 (under 20 %), in between in 0.
+Background jobs that ended (count, total, longest, processor time of the job's own thread, failed). The helper threads of a maths library are not in that time (a process job shows all its processes together); the 'processor' lines show the whole program:
+    process python3 -c import time t=time.time: 1 x, 8.2 s, longest 8.2 s, worked 5.5 s
+Timed operations (count, total, average, longest, slow ones):
+    Part feature: extrude: 980 x, 7.8 s in all, 8 ms on average, 31 ms longest (Boss-Extrude4), 0 slow
+    Part: boolean union: 910 x, 2.7 s in all, 3 ms on average, 6 ms longest (6 + 6 faces), 0 slow
+    Part feature: sketch: 71 x, 44 ms in all, 1 ms on average, 1 ms longest (Sketch1), 0 slow
+Marked moments: 9 s 'the program was frozen after Update'
+
+THE LONG FREEZES, MEASURED
+==========================
+Every stall of 2 s or more, longest first. The numbers are measured: the window thread's lines of code were taken 4 times a second for as long as it lasted, and the processor time is the program's own count.
+
+1. 11:12:42  7.9 s  (tab 'none')
+  the window thread worked 7.4 s of it (93 %); the whole program used 100 % of one core (100 = one core)
+  memory 394 MB -> 405 MB; disk and pipes: read 0 MB in 713 calls, wrote 0 MB in 373 calls
+  the other threads' processor time while it lasted: diag-sampler 0.1 s, library threads (maths, VTK, OpenCascade) 0.4 s
+  just before it began: click menu: Update this system (Workbench)  (0.0 s earlier)
+  looked at 8 of 8 s (30 looks; the rest is the first 0.2 s and any time inside one library call that kept Python's lock)
+  the program's own timed steps that were open (a stall can be in several at once):
+      Part feature: extrude: 7.2 s (91 %), in 12 different ones; the one open longest: Boss-Extrude14 (1.0 s)
+      Part: boolean union: 0.5 s (7 %)
+      Part feature: sketch (Sketch1): 0.3 s (4 %)
+  where the time went, innermost line of the program's own code (the library call it was in is under the next heading):
+      pm_model.py:1372 loop_wire   3.4 s (43 %)
+      naming_tool.py:60 _tol   1.3 s (17 %)
+      naming_tool.py:107 _sides   0.8 s (10 %)
+      pm_model.py:704 join_add   0.5 s (7 %)
+      pm_model.py:1336 sketch_frame   0.4 s (4 %)
+      sketcher_core.py:2200 run   0.3 s (4 %)
+      naming.py:132 faces_of   0.3 s (3 %)
+      naming.py:250 after_op   0.3 s (3 %)
+  the library line at the top of the stack:
+      topology/one_d.py:4463 _make_wire   2.4 s (30 %)
+      linalg/_linalg.py:2767 norm   2.1 s (27 %)
+      topology/one_d.py:4469 _make_wire   1.1 s (13 %)
+      linalg/_linalg.py:1840 svd   0.3 s (4 %)
+  the program's functions on the stack, the whole time they were (a function that calls others counts their time too):
+      demo2.py <module>   7.7 s (97 %)
+      demo2.py update_this_system   7.7 s (97 %)
+      pm_model.py rebuild   7.7 s (97 %)
+      pm_model.py run   7.4 s (94 %)
+      pm_model.py run_extrude   7.2 s (91 %)
+      pm_model.py profile   4.0 s (51 %)
+      pm_model.py loop_wire   3.8 s (48 %)
+      pm_model.py <lambda>   3.8 s (48 %)
+      naming_tool.py extrude   2.1 s (27 %)
+      pm_model.py named   2.1 s (27 %)
+  the lines of code when it began (innermost first):
+      topology/one_d.py:4463 _make_wire
+      topology/one_d.py:4383 __init__
+      pm_model.py:1372 loop_wire
+      pm_model.py:1317 <lambda>
+      pm_model.py:1324 profile
+      pm_model.py:614 run_extrude
+      pm_model.py:285 run
+      pm_model.py:265 rebuild
+      demo2.py:45 update_this_system
+      demo2.py:54 <module>
+  and at its last look:
+      build123d/geometry.py:262 __iter__
+      pm_model.py:1336 sketch_frame
+      pm_model.py:1342 piece_edge
+      pm_model.py:1372 loop_wire
+      pm_model.py:1317 <lambda>
+      pm_model.py:1324 profile
+      pm_model.py:614 run_extrude
+      pm_model.py:285 run
+      pm_model.py:265 rebuild
+      demo2.py:45 update_this_system
+      demo2.py:54 <module>
+  the other threads (what each was in; 2 looks):
+  C-level dumps while it lasted: 2 (one every 4 s, taken even when Python's lock was held); the window thread's innermost line of the program:
+      pm_model.py:620 run_extrude: 1 of 2 dumps
+      pm_model.py:1372 loop_wire: 1 of 2 dumps
+
+AROUND THE MOMENTS YOU MARKED
+=============================
+--- the 10 s before and the 3 s after the mark at 11:12:51.639 ---
+11:12:41.827     0.025s  session recording started
+11:12:41.866     0.063s  qt      QtWarningMsg: This plugin does not support propagateSizeHints()
+11:12:41.867     0.065s  session the program is now active
+11:12:42.220     0.418s  job     start  process python3 -c import time t=time.time() while time.time()-t<6: sum(range(3000))
+11:12:42.522     0.720s  click   menu: Update this system (Workbench)
+11:12:43.905     2.103s  sample  processor 26 % (100 = one core), memory 398 MB, 3 threads, 1 job running
+11:12:44.554     2.751s  stall   STILL STUCK: the window has not answered for 2 s  (tab: none)
+                                 in naming_tool.py:60 _tol
+                                 innermost timed step open: Part feature: extrude (Boss-Extrude9)
+                                 the program used 98 % of one core since it began (100 = one core), memory 400 MB
+11:12:50.438     8.636s  job     process exit code 0
+11:12:50.438     8.636s  job     done   process python3 -c import time t=time.time() while time.time()-t<6: sum(range(3000)): 8.22 s, its processes together worked 6 s (0.7 cores on average, up to 1 processes, up to 11 MB)
+11:12:50.440     8.638s  stall   the window did not answer for 7.91 s  (from 11:12:42 to 11:12:50, tab: none)
+                                 the window thread worked 7.4 s of it (93 %); the whole program used 100 % of one core (100 = one core)
+                                 memory 394 MB -> 405 MB; disk and pipes: read 0 MB in 713 calls, wrote 0 MB in 373 calls
+                                 the other threads' processor time while it lasted: diag-sampler 0.1 s, library threads (maths, VTK, OpenCascade) 0.4 s
+                                 just before it began: click menu: Update this system (Workbench)  (0.0 s earlier)
+                                 looked at 8 of 8 s (30 looks; the rest is the first 0.2 s and any time inside one library call that kept Python's lock)
+                                 the program's own timed steps that were open (a stall can be in several at once):
+                                     Part feature: extrude: 7.2 s (91 %), in 12 different ones; the one open longest: Boss-Extrude14 (1.0 s)
+                                     Part: boolean union: 0.5 s (7 %)
+                                     Part feature: sketch (Sketch1): 0.3 s (4 %)
+                                 where the time went, innermost line of the program's own code (the library call it was in is under the next heading):
+                                     pm_model.py:1372 loop_wire   3.4 s (43 %)
+                                     naming_tool.py:60 _tol   1.3 s (17 %)
+                                     naming_tool.py:107 _sides   0.8 s (10 %)
+                                     pm_model.py:704 join_add   0.5 s (7 %)
+                                     pm_model.py:1336 sketch_frame   0.4 s (4 %)
+                                     sketcher_core.py:2200 run   0.3 s (4 %)
+                                     naming.py:132 faces_of   0.3 s (3 %)
+                                     naming.py:250 after_op   0.3 s (3 %)
+                                 the library line at the top of the stack:
+                                     topology/one_d.py:4463 _make_wire   2.4 s (30 %)
+                                     linalg/_linalg.py:2767 norm   2.1 s (27 %)
+                                     topology/one_d.py:4469 _make_wire   1.1 s (13 %)
+                                     linalg/_linalg.py:1840 svd   0.3 s (4 %)
+                                 the program's functions on the stack, the whole time they were (a function that calls others counts their time too):
+                                     demo2.py <module>   7.7 s (97 %)
+                                     demo2.py update_this_system   7.7 s (97 %)
+                                     pm_model.py rebuild   7.7 s (97 %)
+                                     pm_model.py run   7.4 s (94 %)
+                                     pm_model.py run_extrude   7.2 s (91 %)
+                                     pm_model.py profile   4.0 s (51 %)
+                                     pm_model.py loop_wire   3.8 s (48 %)
+                                     pm_model.py <lambda>   3.8 s (48 %)
+                                     naming_tool.py extrude   2.1 s (27 %)
+                                     pm_model.py named   2.1 s (27 %)
+                                 the lines of code when it began (innermost first):
+                                     topology/one_d.py:4463 _make_wire
+                                     topology/one_d.py:4383 __init__
+                                     pm_model.py:1372 loop_wire
+                                     pm_model.py:1317 <lambda>
+                                     pm_model.py:1324 profile
+                                     pm_model.py:614 run_extrude
+                                     pm_model.py:285 run
+                                     pm_model.py:265 rebuild
+                                     demo2.py:45 update_this_system
+                                     demo2.py:54 <module>
+                                 and at its last look:
+                                     build123d/geometry.py:262 __iter__
+                                     pm_model.py:1336 sketch_frame
+                                     pm_model.py:1342 piece_edge
+                                     pm_model.py:1372 loop_wire
+                                     pm_model.py:1317 <lambda>
+                                     pm_model.py:1324 profile
+                                     pm_model.py:614 run_extrude
+                                     pm_model.py:285 run
+                                     pm_model.py:265 rebuild
+                                     demo2.py:45 update_this_system
+                                     demo2.py:54 <module>
+                                 the other threads (what each was in; 2 looks):
+                                 C-level dumps while it lasted: 2 (one every 4 s, taken even when Python's lock was held); the window thread's innermost line of the program:
+                                     pm_model.py:620 run_extrude: 1 of 2 dumps
+                                     pm_model.py:1372 loop_wire: 1 of 2 dumps
+11:12:50.441     8.638s  sample  processor 112 % (100 = one core), memory 405 MB, 3 threads, 1 job running, the window thread 103 % and the other threads 7 %
+11:12:51.038     9.236s  out     froze for 7.9 s
+11:12:51.639     9.836s  mark    >>> the program was frozen after Update <<<
+11:12:51.639     9.837s  job     subprocess file -b python3.13
+
+WHILE THE WINDOW WAS STUCK INSIDE A LIBRARY CALL
+===============================================
+Every few seconds that the window did not answer, the C-level watch (it works even when a library call keeps Python's lock) wrote every thread's lines of code. The tally of all of them is under each long freeze above; these are the newest ones, newest line first within each dump (no clock times):
+Timeout (0:00:04)!
+Thread 0x00007fabc94fd6c0 (most recent call first):
+  File "/home/<user>/openpara/diag.py", line 1441 in _sampler
+  File "/usr/local/lib/python3.13/threading.py", line 995 in run
+  File "/usr/local/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/usr/local/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x00007fabca4ff6c0 (most recent call first):
+  File "/home/<user>/openpara/diag.py", line 1119 in watch
+  File "/usr/local/lib/python3.13/threading.py", line 995 in run
+  File "/usr/local/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/usr/local/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x00007fabfc0c4740 (most recent call first):
+  File "/usr/local/lib/python3.13/site-packages/build123d/geometry.py", line 1184 in __init__
+  File "/usr/local/lib/python3.13/site-packages/build123d/topology/shape_core.py", line 1628 in bounding_box
+  File "/home/<user>/openpara/pm_model.py", line 620 in run_extrude
+  File "/home/<user>/openpara/pm_model.py", line 285 in run
+  File "/home/<user>/openpara/pm_model.py", line 265 in rebuild
+  File "/tmp/diag_rec/demo2.py", line 45 in update_this_system
+  File "/tmp/diag_rec/demo2.py", line 54 in <module>
+Timeout (0:00:04)!
+Thread 0x00007fabc94fd6c0 (most recent call first):
+  File "/usr/local/lib/python3.13/site-packages/psutil/_common.py", line 682 in open_binary
+  File "/usr/local/lib/python3.13/site-packages/psutil/_pslinux.py", line 1570 in ppid_map
+  File "/usr/local/lib/python3.13/site-packages/psutil/__init__.py", line 978 in children
+  File "/home/<user>/openpara/diag.py", line 1423 in _poll_procs
+  File "/home/<user>/openpara/diag.py", line 1461 in _tick
+  File "/home/<user>/openpara/diag.py", line 1443 in _sampler
+  File "/usr/local/lib/python3.13/threading.py", line 995 in run
+  File "/usr/local/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/usr/local/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x00007fabca4ff6c0 (most recent call first):
+  File "/home/<user>/openpara/diag.py", line 1119 in watch
+  File "/usr/local/lib/python3.13/threading.py", line 995 in run
+  File "/usr/local/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/usr/local/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x00007fabfc0c4740 (most recent call first):
+  File "/usr/local/lib/python3.13/site-packages/build123d/topology/one_d.py", line 4469 in _make_wire
+  File "/usr/local/lib/python3.13/site-packages/build123d/topology/one_d.py", line 4383 in __init__
+  File "/home/<user>/openpara/pm_model.py", line 1372 in loop_wire
+  File "/home/<user>/openpara/pm_model.py", line 1317 in <lambda>
+  File "/home/<user>/openpara/pm_model.py", line 1324 in profile
+  File "/home/<user>/openpara/pm_model.py", line 614 in run_extrude
+  File "/home/<user>/openpara/pm_model.py", line 285 in run
+  File "/home/<user>/openpara/pm_model.py", line 265 in rebuild
+  File "/tmp/diag_rec/demo2.py", line 45 in update_this_system
+  File "/tmp/diag_rec/demo2.py", line 54 in <module>
+
+
+TIMELINE OF THIS RUN
+====================
+11:12:41.827     0.025s  session recording started
+11:12:41.866     0.063s  qt      QtWarningMsg: This plugin does not support propagateSizeHints()
+11:12:41.867     0.065s  session the program is now active
+11:12:42.220     0.418s  job     start  process python3 -c import time t=time.time() while time.time()-t<6: sum(range(3000))
+11:12:42.522     0.720s  click   menu: Update this system (Workbench)
+11:12:43.905     2.103s  sample  processor 26 % (100 = one core), memory 398 MB, 3 threads, 1 job running
+11:12:44.554     2.751s  stall   STILL STUCK: the window has not answered for 2 s  (tab: none)
+                                 in naming_tool.py:60 _tol
+                                 innermost timed step open: Part feature: extrude (Boss-Extrude9)
+                                 the program used 98 % of one core since it began (100 = one core), memory 400 MB
+11:12:50.438     8.636s  job     process exit code 0
+11:12:50.438     8.636s  job     done   process python3 -c import time t=time.time() while time.time()-t<6: sum(range(3000)): 8.22 s, its processes together worked 6 s (0.7 cores on average, up to 1 processes, up to 11 MB)
+11:12:50.440     8.638s  stall   the window did not answer for 7.91 s  (from 11:12:42 to 11:12:50, tab: none)
+                                 the window thread worked 7.4 s of it (93 %); the whole program used 100 % of one core (100 = one core)
+                                 memory 394 MB -> 405 MB; disk and pipes: read 0 MB in 713 calls, wrote 0 MB in 373 calls
+                                 the other threads' processor time while it lasted: diag-sampler 0.1 s, library threads (maths, VTK, OpenCascade) 0.4 s
+                                 just before it began: click menu: Update this system (Workbench)  (0.0 s earlier)
+                                 looked at 8 of 8 s (30 looks; the rest is the first 0.2 s and any time inside one library call that kept Python's lock)
+                                 the program's own timed steps that were open (a stall can be in several at once):
+                                     Part feature: extrude: 7.2 s (91 %), in 12 different ones; the one open longest: Boss-Extrude14 (1.0 s)
+                                     Part: boolean union: 0.5 s (7 %)
+                                     Part feature: sketch (Sketch1): 0.3 s (4 %)
+                                 where the time went, innermost line of the program's own code (the library call it was in is under the next heading):
+                                     pm_model.py:1372 loop_wire   3.4 s (43 %)
+                                     naming_tool.py:60 _tol   1.3 s (17 %)
+                                     naming_tool.py:107 _sides   0.8 s (10 %)
+                                     pm_model.py:704 join_add   0.5 s (7 %)
+                                     pm_model.py:1336 sketch_frame   0.4 s (4 %)
+                                     sketcher_core.py:2200 run   0.3 s (4 %)
+                                     naming.py:132 faces_of   0.3 s (3 %)
+                                     naming.py:250 after_op   0.3 s (3 %)
+                                 the library line at the top of the stack:
+                                     topology/one_d.py:4463 _make_wire   2.4 s (30 %)
+                                     linalg/_linalg.py:2767 norm   2.1 s (27 %)
+                                     topology/one_d.py:4469 _make_wire   1.1 s (13 %)
+                                     linalg/_linalg.py:1840 svd   0.3 s (4 %)
+                                 the program's functions on the stack, the whole time they were (a function that calls others counts their time too):
+                                     demo2.py <module>   7.7 s (97 %)
+                                     demo2.py update_this_system   7.7 s (97 %)
+                                     pm_model.py rebuild   7.7 s (97 %)
+                                     pm_model.py run   7.4 s (94 %)
+                                     pm_model.py run_extrude   7.2 s (91 %)
+                                     pm_model.py profile   4.0 s (51 %)
+                                     pm_model.py loop_wire   3.8 s (48 %)
+                                     pm_model.py <lambda>   3.8 s (48 %)
+                                     naming_tool.py extrude   2.1 s (27 %)
+                                     pm_model.py named   2.1 s (27 %)
+                                 the lines of code when it began (innermost first):
+                                     topology/one_d.py:4463 _make_wire
+                                     topology/one_d.py:4383 __init__
+                                     pm_model.py:1372 loop_wire
+                                     pm_model.py:1317 <lambda>
+                                     pm_model.py:1324 profile
+                                     pm_model.py:614 run_extrude
+                                     pm_model.py:285 run
+                                     pm_model.py:265 rebuild
+                                     demo2.py:45 update_this_system
+                                     demo2.py:54 <module>
+                                 and at its last look:
+                                     build123d/geometry.py:262 __iter__
+                                     pm_model.py:1336 sketch_frame
+                                     pm_model.py:1342 piece_edge
+                                     pm_model.py:1372 loop_wire
+                                     pm_model.py:1317 <lambda>
+                                     pm_model.py:1324 profile
+                                     pm_model.py:614 run_extrude
+                                     pm_model.py:285 run
+                                     pm_model.py:265 rebuild
+                                     demo2.py:45 update_this_system
+                                     demo2.py:54 <module>
+                                 the other threads (what each was in; 2 looks):
+                                 C-level dumps while it lasted: 2 (one every 4 s, taken even when Python's lock was held); the window thread's innermost line of the program:
+                                     pm_model.py:620 run_extrude: 1 of 2 dumps
+                                     pm_model.py:1372 loop_wire: 1 of 2 dumps
+11:12:50.441     8.638s  sample  processor 112 % (100 = one core), memory 405 MB, 3 threads, 1 job running, the window thread 103 % and the other threads 7 %
+11:12:51.038     9.236s  out     froze for 7.9 s
+11:12:51.639     9.836s  mark    >>> the program was frozen after Update <<<
+11:12:51.639     9.837s  job     subprocess file -b python3.13

@@ -41,6 +41,32 @@ These two pictures come from a **simulated** freeze (a thread that stops working
 
 `diag.py` (the recorder), `settings.py` (`diag_record`), `settings_dialog.py` (the page), `gpd_app.py` (the mark and the Help entry), `nav.py` (every 3D view), `pm_app.py` and `dev_addons/solid_fea/solid_view.py` (hover picks), `dev_addons/solid_fea/solid_base.py`, `addons_src/simulation/cfd_tab.py`, `addons_src/simulation/physics_tab.py`, `addons_src/parametric/study_tab.py` and `shared/jobs.py` (jobs). Test: `test_diag.py`.
 
+## The detailed watchdog (GEN-16)
+
+Asked for by Ian, Monday 2026-12-21 10:33, after he sent the first real report (`OpenPara_diagnostics_2026-12-21_1023.txt`): "a more detailed diagnostic watchdog ... as little inference as possible". The Word record with the same pictures is `GEN-16-work-record.docx` in this folder.
+
+What the first real report could not say, and what now says it:
+
+| Gap in the first report | Now |
+|---|---|
+| A stall of 167 s kept only its first 3.4 s (4 looks) | The window thread is looked at 4 times a second for the whole stall (up to 4,000 looks, 30 frames deep) and summed: by the program's own line, by function, by library line, by 10 s |
+| "The computer may have been asleep" was a guess (the program used 97 % of one core) | The window thread's own processor time and the whole program's are measured; "asleep" needs both near zero |
+| The stall was written only when it ended | "STILL STUCK" lines at 2 s, 10 s, 30 s, then every 30 s |
+| Only the last 5 of about 100 C-level dumps were shown | All dumps of the stall are counted by the window thread's innermost line |
+| The render processes' work was not counted | Processes the program starts are summed each second: processor, memory, how many |
+| Which step of the program was running was inferred from lines of code | `diag.timed` names are open steps; a stall lists them with their share; counters for caches |
+| Why it started | The last click, tab, dialog or mark in the 30 s before; double-clicks and right-click menus are now written |
+
+![What stands out, with a long freeze](5-long-freeze-what-stands-out.png)
+
+![The long freeze, measured](6-long-freeze-measured.png)
+
+Both pictures come from `sample-report-long-freeze-simulated.txt`: a click on a menu entry, then the window thread rebuilds a 15-feature part 70 times (real `pm_model` code) while a process burns a core. It is a simulation; no real Update has been recorded yet.
+
+Where the steps are: `pm_model.py` (each feature, each union and cut), `assembly.py`, `asm_sub.py`, `asm_model.py`, `asm_patterns.py`, `navview.py`, `dev_addons/workbench/wb_tab.py`, `addons_src/render/render_studio.py`. `render_core.py` and `render_scene.py` are not touched: they run as a separate process without the program's path, and the recording sees that process only from outside (time, processor, memory).
+
+Limits that stay: inside one OpenCascade call Python can only show the line that made it, so the report gives the call's duration and size and not what it did inside; thread processor time on Windows moves in steps of about 15 ms; the per-thread and disk figures need psutil. Test: `test_diag.py`, section 13.
+
 ## Open items
 
 GEN-15: tried only headless on Linux, never on Ian's laptop, never with a real solver freeze.
