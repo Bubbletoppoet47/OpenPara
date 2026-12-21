@@ -1,0 +1,163 @@
+OPENPARA DIAGNOSTIC REPORT
+==========================
+Made 2026-12-21 16:04:31 (the computer's clock).  Recording since 16:04:24 (6 s), 23 entries.
+This file holds metadata only: times, names, durations and sizes of what the program did. No models, sketches, typed text or file contents.
+Lines are: clock time, seconds since the recording began, the kind of entry, then what it says.
+
+THIS COMPUTER AND PROGRAM
+=========================
+OpenPara 0.8.6  (release build)
+Python 3.13.18 (64bit), Linux-6.18.44-fc-v3140-x86_64-with-glibc2.39
+Qt 6.12.1, PyQt6 6.12.1
+numpy 2.5.3
+scipy 1.18.1
+OpenCascade (OCP) 8.0.1.1
+psutil 7.2.2
+Cores: 2 on this computer, the program may use 2  (Settings: Auto: 2 cores; calculations use 1, the window keeps 1)
+Memory: 8,024 MB in the computer, 7,131 MB free now; this program holds 402 MB
+Screen 1: 800 x 800, scale 1, 60 Hz
+Settings that are not the default: none
+Add-ons on: none
+
+WHAT STANDS OUT
+===============
+The window stopped answering 5 times (3.5 s in all, 57 % of the recording; the longest 1.7 s, starting at 4 s into the recording, in tab 'Part').
+    1 x 0.4 s in demo3.py:19 settle
+    1 x 0.5 s in naming.py:264 after_op
+    1 x 0.5 s in topology/shape_core.py:4986 _topods_entities
+    1 x 0.4 s in topology/one_d.py:2946 make_line
+    1 x 1.7 s in topology/shape_core.py:5022 downcast
+Frozen time by what was clicked or opened just before each stall began (count, seconds):
+    click menu: Update this system: 1 x, 1.7 s
+    click button 'Rebuild part'  in Win / Part: 3 x, 1.4 s
+    tab Assembly  (QWidget): 1 x, 0.4 s
+Frozen time by the program's own timed steps that were open (seconds; a stall can be in several steps at once, so these can add up to more than the total):
+    Part feature: extrude: 1.9 s
+    Part: boolean union: 0.5 s
+    Part feature: sketch: 0.3 s
+Of the 1 stall of 1 s or more, the window thread was computing in 1 (80 % or more of the time on the processor), waiting in 0 (under 20 %), in between in 0.
+Answers to inputs: 66 answers to 9 different actions; 10 were slower than the limit for their kind (3 actions); the list is in HOW FAST THE PROGRAM ANSWERED.
+    click on button 'Rebuild part'  [Part]: 3 of 3 over 100 ms, typical 522 ms, worst 536 ms (laggy)
+    menu: Update this system: 1 of 1 over 1.0 s, typical 1.7 s, worst 1.7 s (noticeable)
+    wheel on View  [Part]: 6 of 6 over 80 ms, typical 89 ms, worst 96 ms (noticeable)
+Timed operations (count, total, average, longest, slow ones):
+    Part feature: extrude: 470 x, 4.1 s in all, 9 ms on average, 24 ms longest (Boss-Extrude4), 0 slow
+    Part: boolean union: 423 x, 1.5 s in all, 4 ms on average, 7 ms longest (6 + 6 faces), 0 slow
+    Part feature: sketch: 47 x, 27 ms in all, 1 ms on average, 1 ms longest (Sketch1), 0 slow
+
+HOW FAST THE PROGRAM ANSWERED
+=============================
+From the moment an input reached the window to the moment the window was idle again (the handler, the events behind it and the redrawing).
+Limits: hover and drag 50 ms, wheel 80 ms, click and key 100 ms, opening a tab 0.5 s, a menu entry or a command 1 s.  feel: smooth = never over its limit;
+mostly smooth = the usual answer is within it; noticeable = up to 3 times over; laggy = more.  'over' = answers slower than the limit.
+
+action                                                 times  typical     95 %    worst   over  feel
+click on button 'Rebuild part'  [Part]                     3   522 ms   536 ms   536 ms      3  laggy
+      the slowest: in naming.py:216 _kids (29 %), pm_model.py:264 rebuild (14 %); through demo3.py <lambda>, pm_model.py rebuild, pm_model.py run; library line topology/shape_core.py:5022 downcast; steps: Part feature: extrude (79 %)   [14 looks]
+menu: Update this system                                   1    1.7 s    1.7 s    1.7 s      1  noticeable
+      the slowest: in naming.py:216 _kids (25 %), pm_model.py:704 join_add (18 %); through demo3.py <lambda>, pm_model.py rebuild, pm_model.py run; library line topology/shape_core.py:5022 downcast; steps: Part feature: extrude (91 %), Part: boolean union (18 %)   [44 looks]
+wheel on View  [Part]                                      6    89 ms    96 ms    96 ms      6  noticeable
+      the slowest: in naming.py:216 _kids (33 %), pm_model.py:1336 sketch_frame (33 %); through demo3.py wheelEvent, pm_model.py rebuild, pm_model.py run; library line topology/kernel.py:47 list_shapes; steps: Part feature: extrude (100 %)   [3 looks]
+      most often slow in: pm_model.py loop_wire (2x), naming.py _kids (2x)
+opening the Workbench tab                                  1   455 ms   455 ms   455 ms      0  smooth
+Save project                                               1   120 ms   120 ms   120 ms      0  smooth
+click on button 'Zoom to fit'  [Part]                     12     0 ms     1 ms     1 ms      0  smooth
+opening the Part tab                                       1     1 ms     1 ms     1 ms      0  smooth
+opening the Assembly tab                                   1     1 ms     1 ms     1 ms      0  smooth
+hover over View  [Part]                                   40     0 ms     0 ms     0 ms      0  smooth
+
+TIMELINE OF THIS RUN
+====================
+16:04:25.013     0.023s  session recording started
+16:04:25.024     0.034s  tab     Part  (QWidget)   [open when the recording began]
+16:04:25.665     0.676s  click   button 'Zoom to fit'  in Win / Part
+16:04:25.820     0.830s  click   button 'Zoom to fit'  in Win / Part   (+4 like it in the last 0.15 s)
+16:04:25.975     0.985s  click   button 'Zoom to fit'  in Win / Part   (+4 like it in the last 0.15 s)
+16:04:26.026     1.036s  sample  processor 1 % (100 = one core), memory 384 MB, 3 threads, 0 jobs running
+16:04:26.810     1.820s  click   button 'Rebuild part'  in Win / Part
+16:04:27.249     2.259s  lag     click on button 'Rebuild part'  [Part] was answered after 0.44 s (limit 0.1 s); in pm_model.py:1372 loop_wire (50 %), pm_model.py:704 join_add (25 %); through demo3.py <lambda>, pm_model.py rebuild, pm_model.py run; library line topology/one_d.py:4457 _make_wire; steps: Part feature: extrude (100 %), Part: boolean union (25 %)   [4 looks]
+16:04:27.249     2.260s  stall   the window did not answer for 0.43 s  (tab: Part)
+                                 the window thread worked 0.4 s of it (88 %); the whole program used 95 % of one core (100 = one core)
+                                 memory 397 MB -> 397 MB; disk and pipes: read 0 MB in 5 calls, wrote 0 MB in 0 calls
+                                 just before it began: click button 'Rebuild part'  in Win / Part  (0.0 s earlier)
+                                 at the start of the stall the window was in:
+                                     demo3.py:19 settle
+                                     demo3.py:70 <module>
+16:04:27.310     2.320s  click   button 'Rebuild part'  in Win / Part
+16:04:27.846     2.857s  stall   the window did not answer for 0.49 s  (tab: Part)
+                                 the window thread worked 0.5 s of it (95 %); the whole program used 102 % of one core (100 = one core)
+                                 memory 398 MB -> 399 MB; disk and pipes: read 0 MB in 6 calls, wrote 0 MB in 0 calls
+                                 just before it began: click button 'Rebuild part'  in Win / Part  (0.0 s earlier)
+                                 at the start of the stall the window was in:
+                                     naming.py:264 after_op
+                                     pm_model.py:705 join_add
+                                     pm_model.py:677 run_extrude
+                                     pm_model.py:285 run
+                                     pm_model.py:265 rebuild
+                                     demo3.py:52 <lambda>
+                                     demo3.py:70 <module>
+                                 timed steps open: Part feature: extrude
+16:04:27.906     2.917s  click   button 'Rebuild part'  in Win / Part
+16:04:28.428     3.438s  lag     click on button 'Rebuild part'  [Part] was answered after 0.52 s (limit 0.1 s); in naming.py:216 _kids (43 %), pm_model.py:1372 loop_wire (21 %); through demo3.py <lambda>, pm_model.py rebuild, pm_model.py run; library line topology/shape_core.py:5022 downcast; steps: Part feature: extrude (100 %), Part: boolean union (7 %)   [14 looks]   (+1 like it in the last 1 s)
+16:04:28.428     3.439s  stall   the window did not answer for 0.48 s  (tab: Part)
+                                 the window thread worked 0.5 s of it (95 %); the whole program used 102 % of one core (100 = one core)
+                                 memory 399 MB -> 399 MB; disk and pipes: read 0 MB in 6 calls, wrote 0 MB in 1 calls
+                                 just before it began: click button 'Rebuild part'  in Win / Part  (0.0 s earlier)
+                                 at the start of the stall the window was in:
+                                     topology/shape_core.py:4986 _topods_entities
+                                     topology/shape_core.py:1841 entities
+                                     topology/shape_core.py:1117 get_shape_list
+                                     topology/shape_core.py:1849 faces
+                                     naming.py:132 faces_of
+                                     naming.py:231 after_op
+                                     pm_model.py:705 join_add
+                                     pm_model.py:677 run_extrude
+                                     pm_model.py:285 run
+                                 timed steps open: Part feature: extrude
+16:04:28.489     3.499s  tab     Assembly  (QWidget)
+16:04:29.024     4.035s  tab     Workbench  (QWidget)
+16:04:29.025     4.035s  lag     opening the Workbench tab was answered after 0.46 s; in naming.py:216 _kids (18 %), pm_model.py:704 join_add (18 %); through demo3.py <lambda>, pm_model.py rebuild, pm_model.py run; library line topology/shape_core.py:5094 shapetype; steps: Part feature: extrude (91 %), Part: boolean union (18 %)   [11 looks]
+16:04:29.026     4.036s  stall   the window did not answer for 0.44 s  (tab: Workbench; it was 'Assembly' when the stall began)
+                                 the window thread worked 0.4 s of it (88 %); the whole program used 95 % of one core (100 = one core)
+                                 memory 400 MB -> 400 MB; disk and pipes: read 0 MB in 6 calls, wrote 0 MB in 4 calls
+                                 just before it began: tab Assembly  (QWidget)  (0.1 s earlier)
+                                 at the start of the stall the window was in:
+                                     topology/one_d.py:2946 make_line
+                                     pm_model.py:1348 piece_edge
+                                     pm_model.py:1372 loop_wire
+                                     pm_model.py:1317 <lambda>
+                                     pm_model.py:1324 profile
+                                     pm_model.py:614 run_extrude
+                                     pm_model.py:285 run
+                                     pm_model.py:265 rebuild
+                                     demo3.py:56 <lambda>
+                                 timed steps open: Part feature: extrude
+16:04:29.106     4.117s  tab     Part  (QWidget)
+16:04:29.187     4.197s  click   menu: Update this system
+16:04:30.878     5.888s  lag     menu: Update this system was answered after 1.69 s (limit 1 s); in naming.py:216 _kids (25 %), pm_model.py:704 join_add (18 %); through demo3.py <lambda>, pm_model.py rebuild, pm_model.py run; library line topology/shape_core.py:5022 downcast; steps: Part feature: extrude (91 %), Part: boolean union (18 %)   [44 looks]
+16:04:30.879     5.889s  stall   the window did not answer for 1.66 s  (tab: Part)
+                                 the window thread worked 1.6 s of it (95 %); the whole program used 102 % of one core (100 = one core)
+                                 memory 400 MB -> 402 MB; disk and pipes: read 0 MB in 21 calls, wrote 0 MB in 1 calls
+                                 just before it began: click menu: Update this system  (0.0 s earlier)
+                                 at the start of the stall the window was in:
+                                     topology/shape_core.py:5022 downcast
+                                     topology/shape_core.py:919 cast
+                                     topology/shape_core.py:1117 get_shape_list
+                                     topology/shape_core.py:1849 faces
+                                     naming.py:132 faces_of
+                                     naming.py:231 after_op
+                                     pm_model.py:705 join_add
+                                     pm_model.py:677 run_extrude
+                                     pm_model.py:285 run
+                                 after 1.3 s, the window was in:
+                                     topology/shape_core.py:3309 _bool_op
+                                     topology/shape_core.py:1930 fuse
+                                     topology/shape_core.py:1247 __add__
+                                     topology/three_d.py:188 __add__
+                                     pm_model.py:704 join_add
+                                     pm_model.py:677 run_extrude
+                                     pm_model.py:285 run
+                                     pm_model.py:265 rebuild
+                                     demo3.py:55 <lambda>
+                                 timed steps open: Part feature: extrude, Part: boolean union, Part feature: sketch
+16:04:31.084     6.095s  sample  processor 85 % (100 = one core), memory 402 MB, 3 threads, 0 jobs running, the window thread 79 % and the other threads 6 %
