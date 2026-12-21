@@ -772,7 +772,11 @@ def _scene_text(s):
 
 
 def _gl_report(rw):
+    """The graphics card as the window reports it, or None when the window has no OpenGL context yet: asking one that has none
+    ends the program on Windows (an access violation seen in the test run of 2026-12-21), so it is asked only after a drawing."""
     try:
+        if not rw.GetInitialized():
+            return None
         txt = rw.ReportCapabilities()
         out = []
         for key in ("OpenGL vendor string", "OpenGL renderer string", "OpenGL version string"):
@@ -817,12 +821,24 @@ def _observe(ent):
             if t[0]:
                 _render_done(label, time.perf_counter() - t[0])
                 t[0] = 0.0
+            if _gl["text"] is None:
+                _gl_once(rw)
         ids = (rw.AddObserver("StartEvent", start), rw.AddObserver("EndEvent", end))
         ent[2].append((weakref.ref(rw), ids))
         if _gl["text"] is None:
-            _gl["text"] = _gl_report(rw) or ""
-            if _gl["text"]:
-                note("session", "graphics: " + _gl["text"])
+            _gl_once(rw)                                 # only when the window has already drawn; otherwise after its first drawing
+    except Exception:                                    # noqa: BLE001
+        pass
+
+
+def _gl_once(rw):
+    try:
+        txt = _gl_report(rw)
+        if txt is None:
+            return
+        _gl["text"] = txt
+        if txt:
+            note("session", "graphics: " + txt)
     except Exception:                                    # noqa: BLE001
         pass
 
