@@ -21,6 +21,7 @@ import cfg_link as cl
 import pm_model as pm
 import sh_book as B
 import sh_partlink as pl
+import sh_deps
 import sh_xlsx
 
 S = "Sheet1"
@@ -252,11 +253,14 @@ p = os.path.join(T, "t.opsheet")
 wb.save(p)
 wl = B.Workbook.load(p)
 ok(pl.read_section(wl, "Frame") == pl.read_section(wb, "Frame"), "an .opsheet file keeps the table: the same section after saving and reading")
-x = os.path.join(T, "t.xlsx")
-notes = sh_xlsx.export_xlsx(wb, x)
-wx, notes2 = sh_xlsx.import_xlsx(x)
-sx = pl.read_section(wx, "Frame")
-ok(sx is not None and [r["name"] for r in sx["rows"]] == ["Default", "Large"] and sx["rows"][1]["values"]["g:Span"] == 6000.0, f"an .xlsx file keeps the table too ({notes} {notes2})")
+if sh_deps.openpyxl() is None:                       # the embedded Python on the laptop has no openpyxl: the same skip as test_sheets_xlsx
+    print("SKIP the .xlsx round trip: openpyxl is not installed here")
+else:
+    x = os.path.join(T, "t.xlsx")
+    notes = sh_xlsx.export_xlsx(wb, x)
+    wx, notes2 = sh_xlsx.import_xlsx(x)
+    sx = pl.read_section(wx, "Frame")
+    ok(sx is not None and [r["name"] for r in sx["rows"]] == ["Default", "Large"] and sx["rows"][1]["values"]["g:Span"] == 6000.0, f"an .xlsx file keeps the table too ({notes} {notes2})")
 
 print()
 print("FAILS:", len(FAILS))
