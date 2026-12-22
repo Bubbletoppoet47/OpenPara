@@ -124,7 +124,7 @@ for zoom in (1.0, 2.0):
         q = view.mapFromScene(QPointF(x, y))
         return q.x(), q.y()
     a_o = at(A.pos[0], A.pos[1])
-    out_dot = at(A.pos[0] + cv.BLOCK_W, A.pos[1] + cv.HEAD_H + cv.NAME_H + cv.CELL_H / 2)
+    out_dot = at(A.pos[0] + cv.BLOCK_W, A.pos[1] + cv.HEAD_H + cv.NAME_H + (A.spec.index("geometry") + 0.5) * cv.CELL_H)       # (the output dot is on the geometry row, under the Part's Sheets table row)
     in_dot = at(B.pos[0], B.pos[1] + cv.HEAD_H + cv.NAME_H + cv.CELL_H / 2)
     label = f"at {zoom:g}x"
     ok(near(px(img, a_o[0] + 120 * zoom, a_o[1] + 10 * zoom), (203, 211, 224), 12), f"the bar is grey {label}")

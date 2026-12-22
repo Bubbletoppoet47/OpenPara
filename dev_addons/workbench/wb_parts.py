@@ -177,6 +177,18 @@ class PartAdapter(DocAdapter):
     def live_text(self, w):
         return w.doc.to_json()
 
+    def refresh(self, tab, node, key):
+        """The Sheets table cell: the part takes the table section of the wired sheet (wb_partsheet.py)."""
+        if key != "table":
+            return None
+        import wb_partsheet
+        return wb_partsheet.pull(tab, node, self)
+
+    def relink(self, tab, node):
+        """A wire was removed: a part that no sheet drives any more owns its table again."""
+        import wb_partsheet
+        wb_partsheet.relink_part(tab, node, self)
+
     def ready_of(self, tab, node, w, obj):
         """A part is ready when it has a solid, or is only sketches (a frame, a profile: what a 1D analysis takes): the live Document says; a part that is not open is built
         once from its text."""

@@ -1855,6 +1855,17 @@ class Document:
         """{configuration name: its stable id} (cfg_ids.py)."""
         return cfg_ids.ids_of(self.cfg)
 
+    def _driven_guard(self, key=None, name=None):
+        """A table that a sheet drives (cfg_link.py: cfg["src"]) cannot be edited here: the item is changed in the sheet.  (cfg_link itself writes with _link_writing on.)"""
+        src = self.cfg.get("src")
+        if not src or getattr(self, "_link_writing", False):
+            return
+        what = src.get("section") or "the sheet"
+        if key is not None and key in (src.get("keys") or ()):
+            raise ModelError(f"{self.cfg_label(key)} is driven by the sheet table '{what}': change it there")
+        if name is not None and cfg_ids.id_of(self.cfg, name) in (src.get("ids") or ()):
+            raise ModelError(f"the configuration {name} comes from the sheet table '{what}': change it there")
+
     def cfg_add(self, name, copy_of=None):
         name = name.strip()
         if not name or name in self.cfg["names"]:
@@ -1868,6 +1879,7 @@ class Document:
         offs[name] = copy.deepcopy(offs.get(src, {}))
 
     def cfg_delete(self, name):
+        self._driven_guard(name=name)
         if len(self.cfg["names"]) < 2:
             raise ModelError("a part needs at least one configuration")
         if name == self.cfg["active"]:
@@ -1878,6 +1890,7 @@ class Document:
         self.cfg.get("offs", {}).pop(name, None)
 
     def cfg_rename(self, name, new):
+        self._driven_guard(name=name)
         new = new.strip()
         if not new or (new in self.cfg["names"] and new != name):
             raise ModelError("that configuration name is empty or already used")
@@ -1903,12 +1916,14 @@ class Document:
             self.cfg["cells"].setdefault(n, {})[key] = v
 
     def cfg_del_col(self, key):
+        self._driven_guard(key=key)
         if key in self.cfg["cols"]:
             self.cfg["cols"].remove(key)
             for row in self.cfg["cells"].values():
                 row.pop(key, None)
 
     def cfg_set_cell(self, name, key, val):
+        self._driven_guard(key=key)
         self.cfg["cells"].setdefault(name, {})[key] = val
         if name == self.cfg["active"]:
             self.cfg_write(key, val)

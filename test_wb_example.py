@@ -96,7 +96,7 @@ def st(title):
 
 
 for title in ("Bar", "Plate"):
-    ok(st(title) == {"geometry": wp.OK}, f"{title}: ok ({st(title)})")
+    ok(st(title) == {"table": wp.OK, "geometry": wp.OK}, f"{title}: ok, and its Sheets table cell needs no wire ({st(title)})")
 ok(st("Frame") == {"parts": wp.OK, "geometry": wp.OK}, f"Frame: ok, and its Parts cell needs no wire ({st('Frame')})")
 ok(st("Load table") == {"studies": wp.OK, "document": wp.OK}, f"Load table: its document is ok, and its Study Results cell needs no wire ({st('Load table')})")
 for title in ("LED circuit", "Plant"):

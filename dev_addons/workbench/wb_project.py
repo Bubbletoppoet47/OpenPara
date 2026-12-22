@@ -97,8 +97,10 @@ def spec_of(kind):
 
 
 # Geometry: a part gives its solid (to 3D analyses) and its sketches (to 2D / 1D analyses); an assembly gives its solid.
-register("part", "Part", "Geometry", [("geometry", "Part", "data", ("geometry", "sketch", "profile", "dimensions"))],
-         "One parametric part: sketches, features and profile sketches; its dimensions can be varied by a Parametric Study", ".gpd")
+# A part takes ONE Sheets block into its Sheets table cell (optional): the table section of that sheet drives the part's configuration table, feed-forward only (wb_partsheet.py, cfg_link.py).
+register("part", "Part", "Geometry",
+         [CellSpec("table", "Sheets table", "import", (), ("part_table",), False, False, (), True), ("geometry", "Part", "data", ("geometry", "sketch", "profile", "dimensions"))],
+         "One parametric part: sketches, features and profile sketches; its dimensions can be varied by a Parametric Study; a sheet can drive its configurations", ".gpd")
 # An assembly takes the Parts and Assemblies wired into its Parts cell (any number, none is fine).  The wire does not put them in: it OFFERS them to Insert Components, which inserts them
 # as LINKED components that follow the part (a copy inside the assembly that is renewed when the part changed: Rebuild).  Anything else inserted is a plain copy.
 register("assembly", "Assembly", "Geometry",
@@ -205,7 +207,7 @@ register("study", "Parametric Study", "Design Exploration",
 # anywhere else in a workbench block); the cell is optional, a spreadsheet needs no study.
 # The Sheets cell gives its named ranges (as tables) and its charts (as pictures) to the Sheets data cell of a Document block ("sheet_data").
 register("sheets", "Sheets", "Component Tools",
-         [CellSpec("studies", "Study Results", "import", (), ("study",), False, True, (), optional=True), ("document", "Sheets", "data", ("sheet_data",))],
+         [CellSpec("studies", "Study Results", "import", (), ("study",), False, True, (), optional=True), ("document", "Sheets", "data", ("sheet_data", "part_table"))],
          "A spreadsheet; the results of the Parametric Studies wired into it can be imported onto its sheets; its named ranges and charts can be wired into a Document", ".opsheet")
 # A drawing takes the Parts and Assemblies wired into its Models cell as the things it shows (any number): they are the "Part / Assembly to Insert" of its Model View, and a change in
 # one of them is a refresh of the cell (the views are drawn again).  Without a wire there is nothing to draw: the cell says incomplete.

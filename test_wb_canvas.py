@@ -103,7 +103,7 @@ app.processEvents()
 A, B, C = list(prj.nodes.values())
 ok([n.label for n in (A, B, C)] == ["A", "B", "C"] and len(scene.items_by_id) == 3, "three blocks A, B, C")
 ok(A.pos == [100.0, 100.0] and C.pos == [100.0, 300.0], f"positions are put on the grid of 20 ({A.pos}, {C.pos})")
-ok(item(A).body_h() == cv.HEAD_H + cv.NAME_H + cv.CELL_H and item(B).body_h() == cv.HEAD_H + cv.NAME_H + 4 * cv.CELL_H, "a block is as high as its cells")
+ok(item(A).body_h() == cv.HEAD_H + cv.NAME_H + len(wp.spec_of("part").cells) * cv.CELL_H and item(B).body_h() == cv.HEAD_H + cv.NAME_H + 4 * cv.CELL_H, "a block is as high as its cells")
 tab.add_block("part", 100, 100)                                                  # on top of A
 D = list(prj.nodes.values())[-1]
 ok(cv.clear_of(item(D).keep(), [item(n).keep() for n in (A, B, C)]) and abs(D.pos[0] - 100) + abs(D.pos[1] - 100) <= 500, f"a new block never starts on top of another: it goes to the nearest place that keeps the gap ({D.pos})")
@@ -116,9 +116,9 @@ ok(len(prj.nodes) == 3 and prj.is_dirty(), "removing blocks leaves three; the pr
 
 # ----------------------------------------------------------------------------------------------------------------------------------- moving, the grid
 p0 = vpt(A.pos[0] + 100, A.pos[1] + 10)                  # the bar with the letter
-drag(p0, p0 + QPoint(63, 47))
+drag(p0, p0 + QPoint(63, -47))                           # (up: the Part block is two cells high now, and the Assembly below it keeps its space)
 ok(A.pos[0] % 20 == 0 and A.pos[1] % 20 == 0, f"a dragged block ends on the grid ({A.pos})")
-ok(abs(A.pos[0] - 163) <= 12 and abs(A.pos[1] - 147) <= 12, f"and near where the mouse took it ({A.pos})")
+ok(abs(A.pos[0] - 163) <= 12 and abs(A.pos[1] - 53) <= 12, f"and near where the mouse took it ({A.pos})")
 ok(item(A).pos().x() == A.pos[0] and prj.is_dirty(), "the project has the new place")
 drag(vpt(*[A.pos[0] + 100, A.pos[1] + 10]), vpt(100 + 100, 100 + 10))
 ok(A.pos == [100.0, 100.0], f"dragged back to the first place ({A.pos})")
@@ -214,7 +214,7 @@ ok(len(prj.links) == n_links and len(scene.link_items) == n_links, "removing a b
 scene.clearSelection()
 app.processEvents()
 ia = item(A)
-cyA = ia.cell_y(0) + cv.CELL_H / 2
+cyA = ia.cell_y([c.key for c in A.spec.cells].index("geometry")) + cv.CELL_H / 2
 ok(cv.PORT_R == 5.0, "the dot has a radius of 5 (and a 1 px outline: 6 to the eye and to the mouse)")
 ok(ia.shape().contains(QPointF(cv.BLOCK_W + 3, cyA)) and ia.shape().contains(QPointF(cv.BLOCK_W + 5, cyA)), "the whole dot is the block's: the half outside the body too")
 ok(not ia.shape().contains(QPointF(cv.BLOCK_W + 8, cyA)) and not ia.shape().contains(QPointF(cv.BLOCK_W + 3, cyA + 8)), "and no more than the dot (not a larger target)")
@@ -273,15 +273,16 @@ ok(close(c5, NAVY_W, 30), f"a dot with a wire on it is navy in the middle ({c5})
 ok(abs(e.y() - d.y()) < 0.5, "(the last piece of this wire is horizontal, so the check above looks at the right place)")
 
 # ----------------------------------------------------------------------------------------------------------------------------------- dropping a system from the toolbox
+GEO_Y = [c.key for c in wp.spec_of("part").cells].index("geometry") * cv.CELL_H      # (the part's geometry cell is under its Sheets table cell)
 n_before = len(prj.nodes)
-tab.on_dropped("thermal3d", QPointF(*[A.pos[0] + 100, A.pos[1] + cv.HEAD_H + cv.NAME_H + 15]))       # onto the part's cell: placed to the right, wired
+tab.on_dropped("thermal3d", QPointF(*[A.pos[0] + 100, A.pos[1] + cv.HEAD_H + cv.NAME_H + GEO_Y + 15]))       # onto the part's geometry cell: placed to the right, wired
 G = list(prj.nodes.values())[-1]
 ok(len(prj.nodes) == n_before + 1 and G.kind == "thermal3d" and G.pos[0] > A.pos[0] + cv.BLOCK_W, f"dropped onto a cell that can feed it, the block is put to the right ({G.pos})")
 ok(prj.incoming(G.id, "geometry") is not None and prj.incoming(G.id, "geometry").a == A.id, "and is wired to it")
 tab.on_dropped("part", QPointF(900, 520))
 H = list(prj.nodes.values())[-1]
 ok(H.kind == "part" and H.pos == [900.0, 520.0] and not prj.links[-1].b == H.id, "dropped on empty canvas the block goes where it was dropped")
-tab.on_dropped("thermal3d", QPointF(*[H.pos[0] + 100, H.pos[1] + cv.HEAD_H + cv.NAME_H + 15]))
+tab.on_dropped("thermal3d", QPointF(*[H.pos[0] + 100, H.pos[1] + cv.HEAD_H + cv.NAME_H + GEO_Y + 15]))
 last = list(prj.nodes.values())[-1]
 ok(len(prj.nodes) == n_before + 3 and last.kind == "thermal3d" and prj.incoming(last.id, "geometry") is not None and prj.incoming(last.id, "geometry").a == H.id,
    "dropped on a part's cell: wired")
@@ -425,7 +426,7 @@ CALLS.clear()
 tab.on_activated(A.id, "geometry")
 ok(CALLS == [("open", "A", "geometry")], "a double-click on a cell asks the block's adapter to open it")
 tab.on_activated(A.id, "name")
-ok(CALLS[-1] == ("open", "A", "geometry"), "a double-click on the name row opens the first cell")
+ok(CALLS[-1] == ("open", "A", A.spec.cells[0].key), "a double-click on the name row opens the first cell")
 # a kind with no adapter
 tab.add_block(UNWIRED, 900, 100)
 S = list(prj.nodes.values())[-1]
@@ -468,7 +469,7 @@ except wp.ProjectError as ex:
 
 # ----------------------------------------------------------------------------------------------------------------------------------- the report
 txt = tab.report_text()
-ok("Project 'Plate'" in txt and "link A2" in txt and "Update Project would do" in txt and "Kinds with no editor wired in yet" in txt, "the report names the project, the links, the plan and the kinds not wired")
+ok("Project 'Plate'" in txt and f"link {A.cell_name('geometry')}" in txt and "Update Project would do" in txt and "Kinds with no editor wired in yet" in txt, "the report names the project, the links, the plan and the kinds not wired")
 nodes.ADAPTERS[UNWIRED] = _UNWIRED_ADAPTER                               # (its editor is back)
 SHOWN.clear()
 tab.show_report()
