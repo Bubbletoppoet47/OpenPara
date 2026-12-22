@@ -23,6 +23,7 @@ import sh_csv
 import sh_gate
 import sh_grid
 import sh_media
+import sh_partlink
 import sh_picture
 import sh_prefs
 import sh_presets
@@ -32,6 +33,10 @@ import sh_study
 import sh_xlsx
 import std_aisi16
 import ui_kit
+
+def esc(text):
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
 
 FILTER = "Sheets workbook (*.opsheet);;All files (*)"
 OPEN_FILTER = "Sheets and Excel files (*.opsheet *.xlsx);;Sheets workbook (*.opsheet);;Excel workbook (*.xlsx);;All files (*)"
@@ -56,6 +61,7 @@ class SheetsTab(QWidget):
         start_standards()
         self.host = None
         self.path = None
+        self.part_source = None                # in a Workbench block: the Part blocks this sheet is wired into (Data > Part table); None = a Sheets tab of its own
         self.study_source = None               # in a Workbench block: what says which studies may be imported (the ones wired into the block); None = any study (a Sheets tab of its own)
         self.title_text = "Sheets"
         self.wb = B.Workbook()
@@ -186,6 +192,10 @@ class SheetsTab(QWidget):
                        ("study_refresh", "s_study_refresh", "Refresh from\nstudy", "Read the study again; formulas next to it fill down", self.study_refresh),
                        ("study_select", "s_study_sel", "Select\nstudy", "Select all the cells of the imported study the cursor is on", self.study_select),
                        ("study_delete", "s_study_del", "Delete\nstudy", "Take the imported study off the sheet (Refresh no longer fills it)", self.study_delete)]),
+            ("Part table", [("part_from", "s_part_from", "From\npart...", "Write the configurations of a wired Part block into the sheet as a table the part takes its values from", self.part_from),
+                            ("part_add", "s_part_add", "Add\nitem...", "Add a global, a dimension, a feature value or a suppress switch of the part to the table as a column", self.part_add),
+                            ("part_select", "s_part_sel", "Select\ntable", "Select all the cells of the part table the cursor is on", self.part_select),
+                            ("part_delete", "s_part_del", "Delete\ntable", "Take the part table off the sheet (the part keeps its last values)", self.part_delete)]),
             ("Excel", [("xl_in", "s_xl_in", "Import\n.xlsx", "Open an Excel workbook", self.import_xlsx_dialog), ("xl_out", "s_xl_out", "Export\n.xlsx", "Save as an Excel workbook", self.export_xlsx_dialog)]),
             ("Names", [("names", "s_names", "Names", "Names for cells and ranges (NumScrews)", self.names_dialog)]),
             ("Sheets", [("sh_add", "s_sh_add", "Add\nsheet", "Add a sheet", self.add_sheet), ("sh_dup", "s_sh_dup", "Copy\nsheet", "Copy the sheet", self.duplicate_sheet),
@@ -372,6 +382,7 @@ class SheetsTab(QWidget):
             self.rebuild_sheet_tabs()
         self.update_ribbon()
         self.update_titles()
+        self.refresh_part_marks()
         if structure:
             self.follow_pic_panel()                              # (a picture was put back, taken off, or another one is there after an undo)
 
@@ -450,6 +461,7 @@ class SheetsTab(QWidget):
                 b.blockSignals(False)
         self.act["undo"].setEnabled(self.wb.can_undo())
         self.act["redo"].setEnabled(self.wb.can_redo())
+        self.update_part_buttons()
         s = self.wb.get_sheet(g.sheet)
         has_link = bool(s and s.links)
         for k in ("study_refresh", "study_select", "study_delete"):
@@ -488,11 +500,15 @@ class SheetsTab(QWidget):
                 self.help.setText(f"{name}({', '.join(parts)})" + (f"  -  {hint}" if hint else ""))
                 self.help.setStyleSheet(f"color:{ui_kit.MUTED}; padding:1px 8px; font-size:11px;")
                 return
+            if self.show_part_guide():
+                return
         elif not g.sel_chart and not g.sel_picture:
             warn = self.wb.warnings.get((g.sheet, g.r, g.c))
             if warn:
                 self.help.setText("⚠ " + "; ".join(warn))
                 self.help.setStyleSheet(f"color:{ui_kit.WARN}; padding:1px 8px; font-size:11px;")
+                return
+            if self.show_part_guide():
                 return
             s = self.wb.get_sheet(g.sheet)
             ln = sh_study._link_at(s, g.r, g.c) if s else None
@@ -1323,6 +1339,195 @@ class SheetsTab(QWidget):
         self.update_help()
         return ln
 
+    # ------------------------------------------------------------------ Data > Part table (sh_partlink.py): a table a Part block takes its configurations from
+    def attach_part_source(self, source):
+        """The tab belongs to a Workbench block: `source` says which Part blocks the sheet is wired into (parts(), section(), candidates(), part_for(), choose(), chosen(), nothing_wired())."""
+        self.part_source = source
+        self.update_part_buttons()
+
+    def part_blocks(self):
+        try:
+            return sh_partlink.find_sections(self.wb)
+        except Exception:                                      # noqa: BLE001 - a workbook that is being rebuilt
+            return {}
+
+    def update_part_buttons(self):
+        if "part_from" not in self.act:
+            return
+        wired = bool(self.part_source is not None and self.part_source.parts())
+        have = bool(self.part_blocks())
+        self.act["part_from"].setEnabled(wired)
+        self.act["part_add"].setEnabled(wired and have)
+        self.act["part_select"].setEnabled(have)
+        self.act["part_delete"].setEnabled(have)
+        tip = "" if wired else "  (No Part block is wired to this sheet: in the Workbench, wire this block's Sheets cell into the Sheets table cell of a Part block.)"
+        self.act["part_from"].setToolTip("Write the configurations of a wired Part block into the sheet as a table the part takes its values from" + tip)
+
+    def part_names(self):
+        """The names an equation in a part table may use: the wired parts' own (None when no part tells: then only the make-up of an equation is checked)."""
+        src = self.part_source
+        try:
+            return set(src.names()) if src is not None and hasattr(src, "names") else None
+        except Exception:                                      # noqa: BLE001
+            return None
+
+    def refresh_part_marks(self):
+        """The cells that a part table's declaration refuses get a red outline in the grid."""
+        try:
+            found = sh_partlink.problems(self.wb, self.part_names()) if self.part_blocks() else []
+        except Exception:                                      # noqa: BLE001 - never let a check stop an edit
+            found = []
+        marks = {(sh, r, c): why for sh, r, c, why in found}
+        if marks != self.grid.marks:
+            self.grid.marks = marks
+            self.grid.viewport().update()
+        self.update_help()
+
+    def guide_text(self):
+        """(html, level) of what the person typing in the cursor's cell is told, or None outside a part table."""
+        g = self.grid
+        try:
+            info = sh_partlink.guide_at(self.wb, g.sheet, g.r, g.c, self.part_names())
+        except Exception:                                      # noqa: BLE001
+            return None
+        if info is None:
+            return None
+        label, rest, problem = sh_partlink.guide_words(info)
+        html = (f"<b>{esc(label)}</b>" if label else "") + (f"  {esc(rest)}" if rest else "")
+        if problem:
+            return html + f" &nbsp;<span style='color:{ui_kit.BAD}'>{esc(problem)}</span>", "bad"
+        return html, "muted"
+
+    def show_part_guide(self):
+        got = self.guide_text()
+        if got is None:
+            return False
+        html, level = got
+        self.help.setText(html)
+        self.help.setStyleSheet(f"color:{ui_kit.MUTED}; padding:1px 8px; font-size:11px;")
+        return True
+
+    def part_pick(self):
+        """The wired Part blocks of this sheet as [(id, title)]; None (and the status line says why) when there is none."""
+        src = self.part_source
+        parts = src.parts() if src is not None else []
+        if not parts:
+            self.status.say(src.nothing_wired() if src is not None else "A part table needs a Workbench block: this sheet is not wired to any Part block.", "warn")
+            return None
+        return parts
+
+    def part_from(self, choice=None):
+        """Part table > From part: `choice` = (Part block id, table name) skips the window (tests).  The table goes at the cursor when there is room, else under what is on the sheet."""
+        src = self.part_source
+        parts = self.part_pick()
+        if not parts:
+            return None
+        if choice is None:
+            default = (src.chosen(parts[0][0]) or "Configurations") if len(parts) == 1 else "Configurations"
+            dlg = D.PartTableDialog(parts, default, self, chosen=parts[0][0])
+            if not dlg.exec():
+                return None
+            choice = dlg.result_choice()
+        pid, name = choice
+        sec = src.section(pid, name)
+        if sec is None:
+            self.status.say("That Part block has nothing in it yet.", "warn")
+            return None
+        g = self.grid
+        try:
+            try:
+                blk = sh_partlink.write_section(self.wb, sec, sheet=g.sheet, at=(g.r, g.c), merge=True)
+            except sh_partlink.PlaceError:
+                blk = sh_partlink.write_section(self.wb, sec, merge=True)
+        except sh_partlink.PlaceError as ex:
+            self.status.say(str(ex), "bad")
+            return None
+        src.choose(pid, name)
+        if blk.sheet != g.sheet and blk.sheet in self.wb.sheet_names():
+            self.tabbar.setCurrentIndex(self.wb.sheet_names().index(blk.sheet))
+        g.select(blk.r1, blk.c1, blk.r2, blk.c2, active=(blk.r1, blk.c1))
+        self.status.say(f"Part table '{name}': {len(sec['rows'])} configuration(s), {len(sec['cols'])} column(s). Refresh the part's Sheets table cell for it to take the values.", "good")
+        return blk
+
+    def part_block_here(self, verb):
+        """The part table an action is for: the one the cursor is in; the only one when there is just one; else None (and the status line says why)."""
+        blocks = self.part_blocks()
+        if not blocks:
+            self.status.say("There is no part table on this workbook: Data > Part table > From part writes one.", "warn")
+            return None
+        g = self.grid
+        b = sh_partlink.section_at(self.wb, g.sheet, g.r, g.c)
+        if b is not None:
+            return b
+        if len(blocks) == 1:
+            return next(iter(blocks.values()))
+        self.status.say(f"{len(blocks)} part tables are on this workbook: put the cursor in the one to {verb}.", "warn")
+        return None
+
+    def part_add(self, keys=None):
+        """Part table > Add item: `keys` = the items to add (tests); else a window lists what the part has that the table does not."""
+        src = self.part_source
+        parts = self.part_pick()
+        if not parts:
+            return None
+        b = self.part_block_here("add to")
+        if b is None:
+            return None
+        sec = sh_partlink.read_section(self.wb, b.defined)
+        if sec is None:
+            self.status.say("The table cannot be read (its title or its Key row is gone).", "bad")
+            return None
+        name = sec["name"]
+        pid = src.part_for(name)
+        if pid is None:
+            self.status.say(f"Which part takes '{name}'? Use From part for the part, with this table's name.", "warn")
+            return None
+        have = [c["key"] for c in sec.get("cols") or []]
+        if keys is None:
+            items = src.candidates(pid, exclude=have)
+            dlg = D.PartItemsDialog(items, f"Add items to '{name}'", self)
+            if not items:
+                self.status.say("Everything the part has is in the table already.", "warn")
+                return None
+            if not dlg.exec():
+                return None
+            keys = dlg.result_keys()
+        keys = [k for k in keys if k not in have]
+        if not keys:
+            return None
+        new = src.section(pid, name, keys=have + keys)
+        if new is None:
+            self.status.say("That Part block has nothing in it yet.", "warn")
+            return None
+        try:
+            blk = sh_partlink.write_section(self.wb, new, merge=True, label="Add part table items")
+        except sh_partlink.PlaceError as ex:
+            self.status.say(str(ex), "bad")
+            return None
+        self.grid.select(blk.r1, blk.c1, blk.r2, blk.c2, active=(blk.r1, blk.c1))
+        self.status.say(f"Added {len(keys)} column(s) to '{name}'. Their values are the part's own until you type them here.", "good")
+        return keys
+
+    def part_select(self):
+        b = self.part_block_here("select")
+        if b is None:
+            return None
+        if b.sheet != self.grid.sheet and b.sheet in self.wb.sheet_names():
+            self.tabbar.setCurrentIndex(self.wb.sheet_names().index(b.sheet))
+        self.grid.select(b.r1, b.c1, b.r2, b.c2, active=(b.r1, b.c1))
+        return b
+
+    def part_delete(self):
+        b = self.part_block_here("delete")
+        if b is None:
+            return None
+        sec = sh_partlink.read_section(self.wb, b.defined)
+        name = sec["name"] if sec else b.defined
+        if not sh_partlink.delete_section(self.wb, b.defined):
+            return None
+        self.status.say(f"Part table '{name}' deleted (Undo brings it back). A part that took it keeps its last values.", "good")
+        return name
+
     def attach_study_source(self, source):
         """The tab belongs to a Workbench block: `source` says which studies it may import (projects(), node_of(), name_of(), nothing_to_import(), path_of(node id)).  The imported
         blocks that came from a study of the block are pointed at that study's folder of this session."""
@@ -1470,6 +1675,7 @@ class SheetsTab(QWidget):
         self.rebuild_sheet_tabs()
         self.on_selection()
         self.update_titles()
+        self.refresh_part_marks()                           # (the part tables of the new workbook: their red cells)
 
     def save(self, as_new=False):
         if self.grid.edit is not None and not self.grid.commit_edit():

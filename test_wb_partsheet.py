@@ -237,17 +237,25 @@ for what, fn in (("a value", lambda: d.cfg_set_cell("Tall", "g:H", 5)), ("renami
 d.params["H"] = "12"
 ok(d.params["H"] == "12", "(the part's own variables are not locked; the sheet overwrites them at the next refresh)")
 
-# ---------------------------------------------------------------------------------------------------------------------------- the part is open
+# ---------------------------------------------------------------------------------------------------------------------------- the part is open: it takes the table in its window
 pe = W.open_cell(nP.id, "geometry")
 ok(W.editor_of(nP.id) is not None, "(the part is open in its tab)")
 edit_sheet(nS, lambda wb: wb.set_input("Sheet1", 12, 3, "41"))
+n_undo = len(pe.undo)
 txt = PA.refresh(W, nP, "table")
-ok(isinstance(txt, str) and "close it" in txt, f"a part that is open is not changed: {txt}")
-ok(float(cell(nP, "Tall", "g:H")) == 40.0, "(and keeps its value)")
+ok(txt is None, f"a part that is open takes the table in its window: {txt}")
+ok(float(pe.doc.cfg["cells"]["Tall"]["g:H"]) == 41.0, "(the window's own document has the sheet's value)")
+ok(len(pe.undo) == n_undo + 1, "as one undo step of the part window")
+ok(not pe.cfg_panel.chip.isHidden() and "Driven by Design" in pe.cfg_panel.chip.text(), "the part window shows who drives its table")
+pe.do_undo()
+ok(float(pe.doc.cfg["cells"]["Tall"]["g:H"]) == 40.0, "Undo in the part window gives its value back")
+PA.refresh(W, nP, "table")
+n_undo = len(pe.undo)
+ok(PA.refresh(W, nP, "table") is None and len(pe.undo) == n_undo, "a refresh that changes nothing leaves no undo step")
 W.close_editors()
 ok(W.editor_of(nP.id) is None, "(closed)")
 update(nP)
-ok(float(cell(nP, "Tall", "g:H")) == 41.0, "closed, it takes the sheet's value")
+ok(float(cell(nP, "Tall", "g:H")) == 41.0, "closed, the part has what the window had: the sheet's value")
 
 # ---------------------------------------------------------------------------------------------------------------------------- tables: several, none, chosen
 ok(ps.populate(W, nS, nP, name="Second", merge=False)[0], "a second part table goes into the same sheet")
@@ -290,6 +298,97 @@ def at_value(wb):
 
 edit_sheet(nE, at_value)
 ok(ps.populate(W, nE, nQ)[0] and section(nE)["rows"][0]["values"]["g:H"] == 11.0, "filling again leaves a value that was typed in the sheet")
+
+# ---------------------------------------------------------------------------------------------------------------------------- the Sheets block is open: the table is written and read in its window
+sw = W.open_cell(nS.id, "document")
+ok(sw is not None and getattr(sw, "part_source", None) is not None, "the Sheets window of a block has the part source")
+src = sw.part_source
+ok([t for _i, t in src.parts()] == ["Plate"], "it knows the Part blocks the sheet is wired into")
+ok(sw.act["part_from"].isEnabled() and sw.act["part_add"].isEnabled() and sw.act["part_select"].isEnabled() and sw.act["part_delete"].isEnabled(), "so the whole Part table group is on")
+ok(src.part_for("Configurations") == nP.id and src.chosen(nP.id) == "Configurations", "the table belongs to the part that takes it")
+ok("H" in src.names() and "sqrt" in src.names(), "and an equation in the table may use the part's names")
+ok(any(k == "g:H" for k, _l, _g in src.candidates(nP.id)) and all(k != "g:H" for k, _l, _g in src.candidates(nP.id, exclude=["g:H"])), "the items the part offers for columns")
+v0 = sw.wb.version
+ok(ps.populate(W, nS, nP, name="Live", merge=False)[0], "a table is written into the sheet while its window is open")
+ok("PartTable_Live" in pl.find_sections(sw.wb) and sw.wb.version > v0, "in the open workbook itself")
+sw.wb.undo()
+ok("PartTable_Live" not in pl.find_sections(sw.wb) and "PartTable_Configurations" in pl.find_sections(sw.wb), "as one undo step of the sheet")
+ps.choose(nP, "Configurations")
+b = pl.find_sections(sw.wb)["PartTable_Configurations"]
+lay = pl._layout(sw.wb, b)
+cH = pl._col_of(sw.wb, b, lay[0], "g:H")
+sw.wb.set_input("Sheet1", lay[1] + 1, cH, "44")                       # typed in the open window, not yet saved anywhere
+txt = PA.refresh(W, nP, "table")
+ok(txt is None and float(cell(nP, "Tall", "g:H")) == 44.0, "a refresh reads the table from the open window, not from an old copy of the file")
+# a row typed under the table in the open window becomes a configuration; its id is written into the open window
+sw.wb.set_input("Sheet1", b.r2 + 1, b.c1 + 1, "Wide")
+sw.wb.set_input("Sheet1", b.r2 + 1, cH, "15")
+txt = PA.refresh(W, nP, "table")
+b = pl.find_sections(sw.wb)["PartTable_Configurations"]
+idc = sw.wb.value("Sheet1", b.r2, b.c1)
+ok(txt is None and "Wide" in doc_of(nP).cfg["names"] and idc not in (None, ""), "a row typed in the open window is a configuration and its id is written into the window")
+# the ribbon of the open window
+b = pl.find_sections(sw.wb)["PartTable_Configurations"]
+sw.grid.select(b.r1 + 1, b.c1 + 2)
+n = sw.part_delete()
+ok(n == "Configurations" and "PartTable_Configurations" not in pl.find_sections(sw.wb) and "PartTable_Second" in pl.find_sections(sw.wb), "Delete table in the open window takes that table off the sheet, not the other one")
+sw.wb.undo()
+ok("PartTable_Configurations" in pl.find_sections(sw.wb), "(and Undo gives it back)")
+sw.grid.select(40, 1)
+blk = sw.part_from((nP.id, "Fresh"))
+ok(blk is not None and (blk.r1, blk.c1) == (40, 1) and nP.data["table"]["section"] == "Fresh", "From part writes a table at the cursor and tells the part to take it")
+got = sw.part_add(["g:H"])
+ok(got is None, "an item that is a column already adds nothing")
+sec_fresh = pl.read_section(sw.wb, "PartTable_Fresh")
+ok([r["name"] for r in sec_fresh["rows"]] == doc_of(nP).cfg["names"], "(the table has the part's configurations)")
+ps.choose(nP, "Configurations")
+W.close_editors()
+update(nS)
+ok(sorted(ps.sections_of(W, nS)) == ["Configurations", "Fresh", "Second"], "closing the window keeps what was done in it")
+
+# ---------------------------------------------------------------------------------------------------------------------------- units: a column in inches is taken in mm
+def units_in(wb):
+    b = pl.find_sections(wb)["PartTable_Configurations"]
+    lay = pl._layout(wb, b)
+    cH = pl._col_of(wb, b, lay[0], "g:H")
+    wb.set_input("Sheet1", lay[0]["unit"], cH, "in")
+    wb.set_input("Sheet1", lay[0]["min"], cH, "0.2")
+    wb.set_input("Sheet1", lay[0]["max"], cH, "3")
+    wb.set_input("Sheet1", lay[1], cH, "1")
+    wb.set_input("Sheet1", lay[1] + 1, cH, "2")
+
+
+edit_sheet(nS, units_in)
+ps.choose(nP, "Configurations")
+txt = PA.refresh(W, nP, "table")
+ok(txt is None and float(cell(nP, "Default", "g:H")) == 25.4 and float(cell(nP, "Tall", "g:H")) == 50.8, "a column declared in inches gives the part millimetres (1 in = 25.4 mm)")
+ok(doc_of(nP).cfg["decl"]["g:H"]["unit"] == "mm" and abs(doc_of(nP).cfg["decl"]["g:H"]["hi"] - 76.2) < 1e-9, "the part keeps its declaration in millimetres")
+edit_sheet(nS, lambda wb: wb.set_input("Sheet1", 12, 3, "5"))
+txt = PA.refresh(W, nP, "table")
+ok(txt is None and float(cell(nP, "Tall", "g:H")) == 50.8, "5 in is above the 3 in limit: refused, the part keeps its value")
+edit_sheet(nS, lambda wb: (wb.set_input("Sheet1", 12, 3, "2"), wb.set_input("Sheet1", pl._layout(wb, pl.find_sections(wb)["PartTable_Configurations"])[0]["unit"], 3, "mm")))
+PA.refresh(W, nP, "table")
+
+# ---------------------------------------------------------------------------------------------------------------------------- double-click
+sheet_open = W.open_cell(nP.id, "table")
+ok(sheet_open is not None and W.editor_of(nS.id) is sheet_open and W.editor_of(nP.id) is None, "a double-click on the Sheets table cell of a part opens the sheet that is wired into it")
+W.close_editors()
+part_open = W.open_cell(nP.id, "name")
+ok(part_open is not None and W.editor_of(nP.id) is part_open and W.editor_of(nS.id) is None, "a double-click on the name opens the part, as before")
+W.close_editors()
+part_open = W.open_cell(nP.id, "head")
+ok(part_open is not None and W.editor_of(nP.id) is part_open, "(so does the top row)")
+W.close_editors()
+nLone = W.add_block("part", 400, 640, title="Lone", data={"doc": part_json()})
+NOTES = []
+old_say = W.say
+W.say = lambda t_: NOTES.append(t_)
+ok(W.open_cell(nLone.id, "table") is None and any("no Sheets block is wired" in t_ for t_ in NOTES), "with nothing wired the cell says what to do")
+W.say = old_say
+W.delete_block(nLone.id) if hasattr(W, "delete_block") else None
+sw_name = W.open_cell(nS.id, "name")
+ok(sw_name is not None and W.editor_of(nS.id) is not None, "a double-click on the name of a Sheets block opens it, as before")
+W.close_editors()
 
 # ---------------------------------------------------------------------------------------------------------------------------- the wire is removed
 k = P.incoming_all(nQ.id, "table")[0]

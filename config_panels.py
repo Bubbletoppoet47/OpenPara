@@ -1,8 +1,8 @@
 """The Configurations and Display tabs of the left panel (for parts and for assemblies)."""
 from PyQt6.QtCore import QTimer, Qt
-from PyQt6.QtGui import QBrush, QColor, QFont
+from PyQt6.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QMessageBox,
-                             QPushButton, QSlider, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                             QPushButton, QSizePolicy, QSlider, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import asm_cfg_follow
 import material_look
@@ -11,6 +11,27 @@ import unitctl
 
 def color_css(c):
     return "#%02x%02x%02x" % tuple(int(round(255 * x)) for x in c)
+
+
+LOCK_TEXT = QColor("#7b8494")
+LOCK_FILL = QColor("#f1f3f7")
+
+
+def lock_icon(px=12):
+    """A small padlock, drawn here (no file, no font): what marks a name or a column that a sheet drives."""
+    pm_ = QPixmap(px, px)
+    pm_.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm_)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(LOCK_TEXT)
+    pen.setWidthF(1.3)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawArc(int(px * 0.28), 1, int(px * 0.44), int(px * 0.5), 0, 180 * 16)
+    p.setBrush(QBrush(LOCK_TEXT))
+    p.drawRoundedRect(int(px * 0.18), int(px * 0.42), int(px * 0.64), int(px * 0.5), 1.5, 1.5)
+    p.end()
+    return QIcon(pm_)
 
 
 # ---------------------------------------------------------------------------------------------- configurations
@@ -24,6 +45,20 @@ class ConfigPanel(QWidget):
         self.busy = False
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
+        self.chip_row = QWidget()                  # "Driven by <sheet> > <table>" and the columns it drives, while a sheet drives the table (parts only: cfg_link.py)
+        crow = QHBoxLayout(self.chip_row)
+        crow.setContentsMargins(0, 0, 0, 0)
+        self.chip = QLabel()
+        self.chip.setStyleSheet("background:#e8f1fd; color:#14529f; padding:1px 9px; border-radius:9px;")
+        self.chip.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.chip_more = QLabel()
+        self.chip_more.setStyleSheet("color:#7b8494;")
+        self.chip_more.setWordWrap(True)
+        crow.addWidget(self.chip)
+        crow.addWidget(self.chip_more, 1)
+        self.chip_row.setVisible(False)
+        self.chip.setVisible(False)
+        lay.addWidget(self.chip_row)
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
         self.tree.setMaximumHeight(150)
@@ -88,14 +123,23 @@ class ConfigPanel(QWidget):
         self.busy = True
         m.cfg_capture()
         c = m.cfg
+        drift = getattr(m, "driven_drift", None) or []
+        if drift and c.get("src"):
+            self.owner.say(f"{', '.join(drift)} {'was' if len(drift) == 1 else 'were'} changed here, though the sheet table '{c['src'].get('section') or 'sheet'}' drives "
+                           f"{'it' if len(drift) == 1 else 'them'}: the sheet sets {'it' if len(drift) == 1 else 'them'} back at its next refresh.")
         self.tree.clear()
         root = QTreeWidgetItem(self.tree, [self.title()])
         root.setExpanded(True)
         gone = asm_cfg_follow.gone_rows(c) if self.noun == "assembly" else {}
+        src, dkeys, dnames = self.driven(c)
+        self.show_chip(src, dkeys, m)
         for n in c["names"]:
             act = n == c["active"]
             it = QTreeWidgetItem(root, [("✔  " if act else "      ") + f"{n} [{self.owner.title().rsplit('.', 1)[0]}]" + ("  (no longer in the part)" if n in gone else "")])
             it.setData(0, Qt.ItemDataRole.UserRole, n)
+            if n in dnames:
+                it.setIcon(0, lock_icon())
+                it.setToolTip(0, self.lock_tip(src, f"The configuration {n} comes from the sheet table"))
             if act:
                 f = it.font(0)
                 f.setBold(True)
@@ -106,9 +150,19 @@ class ConfigPanel(QWidget):
         t.setRowCount(len(c["names"]))
         t.setColumnCount(1 + len(cols))
         t.setHorizontalHeaderLabels(["Configuration"] + [m.cfg_label(k) for k in cols])
+        for j, k in enumerate(cols):
+            if k in dkeys:
+                hi = QTableWidgetItem(m.cfg_label(k))
+                hi.setIcon(lock_icon())
+                hi.setToolTip(self.lock_tip(src, f"{m.cfg_label(k)} is driven by the sheet table"))
+                t.setHorizontalHeaderItem(1 + j, hi)
         for r, n in enumerate(c["names"]):
             it = QTableWidgetItem(n)
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            if n in dnames:
+                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)           # (it can still be ticked: which configuration is active is the part's own choice)
+                it.setIcon(lock_icon())
+                it.setToolTip(self.lock_tip(src, f"The configuration {n} comes from the sheet table"))
             it.setCheckState(Qt.CheckState.Checked if n == c["active"] else Qt.CheckState.Unchecked)
             if n == c["active"]:
                 f = it.font()
@@ -123,9 +177,57 @@ class ConfigPanel(QWidget):
             t.setItem(r, 0, it)
             for j, k in enumerate(cols):
                 self.fill_cell(r, 1 + j, n, k, c["cells"].get(n, {}).get(k))
+                if k in dkeys:
+                    self.lock_cell(r, 1 + j, self.lock_tip(src, f"{m.cfg_label(k)} is driven by the sheet table"))
         self.hint.setText("Tick a box to activate a configuration (one is always active); double-click a name to rename it. Edit the cells to change a configuration; "
                           f"the table is the only place its values are stored.  Add Column puts {self.noun} items in the table.")
         self.busy = False
+
+    # ----- a table that a sheet drives (cfg_link.py): what is the sheet's is shown, and cannot be edited here
+    @staticmethod
+    def driven(c):
+        """(source, {driven column keys}, {driven configuration names}); (None, set(), set()) when nothing drives the table."""
+        src = c.get("src") if isinstance(c, dict) else None
+        if not src:
+            return None, set(), set()
+        import cfg_ids
+        ids = set(src.get("ids") or ())
+        names = {n for n in c["names"] if cfg_ids.id_of(c, n) in ids}
+        return src, set(src.get("keys") or ()), names
+
+    @staticmethod
+    def source_text(src):
+        block, section = src.get("block"), src.get("section") or "the sheet"
+        return f"{block} > {section}" if block else section
+
+    def lock_tip(self, src, what):
+        return f"{what} '{src.get('section') or 'sheet'}': change it there"
+
+    def show_chip(self, src, dkeys, m):
+        if not src:
+            self.chip_row.setVisible(False)
+            self.chip.setVisible(False)
+            return
+        labels = [m.cfg_label(k) for k in src.get("keys") or () if k in m.cfg["cols"]]
+        self.chip.setText(f"Driven by {self.source_text(src)}")
+        self.chip_more.setText(f"{', '.join(labels)}: change them in the sheet" if labels else "")
+        self.chip_row.setVisible(True)
+        self.chip.setVisible(True)
+
+    def lock_cell(self, r, col, tip):
+        t = self.table
+        it = t.item(r, col)
+        if it is not None:
+            it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            if it.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)      # (a yes / no that the sheet drives: shown, not clickable)
+            it.setForeground(QBrush(LOCK_TEXT))
+            it.setBackground(QBrush(LOCK_FILL))
+            it.setToolTip(tip)
+        w = t.cellWidget(r, col)
+        if w is not None:
+            w.setEnabled(False)
+            w.setToolTip(tip)
 
     def fill_cell(self, r, col, name, key, val):
         t = self.table
@@ -225,7 +327,13 @@ class ConfigPanel(QWidget):
         if self.busy:
             return
         self.owner.snapshot()
-        self.m.cfg_set_cell(name, key, val)
+        try:
+            self.m.cfg_set_cell(name, key, val)
+        except Exception as ex:                      # a column or configuration that a sheet drives
+            self.owner.undo_pop()
+            self.owner.say(str(ex))
+            QTimer.singleShot(0, self.refresh)
+            return
         self.owner.config_changed()
 
     # ----- commands -----------------------------------------------------------------------
@@ -361,7 +469,12 @@ class ConfigPanel(QWidget):
             self.owner.say("Click a cell in the column to remove first.")
             return
         self.owner.snapshot()
-        self.m.cfg_del_col(cols[col - 1])
+        try:
+            self.m.cfg_del_col(cols[col - 1])
+        except Exception as ex:
+            self.owner.undo_pop()
+            self.owner.say(str(ex))
+            return
         self.owner.config_changed()
 
 

@@ -18,6 +18,10 @@ A section is a block of cells under one defined name  PartTable_<name>  (so a Pa
     read_section(wb, name)         the section as the sheet holds it now (cfg_link.apply takes it); None when there is none
     find_sections(wb)              {defined name: Block}
     set_ids(wb, name, {config: id})  write the ids a part made for the new rows into the Id column
+    section_at(wb, sheet, r, c)    the Block of the table that holds a cell, or None
+    delete_section(wb, name)       the table leaves the sheet (one undo step)
+    problems(wb, names)            [(sheet, row, column, why)] of every value that its column's declaration refuses
+    guide_words(guide)             (label, what it takes, problem) in words, for the strip under the ribbon
     guide_at(wb, sheet, r, c)      what a person typing in this cell needs to be told: label, unit, range, choices, hint, and what is wrong with the value now (None outside a table)
 
 Values only: a cell that holds a formula gives its VALUE to the part; the formula stays in the sheet.
@@ -397,8 +401,94 @@ def set_ids(wb, name, ids):
     return n
 
 
+def section_at(wb, sheet, r, c):
+    """The Block of the part table that holds the cell, or None."""
+    for b in find_sections(wb).values():
+        if b.has(sheet, r, c):
+            return b
+    return None
+
+
+def delete_section(wb, name, label="Delete part table"):
+    """The table section called `name` (its defined name, its title, or the name of the part table) leaves the sheet: its cells, their styles and its defined name.  One undo step.
+    -> True when there was such a table."""
+    b = _find(wb, name)
+    if b is None:
+        return False
+    wb.begin_group(label)
+    try:
+        wb.clear(b.sheet, b.rect(), styles=True)
+        for k, _v, scope in _names(wb):
+            if k == b.defined:
+                wb.delete_name(k, scope)
+    finally:
+        wb.end_group()
+    return True
+
+
 # ---------------------------------------------------------------------------------------------------------------------------- the guide for the person typing
-def guide_at(wb, sheet, r, c):
+def _problem(col, v, names=None):
+    """What is wrong with the typed value v in the column `col` of a section ('' when nothing is).  names: what an equation may use (the part's); None = only its make-up is checked."""
+    if v is None:
+        return ""
+    kind = col.get("kind") or "number"
+    decl = dict(col, kind=kind, expr=kind == "number" and str(col.get("key", "")).partition(":")[0] in ("g", "d", "f"))
+    ok, why, _clean = cfg_link.check_value(decl, v, None, names)
+    return "" if ok else why
+
+
+def guide_words(g):
+    """(label, what it takes, problem) in words, for a guide_at result: ('Span', '(mm), 1000 to 5000 - Overall length', '6000 is above the largest allowed value (5000)')."""
+    if g.get("where") != "value":
+        return "", g.get("hint") or "", g.get("problem") or ""
+    bits = []
+    kind = g.get("kind") or "number"
+    lo, hi = g.get("lo"), g.get("hi")
+    if kind == "whole":
+        bits.append("whole number")
+    elif kind == "yesno":
+        bits.append("yes or no")
+    elif kind == "text":
+        bits.append("text")
+    elif kind == "choice":
+        bits.append("one of " + ", ".join(str(c) for c in g.get("choices") or []))
+    if kind in ("number", "whole"):
+        if lo is not None and hi is not None:
+            bits.append(f"{lo:g} to {hi:g}")
+        elif lo is not None:
+            bits.append(f"at least {lo:g}")
+        elif hi is not None:
+            bits.append(f"at most {hi:g}")
+    unit = g.get("unit")
+    rest = (f"({unit})" if unit else "") + ((", " if unit and bits else "") + ", ".join(bits) if bits else "")
+    if g.get("hint"):
+        rest += (" - " if rest else "") + str(g["hint"])
+    return g.get("label") or g.get("key") or "", rest.strip(), g.get("problem") or ""
+
+
+def problems(wb, names=None):
+    """[(sheet, row, column, why)] of every value in every part table that its column's declaration refuses (what the part would refuse at its next refresh)."""
+    out = []
+    for dn, b in find_sections(wb).items():
+        lay = _layout(wb, b)
+        if lay is None:
+            continue
+        head, first = lay
+        cols = _columns(wb, b, head)[0]
+        sec = read_section(wb, dn)
+        by_key = {x["key"]: x for x in (sec or {}).get("cols", [])}
+        for r in range(first, b.r2 + 1):
+            for c, key in cols:
+                col = by_key.get(key)
+                if col is None:
+                    continue
+                why = _problem(col, _typed(wb, b.sheet, r, c), names)
+                if why:
+                    out.append((b.sheet, r, c, why))
+    return out
+
+
+def guide_at(wb, sheet, r, c, names=None):
     """What a person typing in the cell (sheet, r, c) needs to be told, or None when the cell is in no table (or on its title / declaration rows).
     {"where": "value" | "name" | "id", "label", "key", "config", "kind", "unit", "lo", "hi", "choices", "hint", "problem"}  problem = "" when the value is fine (or empty)."""
     for b in find_sections(wb).values():
@@ -421,11 +511,7 @@ def guide_at(wb, sheet, r, c):
         d = {k: col.get(k) for k in ("label", "key", "kind", "unit", "lo", "hi", "choices", "hint")}
         d.update(where="value", config=_text(wb, sheet, r, b.c1 + 1))
         v = _typed(wb, sheet, r, c)
-        d["problem"] = ""
-        if v is not None:
-            decl = dict(col, kind=col.get("kind") or "number", expr=(col.get("kind") or "number") == "number" and str(col.get("key", "")).partition(":")[0] in ("g", "d", "f"))
-            ok, why, _clean = cfg_link.check_value(decl, v)
-            d["problem"] = "" if ok else why
+        d["problem"] = _problem(col, v, names)
         return d
     return None
 

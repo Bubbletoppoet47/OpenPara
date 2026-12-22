@@ -177,6 +177,24 @@ class PartAdapter(DocAdapter):
     def live_text(self, w):
         return w.doc.to_json()
 
+    def head_key(self, node):
+        return "geometry"                                    # the first cell is the Sheets table: a double-click on the name opens the part
+
+    def open_cell(self, tab, node, key):
+        """The geometry cell opens the part; the Sheets table cell opens the Sheets block that is wired into it (its window, with the table)."""
+        if key != "table":
+            return super().open_cell(tab, node, key)
+        import wb_partsheet
+        srcs = wb_partsheet.sheets_blocks(tab, node)
+        if not srcs:
+            tab.say(f"{node.label} {node.title}: no Sheets block is wired into its Sheets table cell. Wire the Sheets cell of a Sheets block into it; double-click it then to open that sheet.")
+            return None
+        n = srcs[0]
+        if len(srcs) > 1:
+            tab.say(f"{node.label} {node.title}: {len(srcs)} sheets are wired into its Sheets table cell; opening {n.title}.")
+        a = nodes.adapter_for("sheets")
+        return tab.open_cell(n.id, (a.first_cell if a is not None else "") or "document")
+
     def refresh(self, tab, node, key):
         """The Sheets table cell: the part takes the table section of the wired sheet (wb_partsheet.py)."""
         if key != "table":

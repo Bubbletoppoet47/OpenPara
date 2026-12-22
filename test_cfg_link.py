@@ -225,17 +225,52 @@ row(sec, "Default")["values"][K["W"]] = ""
 before = d.cfg["cells"]["Tall"][K["H"]]
 rep = cl.apply(d, sec)
 ok(d.cfg["cells"]["Tall"][K["H"]] == before and rep.blank >= 2, "a blank cell leaves the part's value alone")
-# units
+# units: a column in another length or angle unit is converted to what the part works in (mm, degrees)
 d, K = make_part()
 sec = cl.make_section(d)
-col(sec, K["H"])["unit"] = "in"
+col(sec, K["H"]).update(unit="in", lo=0.2, hi=4.0)
 col(sec, K["A"])["unit"] = "°"
 col(sec, K["W"])["unit"] = ""
 row(sec, "Default")["values"][K["H"]] = 1.0
 row(sec, "Default")["values"][K["A"]] = 45.0
 rep = cl.apply(d, sec)
-ok([k for k, _w in rep.skipped_cols] == [K["H"]] and "not supported yet" in rep.skipped_cols[0][1], "a column in a unit the part does not work in (inches) is skipped, with the reason")
-ok(float(d.cfg["cells"]["Default"][K["H"]]) == 10.0 and float(d.cfg["cells"]["Default"][K["A"]]) == 45.0, "(its values are not taken; a degree sign, and a blank unit, are fine)")
+ok(not rep.skipped_cols and float(d.cfg["cells"]["Default"][K["H"]]) == 25.4, "a column in inches is taken in mm (1 in = 25.4 mm)")
+ok(float(d.cfg["cells"]["Default"][K["A"]]) == 45.0 and float(d.cfg["cells"]["Default"][K["W"]]) == 40.0, "(a degree sign, and a blank unit, are the part's own unit: nothing is converted)")
+ok(any("converted from in to mm" in n for n in rep.notes), "the report says what was converted")
+ok(d.cfg["decl"][K["H"]]["unit"] == "mm" and abs(d.cfg["decl"][K["H"]]["lo"] - 5.08) < 1e-9 and abs(d.cfg["decl"][K["H"]]["hi"] - 101.6) < 1e-9, "the part keeps the declaration in its own unit, limits converted")
+row(sec, "Default")["values"][K["H"]] = 5.0
+rep = cl.apply(d, sec)
+ok(float(d.cfg["cells"]["Default"][K["H"]]) == 25.4 and any(k == K["H"] and "largest allowed" in w and "(4)" in w for _n, k, _v, w in rep.refused),
+   "the limits are in the sheet's unit: 5 in is above the 4 in limit, refused, and the value stays")
+d, K = make_part()
+sec = cl.make_section(d)
+col(sec, K["H"])["unit"] = "ft"
+col(sec, K["W"])["unit"] = "cm"
+col(sec, K["A"])["unit"] = "rad"
+row(sec, "Default")["values"][K["H"]] = 2.0
+row(sec, "Default")["values"][K["W"]] = 12.5
+row(sec, "Default")["values"][K["A"]] = 3.141592653589793
+rep = cl.apply(d, sec)
+ok(float(d.cfg["cells"]["Default"][K["H"]]) == 609.6 and float(d.cfg["cells"]["Default"][K["W"]]) == 125.0 and abs(float(d.cfg["cells"]["Default"][K["A"]]) - 180.0) < 1e-9,
+   "feet, centimetres and radians are converted (2 ft = 609.6 mm, 12.5 cm = 125 mm, pi rad = 180 deg)")
+d, K = make_part()
+sec = cl.make_section(d)
+col(sec, K["H"])["unit"] = "m"
+row(sec, "Default")["values"][K["H"]] = "H/2"
+rep = cl.apply(d, sec)
+ok(d.cfg["cells"]["Default"][K["H"]] == "10" and any("cannot be converted" in w for _n, _k, _v, w in rep.refused), "an equation cannot be converted from another unit: refused with the reason")
+d, K = make_part()
+sec = cl.make_section(d)
+col(sec, K["H"])["unit"] = "kg"
+col(sec, K["A"])["unit"] = "in"
+row(sec, "Default")["values"][K["H"]] = 1.0
+row(sec, "Default")["values"][K["A"]] = 1.0
+rep = cl.apply(d, sec)
+ok(sorted(k for k, _w in rep.skipped_cols) == sorted([K["H"], K["A"]]) and all("does not fit" in w for _k, w in rep.skipped_cols),
+   "a unit that does not fit the column (kg for a length, inches for an angle) is skipped, with the reason")
+ok(float(d.cfg["cells"]["Default"][K["H"]]) == 10.0, "(its values are not taken)")
+ok(cl.unit_factor("", "mm") == (1.0, "") and cl.unit_factor("Inches", "mm")[0] == 25.4 and cl.unit_factor("m", "deg")[0] is None and cl.unit_factor("in", "")[0] is None,
+   "unit_factor knows the words (case and plurals), and refuses a length unit for an angle or a count")
 # keys
 d, K = make_part()
 sec = cl.make_section(d)

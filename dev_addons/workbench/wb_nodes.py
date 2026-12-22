@@ -44,6 +44,10 @@ class Adapter:
         """The person opened a block that cannot be opened here: say why (a kind may offer more than words, for example to install what is missing)."""
         tab.say(why)
 
+    def head_key(self, node):
+        """The cell a double-click on the block's name or top row opens: the first cell of the block (a kind whose first cell takes a wire from another block, a Part's Sheets table, says its own)."""
+        return node.spec.cells[0].key
+
     # ---- the node and its editor
     def created(self, tab, node):
         """A node of this kind was just added in the schematic."""

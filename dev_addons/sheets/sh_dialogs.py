@@ -5,6 +5,7 @@ sh_dialogs.py - the windows of Sheets:
     StandardsBrowser     the standards as a tree (standard > connections > screws / bolts / welds > equation) with a search box and a detail pane
     ColorButton, RowTable    small parts the chart panel (sh_panel.py) uses: a colour button, an editable table with Add / Remove
     StudyImportDialog    pick a finished parametric study to bring in as a block of cells
+    PartTableDialog, PartItemsDialog   Data > Part table: which Part block and what to call the table; which items of the part to add as columns
     FormatDialog, PasteSpecialDialog, NamesDialog
 
 The windows that need to read cells (the arguments and chart windows) stay open next to the grid, so a range can be picked by selecting it there.
@@ -739,6 +740,107 @@ class StudyImportDialog(QDialog):
 
     def result_choice(self):
         return self.project.currentData(), self.study.currentData() or "", self.new_sheet.isChecked()
+
+
+class PartTableDialog(QDialog):
+    """Data > Part table > From part: which of the wired Part blocks, and the name of the table.  `result_choice()` = (block id, name)."""
+
+    def __init__(self, parts, default_name, parent=None, chosen=None):
+        super().__init__(parent)
+        self.setWindowTitle("Table from a part")
+        self.setMinimumWidth(420)
+        lay = QVBoxLayout(self)
+        lay.addWidget(muted("Writes the configurations of a Part block into this sheet as a table: one row each, the declaration of every column above them. "
+                            "The part takes its values from the table when it is refreshed."))
+        form = QFormLayout()
+        self.part = QComboBox()
+        for pid, title in parts:
+            self.part.addItem(title, pid)
+        form.addRow("Part", self.part)
+        self.name = QLineEdit(default_name)
+        form.addRow("Table name", self.name)
+        lay.addLayout(form)
+        self.msg = muted("")
+        lay.addWidget(self.msg)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ui_kit.primary(bb.button(QDialogButtonBox.StandardButton.Ok))
+        bb.accepted.connect(self.ok)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        if chosen:
+            i = self.part.findData(chosen)
+            if i >= 0:
+                self.part.setCurrentIndex(i)
+
+    def ok(self):
+        if not self.name.text().strip():
+            self.msg.setText("Give the table a name.")
+            return
+        self.accept()
+
+    def result_choice(self):
+        return self.part.currentData(), self.name.text().strip()
+
+
+class PartItemsDialog(QDialog):
+    """Data > Part table > Add item: the items of a part (globals, dimensions, feature values, suppress switches) that are not columns of the table yet, with a search box.
+    `result_keys()` = the keys that are ticked."""
+
+    def __init__(self, items, title="Add items to the table", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumSize(420, 420)
+        lay = QVBoxLayout(self)
+        lay.addWidget(muted("Tick what the sheet should drive: each becomes a column with its declaration (type, unit, limits, hint) above the values."))
+        self.find = QLineEdit()
+        self.find.setPlaceholderText("Search")
+        lay.addWidget(self.find)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        groups = {}
+        for key, label, group in items:
+            g = groups.get(group)
+            if g is None:
+                g = QTreeWidgetItem(self.tree, [group])
+                g.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                g.setExpanded(True)
+                groups[group] = g
+            it = QTreeWidgetItem(g, [label.replace("@", " in ")])
+            it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(0, Qt.CheckState.Unchecked)
+            it.setData(0, Qt.ItemDataRole.UserRole, key)
+        lay.addWidget(self.tree, 1)
+        self.msg = muted("" if items else "Everything the part has is in the table already.")
+        lay.addWidget(self.msg)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ui_kit.primary(bb.button(QDialogButtonBox.StandardButton.Ok))
+        bb.accepted.connect(self.ok)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.find.textChanged.connect(self.filter)
+
+    def leaves(self):
+        for i in range(self.tree.topLevelItemCount()):
+            g = self.tree.topLevelItem(i)
+            for j in range(g.childCount()):
+                yield g, g.child(j)
+
+    def filter(self, text):
+        t = text.strip().casefold()
+        for g, it in self.leaves():
+            it.setHidden(bool(t) and t not in it.text(0).casefold())
+        for i in range(self.tree.topLevelItemCount()):
+            g = self.tree.topLevelItem(i)
+            g.setHidden(all(g.child(j).isHidden() for j in range(g.childCount())))
+
+    def result_keys(self):
+        return [it.data(0, Qt.ItemDataRole.UserRole) for _g, it in self.leaves() if it.checkState(0) == Qt.CheckState.Checked]
+
+    def ok(self):
+        if not self.result_keys():
+            self.msg.setText("Tick at least one item.")
+            return
+        self.accept()
 
 
 # ------------------------------------------------------------------------------------------------------------------ small ones

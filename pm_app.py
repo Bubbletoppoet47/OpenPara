@@ -1873,10 +1873,21 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
         t = self.gtab
         t.setRowCount(len(self.doc.params))
         t.setHorizontalHeaderLabels(["Name", f"Equation ({unitctl.length_unit()})", "Value", "Type"])
+        src = self.doc.cfg.get("src")
+        driven = {k for k in self.doc.params if src and f"g:{k}" in (src.get("keys") or ())}      # globals a sheet drives (cfg_link.py): shown, not edited here
         for r, (k, e) in enumerate(self.doc.params.items()):
             kind = self.doc.param_kinds.get(k, "length")
             t.setItem(r, 0, QTableWidgetItem(k))
             t.setItem(r, 1, QTableWidgetItem(unitctl.expr_to_display(str(e), kind)))
+            if k in driven:
+                tip = f"{k} is driven by the sheet table '{src.get('section') or 'sheet'}': change it there"
+                for col in (0, 1):
+                    it = t.item(r, col)
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    it.setForeground(QBrush(config_panels.LOCK_TEXT))
+                    it.setBackground(QBrush(config_panels.LOCK_FILL))
+                    it.setToolTip(tip)
+                t.item(r, 0).setIcon(config_panels.lock_icon())
             val = self.doc.values.get(k)
             if val is not None and kind == "length":
                 val = unitctl.to_disp(val)
@@ -1888,6 +1899,8 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             cb.setCurrentText(kind)
             cb.setToolTip("length: shown in the program's unit (File > Units).  number / angle: never converted (a count, a ratio, degrees)")
             cb.currentTextChanged.connect(lambda txt, k=k: self.global_kind(k, txt))
+            if k in driven:
+                cb.setEnabled(False)
             t.setCellWidget(r, 3, cb)
         self.busy = False
 
@@ -1948,8 +1961,13 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
     def global_del(self):
         r = self.gtab.currentRow()
         if r >= 0 and self.gtab.item(r, 0):
+            name = self.gtab.item(r, 0).text()
+            src = self.doc.cfg.get("src")
+            if src and f"g:{name}" in (src.get("keys") or ()):
+                self.say(f"{name} is driven by the sheet table '{src.get('section') or 'sheet'}': change it there")
+                return
             self.snapshot()
-            self.doc.params.pop(self.gtab.item(r, 0).text(), None)
+            self.doc.params.pop(name, None)
             self.update_all(keep_props=True)
 
     # ------------------------------------------------------------------ rebuild + draw

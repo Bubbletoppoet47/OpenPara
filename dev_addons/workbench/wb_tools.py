@@ -683,6 +683,9 @@ class SheetsAdapter(FileToolAdapter):
         w = super().open_cell(tab, node, key)
         if w is not None and hasattr(w, "attach_study_source"):
             w.attach_study_source(StudySource(tab, node))
+        if w is not None and hasattr(w, "attach_part_source"):                     # Data > Part table: the Part blocks this sheet is wired into
+            import wb_partsheet
+            w.attach_part_source(wb_partsheet.PartSource(tab, node))
         return w
 
     def refresh(self, tab, node, key):

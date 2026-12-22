@@ -613,9 +613,9 @@ class WorkbenchTab(QWidget):
         if n.spec is None:
             self.say(f"'{n.title}' is of a kind this program does not know ({n.kind}); it is kept in the file but cannot be opened here.")
             return None
-        if key not in [c.key for c in n.spec.cells]:
-            key = n.spec.cells[0].key if key in ("name", "head") else key
         a = nodes.adapter_for(n.kind)
+        if key not in [c.key for c in n.spec.cells]:
+            key = (a.head_key(n) if a is not None else n.spec.cells[0].key) if key in ("name", "head") else key
         if a is None:
             self.say(f"'{n.title}': this kind is not wired into the workbench yet.")
             return None

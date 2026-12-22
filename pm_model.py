@@ -67,6 +67,7 @@ class _Both:
 
 class Document:
     def __init__(self):
+        self.driven_drift = []               # labels of the sheet-driven values that were edited in the part at the last cfg_capture (the sheet sets them back at its next refresh)
         self.scale_set = False               # True once the first dimension of the part has set the scale of its sketches (never goes back)
         self.dimvals = {}                    # values of the dimensions the user gave a name, for formulas (filled by rebuild)
         self.params = {}
@@ -1827,10 +1828,15 @@ class Document:
         """Copy the document's current values into the row of the active configuration."""
         c = self.cfg
         row = c["cells"].setdefault(c["active"], {})
+        src = c.get("src")
+        drift = []
         for key in c["cols"]:
             v = self.cfg_read(key)
             if v is not None:
+                if src and key in (src.get("keys") or ()) and key in row and not getattr(self, "_link_writing", False) and not _same_value(v, row[key]):
+                    drift.append(self.cfg_label(key))               # edited here, in the part, though a sheet drives it: the sheet sets it back at the next refresh
                 row[key] = v
+        self.driven_drift = drift
         c.setdefault("offs", {})[c["active"]] = self.label_offsets()
 
     def cfg_snapshot(self):
@@ -1978,6 +1984,13 @@ class Document:
                 key = f"f:{f['id']}:{fl}"
                 out.append((key, f"{lab}@{f['name']}", self.cfg_read(key)))
         return out
+
+
+def _same_value(a, b):
+    try:
+        return abs(float(a) - float(b)) <= 1e-12 * max(1.0, abs(float(a)), abs(float(b)))
+    except (TypeError, ValueError):
+        return a == b
 
 
 def _is_number(x):

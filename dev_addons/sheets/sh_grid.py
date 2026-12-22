@@ -258,6 +258,7 @@ class Grid(QAbstractScrollArea):
         self.nr, self.nc = 120, 40
         self.views = {}                       # sheet name -> (r, c, er, ec, x0, y0)
         self.copied = None                    # (sheet, [rects], cut) shown with a dashed border
+        self.marks = {}                       # {(sheet, row, column): why}: cells a part table's declaration refuses, drawn with a red outline (the Sheets tab keeps it up to date)
         self.edit = None                      # {"sheet", "r", "c"} while a cell is being edited
         self.flash = {}                        # {sheet name: [rectangles]} that Claude changed a moment ago: shaded for a few seconds (sh_gate.py)
         self.frames = {}
@@ -660,6 +661,12 @@ class Grid(QAbstractScrollArea):
             if sh == sheet and r_first <= r <= r_last and c_first <= c <= c_last and msgs:
                 rc = self.cell_rect(r, c)
                 p.drawPolygon(QPolygonF([QPointF(rc.right() - 8, rc.top()), QPointF(rc.right(), rc.top()), QPointF(rc.right(), rc.top() + 8)]))
+        if self.marks:                                                  # values a part table's column refuses (the part would refuse them at its next refresh)
+            p.setBrush(QBrush(QColor(176, 0, 32, 26)))
+            p.setPen(QPen(ERR_INK, 1.4))
+            for (sh, r, c) in self.marks:
+                if sh == sheet and r_first <= r <= r_last and c_first <= c <= c_last:
+                    p.drawRect(self.cell_rect(r, c).adjusted(1, 1, -2, -2))
         p.setClipping(False)
         self._paint_headers(p, r_first, r_last, c_first, c_last, sr1, sc1, sr2, sc2)
 

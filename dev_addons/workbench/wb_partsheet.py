@@ -11,6 +11,10 @@ and the Sheets ribbon (later) call it.
     choose(part_node, name)            which section the part pulls
     relink_part(tab, node, adapter)    the wire was removed: the part owns its table again, with the last values
     sections_of(tab, sheets_node)      {name: section} of the part tables in a Sheets block
+    PartSource(tab, sheets_node)       what the Sheets window of the block knows about the Part blocks it is wired into (the ribbon group Data > Part table)
+
+    A part or a Sheets block that is OPEN in its tab is worked on in its window: the part takes the table as one undo step of the part window, the table is written into the open
+    workbook as one undo step of the sheet.  Nothing has to be closed first.
 """
 import contextlib
 import copy
@@ -91,13 +95,51 @@ def sections_of(tab, n):
     except ImportError:
         return {}
     out = {}
+
+    def read(wb):
+        for dn in pl.find_sections(wb):
+            sec = pl.read_section(wb, dn)
+            if sec:
+                out[sec["name"]] = sec
+    live = _live_workbook(tab, n)
+    if live is not None:
+        read(live)                                                    # the window of the block is open: what is in it now
+        return out
     with _book(tab, n) as bk:
         if bk is not None:
-            for dn in pl.find_sections(bk.wb):
-                sec = pl.read_section(bk.wb, dn)
-                if sec:
-                    out[sec["name"]] = sec
+            read(bk.wb)
     return out
+
+
+def _live_workbook(tab, n):
+    """The workbook in the open Sheets window of the block, or None when the block is not open."""
+    w = tab.editor_of(n.id)
+    return getattr(w, "wb", None) if w is not None else None
+
+
+def part_doc(tab, node):
+    """The Document of a Part block: the open window's own, or one made from the block's data (None when the block is empty)."""
+    w = tab.editor_of(node.id)
+    if w is not None and getattr(w, "doc", None) is not None:
+        return w.doc
+    obj = node.data.get("doc")
+    if obj is None:
+        return None
+    import pm_model as pm
+    return pm.Document.from_json(json.dumps(obj))
+
+
+def _write_ids(tab, n, name, ids):
+    """The ids the part made for new configurations go into the sheet's Id column (in the open window when the block is open)."""
+    _cl, _sb, pl = _modules()
+    live = _live_workbook(tab, n)
+    if live is not None:
+        return pl.set_ids(live, name, ids)
+    with _book(tab, n) as bk:
+        if bk is not None and pl.set_ids(bk.wb, name, ids):
+            _store(tab, n, bk)
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the Part's Sheets table cell
@@ -110,11 +152,9 @@ def pull(tab, node, adapter):
         cfg_link, _sb, pl = _modules()
     except ImportError:
         return "The Sheets add-on is not available here, so the part cannot take its table from the sheet."
-    if tab.editor_of(node.id) is not None:
-        return f"'{node.title}' is open in its tab: close it (its changes are kept), then refresh again."
+    w = tab.editor_of(node.id)
     tab.sync_editors(skip={node.id})
-    obj = node.data.get("doc")
-    if obj is None:
+    if w is None and node.data.get("doc") is None:
         return f"'{node.title}' has nothing in it yet."
     want = (node.data.get("table") or {}).get("section")
     found = []                                                         # [(sheets block, section)]
@@ -130,14 +170,33 @@ def pull(tab, node, adapter):
     if len(found) > 1:
         return "The wired sheets hold several part tables (" + ", ".join(sorted({s['name'] for _n, s in found})) + "): choose which one this part takes."
     n, sec = found[0]
+    if w is not None:                                                  # open in its tab: the table goes into the window, as one undo step of the part
+        ed = getattr(w, "ed", None)
+        if ed is not None and getattr(ed, "active", False):
+            return f"'{node.title}' is in the middle of a sketch: leave the sketch (Exit Sketch), then refresh again."
+        w.doc.cfg_capture()
+        before = copy.deepcopy(w.doc.cfg)
+        w.snapshot()
+        rep = cfg_link.apply(w.doc, sec, source={"block": n.title})
+        if rep.new_ids:
+            _write_ids(tab, n, sec["name"], rep.new_ids)
+        if not want:
+            choose(node, sec["name"])
+        if w.doc.cfg == before:
+            w.undo_pop()                                               # nothing changed: nothing to undo
+        else:
+            w.config_changed()
+            w.say(f"Table '{sec['name']}' from {n.title}: {rep.text()}")
+        if not rep.clean:
+            tab.note(f"{node.label} {node.title}: {rep.text()}")
+        return None
     import pm_model as pm
+    obj = node.data.get("doc")
     doc = pm.Document.from_json(json.dumps(obj))
     rep = cfg_link.apply(doc, sec, source={"block": n.title})
     new = json.loads(doc.to_json())
-    if rep.new_ids and tab.editor_of(n.id) is None:                    # the configurations the sheet made get their ids written into the sheet's Id column
-        with _book(tab, n) as bk:
-            if bk is not None and pl.set_ids(bk.wb, sec["name"], rep.new_ids):
-                _store(tab, n, bk)
+    if rep.new_ids:                                                    # the configurations the sheet made get their ids written into the sheet's Id column
+        _write_ids(tab, n, sec["name"], rep.new_ids)
     if not want:
         choose(node, sec["name"])
     if new != obj:
@@ -176,28 +235,108 @@ def relink_part(tab, node, adapter):
 # ---------------------------------------------------------------------------------------------------------------------------- the sheet filled from the part
 def populate(tab, sheets_node, part_node, name=None, merge=True, keys=None):
     """The table section of a part is written into a Sheets block from the part's own configurations (a new sheet, or a sheet that lost its table): the same configurations by stable id,
-    the same values, and the declaration of every column.  merge=True keeps what is typed in a table that is there already.  -> (ok, text of what was done or went wrong)."""
+    the same values, and the declaration of every column.  merge=True keeps what is typed in a table that is there already.  A block that is open is written in its window (one undo step
+    of the sheet).  -> (ok, text of what was done or went wrong)."""
     try:
         cfg_link, _sb, pl = _modules()
     except ImportError:
         return False, "The Sheets add-on is not available here."
     if sheets_node.kind != "sheets" or part_node.kind != "part":
         return False, "A part table goes from a Part block into a Sheets block."
-    if tab.editor_of(sheets_node.id) is not None:
-        return False, f"'{sheets_node.title}' is open in its tab: close it (its changes are kept), then fill it from the part."
     tab.sync_editors(skip={sheets_node.id})
-    obj = part_node.data.get("doc")
-    if obj is None:
+    doc = part_doc(tab, part_node)
+    if doc is None:
         return False, f"'{part_node.title}' has nothing in it yet."
     name = name or (part_node.data.get("table") or {}).get("section") or cfg_link.DEFAULT_NAME
-    import pm_model as pm
-    doc = pm.Document.from_json(json.dumps(obj))
     section = cfg_link.make_section(doc, name, keys)
     try:
-        with _book(tab, sheets_node, make=True) as bk:
-            blk = pl.write_section(bk.wb, section, merge=merge)
-            _store(tab, sheets_node, bk)
+        live = _live_workbook(tab, sheets_node)
+        if live is not None:
+            blk = pl.write_section(live, section, merge=merge)
+        else:
+            with _book(tab, sheets_node, make=True) as bk:
+                blk = pl.write_section(bk.wb, section, merge=merge)
+                _store(tab, sheets_node, bk)
     except pl.PlaceError as ex:
         return False, str(ex)
     choose(part_node, name)
     return True, f"Table '{name}' written in {sheets_node.title} ({blk.sheet}, {len(section['rows'])} configuration(s), {len(section['cols'])} column(s))."
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- the Sheets window: Data > Part table
+_GROUPS = {"g": "Globals", "d": "Sketch dimensions", "f": "Feature values", "s": "Suppress switches"}
+
+
+class PartSource:
+    """What the Sheets window of a block knows about the Part blocks its document cell is wired into (Sheets table cell of each).  The window writes into ITS OWN workbook (so one undo
+    step of the sheet); this only says which parts there are, what they hold, and which table each one takes."""
+
+    def __init__(self, tab, node):
+        self.tab, self.node = tab, node
+
+    def nodes(self):
+        prj = self.tab.project
+        out = []
+        for k in prj.outgoing(self.node.id, "document"):
+            n = prj.nodes.get(k.b)
+            if k.b_cell == CELL and n is not None and n.kind == "part" and n not in out:
+                out.append(n)
+        return out
+
+    def parts(self):
+        """[(block id, title)] of the Part blocks this sheet is wired into."""
+        return [(n.id, n.title) for n in self.nodes()]
+
+    def node_of(self, pid):
+        return next((n for n in self.nodes() if n.id == pid), None)
+
+    def names(self):
+        """The names an equation in a table may use: the globals, named dimensions and functions of every wired part."""
+        import cfg_link
+        out = set()
+        for n in self.nodes():
+            doc = part_doc(self.tab, n)
+            if doc is not None:
+                out |= cfg_link.known_names(doc)
+        return out
+
+    def nothing_wired(self):
+        return "No Part block is wired to this sheet. In the Workbench, wire this block's Sheets cell into the Sheets table cell of a Part block."
+
+    def chosen(self, pid):
+        n = self.node_of(pid)
+        return (n.data.get("table") or {}).get("section") if n is not None else None
+
+    def choose(self, pid, name):
+        n = self.node_of(pid)
+        if n is not None:
+            choose(n, name)
+
+    def part_for(self, name):
+        """The id of the part that takes the table called `name`; the only part when just one is wired; else None."""
+        ns = self.nodes()
+        for n in ns:
+            if name and str((n.data.get("table") or {}).get("section") or "").casefold() == str(name).casefold():
+                return n.id
+        return ns[0].id if len(ns) == 1 else None
+
+    def section(self, pid, name, keys=None):
+        """The section of the part as it is now (cfg_link.make_section), or None when the part is empty."""
+        n = self.node_of(pid)
+        doc = part_doc(self.tab, n) if n is not None else None
+        if doc is None:
+            return None
+        import cfg_link
+        return cfg_link.make_section(doc, name or cfg_link.DEFAULT_NAME, keys)
+
+    def candidates(self, pid, exclude=()):
+        """[(key, label, group)] of what the part could put in a table column and the table does not have yet."""
+        n = self.node_of(pid)
+        doc = part_doc(self.tab, n) if n is not None else None
+        if doc is None:
+            return []
+        out = []
+        for key, label, _v in doc.cfg_candidates():
+            if key not in exclude:
+                out.append((key, label, _GROUPS.get(key.split(":", 1)[0], "Other")))
+        return out

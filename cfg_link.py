@@ -35,7 +35,11 @@ VERSION = 1
 KINDS = ("number", "whole", "yesno", "choice", "text")
 DECL_FIELDS = ("label", "kind", "unit", "lo", "hi", "choices", "default", "hint", "expr")
 DEFAULT_NAME = "Configurations"
-_UNIT_WORDS = {"°": "deg", "degree": "deg", "degrees": "deg", "millimeter": "mm", "millimeters": "mm", "millimetre": "mm", "millimetres": "mm"}
+_UNIT_WORDS = {"°": "deg", "degree": "deg", "degrees": "deg", "millimeter": "mm", "millimeters": "mm", "millimetre": "mm", "millimetres": "mm",
+               "centimeter": "cm", "centimeters": "cm", "centimetre": "cm", "centimetres": "cm", "meter": "m", "meters": "m", "metre": "m", "metres": "m",
+               "inch": "in", "inches": "in", "\"": "in", "foot": "ft", "feet": "ft", "'": "ft", "micron": "um", "µm": "um", "μm": "um", "radian": "rad", "radians": "rad"}
+LENGTH_UNITS = {"mm": 1.0, "um": 0.001, "cm": 10.0, "m": 1000.0, "km": 1000000.0, "in": 25.4, "ft": 304.8}      # -> mm, what the part works in
+ANGLE_UNITS = {"deg": 1.0, "rad": 180.0 / math.pi, "grad": 0.9}                                                  # -> degrees
 _YES = ("yes", "true", "1", "y", "suppressed")
 _NO = ("no", "false", "0", "n", "")
 
@@ -48,6 +52,23 @@ class LinkError(Exception):
 def _unit_word(text):
     t = str(text or "").strip().lower()
     return _UNIT_WORDS.get(t, t)
+
+
+def unit_factor(sheet_unit, part_unit):
+    """-> (factor, why): the number that turns a value in the sheet's unit into the part's (mm for lengths, degrees for angles).  A blank unit means the part's own;
+    a unit that does not fit the column (kg for a length, inches for a count) gives (None, the reason)."""
+    u = _unit_word(sheet_unit)
+    if u in ("", part_unit):
+        return 1.0, ""
+    if part_unit == "mm" and u in LENGTH_UNITS:
+        return LENGTH_UNITS[u], ""
+    if part_unit == "deg" and u in ANGLE_UNITS:
+        return ANGLE_UNITS[u], ""
+    return None, f"unit '{sheet_unit}' does not fit this column: the part keeps it in {part_unit or 'plain numbers'}"
+
+
+def _scaled(v, factor):
+    return v if v is None or factor == 1.0 else float(f"{v * factor:.12g}")
 
 
 def default_decl(doc, key):
@@ -143,26 +164,27 @@ def known_names(doc):
     return names
 
 
-def equation_problem(doc, text):
+def equation_problem(doc, text, names=None):
     """None when the part can read the equation (numbers, + - * / ** %, brackets, the names and functions the part has), else why not.  It is not worked out: that needs the built part."""
     import pm_model
     try:
         tree = ast.parse(str(text).strip(), mode="eval")
     except SyntaxError as ex:
         return f"the equation cannot be read ({ex.msg})"
-    known = known_names(doc)
+    known = known_names(doc) if doc is not None else names              # (no part and no names: only what the equation is made of is checked)
     for node in ast.walk(tree):
         if not isinstance(node, _EQ_NODES) or (isinstance(node, ast.Constant) and (isinstance(node.value, bool) or not isinstance(node.value, (int, float)))):
             return "the equation cannot be worked out: only numbers, names, + - * / ** % and brackets and the part's functions can be used in it"
         if isinstance(node, ast.Call) and not (isinstance(node.func, ast.Name) and node.func.id in pm_model.FUNCS):
             return "the equation cannot be worked out: that is not a function of the part"
-        if isinstance(node, ast.Name) and node.id not in known:
+        if isinstance(node, ast.Name) and known is not None and node.id not in known:
             return f"the equation cannot be worked out: '{node.id}' is not a name the part knows"
     return None
 
 
-def check_value(decl, value, doc=None):
-    """-> (ok, reason, clean value).  A blank value is not checked (it says nothing)."""
+def check_value(decl, value, doc=None, names=None):
+    """-> (ok, reason, clean value).  A blank value is not checked (it says nothing).  An equation is checked against the part's names (`doc`), or against `names` when only those are known
+    (the sheet's own check); with neither, only what it is made of."""
     if isinstance(value, dict) and "err" in value:
         return False, f"the cell shows {value['err']}", None
     kind = decl.get("kind", "number")
@@ -189,10 +211,9 @@ def check_value(decl, value, doc=None):
     n = _number_of(value)
     if n is None:
         if kind == "number" and decl.get("expr") and isinstance(value, str) and value.strip():
-            if doc is not None:
-                why = equation_problem(doc, value)
-                if why:
-                    return False, why, None
+            why = equation_problem(doc, value, names)
+            if why:
+                return False, why, None
             return True, "", value.strip()
         return False, ("needs a whole number" if kind == "whole" else "needs a number"), None
     if not math.isfinite(n):
@@ -225,9 +246,13 @@ def make_section(doc, name=DEFAULT_NAME, keys=None):
         d["default"] = cur
         cols.append(d)
     rows = []
+    new_keys = {c["key"]: c["default"] for c in cols if c["key"] not in cfg["cols"] and c.get("default") is not None}
     for n in cfg["names"]:
         row = cfg["cells"].get(n, {})
-        rows.append({"id": ids[n], "name": n, "values": {k: copy.deepcopy(row[k]) for k in keys if k in row}})
+        vals = {k: copy.deepcopy(row[k]) for k in keys if k in row}
+        for k, v in new_keys.items():                                  # a column the table does not have yet starts with the part's own value in every row (what Add Column does)
+            vals.setdefault(k, copy.deepcopy(v))
+        rows.append({"id": ids[n], "name": n, "values": vals})
     return {"format": FORMAT, "version": VERSION, "name": name, "active": ids[cfg["active"]], "cols": cols, "rows": rows}
 
 
@@ -364,25 +389,33 @@ def _apply(doc, section, drop_missing, source, rep):
         if doc.cfg_read(key) is None and key not in cfg["cols"]:
             rep.skipped_cols.append((key, "the part has nothing by that key"))
             continue
-        if _unit_word(col.get("unit")) not in ("", part_unit):
-            rep.skipped_cols.append((key, f"unit '{col.get('unit')}' is not supported yet: the part works in {part_unit or 'plain numbers'}"))
+        factor, why = unit_factor(col.get("unit"), part_unit)
+        if factor is None:
+            rep.skipped_cols.append((key, why))
             continue
-        d["unit"] = part_unit
+        if factor != 1.0:
+            rep.notes.append(f"{d.get('label') or key}: converted from {col.get('unit')} to {part_unit}")
         if key not in cfg["cols"]:
             doc.cfg_add_col(key)
             rep.added_cols.append(key)
-        good.append((key, d))
+        good.append((key, d, factor, part_unit))
     # ---- 4. the values
     for r in rows:
-        for key, d in good:
+        for key, d, factor, part_unit in good:
             v = r["values"].get(key)
             if v is None or (isinstance(v, str) and not v.strip()):
                 rep.blank += 1
                 continue
-            ok, why, clean = check_value(d, v, doc)
+            ok, why, clean = check_value(d, v, doc if factor == 1.0 else None)       # (the limits are in the sheet's unit: checked before the value is converted)
             if not ok:
                 rep.refused.append((r["cur"], key, v, why))
                 continue
+            if factor != 1.0:
+                if isinstance(clean, str):
+                    rep.refused.append((r["cur"], key, v, f"an equation cannot be converted from {d.get('unit')} to {part_unit}: type a number, or write the equation in {part_unit}"))
+                    continue
+                if isinstance(clean, (int, float)) and not isinstance(clean, bool):
+                    clean = _scaled(float(clean), factor)
             if _same(cfg["cells"].get(r["cur"], {}).get(key), clean):
                 continue                                                   # the same value (an equation or "200" is not rewritten as 200.0)
             rep.changed += 1
@@ -399,10 +432,13 @@ def _apply(doc, section, drop_missing, source, rep):
         rep.kept_extra = extra
     # ---- 6. what the part keeps: the declarations, and whom it takes its values from
     store = cfg.setdefault("decl", {})
-    for key, d in good:
-        store[key] = {k: d[k] for k in DECL_FIELDS if k in d and k != "default"}
+    for key, d, factor, part_unit in good:
+        e = {k: d[k] for k in DECL_FIELDS if k in d and k != "default"}
+        e["unit"] = part_unit                                              # the part keeps its own unit: limits and all
+        e["lo"], e["hi"] = _scaled(e.get("lo"), factor), _scaled(e.get("hi"), factor)
+        store[key] = e
     ids = cfg_ids.ids_of(cfg)
-    cfg["src"] = dict({"owner": "sheet", "section": section.get("name") or DEFAULT_NAME, "keys": [k for k, _d in good],
+    cfg["src"] = dict({"owner": "sheet", "section": section.get("name") or DEFAULT_NAME, "keys": [g[0] for g in good],
                        "ids": [ids[r["cur"]] for r in rows if r["cur"] in ids]}, **(source or {}))
 
 
