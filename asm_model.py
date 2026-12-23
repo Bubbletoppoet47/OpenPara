@@ -694,10 +694,11 @@ class Assembly:
             d["parts"] = {k: v for k, v in self.parts.items() if k in used}
         return json.dumps(d, separators=(",", ":")) if compact else json.dumps(d, indent=1)
 
-    def embed_part(self, name, kind, obj, link=None):
+    def embed_part(self, name, kind, obj, link=None, extra=None):
         """Keeps a copy of a part (kind "part", obj = the part file's JSON as an object) or of an assembly (kind "assembly") inside this assembly; -> the path a component
         takes to use it.  The same content under the same name is stored once (two instances of one part stay instances of one part).  link: the id of the original this copy
-        FOLLOWS (asm_links.py); a linked copy is shared only with copies of the same link, and a plain copy never with a linked one."""
+        FOLLOWS (asm_links.py); a linked copy is shared only with copies of the same link, and a plain copy never with a linked one.  extra: more fields of the entry (the "file" of a copy that
+        follows a standalone file, wb_linked.py)."""
         for k, v in self.parts.items():
             if v.get("kind") == kind and v.get("name") == name and v.get("asm" if kind == "assembly" else "doc") == obj and v.get("link") == link:
                 return f"{EMBED}{k}/{name}{'.gpa' if kind == 'assembly' else '.gpd'}"
@@ -708,6 +709,8 @@ class Assembly:
         self.parts[k] = {"kind": kind, "name": name, ("asm" if kind == "assembly" else "doc"): obj}
         if link:
             self.parts[k]["link"] = link
+        if extra:
+            self.parts[k].update(extra)
         return f"{EMBED}{k}/{name}{'.gpa' if kind == 'assembly' else '.gpd'}"
 
     @classmethod

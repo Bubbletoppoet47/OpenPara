@@ -16,6 +16,7 @@ from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterP
 from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView
 
 import wb_icons as ic
+import wb_linked as wl
 import wb_project as wp
 import wb_route as wr
 
@@ -223,6 +224,17 @@ class SystemItem(QGraphicsItem):
         p.setFont(g)
         p.setPen(ic.INK)
         p.drawText(QRectF(chip.right() + 6, 0, BLOCK_W - chip.right() - 14, HEAD_H), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight), sp.group if sp else "")
+        tag = wl.badge_of(node)                                                                  # a part or assembly that follows a file, or is saved as a linked standalone
+        if tag:
+            tf = _font(10, True)
+            tw = QFontMetrics(tf).horizontalAdvance(tag) + 10.0
+            pill = QRectF(chip.right() + 6, 3, tw, 14)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(ic.ORANGE if tag == "link lost" else ic.PALE)
+            p.drawRoundedRect(pill, 7, 7)
+            p.setPen(QColor("#ffffff") if tag == "link lost" else ic.INK)
+            p.setFont(tf)
+            p.drawText(pill, int(Qt.AlignmentFlag.AlignCenter), tag)
         # the name of the system
         top = HEAD_H
         p.setPen(QColor("#5a6577"))

@@ -21,6 +21,7 @@ import diag
 import ui_kit
 import wb_canvas as cv
 import wb_icons as ic
+import wb_linked as wl
 import wb_nodes as nodes
 import wb_project as wp
 
@@ -30,6 +31,7 @@ STATUS_NAMES = {wp.OK: "up to date", wp.INCOMPLETE: "incomplete", wp.REFRESH: "r
 
 # ---------------------------------------------------------------------------------------------------------------------------- the look (Sheets: grey bars, navy ink)
 BAR_H = 40                                                  # the height of the header of the toolbox and of the bar above the schematic
+LINK_WATCH_MS = 2500                                 # how often the files that blocks follow are looked at while this tab is shown
 BAR_CSS = "background: #f0f0f0; border: 0; border-bottom: 1px solid #d3d8e2;"
 TOOLBOX_CSS = """
 QTreeWidget { background: #ffffff; border: 0; border-right: 1px solid #c9d0dc; color: #10204d; font-size: 13px; outline: 0; }
@@ -174,6 +176,14 @@ class WorkbenchTab(QWidget):
         self.refresh_block()
         self.view.dropped.connect(self.on_dropped)
         self.view.filesDropped.connect(lambda paths, pos: QTimer.singleShot(0, lambda: self.on_files_dropped(paths, pos)))      # (after the drop is over: a message may be shown)
+        self.link_sig = None                                 # what the files that blocks follow looked like when they were last looked at (wb_linked.watch_sig)
+        self.link_timer = QTimer(self)
+        self.link_timer.setInterval(LINK_WATCH_MS)
+        self.link_timer.timeout.connect(self.watch_links)
+        self.link_timer.start()
+        app = QApplication.instance()
+        if app is not None and hasattr(app, "applicationStateChanged"):
+            app.applicationStateChanged.connect(self.on_app_state)
         self.view.deleteAsked.connect(self.delete_selected)
         self.view.renameAsked.connect(self.rename_selected)
         self.scene.selectionChanged.connect(self.on_selection)
@@ -404,12 +414,33 @@ class WorkbenchTab(QWidget):
     def refresh_parts(self):
         """The program calls this when the tab is shown again: what was edited in the blocks' editors is read back."""
         self.sync_editors()
+        wl.check(self)                                      # the files that blocks follow may have changed while another tab was in front
+        self.link_sig = wl.watch_sig(self)
         self.update_header()
+
+    def watch_links(self):
+        """Every few seconds, while this tab is shown: when a file that a block follows changed (another project was saved), the blocks take it.  Cheap: only the files' times are looked at."""
+        if not self.isVisible() or self.busy_now:
+            return
+        try:
+            sig = wl.watch_sig(self)
+            if sig != self.link_sig:
+                self.link_sig = sig
+                wl.check(self)
+        except Exception:                                    # noqa: BLE001 - a look at the files must never get in the way (it is tried again at the next look)
+            self.link_sig = None
+
+    def on_app_state(self, state):
+        """The program came back to the front (a project was saved in another window): the followed files are looked at now."""
+        if state == Qt.ApplicationState.ApplicationActive and self.isVisible() and not self.busy_now:
+            self.link_sig = None
+            self.watch_links()
 
     def can_close(self):
         return not self.busy_now
 
     def shutdown(self):
+        self.link_timer.stop()
         self.drop_workspace()
 
     def drop_workspace(self):
@@ -437,11 +468,15 @@ class WorkbenchTab(QWidget):
         p = wp.Project.read(path)
         self.close_editors()
         self.set_project(p)
+        followed = wl.check(self, say=False)                # blocks that follow a file take what it holds now
+        self.link_sig = wl.watch_sig(self)
         moved = list(getattr(self.scene, "moved_apart", []) or [])
         note = ""
+        if followed:
+            note = " " + ", ".join(p.nodes[i].title for i in followed if i in p.nodes) + " followed their files and changed: the cells after them say refresh or update."
         if moved:
             letters = ", ".join(p.nodes[i].label for i in moved if i in p.nodes)
-            note = f" {len(moved)} system{'s' if len(moved) != 1 else ''} ({letters}) sat on or too close to another and {'were' if len(moved) != 1 else 'was'} moved apart; save to keep that."
+            note += f" {len(moved)} system{'s' if len(moved) != 1 else ''} ({letters}) sat on or too close to another and {'were' if len(moved) != 1 else 'was'} moved apart; save to keep that."
         self.say(f"Opened {path}: {len(p.nodes)} systems. Nothing was computed: cells that need it say so.{note}")
         return p
 
@@ -475,6 +510,7 @@ class WorkbenchTab(QWidget):
                 self.project.name = os.path.splitext(os.path.basename(path))[0]
         self.sync_editors()
         self.remember_view()
+        wl.fix_paths(self.project, self.path, path)         # the links to files are worked out from the file the project is saved to
         try:
             self.project.write(path)
         except (OSError, wp.ProjectError) as ex:
@@ -482,7 +518,15 @@ class WorkbenchTab(QWidget):
             return False
         self.path = self.project.path
         self.update_header()
-        self.say(f"Saved {self.path}")
+        done = wl.publish_all(self)                         # the blocks saved as linked standalones write their files when they changed
+        wrote = [os.path.basename(str(p)) for _n, p, what in done if what in ("written", "taken over")]
+        bad = [f"{n.title}: {what}" for n, _p, what in done if what not in ("written", "same", "taken over")]
+        took = [os.path.basename(str(p)) for _n, p, what in done if what == "taken over"]
+        if wrote or bad:
+            self.project.write(self.path)                   # (what the files hold, fp, is part of the project)
+        self.say(f"Saved {self.path}" + (f". Linked standalone{'s' if len(wrote) != 1 else ''} written: {', '.join(wrote)}" if wrote else "")
+                 + (f". {', '.join(took)} {'was' if len(took) == 1 else 'were'} written by another project until now: this project writes {'it' if len(took) == 1 else 'them'} from now on" if took else "")
+                 + (f". NOT written: {'; '.join(bad)}" if bad else ""))
         return True
 
     def remember_view(self):
@@ -876,6 +920,7 @@ class WorkbenchTab(QWidget):
             a = nodes.adapter_for(n.kind)
             if a is not None and sp is not None and sp.standalone:
                 m.addAction("Save this system on its own...", lambda: self.export_node(nid))
+            wl.menu(self, m, n)
             m.addAction("Delete...", self.delete_selected)
         elif info["on"] == "link":
             m.addAction("Remove this wire", self.delete_selected)

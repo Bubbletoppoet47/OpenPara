@@ -755,7 +755,7 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         import asm_embed
         try:
             if isinstance(item, dict):
-                vpath = self.asm.embed_part(item["name"], item["kind"], json.loads(item["text"]), link=item.get("link"))
+                vpath = self.asm.embed_part(item["name"], item["kind"], json.loads(item["text"]), link=item.get("link"), extra=item.get("extra"))
             else:
                 vpath, warns = asm_embed.embed_file(self.asm, item)
                 if warns:
@@ -1284,12 +1284,20 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         if not lid:
             return "", ""
         if lid not in src:
+            lost = getattr(self.link_hook, "lost_text", None)
+            if callable(lost):                                   # the place that holds the originals says why in its own words (a file that is not there)
+                try:
+                    return "  (link lost)", lost(self, lid)
+                except Exception:                                # noqa: BLE001
+                    pass
             return "  (link lost)", "The part this component followed is not wired to this assembly any more (or was deleted). The component keeps its last copy; wire the part in again to follow it."
         try:
             name = self.link_hook.describe(self, lid)
         except Exception:                                        # noqa: BLE001
             name = str(ent.get("name") or lid)
-        return ("  (linked, part changed)" if key in stale else "  (linked)"), f"Follows {name}. " + ("The part changed: Rebuild brings the new version in." if key in stale else "Edit Component edits the part itself.")
+        note = getattr(self.link_hook, "edit_note", None)
+        edit_how = "Edit Component opens the project that made it." if str(lid).startswith("file:") and callable(note) else "Edit Component edits the part itself."
+        return ("  (linked, part changed)" if key in stale else "  (linked)"), f"Follows {name}. " + ("The part changed: Rebuild brings the new version in." if key in stale else edit_how)
 
     @staticmethod
     def shape_problem(pd):
@@ -1597,6 +1605,7 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         solids).  The solids of one STEP file that came in as separate components ("group") keep their places in relation to each other."""
         import exchange_dialog
         files = exchange_dialog.expand_step_files(self, files)
+        files = self.link_files(files)
         if not files:
             return
         self.snapshot()
@@ -1898,6 +1907,27 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
             self.say(f"The linked parts could not be looked at: {ex}")
             return {}
 
+    def link_files(self, files):
+        """Files brought into an assembly that keeps its own copies (the Workbench): one that a project saved as a linked standalone is offered as a component that follows the file (the
+        place that holds the originals asks follow or copy, link_hook.file_item).  -> the files, with those replaced by items, and the ones that were cancelled left out."""
+        conv = getattr(self.link_hook, "file_item", None) if self.embed else None
+        if not callable(conv):
+            return files
+        out = []
+        for f in files:
+            if isinstance(f, str) and f.lower().endswith((".gpd", ".gpa")):
+                try:
+                    it = conv(self, f)
+                except Exception as ex:                          # noqa: BLE001
+                    self.say(f"{os.path.basename(f)} could not be looked at: {ex}")
+                    it = None
+                if it is False:
+                    continue
+                out.append(it if it is not None else f)
+            else:
+                out.append(f)
+        return out
+
     def edit_linked(self, lid):
         """Edit Component on a component that follows an original: the original's own editor opens (changing it changes every assembly that follows it)."""
         try:
@@ -1908,7 +1938,9 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         if w is None:
             self.say("The part could not be opened.")
         else:
-            self.say("This component follows the part: you are editing the part itself. Come back to the assembly to rebuild it with the change.")
+            note = getattr(self.link_hook, "edit_note", None)
+            text = note(self, lid) if callable(note) else None
+            self.say(text or "This component follows the part: you are editing the part itself. Come back to the assembly to rebuild it with the change.")
         return w
 
     def ask_rebuild(self, names):

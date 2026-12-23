@@ -1,6 +1,6 @@
 """wb_import.py - the files the program already had become blocks of the project.
 
-    .gpd                  a Part block (a copy of the part inside the project; the file is not touched)
+    .gpd                  a Part block (a copy of the part inside the project; the file is not touched).  A .gpd / .gpa that a project saved as a LINKED STANDALONE makes a block that follows the file (wb_linked.py)
     .gpa                  an Assembly block; the parts it refers to by file name are read and kept INSIDE the assembly as copies (a part that cannot be found stays a reference, and is said)
     .gpv .gpt .gpf ...    an analysis project FOLDER (3D / 2D / 1D): the block keeps its files without meshes and results (Update works them out again);
                           the path of the original part on this computer is not kept
@@ -18,6 +18,7 @@ import copy
 import json
 import os
 
+import wb_linked as wl
 import wb_nodes as nodes
 import wb_project as wp
 
@@ -73,6 +74,21 @@ def what_is(path):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- one file, one block
+def linked_import(tab, path, obj, kind, x=None, y=None):
+    """A .gpd / .gpa that a project saved as a LINKED STANDALONE (it carries the mark, wb_linked.py) becomes a block that FOLLOWS the file; -> ([node], [notes]) or None for an ordinary file.
+    The file of this very project is brought in as a plain copy (a block cannot follow a file that it writes itself)."""
+    m = wl.marker_of(obj)
+    if m is None:
+        return None
+    origin = (m.get("origin") or {}).get("project") or ""
+    if tab.path and origin and os.path.normcase(os.path.abspath(origin)) == os.path.normcase(os.path.abspath(tab.path)):
+        return None
+    n = wl.import_linked(tab, path, obj, kind, x, y)
+    o = m.get("origin") or {}
+    return [n], [f"It follows the file: it is read-only here and renews itself when the file changes. To edit it, use Open original project"
+                 + (f" ({os.path.basename(origin)}, block {o.get('title', '')})" if origin else "") + ", or break the link to make it an editable copy."]
+
+
 def import_part(tab, path, x=None, y=None):
     text = read_text(path)
     try:
@@ -83,6 +99,9 @@ def import_part(tab, path, x=None, y=None):
         pm.Document.from_json(text)                          # it must be readable as a part
     except Exception as ex:                                  # noqa: BLE001
         raise ImportProblem(f"'{os.path.basename(path)}' is not a part file: {ex}")
+    linked = linked_import(tab, path, obj, "part", x, y)
+    if linked is not None:
+        return linked
     n = tab.add_block("part", x, y, title=stem(path), data={"doc": obj})
     return [n], []
 
@@ -232,6 +251,13 @@ def import_assembly(tab, path, x=None, y=None):
         raise ImportProblem(f"'{os.path.basename(path)}' is not an assembly file: {ex}")
     if not isinstance(obj, dict) or "components" not in obj:
         raise ImportProblem(f"'{os.path.basename(path)}' is not an assembly file: it has no components list.")
+    try:
+        raw = wl.read_file(path)                              # (what the file holds before the loader: its mark is not part of an assembly)
+    except wl.LinkError:
+        raw = obj
+    linked = linked_import(tab, path, raw, "assembly", x, y)
+    if linked is not None:
+        return linked
     n = tab.add_block("assembly", x, y, title=stem(path), data={"asm": obj})
     notes = [f"{len(obj.get('parts') or {})} part(s) are inside it now."] + list(warns)
     return [n], notes
@@ -325,6 +351,7 @@ def import_project(tab, path, x=None, y=None):
     out = []
     for n in known:
         n2 = tab.scene.add_node(n.kind, n.pos[0] + dx, n.pos[1] + dy, n.title, copy.deepcopy(n.data), select=False)
+        wl.make_plain(n2)                                    # (a block that wrote or followed a file there is a plain copy here: two projects never write one file)
         n2.cells = copy.deepcopy(n.cells)
         n2.notes = n.notes
         new[n.id] = n2.id

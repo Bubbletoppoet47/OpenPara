@@ -10,6 +10,10 @@ plain COPIES that nothing follows (Browse... takes our files and STEP files).  W
 Rebuild button renews the copies without asking, and Refresh Project does too; all of it is one undo step in the open assembly.  Edit Component on a linked component opens the Part
 block's own editor.  A link whose block was deleted or unwired is "lost": the component keeps its last copy, and wiring the block in again follows it again.  Both kinds can be saved
 out as a .gpd / .gpa file of their own (self-contained, with no links), and such a file can be imported as a block (wb_import).
+
+LINKED STANDALONES (wb_linked.py): a block can be saved as a linked standalone (the project rewrites the file whenever it is saved and the block changed).  A block that was made from such
+a file FOLLOWS it: it is read-only (a double-click opens the project that made it, at that block), and it renews itself when the file changes.  An assembly component inserted from such a file
+follows the file the same way (link id "file:...", the entry keeps the file's path), so a chain part file -> assembly file -> project stays current.
 """
 import copy
 import json
@@ -17,6 +21,7 @@ import os
 
 import asm_cfg_follow
 import asm_links as al
+import wb_linked as wl
 import wb_nodes as nodes
 import wb_project as wp
 
@@ -83,6 +88,8 @@ class DocAdapter(nodes.Adapter):
         raise NotImplementedError
 
     def open_cell(self, tab, node, key):
+        if wl.is_linked_copy(node):                              # it follows a file: the edit path is the project that made it
+            return wl.open_origin(tab, node)
         w = tab.editor_of(node.id)
         if w is not None:
             h = tab.host
@@ -190,6 +197,8 @@ class PartAdapter(DocAdapter):
         """The Sheets table cell: the part takes the table section of the wired sheet (wb_partsheet.py)."""
         if key != "table":
             return None
+        if wl.is_linked_copy(node):
+            return f"'{node.title}' follows a file made by another project, so a sheet here cannot change it: break the link to make it an editable copy first."
         import wb_partsheet
         return wb_partsheet.pull(tab, node, self)
 
@@ -304,6 +313,8 @@ class AssemblyAdapter(DocAdapter):
         """The Sheets table cell: the assembly takes the assembly table of the wired sheet (wb_partsheet.py).  The Parts cell: the linked components take the new version of their parts
         (Refresh Project, or the cell's own refresh).  An open assembly renews them in its window (one undo step); a closed one in its data."""
         if key == "table":
+            if wl.is_linked_copy(node):
+                return f"'{node.title}' follows a file made by another project, so a sheet here cannot change it: break the link to make it an editable copy first."
             import wb_partsheet
             return wb_partsheet.pull(tab, node, self)
         if key != "parts":
@@ -413,7 +424,37 @@ def link_sources_of(tab, node):
         obj, _kind = block_object(tab, n)
         if obj is not None:
             out[nid] = obj
+    own = node.data.get("asm")
+    if isinstance(own, dict) and wl.has_file_entries(own):        # the components that follow a file: what the files hold now
+        out.update(wl.file_sources(own.get("parts") or {}, wl.bases_of(tab, node)))
     return out
+
+
+LOST_TEXT = "The part this component followed is not wired to this assembly any more (or was deleted). The component keeps its last copy; wire the part in again to follow it."
+
+
+def file_entry(win, lid):
+    """The entry of the assembly window's parts that follows the file with link id `lid`."""
+    parts = getattr(getattr(win, "asm", None), "parts", None) or {}
+    for ent in parts.values():
+        if isinstance(ent, dict) and ent.get(al.LINK) == lid:
+            return ent
+    return None
+
+
+def ask_link_or_copy(win, path, title):
+    """A file that a project saved as a linked standalone is inserted: follow it, or take a plain copy?  -> "link" | "copy" | None (cancel).  (Replaced in the tests.)"""
+    from PyQt6.QtWidgets import QMessageBox
+    box = QMessageBox(win)
+    box.setIcon(QMessageBox.Icon.Question)
+    box.setWindowTitle("Insert component")
+    box.setText(f"{os.path.basename(path)} is a linked standalone: another project keeps it up to date.")
+    box.setInformativeText("Follow it (the component renews itself when the file changes; to edit it, open the project that made it), or take a plain copy that you can edit here?")
+    b_link = box.addButton("Follow the file", QMessageBox.ButtonRole.AcceptRole)
+    b_copy = box.addButton("Copy, don't link", QMessageBox.ButtonRole.ActionRole)
+    box.addButton(QMessageBox.StandardButton.Cancel)
+    box.exec()
+    return "link" if box.clickedButton() is b_link else "copy" if box.clickedButton() is b_copy else None
 
 
 class LinkHook:
@@ -424,14 +465,66 @@ class LinkHook:
     def sources(self, win, fresh=True):
         if fresh:
             self.tab.sync_editors(skip={self.node.id})            # a part edited in its own tab goes into the project first
-        return link_sources_of(self.tab, self.node)
+        out = link_sources_of(self.tab, self.node)
+        parts = getattr(getattr(win, "asm", None), "parts", None)
+        if parts and wl.has_file_entries({"parts": parts}):       # (the open window may hold components that follow a file and are not in the block's data yet)
+            out.update(wl.file_sources(parts, wl.bases_of(self.tab, self.node)))
+        return out
+
+    def file_item(self, win, path):
+        """A file brought into the open assembly: -> the item that follows the file (a linked standalone, when the person says follow), None for an ordinary file or a copy, False to skip it."""
+        if not wl.is_linked_file(path):
+            return None
+        obj = wl.read_file(path)
+        m = wl.marker_of(obj)
+        origin = (m.get("origin") or {}).get("project") or ""
+        if self.tab.path and origin and os.path.normcase(os.path.abspath(origin)) == os.path.normcase(os.path.abspath(self.tab.path)):
+            return None                                           # this project writes that file: following it would be a loop
+        kind = wl.kind_of_path(path)
+        title = os.path.splitext(os.path.basename(path))[0]
+        how = ask_link_or_copy(win, path, title)
+        if how is None:
+            return False
+        body = wl.without_marker(obj)
+        if kind == "assembly":
+            wl.refresh_chain(body, [path, self.tab.path])         # (the parts of an assembly file are the files they follow, as they are now)
+        if how == "copy":
+            return {"name": title, "kind": kind, "text": json.dumps(body), "link": None}
+        link = wl.link_to(path, self.tab.path)
+        return {"name": title, "kind": kind, "text": json.dumps(body), "link": wl.file_token(link), "extra": {"file": link}}
+
+    def edit_note(self, win, lid):
+        """What the assembly says after Edit Component on a component that follows a file (None: its usual text)."""
+        if str(lid).startswith(wl.FILE_LINK):
+            return "This component follows a file: the project that made it is open. Change it there and save; this project brings the change in when you come back."
+        return None
+
+    def lost_text(self, win, lid):
+        ent = file_entry(win, lid) if str(lid).startswith(wl.FILE_LINK) else None
+        if ent is None:
+            return LOST_TEXT
+        f = ent.get("file") or {}
+        return (f"The file this component follows ({os.path.basename(str(f.get('abs') or f.get('rel') or ''))}) was not found. The component keeps its last copy; put the file back where it was "
+                "and it follows it again.")
 
     def edit(self, win, lid):
+        if str(lid).startswith(wl.FILE_LINK):
+            ent = file_entry(win, lid)
+            f = (ent or {}).get("file")
+            p = wl.find(f, self.tab.path) if f else None
+            if p is None:
+                self.tab.say("The file this component follows was not found.")
+                return None
+            return wl.open_origin_of_file(self.tab, p, (ent or {}).get("name", ""))
         n = self.tab.project.nodes.get(lid)
         a = nodes.adapter_for(n.kind) if n is not None else None
         return self.tab.open_cell(lid, getattr(a, "first_cell", "") or "geometry")
 
     def describe(self, win, lid):
+        if str(lid).startswith(wl.FILE_LINK):
+            ent = file_entry(win, lid)
+            f = (ent or {}).get("file") or {}
+            return "the file " + os.path.basename(str(f.get("abs") or f.get("rel") or lid))
         n = self.tab.project.nodes.get(lid)
         return f"{n.label} {n.title}" if n is not None else lid
 
