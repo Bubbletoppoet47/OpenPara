@@ -18,4 +18,4 @@ Asked for by Ian on 2026-12-23: 08:56 ("when an assembly or part is saved, it is
 
 Code: `dev_addons/workbench/wb_linked.py` (new), hooks in `wb_tab.py` (save, open, tab shown, a 2.5 s look at the file times, menu), `wb_parts.py` (open original, file sources, the Insert question), `wb_import.py`, `wb_canvas.py` (the tag), and in the core `assembly.py` (`link_files`, `lost_text`, `edit_note`) and `asm_model.py` (`embed_part(..., extra=)`).
 Test: `test_wb_linked.py`. Word record: `11_Linked_Standalones.docx`.
-Not pushed; see ISSUES WB-11 and WB-12.
+Run on the laptop 2026-12-23 (candidate `lnk1-cfcb007`, 94 checks pass); pushed to `dev` at Ian's word. See ISSUES WB-11 and WB-12.
