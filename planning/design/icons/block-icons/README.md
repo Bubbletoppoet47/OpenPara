@@ -44,6 +44,8 @@ Numbers 1 to 8 are the analysis blocks (one family: the same I-beam, then 2D, th
 
 The kit (`icon_kit.py`) now draws an icon made of **layers** (`register_layered`): a `frag` layer is a drawing in the kit's classes dressed with its own hue (so one icon can mix the purple beam and the red thermometer), an `svg` layer is a finished SVG drawn as it is (the gradient waves, the fixed colours of 10 to 19). The 19 chosen drawings are the data in `icon_blocks.py` (written by `build_icon_blocks.py` from `drawings/`, never edited by hand), registered by `wb_kit.py` under the keys `wbk_<kind of block>`; they are the picture of the kind in the **toolbox, the "Add a system" menu, the blocks of the schematic and the Sheets document cell**. The Chain Generator (20) keeps its own.
 
+Pictures and the Word record of this step: `applied/` (`sidebar_old_and_new.png`, `kit_sheet.png`, `canvas_new.png`) and `10_Workbench_Block_Icons.docx`.
+
 Not changed, because it was not asked: the **tab strip and the trees** keep their own drawings (`tab_part`, `tab_solid`, `tab_fea`, `tab_cfd`, `tab_beam`, `assembly`, `tab_motor`, `tab_truss`, `tab_fence`), and the Geometry cells keep the part, assembly and sketch pictures. So a Part block and a Part tab now differ until the tabs are done.
 
 ## Not chosen yet
