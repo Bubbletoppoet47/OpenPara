@@ -297,6 +297,8 @@ class SheetsTab(QWidget):
             cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
             cap.setStyleSheet(f"color:{ui_kit.FAINT};")
             self.ribbon_captions.append(cap)
+            if caption == "Part table":
+                self.part_caption = cap                              # (named for the blocks the sheet is wired into: Part table / Assembly table)
             v.addWidget(cap)
             lay.addWidget(box)
         lay.addStretch(1)
@@ -1360,8 +1362,45 @@ class SheetsTab(QWidget):
         self.act["part_add"].setEnabled(wired and have)
         self.act["part_select"].setEnabled(have)
         self.act["part_delete"].setEnabled(have)
-        tip = "" if wired else "  (No Part block is wired to this sheet: in the Workbench, wire this block's Sheets cell into the Sheets table cell of a Part block.)"
-        self.act["part_from"].setToolTip("Write the configurations of a wired Part block into the sheet as a table the part takes its values from" + tip)
+        noun = self.part_noun()
+        word = "assembly" if noun == "assembly" else "part"
+        tip = "" if wired else (f"  (No Part or Assembly block is wired to this sheet: in the Workbench, wire this block's Sheets cell into the Sheets table cell of a Part block, "
+                                "or of an Assembly block.)")
+        if noun == "assembly":
+            self.act["part_from"].setToolTip("Write the configurations of a wired Assembly block into the sheet as a table the assembly takes its choices from: which configuration of each part, "
+                                             "and what is suppressed" + tip)
+            self.act["part_add"].setToolTip("Add a part's configuration, a suppressed part or a suppressed mate of the assembly to the table as a column")
+        else:
+            self.act["part_from"].setToolTip("Write the configurations of a wired Part block into the sheet as a table the part takes its values from" + tip)
+            self.act["part_add"].setToolTip("Add a global, a dimension, a feature value or a suppress switch of the part to the table as a column")
+        self.act["part_select"].setToolTip(f"Select all the cells of the {word} table the cursor is on")
+        self.act["part_delete"].setToolTip(f"Take the {word} table off the sheet (the {word} keeps its last values)")
+        for key, text in (("part_from", f"From\n{word}..."), ("part_select", "Select\ntable"), ("part_delete", "Delete\ntable"), ("part_add", "Add\nitem...")):
+            b = self.act[key]
+            if getattr(b, "label", text) != text:
+                b.label = text
+                b.setText(text)
+                b.updateGeometry()
+                b.update()
+        cap = getattr(self, "part_caption", None)
+        if cap is not None:
+            cap.setText("Assembly table" if noun == "assembly" else "Part table")
+
+    def part_noun(self):
+        """"assembly" when every block this sheet is wired into is an Assembly, else "part"."""
+        src = self.part_source
+        try:
+            return src.noun() if src is not None and hasattr(src, "noun") else "part"
+        except Exception:                                      # noqa: BLE001
+            return "part"
+
+    def part_live(self):
+        """{column key: what its block offers NOW} (the parts' configurations of an assembly's table), or None."""
+        src = self.part_source
+        try:
+            return src.live_choices() if src is not None and hasattr(src, "live_choices") else None
+        except Exception:                                      # noqa: BLE001
+            return None
 
     def part_names(self):
         """The names an equation in a part table may use: the wired parts' own (None when no part tells: then only the make-up of an equation is checked)."""
@@ -1374,7 +1413,7 @@ class SheetsTab(QWidget):
     def refresh_part_marks(self):
         """The cells that a part table's declaration refuses get a red outline in the grid."""
         try:
-            found = sh_partlink.problems(self.wb, self.part_names()) if self.part_blocks() else []
+            found = sh_partlink.problems(self.wb, self.part_names(), self.part_live()) if self.part_blocks() else []
         except Exception:                                      # noqa: BLE001 - never let a check stop an edit
             found = []
         marks = {(sh, r, c): why for sh, r, c, why in found}
@@ -1387,7 +1426,7 @@ class SheetsTab(QWidget):
         """(html, level) of what the person typing in the cursor's cell is told, or None outside a part table."""
         g = self.grid
         try:
-            info = sh_partlink.guide_at(self.wb, g.sheet, g.r, g.c, self.part_names())
+            info = sh_partlink.guide_at(self.wb, g.sheet, g.r, g.c, self.part_names(), self.part_live())
         except Exception:                                      # noqa: BLE001
             return None
         if info is None:
@@ -1412,7 +1451,7 @@ class SheetsTab(QWidget):
         src = self.part_source
         parts = src.parts() if src is not None else []
         if not parts:
-            self.status.say(src.nothing_wired() if src is not None else "A part table needs a Workbench block: this sheet is not wired to any Part block.", "warn")
+            self.status.say(src.nothing_wired() if src is not None else "A part table needs a Workbench block: this sheet is not wired to any Part or Assembly block.", "warn")
             return None
         return parts
 
@@ -1424,7 +1463,7 @@ class SheetsTab(QWidget):
             return None
         if choice is None:
             default = (src.chosen(parts[0][0]) or "Configurations") if len(parts) == 1 else "Configurations"
-            dlg = D.PartTableDialog(parts, default, self, chosen=parts[0][0])
+            dlg = D.PartTableDialog(parts, default, self, chosen=parts[0][0], noun=self.part_noun())
             if not dlg.exec():
                 return None
             choice = dlg.result_choice()
@@ -1446,14 +1485,16 @@ class SheetsTab(QWidget):
         if blk.sheet != g.sheet and blk.sheet in self.wb.sheet_names():
             self.tabbar.setCurrentIndex(self.wb.sheet_names().index(blk.sheet))
         g.select(blk.r1, blk.c1, blk.r2, blk.c2, active=(blk.r1, blk.c1))
-        self.status.say(f"Part table '{name}': {len(sec['rows'])} configuration(s), {len(sec['cols'])} column(s). Refresh the part's Sheets table cell for it to take the values.", "good")
+        asm = (sec.get("target") or "part") == "assembly"
+        self.status.say(f"{'Assembly' if asm else 'Part'} table '{name}': {len(sec['rows'])} configuration(s), {len(sec['cols'])} column(s). "
+                        f"Refresh the {'assembly' if asm else 'part'}'s Sheets table cell for it to take the {'choices' if asm else 'values'}.", "good")
         return blk
 
     def part_block_here(self, verb):
         """The part table an action is for: the one the cursor is in; the only one when there is just one; else None (and the status line says why)."""
         blocks = self.part_blocks()
         if not blocks:
-            self.status.say("There is no part table on this workbook: Data > Part table > From part writes one.", "warn")
+            self.status.say(f"There is no {self.part_noun()} table on this workbook: Data > {self.part_noun().capitalize()} table > From {self.part_noun()} writes one.", "warn")
             return None
         g = self.grid
         b = sh_partlink.section_at(self.wb, g.sheet, g.r, g.c)
@@ -1461,7 +1502,7 @@ class SheetsTab(QWidget):
             return b
         if len(blocks) == 1:
             return next(iter(blocks.values()))
-        self.status.say(f"{len(blocks)} part tables are on this workbook: put the cursor in the one to {verb}.", "warn")
+        self.status.say(f"{len(blocks)} {self.part_noun()} tables are on this workbook: put the cursor in the one to {verb}.", "warn")
         return None
 
     def part_add(self, keys=None):
@@ -1478,16 +1519,20 @@ class SheetsTab(QWidget):
             self.status.say("The table cannot be read (its title or its Key row is gone).", "bad")
             return None
         name = sec["name"]
-        pid = src.part_for(name)
+        target = sec.get("target") or "part"
+        try:
+            pid = src.part_for(name, target)
+        except TypeError:                                      # (a source that does not tell the kinds apart)
+            pid = src.part_for(name)
         if pid is None:
-            self.status.say(f"Which part takes '{name}'? Use From part for the part, with this table's name.", "warn")
+            self.status.say(f"Which {target} takes '{name}'? Use From {target} for the {target}, with this table's name.", "warn")
             return None
         have = [c["key"] for c in sec.get("cols") or []]
         if keys is None:
             items = src.candidates(pid, exclude=have)
             dlg = D.PartItemsDialog(items, f"Add items to '{name}'", self)
             if not items:
-                self.status.say("Everything the part has is in the table already.", "warn")
+                self.status.say(f"Everything the {target} can offer is in the table already.", "warn")
                 return None
             if not dlg.exec():
                 return None
@@ -1505,7 +1550,7 @@ class SheetsTab(QWidget):
             self.status.say(str(ex), "bad")
             return None
         self.grid.select(blk.r1, blk.c1, blk.r2, blk.c2, active=(blk.r1, blk.c1))
-        self.status.say(f"Added {len(keys)} column(s) to '{name}'. Their values are the part's own until you type them here.", "good")
+        self.status.say(f"Added {len(keys)} column(s) to '{name}'. Their values are the {target}'s own until you type them here.", "good")
         return keys
 
     def part_select(self):
@@ -1525,7 +1570,8 @@ class SheetsTab(QWidget):
         name = sec["name"] if sec else b.defined
         if not sh_partlink.delete_section(self.wb, b.defined):
             return None
-        self.status.say(f"Part table '{name}' deleted (Undo brings it back). A part that took it keeps its last values.", "good")
+        target = (sec or {}).get("target") or "part"
+        self.status.say(f"{target.capitalize()} table '{name}' deleted (Undo brings it back). {'An assembly' if target == 'assembly' else 'A part'} that took it keeps its last values.", "good")
         return name
 
     def attach_study_source(self, source):

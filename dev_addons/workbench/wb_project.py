@@ -103,9 +103,13 @@ register("part", "Part", "Geometry",
          "One parametric part: sketches, features and profile sketches; its dimensions can be varied by a Parametric Study; a sheet can drive its configurations", ".gpd")
 # An assembly takes the Parts and Assemblies wired into its Parts cell (any number, none is fine).  The wire does not put them in: it OFFERS them to Insert Components, which inserts them
 # as LINKED components that follow the part (a copy inside the assembly that is renewed when the part changed: Rebuild).  Anything else inserted is a plain copy.
+# An assembly also takes ONE Sheets block into its Sheets table cell (optional, a sheet of its own: not the sheet of its parts): the assembly table of that sheet says which configuration of
+# each part the assembly uses and what is suppressed, feed-forward only (wb_partsheet.py, cfg_link.py).
 register("assembly", "Assembly", "Geometry",
-         [CellSpec("parts", "Parts", "import", (), ("geometry", "truss", "fence", "chain"), False, True, (), True), ("geometry", "Assembly", "data", ("geometry",))],
-         "Parts put together with mates; the parts wired into it can be inserted as linked components that follow the part, anything else is its own copy", ".gpa")
+         [CellSpec("table", "Sheets table", "import", (), ("assembly_table",), False, False, (), True),
+          CellSpec("parts", "Parts", "import", (), ("geometry", "truss", "fence", "chain"), False, True, (), True), ("geometry", "Assembly", "data", ("geometry",))],
+         "Parts put together with mates; the parts wired into it can be inserted as linked components that follow the part, anything else is its own copy; a sheet can pick the "
+         "configuration of each part and what is suppressed", ".gpa")
 # A 2D Assembly wires like the Assembly above: its Parts cell only OFFERS the Parts, Assemblies and Trusses wired into it to Insert Component (inserted linked: they follow their block), anything
 # else inserted is a plain copy; its Assembly cell gives a real 3D assembly (every body a component, put where the 2D layout puts it) to a Drawing, an analysis, a Slicer or another assembly.
 register("assembly2d", "2D Assembly", "Geometry",
@@ -207,7 +211,7 @@ register("study", "Parametric Study", "Design Exploration",
 # anywhere else in a workbench block); the cell is optional, a spreadsheet needs no study.
 # The Sheets cell gives its named ranges (as tables) and its charts (as pictures) to the Sheets data cell of a Document block ("sheet_data").
 register("sheets", "Sheets", "Component Tools",
-         [CellSpec("studies", "Study Results", "import", (), ("study",), False, True, (), optional=True), ("document", "Sheets", "data", ("sheet_data", "part_table"))],
+         [CellSpec("studies", "Study Results", "import", (), ("study",), False, True, (), optional=True), ("document", "Sheets", "data", ("sheet_data", "part_table", "assembly_table"))],
          "A spreadsheet; the results of the Parametric Studies wired into it can be imported onto its sheets; its named ranges and charts can be wired into a Document", ".opsheet")
 # A drawing takes the Parts and Assemblies wired into its Models cell as the things it shows (any number): they are the "Part / Assembly to Insert" of its Model View, and a change in
 # one of them is a refresh of the cell (the views are drawn again).  Without a wire there is nothing to draw: the cell says incomplete.

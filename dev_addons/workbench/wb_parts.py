@@ -184,16 +184,7 @@ class PartAdapter(DocAdapter):
         """The geometry cell opens the part; the Sheets table cell opens the Sheets block that is wired into it (its window, with the table)."""
         if key != "table":
             return super().open_cell(tab, node, key)
-        import wb_partsheet
-        srcs = wb_partsheet.sheets_blocks(tab, node)
-        if not srcs:
-            tab.say(f"{node.label} {node.title}: no Sheets block is wired into its Sheets table cell. Wire the Sheets cell of a Sheets block into it; double-click it then to open that sheet.")
-            return None
-        n = srcs[0]
-        if len(srcs) > 1:
-            tab.say(f"{node.label} {node.title}: {len(srcs)} sheets are wired into its Sheets table cell; opening {n.title}.")
-        a = nodes.adapter_for("sheets")
-        return tab.open_cell(n.id, (a.first_cell if a is not None else "") or "document")
+        return open_table_sheet(tab, node)
 
     def refresh(self, tab, node, key):
         """The Sheets table cell: the part takes the table section of the wired sheet (wb_partsheet.py)."""
@@ -213,6 +204,20 @@ class PartAdapter(DocAdapter):
         if w is not None and getattr(w, "doc", None) is not None:
             return part_ready(w.doc)
         return doc_of_text(json.dumps(obj)) is not None and part_ready(doc_of_text(json.dumps(obj)))
+
+
+def open_table_sheet(tab, node):
+    """The Sheets table cell of a Part or Assembly block: opens the Sheets block that is wired into it (its window, with the table)."""
+    import wb_partsheet
+    srcs = wb_partsheet.sheets_blocks(tab, node)
+    if not srcs:
+        tab.say(f"{node.label} {node.title}: no Sheets block is wired into its Sheets table cell. Wire the Sheets cell of a Sheets block into it; double-click it then to open that sheet.")
+        return None
+    n = srcs[0]
+    if len(srcs) > 1:
+        tab.say(f"{node.label} {node.title}: {len(srcs)} sheets are wired into its Sheets table cell; opening {n.title}.")
+    a = nodes.adapter_for("sheets")
+    return tab.open_cell(n.id, (a.first_cell if a is not None else "") or "document")
 
 
 SKETCH_ONLY = ("sketch", "refplane", "refaxis", "refpoint")
@@ -262,12 +267,22 @@ class AssemblyAdapter(DocAdapter):
         w.insert_hook = lambda win, t=tab, n=node: choose_and_insert(t, n, win)
         return w
 
+    def head_key(self, node):
+        return "geometry"                                        # the first cell is the Sheets table: a double-click on the name opens the assembly
+
     def open_cell(self, tab, node, key):
+        if key == "table":                                       # the Sheets table cell opens the Sheets block that is wired into it (its window, with the table)
+            return open_table_sheet(tab, node)
         w = super().open_cell(tab, node, key)
         if w is not None and hasattr(w, "link_rebuild"):
             w.link_rebuild(ask=True)                             # a wired part changed since the assembly was last here: "Rebuild?"
             w.refresh_tree()
         return w
+
+    def relink_table(self, tab, node):
+        """A wire was removed: an assembly that no sheet drives any more owns its table again (wb_partsheet.py)."""
+        import wb_partsheet
+        wb_partsheet.relink_part(tab, node, self)
 
     def sync(self, tab, node):
         out = super().sync(tab, node)
@@ -276,7 +291,8 @@ class AssemblyAdapter(DocAdapter):
 
     def relink(self, tab, node):
         """A wire was made or removed (or anything else was edited in the schematic): a Parts cell that says refresh with nothing waiting is brought up to date (wiring a part in only
-        OFFERS it)."""
+        OFFERS it).  An assembly whose sheet was unwired owns its table again."""
+        self.relink_table(tab, node)
         prj = tab.project
         if prj.status(node.id, "parts") != wp.REFRESH:
             return
@@ -285,8 +301,11 @@ class AssemblyAdapter(DocAdapter):
             prj.mark_refreshed(node.id, "parts")
 
     def refresh(self, tab, node, key):
-        """The Parts cell: the linked components take the new version of their parts (Refresh Project, or the cell's own refresh).  An open assembly renews them in its window (one undo
-        step); a closed one in its data."""
+        """The Sheets table cell: the assembly takes the assembly table of the wired sheet (wb_partsheet.py).  The Parts cell: the linked components take the new version of their parts
+        (Refresh Project, or the cell's own refresh).  An open assembly renews them in its window (one undo step); a closed one in its data."""
+        if key == "table":
+            import wb_partsheet
+            return wb_partsheet.pull(tab, node, self)
         if key != "parts":
             return None
         w = tab.editor_of(node.id)

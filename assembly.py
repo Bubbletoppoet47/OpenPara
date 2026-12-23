@@ -1931,6 +1931,13 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         one).  -> the report of asm_cfg_follow.follow, or None when nothing changed."""
         a = self.asm
         a.cfg_capture()
+        if a.cfg.get("src"):                                 # a sheet drives the table: its rows are the sheet's
+            if not linked_only:
+                src = a.cfg["src"]
+                unused = a.cfg_unused()
+                self.say(f"The table is driven by the sheet table '{src.get('section') or 'sheet'}': add the rows there."
+                         + (" No row uses: " + ", ".join(f"{c} / {n}" for c, n in unused) + "." if unused else ""))
+            return None
         comps = [c for c in a.components if not c.get("derived")]
         if linked_only:
             comps = [c for c in comps if am.is_embedded(c.get("path", "")) and (a.parts.get(am.embed_key(c["path"])) or {}).get(al.LINK)]

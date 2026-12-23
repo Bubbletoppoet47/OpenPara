@@ -328,7 +328,7 @@ ok(W.save(True) and os.path.isfile(fp), "Save writes the project")
 W.load(fp)
 P = W.project
 st = {n.title: [P.status(n.id, k) for k in n.cells] for n in P.nodes.values()}
-ok(st["Bar"] == [wp.OK, wp.OK] and st["Frame"] == [wp.OK, wp.OK], f"parts and assemblies come back ok ({st['Bar']}, {st['Frame']}: each has its input cell (Sheets table / Parts) and its own)")
+ok(st["Bar"] == [wp.OK, wp.OK] and st["Frame"] == [wp.OK, wp.OK, wp.OK], f"parts and assemblies come back ok ({st['Bar']}, {st['Frame']}: a part has its Sheets table cell and its own; an assembly its Sheets table, Parts and its own)")
 ok(st["Bar test"][:2] == [wp.INCOMPLETE, wp.OK] and wp.UPDATE not in st["Bar test"], f"the analysis comes back with its setup, still waiting for a geometry wire, and not computed ({st['Bar test']})")
 ok(not P.is_dirty(), "opening is not a change")
 

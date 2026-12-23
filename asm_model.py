@@ -416,6 +416,7 @@ class Assembly:
         self.values = {}                   # evaluated globals
         self.exprs = {}                    # formulas that drive a number: "pos:C1:0" "rv:C1:2" "val:M1" "pat:P1:s1" -> text (mm / deg)
         self.cfg = {"active": "Default", "names": ["Default"], "cols": [], "cells": {"Default": {}}}
+        self.driven_drift = []             # labels of the sheet-driven values that were edited here at the last cfg_capture (the sheet sets them back at its next refresh)
         self._cache = {}
         self._scales = {}
 
@@ -1453,7 +1454,7 @@ def _cfg_read(self, key):
             return None
         if kind == "x":
             return bool(c.get("suppressed"))
-        return c.get("config") or (self.part_cfg_fn(c) if self.part_cfg_fn else None)
+        return c.get("config") or (self.part_cfg_fn(c) if self.part_cfg_fn else (self.part_cfg_data(c) or {}).get("active"))
     if kind in ("m", "v"):
         m = self.mate(rest)
         if m is None:
@@ -1480,7 +1481,7 @@ def _cfg_write(self, key, val):
             c["suppressed"] = bool(val)
         else:
             c["config"] = str(val)
-            cid = (self.part_cfg_ids_fn(c) or {}).get(c["config"]) if self.part_cfg_ids_fn else None
+            cid = self.cfg_part_ids(c).get(c["config"])
             if cid:                                          # the id of that configuration of the part: a rename in the part is found again by it
                 c["config_id"] = cid
             else:
@@ -1541,10 +1542,72 @@ def _cfg_candidates(self):
 def _cfg_capture(self):
     c = self.cfg
     row = c["cells"].setdefault(c["active"], {})
+    src = c.get("src")
+    drift = []
     for key in c["cols"]:
         v = self.cfg_read(key)
         if v is not None:
+            if src and key in (src.get("keys") or ()) and key in row and not getattr(self, "_link_writing", False) and row[key] != v:
+                drift.append(self.cfg_label(key))                  # changed here, though a sheet drives it: the sheet sets it back at the next refresh
             row[key] = v
+    self.driven_drift = drift
+
+
+def _cfg_driven_guard(self, key=None, name=None):
+    """A table that a sheet drives (cfg_link.py: cfg["src"]) cannot be edited here: the item is changed in the sheet.  (cfg_link itself writes with _link_writing on.)"""
+    src = self.cfg.get("src")
+    if not src or getattr(self, "_link_writing", False):
+        return
+    what = src.get("section") or "the sheet"
+    if key is not None and key in (src.get("keys") or ()):
+        raise MateError(f"{self.cfg_label(key)} is driven by the sheet table '{what}': change it there")
+    if name is not None and cfg_ids.id_of(self.cfg, name) in (src.get("ids") or ()):
+        raise MateError(f"the configuration {name} comes from the sheet table '{what}': change it there")
+
+
+def _part_cfg_data(self, c):
+    """The configuration data (its `cfg`) of the part or sub-assembly a component uses, as the copy kept inside this assembly has it; None when it is not an embedded copy."""
+    if c.get("derived"):
+        c = self.root(c) or c
+    path = c.get("path", "")
+    ent = self.parts.get(embed_key(path)) if is_embedded(path) else None
+    if not ent:
+        return None
+    return ((ent.get("asm") if ent.get("kind") == "assembly" else ent.get("doc")) or {}).get("cfg")
+
+
+def _cfg_part_names(self, c):
+    """[names of the configurations] of the part a component uses: its window's part when one is attached, else the copy kept in the assembly."""
+    if self.part_cfgs_fn:
+        return list(self.part_cfgs_fn(c) or [])
+    return list((self.part_cfg_data(c) or {}).get("names") or [])
+
+
+def _cfg_part_ids(self, c):
+    """{name: id} of the configurations of the part a component uses (cfg_ids.py)."""
+    if self.part_cfg_ids_fn:
+        return dict(self.part_cfg_ids_fn(c) or {})
+    return cfg_ids.ids_of(self.part_cfg_data(c) or {})
+
+
+def _cfg_unused(self):
+    """[(component name, part configuration)] of the parts whose table column picks a configuration (c:) while a configuration of that part is in no row: information for whoever
+    writes the sheet (a row for it is missing)."""
+    out = []
+    for c in self.components:
+        key = f"c:{c['id']}"
+        if c.get("derived") or key not in self.cfg["cols"]:
+            continue
+        used = {self.cfg["cells"].get(n, {}).get(key) for n in self.cfg["names"]}
+        out.extend((c["name"], n) for n in self.cfg_part_names(c) if n not in used)
+    return out
+
+
+def _asm_copy(self):
+    """The same assembly on its own (what cfg_link.preview works on): its data, and the functions that tell what its parts have."""
+    a = Assembly.from_json(self.to_json(compact=True))
+    a.part_cfg_fn, a.part_cfgs_fn, a.part_cfg_ids_fn = self.part_cfg_fn, self.part_cfgs_fn, self.part_cfg_ids_fn
+    return a
 
 
 def _cfg_ids(self):
@@ -1579,6 +1642,7 @@ def _cfg_add(self, name, copy_of=None):
 
 
 def _cfg_delete(self, name):
+    self.cfg_driven_guard(name=name)
     if len(self.cfg["names"]) < 2:
         raise MateError("an assembly needs at least one configuration")
     if name == self.cfg["active"]:
@@ -1590,6 +1654,7 @@ def _cfg_delete(self, name):
 
 
 def _cfg_rename(self, name, new):
+    self.cfg_driven_guard(name=name)
     new = new.strip()
     if not new or (new in self.cfg["names"] and new != name):
         raise MateError("that configuration name is empty or already used")
@@ -1617,6 +1682,7 @@ def _cfg_add_col(self, key):
 
 
 def _cfg_del_col(self, key):
+    self.cfg_driven_guard(key=key)
     if key in self.cfg["cols"]:
         self.cfg["cols"].remove(key)
         for row in self.cfg["cells"].values():
@@ -1624,11 +1690,13 @@ def _cfg_del_col(self, key):
 
 
 def _cfg_set_cell(self, name, key, val):
+    self.cfg_driven_guard(key=key)
     self.cfg["cells"].setdefault(name, {})[key] = val
     if name == self.cfg["active"]:
         self.cfg_write(key, val)
 
 
 for _f in (_cfg_read, _cfg_write, _cfg_label, _cfg_candidates, _cfg_capture, _cfg_ids, _cfg_snapshot, _cfg_apply, _cfg_add, _cfg_delete,
-           _cfg_rename, _cfg_add_col, _cfg_del_col, _cfg_set_cell):
+           _cfg_rename, _cfg_add_col, _cfg_del_col, _cfg_set_cell, _cfg_driven_guard, _part_cfg_data, _cfg_part_names, _cfg_part_ids, _cfg_unused):
     setattr(Assembly, _f.__name__[1:], _f)
+Assembly.copy = _asm_copy

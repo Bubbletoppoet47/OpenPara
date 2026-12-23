@@ -100,7 +100,7 @@ def put(w, mids_x):
 a3, a2 = wp.spec_of("assembly"), wp.spec_of("assembly2d")
 ok(a2 is not None and a2.group == "Geometry" and a2.standalone == ".op2da" and a2.label == "2D Assembly", "a 2D Assembly is a Geometry block saved on its own as an .op2da")
 sig = lambda sp: [(c.key, c.role, c.provides, c.accepts, c.needs_link, c.many, c.needs_any, c.optional) for c in sp.cells]   # noqa: E731
-ok(sig(a2) == sig(a3), f"its cells and their wiring are exactly the Assembly's: Parts (any number, none is fine) and the Assembly it gives ({[c[0] for c in sig(a2)]})")
+ok(sig(a2) == [c for c in sig(a3) if c[0] != "table"], f"its cells and their wiring are exactly the Assembly's, but for the Sheets table cell (a sheet of its own is for the 3D Assembly): Parts (any number, none is fine) and the Assembly it gives ({[c[0] for c in sig(a2)]})")
 ad = nodes.adapter_for("assembly2d")
 ok(ad is not None and ad.available(W)[0] and ad.first_cell == "geometry", "the add-on is wired in and available")
 ok(nodes.is_assembly("assembly") and nodes.is_assembly("assembly2d") and not nodes.is_assembly("part"), "both give an assembly to the blocks wired out of them")

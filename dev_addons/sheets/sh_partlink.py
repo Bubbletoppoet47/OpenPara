@@ -1,4 +1,6 @@
-"""sh_partlink.py - the TABLE SECTION of a Part in a sheet: what a Part pulls its configuration table from.  No window in it (the grid, the ribbon and the Workbench call it).
+"""sh_partlink.py - the TABLE SECTION of a Part or of an Assembly in a sheet: what a Part (or an Assembly) pulls its configuration table from.  No window in it (the grid, the ribbon and the
+Workbench call it).  A section of an assembly has the title "Assembly table" and the defined name  AssemblyTable_<name>; its columns are c: (which configuration of a part a component uses),
+x: (a component suppressed) and m: (a mate suppressed); everything else is the same.
 
 A section is a block of cells under one defined name  PartTable_<name>  (so a Part pulls it BY NAME: moving or resizing the block never breaks the link):
 
@@ -34,6 +36,10 @@ import sh_engine as E
 
 PREFIX = "PartTable_"
 TITLE = "Part table"
+ASM_PREFIX = "AssemblyTable_"
+ASM_TITLE = "Assembly table"
+PREFIXES = (PREFIX, ASM_PREFIX)
+TITLES = {"part": TITLE, "assembly": ASM_TITLE}
 ROWS = ("Item", "Key", "Type", "Unit", "Min", "Max", "Choices", "Default", "Hint")
 TYPE_WORDS = {"number": "number", "whole": "whole number", "yesno": "yes/no", "choice": "choice", "text": "text"}
 WORD_TYPES = {"number": "number", "numeric": "number", "whole number": "whole", "whole": "whole", "integer": "whole", "count": "whole", "yes/no": "yesno", "yesno": "yesno",
@@ -60,21 +66,27 @@ class Block:
         return f"Block({self.defined}, {self.sheet}!{E.addr(self.r1, self.c1)}:{E.addr(self.r2, self.c2)})"
 
 
-def defined_name(section_name):
+def defined_name(section_name, target="part"):
     s = re.sub(r"[^A-Za-z0-9_]+", "_", str(section_name or "")).strip("_") or "Configurations"
-    return PREFIX + s
+    return (ASM_PREFIX if target == "assembly" else PREFIX) + s
+
+
+def target_of(defined):
+    """"assembly" for the defined name of an assembly's table, else "part"."""
+    return "assembly" if str(defined).casefold().startswith(ASM_PREFIX.casefold()) else "part"
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- finding sections
 def _names(wb):
-    """[(defined name, refers_to, sheet scope or None)] of every name that starts with PREFIX."""
+    """[(defined name, refers_to, sheet scope or None)] of every name that starts with PREFIX or ASM_PREFIX."""
     out = []
+    pre = tuple(x.casefold() for x in PREFIXES)
     for k, v in wb.names.items():
-        if k.casefold().startswith(PREFIX.casefold()):
+        if k.casefold().startswith(pre):
             out.append((k, v, None))
     for s in wb.sheets:
         for k, v in s.names.items():
-            if k.casefold().startswith(PREFIX.casefold()):
+            if k.casefold().startswith(pre):
                 out.append((k, v, s.name))
     return out
 
@@ -100,12 +112,15 @@ def _grow(wb, b):
         b.r2 += 1
 
 
-def _find(wb, name):
+def _find(wb, name, target=None):
+    """The block called `name` (see read_section); target "part" / "assembly" looks only at the tables of that kind (a part table and an assembly table may have the same name)."""
     blocks = find_sections(wb)
+    if target is not None:
+        blocks = {k: b for k, b in blocks.items() if target_of(k) == target}
     if name in blocks:
         return blocks[name]
     for k, b in blocks.items():
-        if k.casefold() == str(name).casefold() or k.casefold() == defined_name(name).casefold():
+        if k.casefold() in (str(name).casefold(), defined_name(name).casefold(), defined_name(name, "assembly").casefold()):
             return b
     for b in blocks.values():                                           # by the name in the title cell
         if _text(wb, b.sheet, b.r1, b.c1 + 1).casefold() == str(name).strip().casefold():
@@ -154,7 +169,7 @@ def _typed(wb, sheet, r, c):
 
 def _layout(wb, b):
     """-> (head {lower label: row}, first data row) of a block, or None when the title row is not there."""
-    if _text(wb, b.sheet, b.r1, b.c1).casefold() != TITLE.casefold():
+    if _text(wb, b.sheet, b.r1, b.c1).casefold() not in (TITLE.casefold(), ASM_TITLE.casefold()):
         return None
     labels = {x.casefold() for x in ROWS}
     head, r = {}, b.r1 + 1
@@ -206,8 +221,11 @@ def read_section(wb, name):
         if not rid and not nm and all(v is None for v in vals.values()):
             continue
         rows.append({"id": rid or None, "name": nm, "values": {k: v for k, v in vals.items() if v is not None}})
-    title = _text(wb, b.sheet, b.r1, b.c1 + 1) or b.defined[len(PREFIX):]
+    target = "assembly" if _text(wb, b.sheet, b.r1, b.c1).casefold() == ASM_TITLE.casefold() else "part"
+    title = _text(wb, b.sheet, b.r1, b.c1 + 1) or b.defined.split("_", 1)[-1]
     sec = {"format": cfg_link.FORMAT, "version": cfg_link.VERSION, "name": title, "cols": out_cols, "rows": rows, "notes": notes}
+    if target == "assembly":
+        sec["target"] = "assembly"
     return sec
 
 
@@ -231,7 +249,7 @@ def _raw(v):
 def _grid(section):
     """{(row offset, column offset): raw}, the number of rows and of columns of the block."""
     cols, rows = section.get("cols") or [], section.get("rows") or []
-    g = {(0, 0): TITLE, (0, 1): section.get("name") or cfg_link.DEFAULT_NAME}
+    g = {(0, 0): TITLES.get(section.get("target") or "part", TITLE), (0, 1): section.get("name") or cfg_link.DEFAULT_NAME}
     for i, label in enumerate(ROWS):
         g[(1 + i, 0)] = label
     g[(1, 1)] = "Configuration"
@@ -271,7 +289,7 @@ def write_section(wb, section, sheet=None, at=None, merge=False, label="Insert p
     name it is written over where it is, or with merge=True only what is missing is added (a column or a configuration the table does not have yet, a blank cell): what is typed in a
     cell stays.  All of it is one undo step.  -> Block."""
     cfg_link._check(section)
-    dn = defined_name(section.get("name"))
+    dn = defined_name(section.get("name"), section.get("target") or "part")
     old = find_sections(wb).get(dn)
     wb.begin_group(label)
     try:
@@ -381,9 +399,9 @@ def _merge(wb, old, section):
     return b
 
 
-def set_ids(wb, name, ids):
+def set_ids(wb, name, ids, target=None):
     """Write the ids that the part made for new configurations ({configuration name: id}) into the Id column; a row that has an id is left alone.  -> how many were written."""
-    b = _find(wb, name)
+    b = _find(wb, name, target)
     lay = _layout(wb, b) if b is not None else None
     if lay is None:
         return 0
@@ -427,10 +445,13 @@ def delete_section(wb, name, label="Delete part table"):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the guide for the person typing
-def _problem(col, v, names=None):
-    """What is wrong with the typed value v in the column `col` of a section ('' when nothing is).  names: what an equation may use (the part's); None = only its make-up is checked."""
+def _problem(col, v, names=None, live=None):
+    """What is wrong with the typed value v in the column `col` of a section ('' when nothing is).  names: what an equation may use (the part's); None = only its make-up is checked.
+    live: {column key: the choices its block has NOW} (an assembly's parts' configurations): they replace the list the sheet was made with."""
     if v is None:
         return ""
+    if live and col.get("key") in live:
+        col = dict(col, kind="choice", choices=list(live[col["key"]]))
     kind = col.get("kind") or "number"
     decl = dict(col, kind=kind, expr=kind == "number" and str(col.get("key", "")).partition(":")[0] in ("g", "d", "f"))
     ok, why, _clean = cfg_link.check_value(decl, v, None, names)
@@ -466,7 +487,7 @@ def guide_words(g):
     return g.get("label") or g.get("key") or "", rest.strip(), g.get("problem") or ""
 
 
-def problems(wb, names=None):
+def problems(wb, names=None, live=None):
     """[(sheet, row, column, why)] of every value in every part table that its column's declaration refuses (what the part would refuse at its next refresh)."""
     out = []
     for dn, b in find_sections(wb).items():
@@ -482,13 +503,13 @@ def problems(wb, names=None):
                 col = by_key.get(key)
                 if col is None:
                     continue
-                why = _problem(col, _typed(wb, b.sheet, r, c), names)
+                why = _problem(col, _typed(wb, b.sheet, r, c), names, live if target_of(dn) == "assembly" else None)
                 if why:
                     out.append((b.sheet, r, c, why))
     return out
 
 
-def guide_at(wb, sheet, r, c, names=None):
+def guide_at(wb, sheet, r, c, names=None, live=None):
     """What a person typing in the cell (sheet, r, c) needs to be told, or None when the cell is in no table (or on its title / declaration rows).
     {"where": "value" | "name" | "id", "label", "key", "config", "kind", "unit", "lo", "hi", "choices", "hint", "problem"}  problem = "" when the value is fine (or empty)."""
     for b in find_sections(wb).values():
@@ -510,8 +531,10 @@ def guide_at(wb, sheet, r, c, names=None):
             return None
         d = {k: col.get(k) for k in ("label", "key", "kind", "unit", "lo", "hi", "choices", "hint")}
         d.update(where="value", config=_text(wb, sheet, r, b.c1 + 1))
+        if live and target_of(b.defined) == "assembly" and col["key"] in live:
+            d.update(kind="choice", choices=list(live[col["key"]]))
         v = _typed(wb, sheet, r, c)
-        d["problem"] = _problem(col, v, names)
+        d["problem"] = _problem(col, v, names, live if target_of(b.defined) == "assembly" else None)
         return d
     return None
 

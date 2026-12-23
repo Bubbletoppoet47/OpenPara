@@ -1,20 +1,22 @@
-"""wb_partsheet.py - a Sheets block drives the configuration table of a Part block (parts only, feed-forward).  No window in it: the Part block's "Sheets table" cell (wb_parts.PartAdapter)
-and the Sheets ribbon (later) call it.
+"""wb_partsheet.py - a Sheets block drives the configuration table of a Part block or of an Assembly block (feed-forward only).  No window in it: the block's "Sheets table" cell
+(wb_parts.PartAdapter, wb_parts.AssemblyAdapter) and the Sheets ribbon call it.
 
-    A Sheets block is wired into the Sheets table cell of a Part block.  The sheet holds one or more TABLE SECTIONS (sh_partlink.py: a block of cells with the declaration of every
-    column above the values and one row per configuration); the part takes the one it is told to (node.data["table"]["section"]; the only one when the sheet has just one), through
-    cfg_link.py, which matches the configurations by their stable id, checks every value against its declaration and refuses what does not fit, with the reason.  The sheet wins: the
-    values it holds overwrite the part's; the part keeps VALUES ONLY (never a formula) and the declarations, so a part saved on its own still opens, and still has its configurations.
+    A Sheets block is wired into the Sheets table cell of a Part block, or of an Assembly block (a sheet of its own: the sheet of a part never drives the assembly that uses the part).  The
+    sheet holds one or more TABLE SECTIONS (sh_partlink.py: a block of cells with the declaration of every column above the values and one row per configuration); a Part takes the part
+    tables, an Assembly the assembly tables, the one it is told to (node.data["table"]["section"]; the only one when the sheet has just one), through cfg_link.py, which matches the
+    configurations by their stable id, checks every value against its declaration and refuses what does not fit, with the reason.  The sheet wins: the values it holds overwrite the
+    block's; the block keeps VALUES ONLY (never a formula) and the declarations, so a part or assembly saved on its own still opens, and still has its configurations.  An assembly's
+    sheet only picks part configurations and sets suppression of parts and mates (cfg_link.ASM_KEYS).
 
-    pull(tab, node, adapter)           the Part's Sheets table cell is refreshed: -> None when done, else the text of what went wrong (the cell then says failed)
-    populate(tab, sheets, part, name)  the sheet is filled from the part (a new sheet, or one that lost its table): the table section is written from the part's configurations
-    choose(part_node, name)            which section the part pulls
-    relink_part(tab, node, adapter)    the wire was removed: the part owns its table again, with the last values
-    sections_of(tab, sheets_node)      {name: section} of the part tables in a Sheets block
-    PartSource(tab, sheets_node)       what the Sheets window of the block knows about the Part blocks it is wired into (the ribbon group Data > Part table)
+    pull(tab, node, adapter)           the block's Sheets table cell is refreshed: -> None when done, else the text of what went wrong (the cell then says failed)
+    populate(tab, sheets, node, name)  the sheet is filled from the part / assembly (a new sheet, or one that lost its table): the table section is written from its configurations
+    choose(node, name)                 which section the block pulls
+    relink_part(tab, node, adapter)    the wire was removed: the block owns its table again, with the last values
+    sections_of(tab, sheets_node, target)   {name: section} of the tables of that kind ("part" / "assembly"; None = all) in a Sheets block
+    PartSource(tab, sheets_node)       what the Sheets window of the block knows about the Part / Assembly blocks it is wired into (the ribbon group Data > Part table / Assembly table)
 
-    A part or a Sheets block that is OPEN in its tab is worked on in its window: the part takes the table as one undo step of the part window, the table is written into the open
-    workbook as one undo step of the sheet.  Nothing has to be closed first.
+    A part, an assembly or a Sheets block that is OPEN in its tab is worked on in its window: the block takes the table as one undo step of its window, the table is written into the open
+    workbook as one undo step of the sheet.  Nothing has to be closed first.  A closed assembly takes the choices in its data (its mates are solved when it is opened).
 """
 import contextlib
 import copy
@@ -42,6 +44,16 @@ def sheets_blocks(tab, node):
 def choose(node, name):
     """The part pulls the table section called `name` (None: the only one there is)."""
     node.data["table"] = {"section": name} if name else {}
+
+
+def target_of(node):
+    """"assembly" for an Assembly block, else "part"."""
+    return "assembly" if node.kind == "assembly" else "part"
+
+
+def _field(node):
+    """The field of node.data that holds the block's JSON object: "asm" for an assembly, "doc" for a part."""
+    return "asm" if node.kind == "assembly" else "doc"
 
 
 def _modules():
@@ -88,8 +100,8 @@ def _store(tab, n, bk):
     tab.project.touch(n.id, "document")
 
 
-def sections_of(tab, n):
-    """{section name: section} of the part tables in a Sheets block ({} when it has none or the Sheets add-on is not here)."""
+def sections_of(tab, n, target=None):
+    """{section name: section} of the tables in a Sheets block that drive a `target` ("part" / "assembly"; None: every kind) ({} when it has none or the Sheets add-on is not here)."""
     try:
         _cl, _sb, pl = _modules()
     except ImportError:
@@ -99,7 +111,7 @@ def sections_of(tab, n):
     def read(wb):
         for dn in pl.find_sections(wb):
             sec = pl.read_section(wb, dn)
-            if sec:
+            if sec and (target is None or (sec.get("target") or "part") == target):
                 out[sec["name"]] = sec
     live = _live_workbook(tab, n)
     if live is not None:
@@ -118,8 +130,16 @@ def _live_workbook(tab, n):
 
 
 def part_doc(tab, node):
-    """The Document of a Part block: the open window's own, or one made from the block's data (None when the block is empty)."""
+    """The Document of a Part block, or the Assembly of an Assembly block: the open window's own, or one made from the block's data (None when the block is empty)."""
     w = tab.editor_of(node.id)
+    if node.kind == "assembly":
+        if w is not None and getattr(w, "asm", None) is not None:
+            return w.asm
+        obj = node.data.get("asm")
+        if obj is None:
+            return None
+        import asm_model as am
+        return am.Assembly.from_json(json.dumps(obj))
     if w is not None and getattr(w, "doc", None) is not None:
         return w.doc
     obj = node.data.get("doc")
@@ -129,105 +149,134 @@ def part_doc(tab, node):
     return pm.Document.from_json(json.dumps(obj))
 
 
-def _write_ids(tab, n, name, ids):
+model_of = part_doc
+
+
+def _write_ids(tab, n, name, ids, target=None):
     """The ids the part made for new configurations go into the sheet's Id column (in the open window when the block is open)."""
     _cl, _sb, pl = _modules()
     live = _live_workbook(tab, n)
     if live is not None:
-        return pl.set_ids(live, name, ids)
+        return pl.set_ids(live, name, ids, target)
     with _book(tab, n) as bk:
-        if bk is not None and pl.set_ids(bk.wb, name, ids):
+        if bk is not None and pl.set_ids(bk.wb, name, ids, target):
             _store(tab, n, bk)
             return True
     return False
 
 
-# ---------------------------------------------------------------------------------------------------------------------------- the Part's Sheets table cell
+# ---------------------------------------------------------------------------------------------------------------------------- the block's Sheets table cell
 def pull(tab, node, adapter):
-    """The Sheets table cell of a Part block takes the table section of the wired sheet.  -> None when done, else the text of what went wrong."""
+    """The Sheets table cell of a Part or Assembly block takes the table section of the wired sheet.  -> None when done, else the text of what went wrong."""
     srcs = sheets_blocks(tab, node)
     if not srcs:
         return None
     try:
         cfg_link, _sb, pl = _modules()
     except ImportError:
-        return "The Sheets add-on is not available here, so the part cannot take its table from the sheet."
+        return "The Sheets add-on is not available here, so the block cannot take its table from the sheet."
+    target, field = target_of(node), _field(node)
+    noun = target
     w = tab.editor_of(node.id)
     tab.sync_editors(skip={node.id})
-    if w is None and node.data.get("doc") is None:
+    if w is None and node.data.get(field) is None:
         return f"'{node.title}' has nothing in it yet."
     want = (node.data.get("table") or {}).get("section")
     found = []                                                         # [(sheets block, section)]
     for n in srcs:
-        for name, sec in sections_of(tab, n).items():
+        for name, sec in sections_of(tab, n, target).items():
             found.append((n, sec))
     if want:
         found = [(n, s) for n, s in found if s["name"].casefold() == str(want).casefold()]
         if not found:
-            return f"The wired sheet has no table called '{want}'."
+            return f"The wired sheet has no table called '{want}' for a {noun}."
     if not found:
-        return "The wired sheet has no part table yet: put one in it first (the Sheets ribbon: Part table)."
+        other = [n.title for n in srcs if sections_of(tab, n, "assembly" if target == "part" else "part")]
+        more = f" ({', '.join(other)} has {'an assembly' if target == 'part' else 'a part'} table: that is for {'an assembly' if target == 'part' else 'a part'}.)" if other else ""
+        return f"The wired sheet has no {noun} table yet: put one in it first (the Sheets ribbon: Data > {noun.capitalize()} table).{more}"
     if len(found) > 1:
-        return "The wired sheets hold several part tables (" + ", ".join(sorted({s['name'] for _n, s in found})) + "): choose which one this part takes."
+        return f"The wired sheets hold several {noun} tables (" + ", ".join(sorted({s['name'] for _n, s in found})) + f"): choose which one this {noun} takes."
     n, sec = found[0]
-    if w is not None:                                                  # open in its tab: the table goes into the window, as one undo step of the part
-        ed = getattr(w, "ed", None)
-        if ed is not None and getattr(ed, "active", False):
-            return f"'{node.title}' is in the middle of a sketch: leave the sketch (Exit Sketch), then refresh again."
-        w.doc.cfg_capture()
-        before = copy.deepcopy(w.doc.cfg)
+    if w is not None:                                                  # open in its tab: the table goes into the window, as one undo step of the block
+        if target == "part":
+            ed = getattr(w, "ed", None)
+            if ed is not None and getattr(ed, "active", False):
+                return f"'{node.title}' is in the middle of a sketch: leave the sketch (Exit Sketch), then refresh again."
+            model = w.doc
+        else:
+            model = w.asm
+        model.cfg_capture()
+        before = copy.deepcopy(model.cfg)
         w.snapshot()
-        rep = cfg_link.apply(w.doc, sec, source={"block": n.title})
+        try:
+            rep = cfg_link.apply(model, sec, source={"block": n.title})
+        except cfg_link.LinkError as ex:
+            w.undo_pop()
+            return str(ex)
         if rep.new_ids:
-            _write_ids(tab, n, sec["name"], rep.new_ids)
+            _write_ids(tab, n, sec["name"], rep.new_ids, target)
         if not want:
             choose(node, sec["name"])
-        if w.doc.cfg == before:
+        if model.cfg == before:
             w.undo_pop()                                               # nothing changed: nothing to undo
+            text = ""
         else:
             w.config_changed()
-            w.say(f"Table '{sec['name']}' from {n.title}: {rep.text()}")
+            text = f"Table '{sec['name']}' from {n.title}: {rep.text()}"
+            if target == "assembly" and any(str(v).startswith("error") for v in (model.status or {}).values()):
+                text += f"; the mates do not solve in {model.cfg['active']}"
+                rep.notes.append(f"the mates do not solve in {model.cfg['active']}")
+            w.say(text)
         if not rep.clean:
             tab.note(f"{node.label} {node.title}: {rep.text()}")
         return None
-    import pm_model as pm
-    obj = node.data.get("doc")
-    doc = pm.Document.from_json(json.dumps(obj))
-    rep = cfg_link.apply(doc, sec, source={"block": n.title})
-    new = json.loads(doc.to_json())
+    obj = node.data.get(field)
+    model = part_doc(tab, node)
+    try:
+        rep = cfg_link.apply(model, sec, source={"block": n.title})
+    except cfg_link.LinkError as ex:
+        return str(ex)
+    new = json.loads(model.to_json())
     if rep.new_ids:                                                    # the configurations the sheet made get their ids written into the sheet's Id column
-        _write_ids(tab, n, sec["name"], rep.new_ids)
+        _write_ids(tab, n, sec["name"], rep.new_ids, target)
     if not want:
         choose(node, sec["name"])
-    if new != obj:
-        node.data["doc"] = new
+    if target == "assembly":                                           # only what the table changes (its rows, the parts' choices, what is suppressed): nothing else is read back and rewritten
+        changed = False
+        for k in ("cfg", "components", "mates"):
+            if new.get(k) != obj.get(k):
+                obj[k] = new[k]
+                changed = True
+        new = obj
+    else:
+        changed = new != obj
+        if changed:
+            node.data[field] = new
+    if changed:
         st = tab.node_state.get(node.id)
         if st and "base" in st:                                        # it was opened once: its file and the state it was read at are what the data is now
             adapter.materialize(tab, node)
-            st["base"] = copy.deepcopy(new)
+            st["base"] = copy.deepcopy(node.data[field])
         tab.project.touch(node.id, "geometry")
-        tab.project.set_ready(node.id, "geometry", bool(adapter.ready_of(tab, node, None, new)))
+        tab.project.set_ready(node.id, "geometry", bool(adapter.ready_of(tab, node, None, node.data[field])))
     if not rep.clean:
         tab.note(f"{node.label} {node.title}: {rep.text()}")
     return None
 
 
 def relink_part(tab, node, adapter):
-    """A wire was made or removed: a part that no sheet is wired into any more owns its table again (the last values and the declarations stay)."""
-    obj = node.data.get("doc")
+    """A wire was made or removed: a part or assembly that no sheet is wired into any more owns its table again (the last values and the declarations stay)."""
+    field = _field(node)
+    obj = node.data.get(field)
     if not obj or not (obj.get("cfg") or {}).get("src") or sheets_blocks(tab, node):
         return False
     if tab.editor_of(node.id) is not None:
         return False
-    import cfg_link
-    import pm_model as pm
-    doc = pm.Document.from_json(json.dumps(obj))
-    cfg_link.release(doc)
-    node.data["doc"] = json.loads(doc.to_json())
+    obj["cfg"].pop("src", None)                                        # (cfg_link.release, on the block's data)
     st = tab.node_state.get(node.id)
     if st and "base" in st:
         adapter.materialize(tab, node)
-        st["base"] = copy.deepcopy(node.data["doc"])
+        st["base"] = copy.deepcopy(obj)
     tab.project.touch(node.id, "geometry")
     return True
 
@@ -241,8 +290,8 @@ def populate(tab, sheets_node, part_node, name=None, merge=True, keys=None):
         cfg_link, _sb, pl = _modules()
     except ImportError:
         return False, "The Sheets add-on is not available here."
-    if sheets_node.kind != "sheets" or part_node.kind != "part":
-        return False, "A part table goes from a Part block into a Sheets block."
+    if sheets_node.kind != "sheets" or part_node.kind not in ("part", "assembly"):
+        return False, "A part table goes from a Part block into a Sheets block (an assembly table from an Assembly block)."
     tab.sync_editors(skip={sheets_node.id})
     doc = part_doc(tab, part_node)
     if doc is None:
@@ -265,11 +314,12 @@ def populate(tab, sheets_node, part_node, name=None, merge=True, keys=None):
 
 # ---------------------------------------------------------------------------------------------------------------------------- the Sheets window: Data > Part table
 _GROUPS = {"g": "Globals", "d": "Sketch dimensions", "f": "Feature values", "s": "Suppress switches"}
+_ASM_GROUPS = {"c": "Part configurations", "x": "Suppressed parts", "m": "Suppressed mates"}
 
 
 class PartSource:
-    """What the Sheets window of a block knows about the Part blocks its document cell is wired into (Sheets table cell of each).  The window writes into ITS OWN workbook (so one undo
-    step of the sheet); this only says which parts there are, what they hold, and which table each one takes."""
+    """What the Sheets window of a block knows about the Part and Assembly blocks its document cell is wired into (Sheets table cell of each).  The window writes into ITS OWN workbook
+    (so one undo step of the sheet); this only says which blocks there are, what they hold, and which table each one takes."""
 
     def __init__(self, tab, node):
         self.tab, self.node = tab, node
@@ -279,29 +329,57 @@ class PartSource:
         out = []
         for k in prj.outgoing(self.node.id, "document"):
             n = prj.nodes.get(k.b)
-            if k.b_cell == CELL and n is not None and n.kind == "part" and n not in out:
+            if k.b_cell == CELL and n is not None and n.kind in ("part", "assembly") and n not in out:
                 out.append(n)
         return out
 
     def parts(self):
-        """[(block id, title)] of the Part blocks this sheet is wired into."""
+        """[(block id, title)] of the Part and Assembly blocks this sheet is wired into."""
         return [(n.id, n.title) for n in self.nodes()]
 
     def node_of(self, pid):
         return next((n for n in self.nodes() if n.id == pid), None)
 
+    def noun(self):
+        """"assembly" when every block this sheet is wired into is an Assembly, else "part" (the words of the ribbon group)."""
+        ns = self.nodes()
+        return "assembly" if ns and all(n.kind == "assembly" for n in ns) else "part"
+
+    def kind_of(self, pid):
+        n = self.node_of(pid)
+        return target_of(n) if n is not None else "part"
+
     def names(self):
-        """The names an equation in a table may use: the globals, named dimensions and functions of every wired part."""
+        """The names an equation in a table may use: the globals, named dimensions and functions of every wired part (an assembly's table has no equations)."""
         import cfg_link
         out = set()
         for n in self.nodes():
+            if n.kind != "part":
+                continue
             doc = part_doc(self.tab, n)
             if doc is not None:
                 out |= cfg_link.known_names(doc)
         return out
 
+    def live_choices(self):
+        """{column key: the configuration names the part has NOW} of the c: columns of the wired Assembly blocks: what the guide and the red marks of an assembly table check against."""
+        out = {}
+        for n in self.nodes():
+            if n.kind != "assembly":
+                continue
+            asm = part_doc(self.tab, n)
+            if asm is None:
+                continue
+            for c in asm.components:
+                if not c.get("derived"):
+                    key = f"c:{c['id']}"
+                    mine = out.setdefault(key, [])
+                    mine.extend(x for x in asm.cfg_part_names(c) if x not in mine)       # (in the part's own order)
+        return out
+
     def nothing_wired(self):
-        return "No Part block is wired to this sheet. In the Workbench, wire this block's Sheets cell into the Sheets table cell of a Part block."
+        return ("No Part or Assembly block is wired to this sheet. In the Workbench, wire this block's Sheets cell into the Sheets table cell of a Part block "
+                "(or of an Assembly block, for a table of its own).")
 
     def chosen(self, pid):
         n = self.node_of(pid)
@@ -312,16 +390,16 @@ class PartSource:
         if n is not None:
             choose(n, name)
 
-    def part_for(self, name):
-        """The id of the part that takes the table called `name`; the only part when just one is wired; else None."""
-        ns = self.nodes()
+    def part_for(self, name, target=None):
+        """The id of the block that takes the table called `name`; the only one when just one is wired (of the kind `target`, when given); else None."""
+        ns = [n for n in self.nodes() if target is None or target_of(n) == target]
         for n in ns:
             if name and str((n.data.get("table") or {}).get("section") or "").casefold() == str(name).casefold():
                 return n.id
         return ns[0].id if len(ns) == 1 else None
 
     def section(self, pid, name, keys=None):
-        """The section of the part as it is now (cfg_link.make_section), or None when the part is empty."""
+        """The section of the block as it is now (cfg_link.make_section), or None when it is empty."""
         n = self.node_of(pid)
         doc = part_doc(self.tab, n) if n is not None else None
         if doc is None:
@@ -330,13 +408,20 @@ class PartSource:
         return cfg_link.make_section(doc, name or cfg_link.DEFAULT_NAME, keys)
 
     def candidates(self, pid, exclude=()):
-        """[(key, label, group)] of what the part could put in a table column and the table does not have yet."""
+        """[(key, label, group)] of what the block could put in a table column and the table does not have yet."""
         n = self.node_of(pid)
         doc = part_doc(self.tab, n) if n is not None else None
         if doc is None:
             return []
+        import cfg_link
         out = []
         for key, label, _v in doc.cfg_candidates():
-            if key not in exclude:
+            if key in exclude or cfg_link.key_problem(doc, key):
+                continue
+            if n.kind == "assembly":
+                if key.startswith("c:") and len(doc.cfg_part_names(doc.comp(key[2:]))) < 2:
+                    continue                                           # a part with one configuration has nothing to pick
+                out.append((key, label, _ASM_GROUPS.get(key.split(":", 1)[0], "Other")))
+            else:
                 out.append((key, label, _GROUPS.get(key.split(":", 1)[0], "Other")))
         return out

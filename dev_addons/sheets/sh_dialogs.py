@@ -745,18 +745,23 @@ class StudyImportDialog(QDialog):
 class PartTableDialog(QDialog):
     """Data > Part table > From part: which of the wired Part blocks, and the name of the table.  `result_choice()` = (block id, name)."""
 
-    def __init__(self, parts, default_name, parent=None, chosen=None):
+    def __init__(self, parts, default_name, parent=None, chosen=None, noun="part"):
         super().__init__(parent)
-        self.setWindowTitle("Table from a part")
+        asm = noun == "assembly"
+        self.setWindowTitle("Table from an assembly" if asm else "Table from a part")
         self.setMinimumWidth(420)
         lay = QVBoxLayout(self)
-        lay.addWidget(muted("Writes the configurations of a Part block into this sheet as a table: one row each, the declaration of every column above them. "
-                            "The part takes its values from the table when it is refreshed."))
+        if asm:
+            lay.addWidget(muted("Writes the configurations of an Assembly block into this sheet as a table: one row each, the declaration of every column above them. "
+                                "The assembly takes its choices (which configuration of each part, what is suppressed) from the table when it is refreshed."))
+        else:
+            lay.addWidget(muted("Writes the configurations of a Part block into this sheet as a table: one row each, the declaration of every column above them. "
+                                "The part takes its values from the table when it is refreshed."))
         form = QFormLayout()
         self.part = QComboBox()
         for pid, title in parts:
             self.part.addItem(title, pid)
-        form.addRow("Part", self.part)
+        form.addRow("Assembly" if asm else "Part", self.part)
         self.name = QLineEdit(default_name)
         form.addRow("Table name", self.name)
         lay.addLayout(form)

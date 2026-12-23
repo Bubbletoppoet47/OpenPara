@@ -350,6 +350,9 @@ class ConfigPanel(QWidget):
         self.owner.say(f"Configuration {name} is active.")
 
     def follow_parts(self):
+        if self.m.cfg.get("src"):                              # (a sheet drives the table: the window says so)
+            self.owner.follow_configs()
+            return
         if self.owner.follow_configs() is None:
             self.owner.say("The table already has a row for every configuration of its parts.")
 

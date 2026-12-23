@@ -1,5 +1,11 @@
-"""cfg_link.py - a TABLE SECTION (made in a sheet) drives the configuration table of a PART, feed-forward only.  No Qt, no file access and no add-on in it: the Sheets add-on and the
-Workbench only hand this module a plain dict (the section) and read a plain Report back, so a part never depends on an add-on and a part saved on its own keeps everything it needs.
+"""cfg_link.py - a TABLE SECTION (made in a sheet) drives the configuration table of a PART or of an ASSEMBLY, feed-forward only.  No Qt, no file access and no add-on in it: the Sheets
+add-on and the Workbench only hand this module a plain dict (the section) and read a plain Report back, so a part never depends on an add-on and a part saved on its own keeps everything
+it needs.
+
+An ASSEMBLY has a sheet of its own (a separate Sheets block wired into the assembly block, not the sheet of its parts) and the sheet may only choose, for each row, which configuration
+of each part is used (columns c:<component>) and what is suppressed (x:<component> a part, m:<mate> a mate).  The mates' values, the patterns' numbers and the assembly's globals stay
+typed in the assembly, and nothing flows from the assembly into its parts.  The columns of an assembly's section offer the configuration names the parts have now (a typo is refused with
+the list).
 
 A section is the table the sheet shows:  one column for every item of the part that a configuration can change, one row for every configuration, and above the values the DECLARATION of each
 column (what the person typing a value needs to be told):
@@ -40,6 +46,7 @@ _UNIT_WORDS = {"°": "deg", "degree": "deg", "degrees": "deg", "millimeter": "mm
                "inch": "in", "inches": "in", "\"": "in", "foot": "ft", "feet": "ft", "'": "ft", "micron": "um", "µm": "um", "μm": "um", "radian": "rad", "radians": "rad"}
 LENGTH_UNITS = {"mm": 1.0, "um": 0.001, "cm": 10.0, "m": 1000.0, "km": 1000000.0, "in": 25.4, "ft": 304.8}      # -> mm, what the part works in
 ANGLE_UNITS = {"deg": 1.0, "rad": 180.0 / math.pi, "grad": 0.9}                                                  # -> degrees
+ASM_KEYS = ("c", "x", "m")               # what the sheet of an ASSEMBLY may drive: a part's configuration, a part suppressed, a mate suppressed
 _YES = ("yes", "true", "1", "y", "suppressed")
 _NO = ("no", "false", "0", "n", "")
 
@@ -71,6 +78,32 @@ def _scaled(v, factor):
     return v if v is None or factor == 1.0 else float(f"{v * factor:.12g}")
 
 
+def is_assembly(doc):
+    """True for an Assembly (asm_model.py): its table takes part configurations and suppression only."""
+    return hasattr(doc, "mates") and hasattr(doc, "components")
+
+
+def key_problem(doc, key):
+    """None when the table of `doc` can take a column called `key`, else why not (an assembly's sheet only picks part configurations and suppression)."""
+    if is_assembly(doc) and key.partition(":")[0] not in ASM_KEYS:
+        return "an assembly's sheet only picks part configurations (c:) and suppression (x:, m:); mate values, pattern numbers and globals are typed in the assembly"
+    return None
+
+
+def _asm_decl(doc, key, d):
+    """The declaration of an assembly column: the part configurations a component can use (live: what its part has now), or yes / no for a suppress switch."""
+    kind, _, rest = key.partition(":")
+    d["unit"], d["expr"] = "", False
+    if kind == "c":
+        c = doc.comp(rest)
+        d.update(kind="choice", choices=list(doc.cfg_part_names(c)) if c is not None else [], hint="Which configuration of the part this component uses")
+    elif kind == "x":
+        d.update(kind="yesno", hint="Yes = this component is suppressed (left out of the assembly)")
+    elif kind == "m":
+        d.update(kind="yesno", hint="Yes = this mate is suppressed (not used when the assembly is solved)")
+    return d
+
+
 def default_decl(doc, key):
     """What the part itself says about a column: its label, what kind of number it is and in what unit (the part works in mm and degrees)."""
     kind, _, rest = key.partition(":")
@@ -79,6 +112,8 @@ def default_decl(doc, key):
     except Exception:                                                  # noqa: BLE001 - a key of a feature that is gone
         label = key
     d = {"key": key, "label": label, "kind": "number", "unit": "mm", "lo": None, "hi": None, "choices": None, "default": None, "hint": "", "expr": True}
+    if is_assembly(doc):
+        return _asm_decl(doc, key, d)
     if kind == "g":
         pk = (getattr(doc, "param_kinds", None) or {}).get(rest)
         d["unit"] = "deg" if pk == "angle" else ("" if pk == "number" else "mm")
@@ -128,6 +163,9 @@ def effective_decl(doc, key, col=None):
                 d[k] = col[k]
     if d["kind"] not in KINDS:
         d["kind"] = default_decl(doc, key)["kind"]
+    if is_assembly(doc):                                               # the assembly knows what its parts have now: the sheet's list of choices is only what was there when it was made
+        own = default_decl(doc, key)
+        d.update(kind=own["kind"], unit="", expr=False, choices=own["choices"])
     return d
 
 
@@ -237,6 +275,8 @@ def make_section(doc, name=DEFAULT_NAME, keys=None):
     doc.cfg_capture()
     cfg = doc.cfg
     keys = list(cfg["cols"] if keys is None else keys)
+    if is_assembly(doc):
+        keys = [k for k in keys if key_problem(doc, k) is None]       # (the table of the assembly may hold more: only what a sheet can drive goes in the section)
     ids = cfg_ids.ids_of(cfg)
     active = cfg["cells"].get(cfg["active"], {})
     cols = []
@@ -253,7 +293,10 @@ def make_section(doc, name=DEFAULT_NAME, keys=None):
         for k, v in new_keys.items():                                  # a column the table does not have yet starts with the part's own value in every row (what Add Column does)
             vals.setdefault(k, copy.deepcopy(v))
         rows.append({"id": ids[n], "name": n, "values": vals})
-    return {"format": FORMAT, "version": VERSION, "name": name, "active": ids[cfg["active"]], "cols": cols, "rows": rows}
+    sec = {"format": FORMAT, "version": VERSION, "name": name, "active": ids[cfg["active"]], "cols": cols, "rows": rows}
+    if is_assembly(doc):
+        sec["target"] = "assembly"
+    return sec
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the report
@@ -271,6 +314,7 @@ class Report:
         self.refused = []                 # [(configuration, key, value, why)]
         self.blank = 0                    # cells left empty in the sheet: those values are not driven
         self.new_ids = {}                 # {name: id} of the configurations that got an id here (the sheet writes them in its Id column)
+        self.unused = []                  # [(component, part configuration)] of an assembly: a configuration its part has that no row of the sheet uses (information)
         self.notes = []
 
     @property
@@ -295,6 +339,8 @@ class Report:
             out.append(f"column {k} skipped: {why}")
         for n, k, v, why in self.refused:
             out.append(f"{n} / {k}: {v!r} refused, {why}")
+        if self.unused:
+            out.append("no row uses: " + ", ".join(f"{c} / {n}" for c, n in self.unused))
         out.extend(self.notes)
         return "; ".join(out) if out else "nothing to change"
 
@@ -317,6 +363,9 @@ def _same(a, b):
 def apply(doc, section, drop_missing=False, source=None):
     """The part takes the section (see the top of the file).  -> Report."""
     _check(section)
+    want = section.get("target") or "part"
+    if want != ("assembly" if is_assembly(doc) else "part"):
+        raise LinkError(f"that table is {'an assembly' if want == 'assembly' else 'a part'} table: it cannot drive {'an assembly' if is_assembly(doc) else 'a part'}")
     rep = Report()
     doc.cfg_capture()
     prev = getattr(doc, "_link_writing", False)
@@ -384,6 +433,10 @@ def _apply(doc, section, drop_missing, source, rep):
         key = col.get("key")
         if not key:
             continue
+        why = key_problem(doc, key)
+        if why:
+            rep.skipped_cols.append((key, why))
+            continue
         d = effective_decl(doc, key, col)
         part_unit = default_decl(doc, key)["unit"]
         if doc.cfg_read(key) is None and key not in cfg["cols"]:
@@ -435,11 +488,15 @@ def _apply(doc, section, drop_missing, source, rep):
     for key, d, factor, part_unit in good:
         e = {k: d[k] for k in DECL_FIELDS if k in d and k != "default"}
         e["unit"] = part_unit                                              # the part keeps its own unit: limits and all
+        if is_assembly(doc):
+            e["choices"] = None                                            # (the parts' configurations are asked of the parts each time)
         e["lo"], e["hi"] = _scaled(e.get("lo"), factor), _scaled(e.get("hi"), factor)
         store[key] = e
     ids = cfg_ids.ids_of(cfg)
     cfg["src"] = dict({"owner": "sheet", "section": section.get("name") or DEFAULT_NAME, "keys": [g[0] for g in good],
                        "ids": [ids[r["cur"]] for r in rows if r["cur"] in ids]}, **(source or {}))
+    if is_assembly(doc):
+        rep.unused = doc.cfg_unused()
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- ownership

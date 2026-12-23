@@ -132,7 +132,7 @@ ok(len(li.pts) <= 4 and li.pts[0] == item(A).port_pos("geometry", "out") and li.
 ok(all(abs(a.x() - b.x()) < 1e-6 or abs(a.y() - b.y()) < 1e-6 for a, b in zip(li.pts, li.pts[1:])), "the wire is horizontal and vertical segments only")
 # move B far to the lower left: the wire goes round
 before = list(li.pts)
-drag(vpt(B.pos[0] + 100, B.pos[1] + 10), vpt(B.pos[0] + 100 - 600, B.pos[1] + 10 + 400))
+drag(vpt(B.pos[0] + 100, B.pos[1] + 10), vpt(B.pos[0] + 100 - 600, B.pos[1] + 10 + 500))   # (500 down: the Assembly C is three cells high now, and B must land clear of it)
 ok(B.pos[0] < A.pos[0] and B.pos[1] > A.pos[1], f"B is now below and left of A ({B.pos})")
 ok(li.pts[0] == item(A).port_pos("geometry", "out") and li.pts[-1] == item(B).port_pos("geometry", "in"), "the wire still ends on both cells after the move")
 ok(len(li.pts) == 6, f"the wire goes out, round and in when the target is behind the source ({len(li.pts)} corners)")

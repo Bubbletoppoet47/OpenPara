@@ -109,7 +109,7 @@ nQ = W.add_block("part", 60, 260, title="Spare", data={"doc": box_json(((0, 0), 
 nS = W.add_block("assembly", 360, 60, title="Frame")
 nS2 = W.add_block("assembly", 660, 60, title="Machine")
 sp = wp.spec_of("assembly")
-ok([c.key for c in sp.cells] == ["parts", "geometry"] and sp.cell("parts").role == "import" and sp.cell("parts").many and sp.cell("parts").optional, "an Assembly block has a Parts cell that takes many wires (and may stay empty)")
+ok([c.key for c in sp.cells] == ["table", "parts", "geometry"] and sp.cell("parts").role == "import" and sp.cell("parts").many and sp.cell("parts").optional, "an Assembly block has a Parts cell that takes many wires (and may stay empty), under its Sheets table cell")
 ok(P.status(nS.id, "parts") == wp.OK, f"with nothing wired the Parts cell is ok ({P.status(nS.id, 'parts')})")
 k1 = W.scene.make_link(nP.id, "geometry", nS.id, "parts")
 ok(k1 is not None and [k.a for k in P.incoming_all(nS.id, "parts")] == [nP.id], "a Part block wires into the Parts cell of an assembly")

@@ -17,6 +17,8 @@ What it remembers, in cfg["follow"] = {row name: {component id: {"id": the part 
 no longer has it}}}:  a row that follows a configuration is renamed with it, unless the row was renamed by hand in the assembly (then only the memory of the name changes); a row of a
 configuration the part no longer has stays, marked gone; nothing is deleted.  A row that was deleted by hand is not made again: cfg["skip"] = [[component id, configuration id]].
 
+While a sheet drives the table (cfg["src"]) nothing is added, renamed or marked: the rows are the sheet's, and cfg_link.apply says which part configurations no row uses.
+
 Never overwritten: a row or a cell that is already there is left as it is.  Only a missing row (a copy of the active row, with this component's cell set) and a missing cell are filled.
 """
 import copy
@@ -63,6 +65,8 @@ def drop_row(cfg, name):
 
 def follow(cfg, components, part_cfg_of, only=None, fresh=()):
     rep = {"added": [], "renamed": [], "gone": [], "filled": 0}
+    if cfg.get("src"):                                                       # a sheet drives the table (cfg_link.py): its rows are the sheet's, no row is made for a part's configuration
+        return rep
     for comp in components:
         cid = comp.get("id")
         if comp.get("derived") or (only is not None and cid not in only):

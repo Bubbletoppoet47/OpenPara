@@ -140,7 +140,7 @@ sd = wp.spec_of("document")
 ok([c.key for c in sd.cells] == ["sheets", "document"], f"a Document block has the Sheets data cell above its document ({[c.key for c in sd.cells]})")
 c = sd.cell("sheets")
 ok(c.role == "import" and c.accepts == ("sheet_data",) and c.many and c.optional and not c.needs_link, "the cell takes the kind 'sheet_data', any number of wires, and none are needed")
-ok(wp.spec_of("sheets").cell("document").provides == ("sheet_data", "part_table") and wp.spec_of("sheets").cell("studies").provides == (), "the Document cell of a Sheets block gives 'sheet_data' and 'part_table' (its Study Results cell gives nothing)")
+ok(wp.spec_of("sheets").cell("document").provides == ("sheet_data", "part_table", "assembly_table") and wp.spec_of("sheets").cell("studies").provides == (), "the Document cell of a Sheets block gives 'sheet_data', 'part_table' and 'assembly_table' (its Study Results cell gives nothing)")
 ok(sd.standalone == ".opdoc" and wp.KINDS["document"].group == "Component Tools", "a Document block is still saved as an .opdoc and is a Component Tool")
 ok(isinstance(wb_nodes.adapter_for("document"), wb_tools.DocumentAdapter), "its adapter is the Document adapter")
 
