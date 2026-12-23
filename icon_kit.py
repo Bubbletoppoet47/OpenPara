@@ -6,6 +6,8 @@ elements carry a role in their class:   b body   p paper (white)   a accent shap
 The palette is in LOOK and HUES below, in one place: change a colour there and every icon follows.
 
     register({key: (svg elements, hue)})      add drawings (an add-on registers its own)
+    register_layered({key: [(kind, drawing, hue)]})   add an icon made of layers drawn in order: kind "frag" is a drawing in the classes above, dressed with its own hue (so
+                                              one icon can have two hues); kind "svg" is a finished SVG on the 24 x 24 grid with its own colours and gradients, drawn as it is
     has(key)                                  True when a drawing of that name exists
     pixmap(key, size, ratio=2, enabled=True) -> QPixmap   the icon, drawn crisp at size x ratio device pixels (enabled=False: greyed)
     qicon(key, size=40) -> QIcon              the same as a QIcon (several sizes, cached)
@@ -36,6 +38,8 @@ HUES = {"feat": "#2f6fed", "cut": "#d6453d", "ref": "#c27a00", "asm": "#0e9488",
 _ELEM = re.compile(r'<(path|circle|ellipse|rect) class="(\w+)"([^>]*?)\s*/>')
 _ATTR = re.compile(r'([\w:-]+)="([^"]*)"')
 _SHAPES = {}
+_LAYERED = {}                                            # key -> [(kind, drawing, hue)]: icons made of layers (register_layered)
+_PARTS = {}                                              # the "frag" layers of those icons, drawn like a shape of their own (not listed by keys())
 _loaded = False
 _cache = {}
 _icons = {}
@@ -44,9 +48,24 @@ _icons = {}
 def register(shapes):
     """Add drawings: {key: (svg elements, hue)}.  A key that already holds another drawing is an error."""
     for k, v in shapes.items():
-        if k in _SHAPES and _SHAPES[k] != v:
+        if k in _LAYERED or (k in _SHAPES and _SHAPES[k] != v):
             raise ValueError(f"icon '{k}' is already drawn")
         _SHAPES[k] = v
+
+
+def register_layered(icons):
+    """Add icons made of layers: {key: [(kind, drawing, hue), ...]}, drawn in the order given.  kind "frag": the elements of a drawing (classes b p a l n d k th), dressed with
+    `hue`; kind "svg": a finished SVG (gradients, fixed colours), `hue` unused.  A key that already holds another drawing is an error."""
+    for k, layers in icons.items():
+        layers = [(str(a), str(b), c) for a, b, c in layers]
+        if not layers or any(a not in ("frag", "svg") for a, _, _ in layers):
+            raise ValueError(f"icon '{k}': layers are 'frag' or 'svg'")
+        if k in _SHAPES or (k in _LAYERED and _LAYERED[k] != layers):
+            raise ValueError(f"icon '{k}' is already drawn")
+        _LAYERED[k] = layers
+        for i, (kind, text, hue) in enumerate(layers):
+            if kind == "frag":
+                _PARTS[f"{k}~{i}"] = (text, hue)
 
 
 def _ensure():
@@ -65,12 +84,12 @@ def _ensure():
 
 def has(key):
     _ensure()
-    return key in _SHAPES
+    return key in _SHAPES or key in _LAYERED
 
 
 def keys():
     _ensure()
-    return list(_SHAPES)
+    return list(_SHAPES) + list(_LAYERED)
 
 
 # ---- colours
@@ -139,7 +158,10 @@ def image(key, size, ratio=2):
     ck = (key, size, ratio)
     if ck in _cache:
         return _cache[ck]
-    inner, hue = _SHAPES[key]
+    if key in _LAYERED:
+        _cache[ck] = _layers_image(key, size, ratio)
+        return _cache[ck]
+    inner, hue = _SHAPES[key] if key in _SHAPES else _PARTS[key]
     W = max(8, int(round(size * ratio)))
     u = W / 24.0                                         # device pixels per grid unit
     crisp = bool(LOOK["crisp"])
@@ -194,6 +216,22 @@ def image(key, size, ratio=2):
     p.end()
     _cache[ck] = img
     return img
+
+
+def _layers_image(key, size, ratio):
+    """An icon made of layers: each "frag" layer is drawn by the kit with its own hue, each "svg" layer as it is (antialiased), one over the other."""
+    W = max(8, int(round(size * ratio)))
+    out = QImage(W, W, QImage.Format.Format_ARGB32_Premultiplied)
+    out.fill(Qt.GlobalColor.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    for i, (kind, text, _hue) in enumerate(_LAYERED[key]):
+        if kind == "frag":
+            p.drawImage(0, 0, image(f"{key}~{i}", size, ratio))
+        else:
+            QSvgRenderer(QByteArray(text.encode("utf-8"))).render(p, QRectF(0, 0, W, W))
+    p.end()
+    return out
 
 
 def _dim(img):

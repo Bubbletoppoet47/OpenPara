@@ -65,6 +65,12 @@ except Exception:                                            # noqa: BLE001  (a 
 KIND = {"part": "tab_part", "assembly": "assembly", "assembly2d": "wb_assembly2d", "solid": "tab_solid", "thermal3d": "wb_thermal3d", "fluid3d": "wb_fluid3d", "coupled": "wb_coupled", "fea": "tab_fea", "thermal": "wb_thermal2d", "cfd": "tab_cfd",
         "beam": "tab_beam", "sheets": "wb_sheets", "pdf": "wb_pdf", "controls": "wb_controls", "circuits": "wb_circuits", "visualize": "wb_visualize", "motor": "wb_motor", "chain": "wb_chain",
         "trainer": "wb_trainer", "trained_models": "wb_trained_models", "model_test": "wb_model_test", "annotator": "wb_annotator", "truss": "wb_truss", "fence": "wb_fence", "study": "wb_params", "drawing": "wb_drawing", "slicer": "wb_slicer", "document": "wb_document", "scan_map": "wb_scan_map", "mesh": "wb_mesh"}
+try:
+    import icon_blocks            # the chosen drawings of the blocks (ICN-3): the picture of a kind of block in the toolbox, the menus and the schematic; the tabs keep their own
+    icon_kit.register_layered(icon_blocks.LAYERS)
+    KIND.update({k: "wbk_" + k for k in icon_blocks.KINDS})
+except Exception:                                            # noqa: BLE001  (a core without them, or without a kit: the kinds keep the pictures above)
+    pass
 STATUS = {"ok": "wb_ok", "incomplete": "wb_incomplete", "update": "wb_update", "refresh": "wb_refresh", "failed": "wb_failed"}
 CELL = {"profile": "wb_profile", "setup": "wb_params", "solution": "wb_solve", "results": "wb_results", "models": "wb_models"}
 SOLID_KINDS = ("solid", "thermal3d", "fluid3d")                         # their Geometry cell holds a solid (a part or an assembly); the other analyses hold a sketch

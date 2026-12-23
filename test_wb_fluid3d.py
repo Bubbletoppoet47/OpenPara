@@ -97,7 +97,7 @@ ok(spec.label == "3D Fluid Flow" and spec.group == "Analysis Systems", f"in the 
 ok([c.key for c in spec.cells] == ["geometry", "setup", "solution", "results"], f"with the cells of an analysis ({[c.key for c in spec.cells]})")
 ok(spec.cell("geometry").needs_link and "geometry" in spec.cell("geometry").accepts, "its Geometry cell comes only from a wire")
 ok("coupling" in spec.cell("setup").provides and "analysis" not in spec.cell("setup").provides, f"its Setup is offered to Coupled Physics but not to a parametric study yet ({spec.cell('setup').provides})")
-ok(wb_kit.KIND["fluid3d"] == "wb_fluid3d" and "fluid3d" in wb_kit.SOLID_KINDS and wb_kit.cell_key("fluid3d", "geometry") == "tab_part", "the kit knows its picture and that its geometry is a solid")
+ok(wb_kit.KIND["fluid3d"] == "wbk_fluid3d" and "fluid3d" in wb_kit.SOLID_KINDS and wb_kit.cell_key("fluid3d", "geometry") == "tab_part", "the kit knows its picture and that its geometry is a solid")
 import wb_icons
 ok(wb_icons.KIND_GLYPH.get("fluid3d") is not None, "and the plain drawing of the old pictures has a glyph for it")
 if wb_kit.ready():

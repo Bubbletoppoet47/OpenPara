@@ -61,10 +61,10 @@ every = list(kit.KIND.values()) + list(kit.STATUS.values()) + list(kit.CELL.valu
 ok(all(icon_kit.has(k) for k in every), f"every kind of block, cell and status mark has a drawing in the kit ({len(set(every))} drawings)")
 ok(set(kit.KIND) >= set(wp.KINDS), f"and every kind of block the workbench has is among them ({sorted(set(wp.KINDS) - set(kit.KIND))})")
 ok(set(kit.STATUS) == {wp.OK, wp.INCOMPLETE, wp.REFRESH, wp.UPDATE, wp.FAILED}, "five status marks")
-ok(kit.KIND["part"] == "tab_part" and kit.KIND["fea"] == "tab_fea" and kit.KIND["solid"] == "tab_solid" and kit.KIND["beam"] == "tab_beam", "a part and an analysis have the icon of their tab")
+ok(kit.KIND["part"] == "wbk_part" and kit.KIND["fea"] == "wbk_fea" and kit.KIND["solid"] == "wbk_solid" and kit.KIND["beam"] == "wbk_beam", "a part and an analysis have the chosen drawing of their kind (ICN-3)")
 ok(kit.cell_key("part", "geometry") == "tab_part" and kit.cell_key("assembly", "geometry") == "assembly" and kit.cell_key("solid", "geometry") == "tab_part"
    and kit.cell_key("fea", "geometry") == "sketch" and kit.cell_key("beam", "geometry") == "sketch", "the Geometry cell shows a part, an assembly or a sketch, as what it holds")
-ok(kit.cell_key("beam", "profile") == "wb_profile" and kit.cell_key("study", "setup") == "wb_params" and kit.cell_key("sheets", "document") == "wb_sheets", "and the other cells their own")
+ok(kit.cell_key("beam", "profile") == "wb_profile" and kit.cell_key("study", "setup") == "wb_params" and kit.cell_key("sheets", "document") == "wbk_sheets", "and the other cells their own")
 ok(not ic.kind_icon("sheets").isNull() and ic.kind_icon("sheets", 18).pixmap(18, 18).toImage().pixelColor(9, 9).alpha() > 0, "a kind of block makes a QIcon")
 big = icon_kit.image("wb_ok", 18, 2)
 ok(big.width() == 36 and count(big, (0, 0, 36, 36), lambda r, g, b: near((r, g, b), (16, 32, 77), 40)) > 20, "the kit draws with the navy ink of the program")

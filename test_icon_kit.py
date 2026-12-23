@@ -177,7 +177,7 @@ assert icon_kit._SHAPES["a2_relation"] == icon_set.PICKS["mate"]
 assert wb_kit.ready()
 for w, tb in wb_kit.TWIN.items():
     assert icon_kit._SHAPES[w] == icon_set.PICKS[tb], w
-for kind in ("motor", "trainer", "study", "truss", "annotator", "mesh", "chain"):
+for kind in ("trainer", "study", "annotator", "mesh", "chain"):                 # (the Motor and Truss blocks have the chosen drawings since ICN-3: test_icon_blocks.py)
     assert icon_kit._SHAPES[wb_kit.KIND[kind]] == icon_set.PICKS["tab_" + kind if kind != "study" else "tab_study"], kind
 # the Chain Generator's block and tab (CHN-6): one picture of three links that interlock, drawn from 3D links with the nearer one over at each crossing
 assert wb_kit.KIND["chain"] == "wb_chain" and icon_set.TAB_KIND["chain"] == "tab_chain" and icon_set.for_tab("chain") is not None

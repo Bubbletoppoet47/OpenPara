@@ -40,7 +40,7 @@ BASELINE = os.path.join(HERE, "palette_baseline.json")
 
 SCAN_EXT = (".py", ".qss", ".svg")
 SCAN_TOP = ("shared/", "dev_addons/", "addons_src/", "updater_tool/")        # and the .py files in the root
-EXEMPT = ("icon_kit.py", "tools/check_palette.py")                             # icon_kit.py is where the palette is defined
+EXEMPT = ("icon_kit.py", "icon_blocks.py", "tools/check_palette.py")                # icon_kit.py is where the palette is defined; icon_blocks.py holds the finished drawings Ian chose icon by icon (gradients, fixed colours), written from planning/design/icons/block-icons/
 
 HEX6 = re.compile(r"(?<![0-9A-Za-z_&])#([0-9a-fA-F]{6})(?![0-9A-Za-z_])")
 HEX3 = re.compile(r"(?:[\"'(]|:\s*)#([0-9a-fA-F]{3})(?![0-9A-Za-z_])")

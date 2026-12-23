@@ -1,4 +1,4 @@
-# Chosen block icons (saved, not applied to the program)
+# Chosen block icons (applied to the Workbench, 2026-12-23)
 
 Asked for by Ian, Mon 2026-12-21 09:48: "save all the logos that we have done so far please, but do not push". This folder is that save. It holds the drawings Ian chose one block at a time since 2026-12-20 21:11 (the first choice, number 1), in his update of every icon ("I would like to go through each one, one at a time, and give references if needed"). Saved in one local commit; **not pushed**. **Nothing in the program uses these drawings yet**: the program still draws its own, and applying them is a separate step Ian has not asked for.
 
@@ -40,9 +40,11 @@ Numbers 1 to 8 are the analysis blocks (one family: the same I-beam, then 2D, th
 - `render_chosen.py` draws `chosen-icons.png` from `drawings/`. Run it from the OpenPara folder.
 - `scripts/` holds every script and fitted array used to make and compare the options (`final*.py`, `thermal*.py`, `tru*.py`, `fen*.py`, `mot3.py`, `vis*.py` and the rest). Their paths point at the working folder and at Ian's uploaded reference pictures, so they are a record and not a tool that runs as it stands.
 
-## Before they can be applied
+## Applied to the Workbench (2026-12-23, "Can you update the sidebar with the new icons that we made?")
 
-The kit (`icon_kit.py`) draws one hue per icon and has no gradients. Three things have to be added or worked round: the **gradient** of the waves (3, 6, 8), a **second hue** in one icon (the red thermometer on a purple beam: 2, 5, 8), and the **raw SVGs** of 10 to 19, which carry fixed colours and so do not follow the kit's tones. The one block that stays as it is: **20, Chain Generator**, whose original three links Ian kept.
+The kit (`icon_kit.py`) now draws an icon made of **layers** (`register_layered`): a `frag` layer is a drawing in the kit's classes dressed with its own hue (so one icon can mix the purple beam and the red thermometer), an `svg` layer is a finished SVG drawn as it is (the gradient waves, the fixed colours of 10 to 19). The 19 chosen drawings are the data in `icon_blocks.py` (written by `build_icon_blocks.py` from `drawings/`, never edited by hand), registered by `wb_kit.py` under the keys `wbk_<kind of block>`; they are the picture of the kind in the **toolbox, the "Add a system" menu, the blocks of the schematic and the Sheets document cell**. The Chain Generator (20) keeps its own.
+
+Not changed, because it was not asked: the **tab strip and the trees** keep their own drawings (`tab_part`, `tab_solid`, `tab_fea`, `tab_cfd`, `tab_beam`, `assembly`, `tab_motor`, `tab_truss`, `tab_fence`), and the Geometry cells keep the part, assembly and sketch pictures. So a Part block and a Part tab now differ until the tabs are done.
 
 ## Not chosen yet
 
