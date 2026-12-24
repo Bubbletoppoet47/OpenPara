@@ -58,7 +58,8 @@ def tool_files_hash(folder):
     return h.hexdigest()
 
 
-TOOL_HASH = {2: "dd96166c5ecb2a144ae7231cff168bc4ebfbcc4d6a21627c2bcd60ca6137c11d"}                 # TOOL_VERSION -> fingerprint of updater_tool\\ at that version (see section 7)
+TOOL_HASH = {2: "dd96166c5ecb2a144ae7231cff168bc4ebfbcc4d6a21627c2bcd60ca6137c11d",
+             3: "c8bb5d83081ed92c4b4fc429c98f839c8596d936c96c9232201c39e3eb6b4045"}                 # TOOL_VERSION -> fingerprint of updater_tool\\ at that version (see section 7)
 
 
 # ====================================================================================================== a fake GitHub
@@ -492,8 +493,20 @@ def main():
     assert out[0] == "ok", out
     st = core.read_run_state(inst)
     assert st["token"] == "tok-1" and st["ok"] and st["version"] == "0.8.6.106" and st["safe"] is False and core.program_running(inst)
+    assert st["born"] is not None and st["born"] == core.proc_born(st["pid"]), "the note says when its process was started, and the updater reads the same number"
     close_program(inst)
     assert not core.program_running(inst), "a program that was closed is not running"
+    # the pid of a program that was ended from outside is handed to another process (on Windows within seconds): that process is not the program.
+    # (Found in Ian's run of 2026-12-24: with 15 tests at once the updater said "is running; close it first" about a program that had been closed.)
+    rsp = os.path.join(user, "run_state.json")
+    note = dict(st, ended=None, pid=os.getpid(), born=(core.proc_born(os.getpid()) or 0) + 12345)
+    json.dump(note, open(rsp, "w"))
+    assert core.pid_alive(os.getpid()) and not core.program_running(inst), "a live process with the note's pid that was started at another moment is not the program"
+    json.dump(dict(note, born=core.proc_born(os.getpid())), open(rsp, "w"))
+    assert core.program_running(inst), "the process the note was written by is"
+    json.dump({k: v for k, v in note.items() if k != "born"}, open(rsp, "w"))
+    assert core.program_running(inst), "a note of an older build (no start moment) is judged by the pid alone, as before"
+    json.dump(st, open(rsp, "w"))
     # an old note with another token is not believed (a note left by a program that was started before)
     inst_h, user_h = make_install("0.8.6.107", kind="hang")
     json.dump({"pid": 1, "token": "tok-2", "ok": True}, open(os.path.join(user_h, "run_state.json"), "w"))
@@ -546,6 +559,11 @@ def main():
     sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     json.dump({"pid": sleeper.pid}, open(lockp, "w"))
     assert not core.take_lock(inst_f), "another live updater holds the lock"
+    json.dump({"pid": sleeper.pid, "born": core.proc_born(sleeper.pid)}, open(lockp, "w"))
+    assert not core.take_lock(inst_f), "also when the lock says when its updater was started"
+    json.dump({"pid": sleeper.pid, "born": core.proc_born(sleeper.pid) + 12345}, open(lockp, "w"))
+    assert core.take_lock(inst_f) and json.load(open(lockp))["pid"] == os.getpid() and json.load(open(lockp))["born"] == core.proc_born(os.getpid()), "a live process that only has the pid of an updater that is gone does not block"
+    json.dump({"pid": sleeper.pid}, open(lockp, "w"))
     sleeper.kill()
     sleeper.wait()
     assert core.take_lock(inst_f), "a dead holder does not block"

@@ -3,7 +3,7 @@ runstate.py - the program says how its start went (the OpenPara Updater reads th
 
 A program that cannot start, on Windows, simply vanishes: no console, no window, no message.  So:
   begin()     the first thing the program does (gpd_app.py, when it is started as the program): writes run_state.json in the data folder
-              {pid, version, token, started, ok: false}, opens gpd_crash.log for faulthandler (a hard crash - a Qt or DLL fault - leaves its Python
+              {pid, born, version, token, started, ok: false}, opens gpd_crash.log for faulthandler (a hard crash - a Qt or DLL fault - leaves its Python
               traceback there) and installs an early error hook: an error before the window is up is written to gpd_error.log and, on Windows, shown in a
               box that says where to look and that the OpenPara Updater can repair or go back.
   mark_ok()   about 4 seconds after the window is up and the event loop is running: ok = true.  The updater that started the program with
@@ -108,12 +108,38 @@ def early_hook(et, ev, tb):
     _tell_person(text)
 
 
+def born(pid=None):
+    """When process `pid` (this one by default) was started, as the system counts it: a number that is the same for as long as the process lives and
+    differs for another process that later gets the same pid.  None where it cannot be read (the note is then judged by the pid alone, as before)."""
+    try:
+        pid = os.getpid() if pid is None else int(pid)
+        if os.name == "nt":
+            import ctypes
+            k = ctypes.WinDLL("kernel32", use_last_error=True)        # (own copy: its argument types are set here and nowhere else)
+            k.OpenProcess.restype = ctypes.c_void_p
+            k.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            k.GetProcessTimes.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_uint64)] * 4
+            k.CloseHandle.argtypes = [ctypes.c_void_p]
+            h = k.OpenProcess(0x1000, 0, pid)                         # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return None
+            try:
+                t = [ctypes.c_uint64() for _ in range(4)]
+                return int(t[0].value) if k.GetProcessTimes(h, *[ctypes.byref(x) for x in t]) else None
+            finally:
+                k.CloseHandle(h)
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[19])        # starttime, in clock ticks since the computer started
+    except Exception:                                                  # noqa: BLE001
+        return None
+
+
 def begin():
     """Called first when the program is started as the program (not when a test imports gpd_app)."""
     try:
         import version
         _STATE.clear()
-        _STATE.update({"pid": os.getpid(), "version": version.__version__, "token": os.environ.get("OPARA_START_TOKEN") or None, "started": time.time(),
+        _STATE.update({"pid": os.getpid(), "born": born(), "version": version.__version__, "token": os.environ.get("OPARA_START_TOKEN") or None, "started": time.time(),
                        "ok": False, "ended": None, "safe": channel.safe_start()})
         _write()
         _open_crash_log()

@@ -34,7 +34,7 @@ import zipfile
 # Raise this number whenever ANY file in updater_tool\ changes.  An installed updater replaces itself with the program's copy (app\updater_tool\) only when
 # that copy has a higher number; without it the old code keeps running on every PC (that is how the certificate fix of 0.8.6.190 stayed unused).
 # test_updater_tool.py compares the files with a recorded hash and fails until the number and the hash there are both updated.
-TOOL_VERSION = 2
+TOOL_VERSION = 3
 REPO = "Bubbletoppoet47/OpenPara"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases"
 API = os.environ.get("OPARA_UPDATER_API") or f"https://api.github.com/repos/{REPO}/releases"      # the tests point it at a local fake server
@@ -687,14 +687,52 @@ def pid_alive(pid):
         return True
 
 
+def proc_born(pid):
+    """When process `pid` was started, as the system counts it (the same number runstate.born() writes into run_state.json).  None when it cannot be
+    read."""
+    try:
+        pid = int(pid)
+        if os.name == "nt":
+            import ctypes
+            k = ctypes.WinDLL("kernel32", use_last_error=True)        # (own copy: its argument types are set here and nowhere else)
+            k.OpenProcess.restype = ctypes.c_void_p
+            k.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+            k.GetProcessTimes.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_uint64)] * 4
+            k.CloseHandle.argtypes = [ctypes.c_void_p]
+            h = k.OpenProcess(0x1000, 0, pid)                         # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return None
+            try:
+                t = [ctypes.c_uint64() for _ in range(4)]
+                return int(t[0].value) if k.GetProcessTimes(h, *[ctypes.byref(x) for x in t]) else None
+            finally:
+                k.CloseHandle(h)
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[19])        # starttime, in clock ticks since the computer started
+    except Exception:                                                  # noqa: BLE001
+        return None
+
+
+def same_process(pid, was_born):
+    """False when the live process `pid` is surely not the one a note was written by: the note says when its process was started (`born`) and the
+    process that has the pid now was started at another moment.  The system hands the pid of an ended process to a new one, on Windows often within
+    seconds; a program that crashed, or was ended from outside, leaves a note without "ended", and the updater then said "is running; close it
+    first" with nothing to close.  A note without `born` (an older build, an updater lock from before) is judged by the pid alone."""
+    if was_born is None:
+        return True
+    now = proc_born(pid)
+    return now is None or now == was_born
+
+
 def read_run_state(inst):
     return _read_json(os.path.join(inst.user_dir(), RUN_STATE))
 
 
 def program_running(inst):
-    """True while the program of this installation is running (its run_state.json names a live process that has not ended)."""
+    """True while the program of this installation is running (its run_state.json names a live process that has not ended, and that process is
+    the one that wrote it: same_process)."""
     st = read_run_state(inst)
-    return bool(st) and not st.get("ended") and pid_alive(st.get("pid"))
+    return bool(st) and not st.get("ended") and pid_alive(st.get("pid")) and same_process(st.get("pid"), st.get("born"))
 
 
 def wait_for_exit(pid, timeout=120, cancel=None, tick=0.3):
@@ -771,12 +809,13 @@ def wait_started(inst, proc, token, timeout=120, cancel=None, tick=0.25, reports
 def take_lock(inst):
     """Only one updater window / run per installation.  -> True when this process holds the lock, False when another live updater does."""
     p = os.path.join(inst.user_dir(), "updater.lock")
-    other = _read_json(p).get("pid")
-    if other and int(other) != os.getpid() and pid_alive(other):
+    lock = _read_json(p)
+    other = lock.get("pid")
+    if other and int(other) != os.getpid() and pid_alive(other) and same_process(other, lock.get("born")):
         return False
     try:
         with open(p, "w", encoding="utf-8") as f:
-            json.dump({"pid": os.getpid(), "started": time.time()}, f)
+            json.dump({"pid": os.getpid(), "born": proc_born(os.getpid()), "started": time.time()}, f)
     except OSError:
         pass
     return True
