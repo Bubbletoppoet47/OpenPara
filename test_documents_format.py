@@ -564,4 +564,6 @@ else:
     print("note: jsonschema is not installed - the calls were not checked against the tool's schema")
 print()
 print("FAILED: %d" % len(FAILS) if FAILS else "all ok")
+for text in FAILS:                                        # (said again at the end: the line of a failed check can be far up)
+    print("  - " + text)
 sys.exit(1 if FAILS else 0)

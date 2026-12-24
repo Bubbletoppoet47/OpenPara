@@ -3,7 +3,7 @@ the edge it is clicked on and follows its view; balloons count on by themselves 
 out and snap to corners; what is painted (pixels), selecting, dragging, the squares that change a leader or a line, double-click to edit, the Details, delete, undo, the file and the
 PDF (text as text, lines as vectors).   python test_dr_items_tab.py"""
 import faulthandler
-faulthandler.dump_traceback_later(280, exit=True)
+faulthandler.dump_traceback_later(280, exit=True); faulthandler.enable()          # (a crash of the interpreter itself, as seen on Windows after the last line, leaves its place in the output)
 import json
 import os
 import sys

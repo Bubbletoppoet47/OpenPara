@@ -157,6 +157,7 @@ class Live:
         self.epochs, self.target = int(epochs), float(target_err)
         self.rows, self.n_hidden = [], 1
         self._t = 0.0
+        self._owed = False                           # True when the last write could not replace the file (see write)
 
     def begin(self, i, n_hidden):
         self.rows, self.n_hidden = [], int(n_hidden)
@@ -181,7 +182,7 @@ class Live:
 
     def write(self, force=False):
         now = time.time()
-        if not force and now - self._t < 0.4:
+        if not force and not self._owed and now - self._t < 0.4:
             return
         self._t = now
         keep = [c for c in self.rows[-1]] if self.rows else []
@@ -192,9 +193,11 @@ class Live:
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f)
-            os.replace(tmp, self.path)
+            # On Windows the file cannot be replaced while the window is reading it.  A state the window must see (a run began, ended or was
+            # skipped: force) waits for the reader; a row of the curve does not wait, and what it could not write goes out with the next row.
+            self._owed = not jc.replace_file(tmp, self.path, wait=2.0 if force else 0.0)
         except OSError:
-            pass                                                         # (the window only draws less: training goes on)
+            self._owed = True                                            # (the window only draws less: training goes on)
 
 
 def _num(v):

@@ -33,12 +33,29 @@ def load_job(argv=None):
     return job
 
 
+def replace_file(tmp, path, wait=2.0):
+    """os.replace that waits for a reader.  On Windows a file cannot be replaced while another program has it open, and the Trainer window reads
+    the files of a run while the run writes them (a few milliseconds at a time): the rename is tried again for up to `wait` seconds.
+    -> True when the file was replaced; False when it could not be (tmp is still there)."""
+    import time
+    end = time.time() + wait
+    while True:
+        try:
+            os.replace(tmp, path)
+            return True
+        except PermissionError:
+            if time.time() >= end:
+                return False
+            time.sleep(0.03)
+
+
 def write_result(job, **fields):
     path = os.path.join(job["run_dir"], "result.json")
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(fields, f, indent=2)
-    os.replace(tmp, path)
+    if not replace_file(tmp, path, wait=10.0):
+        os.replace(tmp, path)                        # still held after ten seconds: let the error say so
 
 
 def read_results(save_dir):

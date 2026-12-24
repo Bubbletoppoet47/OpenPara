@@ -108,8 +108,14 @@ rc.use_addon_packages()
 if importlib.util.find_spec("mitsuba") is None:
     print(f"render wear ok ({n_ok} checks; Mitsuba is not installed here, the baked scene and the picture were skipped)")
     raise SystemExit(0)
-import mitsuba as mi
-mi.set_variant("llvm_ad_rgb" if "llvm_ad_rgb" in mi.variants() else mi.variants()[0])
+try:
+    mi, VARIANT = rc.load_mitsuba()                      # the mode the program itself uses on this computer: CUDA, else LLVM, else the plain one
+except RuntimeError as e:
+    print(f"render wear ok ({n_ok} checks; {e}: the baked scene and the picture were skipped)")
+    raise SystemExit(0)
+if "scalar" in VARIANT:                                   # the worn look needs ray queries on arrays, which only CUDA and LLVM have (render_wear._can_trace)
+    print(f"render wear ok ({n_ok} checks; Mitsuba has neither CUDA nor LLVM on this computer, so the baked scene and the picture were skipped)")
+    raise SystemExit(0)
 T = mi.ScalarTransform4f
 tmp = tempfile.mkdtemp()
 

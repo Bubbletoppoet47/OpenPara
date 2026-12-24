@@ -49,6 +49,10 @@ def wait(cond, secs=10.0, what=""):
 
 # ---- a stand-in for the Pi: the thumb drive's Gimble folder, with a model and two recordings
 T = tempfile.mkdtemp(prefix="opara_gl_")
+if os.name == "nt":                                       # the Gimble is a Raspberry Pi and is told to run "python3 ..."; on a Windows stand-in that name is this Python
+    os.makedirs(os.path.join(T, "bin"))
+    open(os.path.join(T, "bin", "python3.cmd"), "w").write(f'@"{sys.executable}" %*\r\n')
+    os.environ["PATH"] = os.path.join(T, "bin") + os.pathsep + os.environ["PATH"]
 PI = os.path.join(T, "media", "pi", "USB", "Gimble_Pi")
 os.makedirs(os.path.join(PI, "model"))
 for f in ("gimble_pi.py", "gimble_detect.py", "lidar_receiver.py"):

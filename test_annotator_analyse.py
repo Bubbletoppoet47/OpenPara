@@ -160,8 +160,9 @@ ok(A.cur == 1 and A.panel.frame_list.count() == 1, "the No LiDAR filter finds th
 A.set_filter("all"); ok(P.frame_list.count() == 6 and P.frame_list.currentRow() == 1, "All frames lists them all again, the open one marked"); show_tab(0)
 A.jump(True); ok(A.cur == 5, "End goes to the last frame"); A.jump(False); ok(A.cur == 0, "Home to the first")
 A.step(1); A.step(1); ok(A.cur == 2, "the Next button steps on")
-A.view.canvas.setFocus(); QTest.keyClick(A.view.canvas, Qt.Key.Key_Left); pump(2)
-ok(A.cur == 1, "the left arrow key goes back one frame (cur %d)" % A.cur)
+top = A.view.window(); top.activateWindow(); ACTIVE = QTest.qWaitForWindowActive(top, 3000)     # a shortcut of the picture is taken only in the active window (Windows does not make a new window active by itself here)
+A.view.canvas.setFocus(); pump(2); QTest.keyClick(A.view.canvas, Qt.Key.Key_Left); pump(2)
+ok(A.cur == 1, "the left arrow key goes back one frame (cur %d; window active: %s; focus on: %s)" % (A.cur, ACTIVE, type(QApplication.focusWidget()).__name__))
 strip = A.view.strip
 QTest.mouseClick(strip, Qt.MouseButton.LeftButton, pos=QPoint(int(strip.width() * 4.5 / 6), 10)); pump(2)
 ok(A.cur == 4, "a click on the strip goes to that frame")

@@ -421,10 +421,15 @@ class NT:
 real_pe_speech_os = pe_speech.os
 
 
-class POSIX:                                              # as on a system that is not Windows (this test runs on Windows too)
-    name = "posix"
+class _System:                                            # the os module with another name for the system: this test plays Windows and not-Windows itself, whatever it runs on
+    def __init__(self, name):
+        self.name = name
+
+    def __getattr__(self, key):
+        return getattr(os, key)
 
 
+POSIX = _System("posix")
 pe_speech.os = POSIX
 nat, win = FakeNat(), FakeWin()
 FakeWin.names, FakeWin.avail = [], False
@@ -466,7 +471,7 @@ pe_deps.natural_ready = real_ready
 
 h = pe_speech.Hub()                                          # what the window really uses
 assert [v.id for v in h.voice_entries()][:2] == ["af_heart", "af_bella"] and len(h.voices()) == 29 and h.voices()[-1] == "windows:setup"
-pe_speech.os = real_pe_speech_os
+pe_speech.os = POSIX
 h = pe_speech.Hub()
 assert len(h.voice_entries()) == 28 and h.voices()[0] == "af_heart"
 pe_deps.natural_ready = lambda: False
@@ -862,8 +867,8 @@ pe_reader.ReaderTab.installer = None
 r2.shutdown()
 
 # not Windows: a Windows voice cannot be used, and says so; the natural ones are not touched by that
-pe_speech.os = real_pe_speech_os
-pe_reader.os = os
+pe_speech.os = POSIX
+pe_reader.os = POSIX
 UiWin.names, UiWin.avail = ["Test David"], True
 hub3 = pe_speech.Hub(pe_speech.MixedBackend(UiNat(), UiWin()))
 r3 = make_reader(hub3)

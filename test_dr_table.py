@@ -904,9 +904,15 @@ pp = QPainter(img)
 pp.scale(4, 4)
 tabh.canvas.r.paint(pp, min_px=None)
 pp.end()
-cx_, cy_ = (Lh["xs"][1] + Lh["xs"][2]) / 2.0, tabh.d.sheet_dims()[1] - (Lh["ys"][1] + Lh["ys"][2]) / 2.0
-px_ = QColor(img.pixel(int(cx_ * 4), int(cy_ * 4)))
-ok(px_.green() > 150 and px_.red() < 80, f"the highlighted cell is green in the picture of the sheet ({px_.name()})")
+# the colour MOST of the cell has: one point in the middle can be a stroke of the cell's text (it was, with the letters Windows draws)
+x0_, x1_ = sorted((Lh["xs"][1], Lh["xs"][2]))
+y0_, y1_ = sorted((tabh.d.sheet_dims()[1] - Lh["ys"][1], tabh.d.sheet_dims()[1] - Lh["ys"][2]))
+seen_ = {}
+for ix_ in range(int(x0_ * 4) + 3, int(x1_ * 4) - 2):
+    for iy_ in range(int(y0_ * 4) + 3, int(y1_ * 4) - 2):
+        seen_[img.pixel(ix_, iy_)] = seen_.get(img.pixel(ix_, iy_), 0) + 1
+px_ = QColor(max(seen_, key=seen_.get))
+ok(px_.green() > 150 and px_.red() < 80, f"the highlighted cell is green in the picture of the sheet ({px_.name()}, {max(seen_.values())} of {sum(seen_.values())} points)")
 px2 = QColor(img.pixel(int((Lh["xs"][0] + 0.5) * 4), int((tabh.d.sheet_dims()[1] - (Lh["ys"][0] + Lh["ys"][1]) / 2.0) * 4)))
 ok(px2.red() > 240 and px2.green() > 240, "and the cell next to it is not")
 tabh.close()
