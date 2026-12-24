@@ -2,7 +2,7 @@
 
 Asked for by Ian, 2026-12-23 (11:59 "I really would like to be able to control the final assembly from just the first sheet", 12:10 the first sheet compiles the whole chain, 12:17 "different tables perhaps on different sheets that are auto labeled", 12:50 "the master sheets really does less then what is shown ... only have names and tell the other sheets that a new is added", chain node left alone, fence settings per row; two diagrams shown in the chat; 16:25 "Yeah, go ahead and try it, and then update the candidate tests"). Builds on `planning/design/part-tables/` (CFG-7) and `planning/design/assembly-tables/` (CFG-10).
 
-**Status:** built (step 1) and tested headless, local, not pushed. Ian has not looked at it on screen. Step 2 (a Fence tab) is not built.
+**Status:** built (step 1), tested headless and on the laptop (no new failures), pushed to dev 2026-12-23. Ian has not looked at it on screen yet. Step 2 (a Fence tab) is not built.
 
 ## What was decided
 
