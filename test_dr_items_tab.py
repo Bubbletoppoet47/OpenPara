@@ -609,8 +609,9 @@ if FAILS:
         print("  -", f)
     sys.exit(1)
 print("ALL OK", flush=True)
-# On Windows the interpreter has crashed here, while collecting garbage at its very end (not the PDF document: that is closed above).  The window is
-# let go step by step, so that the output says at which step: what was last printed before a crash is the step before it.
+# The two windows are let go here, one after the other, while the application is still there.  Left to the very end of the interpreter they were
+# collected in an order Qt does not survive on Windows: a crash (access violation, "Garbage-collecting") after ALL OK, in three runs on Ian's laptop;
+# with this, none.  (Closing the PDF document, tried first, was not it.)
 import gc
 for step, name in enumerate(("t2", "t"), 1):
     w_ = globals().pop(name, None)

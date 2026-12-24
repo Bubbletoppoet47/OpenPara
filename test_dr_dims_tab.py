@@ -18,6 +18,9 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
 app = QApplication([])
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests_support"))
+import sign_font
+sign_font.give()                                         # (the windowless platform on Windows has no font with the diameter sign; the real one has)
 import pm_app
 pm_app.apply_theme(app)
 import dr_annot as A
