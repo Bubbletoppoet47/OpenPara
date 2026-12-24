@@ -223,7 +223,7 @@ class AiPanelMixin:
         self.ai_cancel.clear()
         cancel = self.ai_cancel
         runner = pe_aicheck.Runner(layout, self.ai_results, self.ai_errors, ids, make=self.AI_MAKE,
-                                   progress=lambda text, frac=None: self.sig.ai_progress.emit(text, -1.0 if frac is None else float(frac)))
+                                   progress=lambda text, frac=None: self.tell("ai_progress", text, -1.0 if frac is None else float(frac)))
         self.ai_runner = runner
         self.ai_set_enabled()
         self.ai_timer.start()
@@ -232,7 +232,7 @@ class AiPanelMixin:
         def prog(text, frac=None):
             if cancel.is_set():
                 raise pe_aipacks.Cancelled()
-            self.sig.ai_progress.emit(text, -1.0 if frac is None else float(frac))
+            self.tell("ai_progress", text, -1.0 if frac is None else float(frac))
 
         def work():
             msg = ""
@@ -261,7 +261,7 @@ class AiPanelMixin:
                 pass
             except BaseException as e:                               # noqa: BLE001 - shown to the person, never raised in a thread
                 msg = str(e).strip() or type(e).__name__
-            self.sig.ai_done.emit(msg)
+            self.tell("ai_done", msg)
         threading.Thread(target=work, daemon=True).start()
 
     def ai_stop(self):

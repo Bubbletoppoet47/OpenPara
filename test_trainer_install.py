@@ -67,8 +67,12 @@ def names(d):
 assert tc.packages_dir() == paths.train_packages_dir() == os.path.join(TMP, "user", "Trainer", "packages")
 assert not tc.has_packages()
 assert tc.is_own_python(sys.executable) and tc.is_own_python(paths.python_exe()) and not tc.is_own_python("") and not tc.is_own_python(None)
-other = os.path.join(TMP, "other_python")                           # another python (a wrapper script, so it is not the same file)
-open(other, "w").write(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n'); os.chmod(other, 0o755)
+if os.name == "nt":                                                 # another python (a wrapper script, so it is not the same file)
+    other = os.path.join(TMP, "other_python.cmd")
+    open(other, "w").write(f'@"{sys.executable}" %*\r\n')
+else:
+    other = os.path.join(TMP, "other_python")
+    open(other, "w").write(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n'); os.chmod(other, 0o755)
 assert not tc.is_own_python(other)
 assert tc.torch_index("cuda") == "https://download.pytorch.org/whl/" + tc.CUDA_TAG
 assert tc.torch_index("cpu") == ("https://download.pytorch.org/whl/cpu" if sys.platform.startswith("linux") else None)

@@ -204,7 +204,12 @@ def scanned(r):
 
 
 def _git(*args):
-    r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    """The lines git prints, or None when git cannot answer: this folder is not a checkout (a copy made with git archive), or there is no git on
+    this computer at all."""
+    try:
+        r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    except OSError:
+        return None
     return r.stdout.split("\n") if r.returncode == 0 else None
 
 

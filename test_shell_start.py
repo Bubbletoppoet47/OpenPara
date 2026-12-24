@@ -92,6 +92,7 @@ assert shell.tabs.count() == 1 and recent.items()[0]["name"] == "two.gpd", "open
 # ---- 5. a file dropped on the window is opened
 md = QMimeData(); md.setUrls([QUrl.fromLocalFile(p3)])
 ev = QDropEvent(QPointF(50, 50), Qt.DropAction.CopyAction, md, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+assert shell.dropped_paths(md) == [p3], "a dropped file has the path the system writes (Qt gives forward slashes on Windows too)"
 shell.dropEvent(ev); app.processEvents(); app.processEvents()
 assert shell.tabs.count() == 2 and shell.cur().path == p3
 

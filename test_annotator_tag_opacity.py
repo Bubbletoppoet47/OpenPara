@@ -17,6 +17,9 @@ from PyQt6.QtWidgets import QApplication
 app = QApplication([])
 import numpy as np, cv2
 import ext
+import share_zip as sz
+sz.CONFIG_PATH = os.path.join(TMP, "cfg.json")           # this test's own "who am I" file: the person's real one (~/.trash_annotator.json) is never read or written
+json.dump({"models_prompt_done": True}, open(sz.CONFIG_PATH, "w"))      # (the first-run offer to download models is not what this test is about, and it would look on the internet)
 import annotator_window as aw, annotator_tab as at, annotator_core as ac
 
 FAILS = []

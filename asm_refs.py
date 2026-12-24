@@ -25,6 +25,14 @@ VIS_KEYS = (("planes", "Planes"), ("origin", "Origin"), ("refgeo", "Reference ge
 
 
 # ------------------------------------------------------------------------------------------- Show bar
+# The look of the bar over a 3D view, written once: the assembly's bar below and the Chain Generator's (chain_view.py) are made from these.
+SHOW_INK = "#1d2a44"
+SHOW_BAR_QSS = "#showbar{background:#cfd9ea; border:none;}"                 # the same blue as the top of the 3D view (ui_kit.VIEW_BG), so the button floats in it
+SHOW_BTN_QSS = ("QToolButton{background:rgba(255,255,255,170); border:1px solid #8fa6c8; border-radius:9px; padding:2px 14px; color:" + SHOW_INK + ";}"
+                "QToolButton:hover{background:rgba(255,255,255,240);} QToolButton::menu-indicator{image:none;}")
+SHOW_CHECK_QSS = "QCheckBox{padding:4px 14px 4px 10px;} QCheckBox:hover{background:#dbe8fa;}"
+
+
 def init_vis(win):
     qs = paths.qsettings()
     win.vis = {k: qs.value("asm_show_" + k, "1") in ("1", 1, True, "true") for k, _ in VIS_KEYS}
@@ -33,7 +41,7 @@ def init_vis(win):
 def make_show_bar(win):
     bar = QWidget()
     bar.setObjectName("showbar")
-    bar.setStyleSheet("#showbar{background:#cfd9ea; border:none;}")
+    bar.setStyleSheet(SHOW_BAR_QSS)
     bl = QHBoxLayout(bar)
     bl.setContentsMargins(6, 3, 6, 0)
     bl.addStretch(1)
@@ -41,14 +49,13 @@ def make_show_bar(win):
     sb.setText("Show  ▾")
     sb.setToolTip("Choose what is drawn in the view (tick as many as you like; click elsewhere to close)")
     sb.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-    sb.setStyleSheet("QToolButton{background:rgba(255,255,255,170); border:1px solid #8fa6c8; border-radius:9px; padding:2px 14px; color:#1d2a44;}"
-                     "QToolButton:hover{background:rgba(255,255,255,240);} QToolButton::menu-indicator{image:none;}")
+    sb.setStyleSheet(SHOW_BTN_QSS)
     sm = QMenu(sb)
     win.show_checks = {}
     for key, label in VIS_KEYS:
         cbx = QCheckBox(label)
         cbx.setChecked(win.vis[key])
-        cbx.setStyleSheet("QCheckBox{padding:4px 14px 4px 10px;} QCheckBox:hover{background:#dbe8fa;}")
+        cbx.setStyleSheet(SHOW_CHECK_QSS)
         cbx.toggled.connect(lambda on, k=key: set_show(win, k, on))
         wa = QWidgetAction(sm)
         wa.setDefaultWidget(cbx)

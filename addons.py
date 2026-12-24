@@ -9,7 +9,7 @@ An add-on is a folder with  addon.json  and its Python modules, and may list pip
 
 Where an add-on comes from:
   * download: the GitHub release of this version has  addons-index.json  and one  addon-<id>.zip  per add-on (built by tools/build_addons.py).
-    OPARA_ADDON_BASE overrides the release address (tests, mirrors; a file:// address works).
+    OPARA_ADDON_BASE overrides the release address (tests, mirrors; a file:// address or a plain folder works, see base_address).
   * the program folder: a  addons_src/<id>/  folder next to this file (a source checkout) is used first and, at start, installed or upgraded
     by startup(), so a developer's copy keeps working without a network.
 Your own files (simulation project folders, .gpr, the material library) are never touched by installing or uninstalling.
@@ -20,12 +20,14 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -84,8 +86,9 @@ CATALOG = {
                                   "to record, early-exit conditions and a results table with CSV export. The study is saved inside the "
                                   "simulation's project folder (study/). Needs the Simulation add-on."},
     "annotator_gimble": {"name": "Gimble sessions for the Annotator",
-                         "description": "Adds Data > Import Gimble session... to the Annotator: sessions recorded by the Gimble rig (camera + LiDAR) "
-                                        "become sets of photos with their depth. Needs the Annotator add-on."},
+                         "description": "Adds Data > Import Gimble session... to the Annotator: sessions recorded by the Gimble rig (camera + LiDAR) become "
+                                        "sets of photos with their depth. Pick one session, the folder that holds them, or several session folders at once with "
+                                        "Ctrl-click and Shift-click. Needs the Annotator add-on."},
     "remote": {"name": "Remote Computer",
                "description": "See the screen of another computer on your network, use its keyboard and mouse, copy files to and from it and run "
                               "commands there - a Raspberry Pi, or a laptop whose screen is broken. The other computer runs a small helper "
@@ -102,13 +105,16 @@ CATALOG = {
     "trainer": {"project_marker": {"marker": "training.json", "format": "openpara-training"},
                 "name": "Trainer",
                 "description": "Merge annotator datasets (zips) into one training project, choose training and validation sets and distortions, and "
-                               "train a YOLO model in the background; the result is saved as a model version the Annotator lists. Needs the Annotator "
-                               "add-on, and torch, ultralytics and (to be practical) a GPU in the Python you train with. A training project is a "
-                               ".training folder."},
+                               "train in the background: a YOLO model (saved as a model version the Annotator lists), or a model that gives the "
+                               "distance of a box alone (a formula, four regressors, a small neural network, with charts of its runs; they need only "
+                               "numpy and are kept in the project), or a LiDAR network that gives a depth heat map from the picture alone. Needs the "
+                               "Annotator add-on, and torch, ultralytics and (to be practical) a GPU in the Python you train with. A training project "
+                               "is a .training folder."},
 }
 
 
 LOAD_ERRORS = {}             # {add-on id: traceback text}: add-ons whose extension module failed at the last register_extensions
+PACKAGES_HELD = {}           # {add-on id: [pip pins]}: packages an add-on needs that were NOT downloaded at this start, because the copy was told to fetch nothing (OPARA_NO_UPDATE=1)
 STARTUP_ERRORS = {}          # {add-on id: text}: add-ons that could not be put in place (or upgraded) at the start of this run
 
 
@@ -304,11 +310,14 @@ def info(aid):
     return {"name": m["name"], "description": m.get("description", "")}
 
 
-def target_version():
-    """The add-on version that fits this copy of the program."""
-    s = shipped()
-    if s:
-        return max((m["version"] for m in s.values()), key=_vkey)
+def target_version(aid=None):
+    """The version of the add-on `aid` that fits this copy of the program: the one in the program folder when the program carries the add-on's code (a
+    source checkout; an add-on may count its own versions there, as the Trainer does), else the program's own version, which is the number every
+    released add-on is given by the build (tools/build_addons.py)."""
+    if aid is not None:
+        m = shipped().get(aid)
+        if m:
+            return m["version"]
     import version
     return version.__version__
 
@@ -362,7 +371,8 @@ def status(aid):
 
     An add-on whose fingerprint (a hash of its code) is the one this program knows is up to date, whatever version number it carries: a program
     update only changes the add-ons that really changed.  An add-on installed before fingerprints existed (no fingerprint in its addon.json) or a
-    program that does not carry the list (a source checkout) falls back to the version number: older than the program = update."""
+    program that does not carry the list (a source checkout) falls back to the version number: older than the version this program has of that
+    add-on (target_version) = update."""
     m = installed_manifest(aid)
     if m is None:
         return "not installed"
@@ -371,7 +381,7 @@ def status(aid):
     want, have = target_print(aid), m.get("fingerprint")
     if want is not None and have is not None:
         return "installed" if have == want else "update"
-    if _vkey(target_version()) > _vkey(m["version"]):
+    if _vkey(target_version(aid)) > _vkey(m["version"]):
         return "update"
     return "installed"
 
@@ -475,8 +485,10 @@ def set_update_prompt_declined(on=True):
 def startup():
     """Called once when the program starts: tidy, put add-ons that ship in the program folder in place (or upgrade them), activate."""
     STARTUP_ERRORS.clear()
+    PACKAGES_HELD.clear()
     if channel.safe_start():                             # nothing is installed, upgraded or tidied in a safe start
         return
+    fetch = fetches_at_start()
     try:
         _clean_leftovers()
         removed = set(_read_state()["removed"])
@@ -485,12 +497,40 @@ def startup():
                 continue
             if status(aid) in ("not installed", "update"):
                 try:
-                    install(aid, activate_now=False)
+                    install(aid, activate_now=False, packages=fetch)
                 except Exception as ex:
                     STARTUP_ERRORS[aid] = f"The add-on could not be installed or updated: {ex}"
                     _warn(f"add-on {aid}: could not install: {ex}\n")
     finally:
         activate()
+    if not fetch:                                        # say at every such start what is still missing, not only at the one that put the code in place
+        for aid in shipped():
+            m = installed_manifest(aid) if is_active(aid) and not is_dev(aid) else None
+            pins = [r["pip"] for r in (m or {}).get("requires", [])
+                    if importlib.machinery.PathFinder.find_spec((r.get("import") or r["pip"].split("=")[0].replace("-", "_")).split(".")[0], sys.path) is None]
+            if pins:
+                PACKAGES_HELD[aid] = pins
+            else:
+                PACKAGES_HELD.pop(aid, None)
+        for aid in PACKAGES_HELD:
+            _warn(f"add-on {aid}: {held_text(aid)}\n")
+
+
+def fetches_at_start():
+    """Whether the start of the program may download anything by itself.  Not in a copy that is told to fetch nothing (OPARA_NO_UPDATE=1: a source
+    copy, the tests): there the start asks for no update (update_ui, gpd_app) and, here, downloads no packages either.  An add-on's own code is copied
+    from the program folder all the same; File > Add-ons downloads the packages when the person asks for them."""
+    return os.environ.get("OPARA_NO_UPDATE") != "1"
+
+
+def held_text(aid):
+    """One plain sentence for an add-on whose packages were not downloaded at this start ('' when there is none)."""
+    pins = PACKAGES_HELD.get(aid)
+    if not pins:
+        return ""
+    names = ", ".join(p.split("=")[0] for p in pins)
+    return (f"it needs {len(pins)} package{'s' if len(pins) != 1 else ''} this Python does not have ({names}). They were not downloaded at the start, because "
+            "this copy is told to fetch nothing by itself (OPARA_NO_UPDATE=1). Install the add-on again in File > Add-ons to download them.")
 
 
 def register_extensions(ext):
@@ -511,6 +551,8 @@ def register_extensions(ext):
                 mod.register(ext)
             except Exception:
                 LOAD_ERRORS[aid] = traceback.format_exc()
+                if aid in PACKAGES_HELD:               # say the reason first: the traceback below is only its consequence
+                    LOAD_ERRORS[aid] = f"{info(aid)['name']}: {held_text(aid)}\n\n{LOAD_ERRORS[aid]}"
                 _warn(f"add-on {aid}: could not be loaded:\n{LOAD_ERRORS[aid]}\n")
 
 
@@ -568,10 +610,28 @@ def in_workbench(kind):
 
 # ---------------------------------------------------------------- getting an add-on
 
+def base_address(b):
+    """The release address for what OPARA_ADDON_BASE holds.  A web address or a proper file:/// address is taken as it is.  A folder (C:\\rel,
+    /tmp/rel), and "file://" put in front of a Windows folder the way it is typed (file://C:\\rel, where urllib would read C: as the name of a
+    server), become a proper file:/// address.  Always ends with a slash."""
+    low = b[:7].lower()
+    rest = b[7:] if low == "file://" else (b if "://" not in b else None)
+    drive = rest is not None and re.match(r"^[A-Za-z]:[\\/]", rest) is not None
+    if rest is not None and (drive or low != "file://"):                 # not an address yet: a path
+        if drive:
+            rest = "/" + rest.replace("\\", "/")
+        else:
+            rest = os.path.abspath(rest).replace(os.sep, "/")
+            if not rest.startswith("/"):
+                rest = "/" + rest
+        b = "file://" + urllib.parse.quote(rest, safe="/:")
+    return b if b.endswith("/") else b + "/"
+
+
 def release_base():
     b = os.environ.get("OPARA_ADDON_BASE")
     if b:
-        return b if b.endswith("/") else b + "/"
+        return base_address(b)
     import version
     return f"https://github.com/{REPO}/releases/download/{channel.tag_for(version.__version__)}/"
 
@@ -737,8 +797,11 @@ def _fetch_folder(aid, work, progress):
     os.remove(zpath)
 
 
-def install(aid, progress=None, activate_now=True):
-    """Install or update an add-on. progress(text, fraction_or_None) may return False to cancel (Cancelled is raised, nothing is changed)."""
+def install(aid, progress=None, activate_now=True, packages=True):
+    """Install or update an add-on. progress(text, fraction_or_None) may return False to cancel (Cancelled is raised, nothing is changed).
+
+    packages=False (the start of a copy that fetches nothing by itself, see fetches_at_start): the add-on's code is put in place and the packages it
+    still needs are NOT downloaded; they are listed in PACKAGES_HELD[aid], and the packages its old copy had (its site/ folder) are kept."""
     if aid not in known():
         raise KeyError(f"unknown add-on '{aid}'")
     if is_dev(aid):                                                        # used where it is: nothing to install
@@ -759,9 +822,21 @@ def install(aid, progress=None, activate_now=True):
         if not m or m["id"] != aid:
             raise AddonError(f"The downloaded file is not the add-on '{aid}'.")
         pins = _missing_packages(m, aid)           # an update must bring the packages the OLD copy had too: its folder is removed below
-        if pins:
-            _pip_install(pins, os.path.join(work, "site"), progress)
+        PACKAGES_HELD.pop(aid, None)
         dest = installed_path(aid)
+        if pins and packages:
+            _pip_install(pins, os.path.join(work, "site"), progress)
+        elif pins:                                 # nothing is downloaded: the old copy's packages move over as they are, the rest is listed
+            kept = os.path.join(work, "site")
+            if os.path.isdir(os.path.join(dest, "site")) and not os.path.exists(kept):
+                shutil.copytree(os.path.join(dest, "site"), kept)
+                sys.path.insert(0, kept)           # (what the kept folder has counts as there)
+                try:
+                    pins = _missing_packages(m, aid)
+                finally:
+                    sys.path.remove(kept)
+            if pins:
+                PACKAGES_HELD[aid] = list(pins)
         new = dest + ".new"
         shutil.rmtree(new, ignore_errors=True)
         os.replace(work, new)

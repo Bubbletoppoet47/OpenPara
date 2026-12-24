@@ -367,9 +367,17 @@ hub = pe_speech.Hub(Backend())
 rv = make_reader(book, hub=hub)
 assert rv.voice_box.count() == 0 and not rv.voice_box.isEnabled() and not rv.voice_note.isHidden()
 rv.view.set_read(7)
+real_os = pe_reader.os
+
+
+class POSIX:                                              # as on a system that is not Windows (this test runs on Windows too: nothing real is ever downloaded)
+    name = "posix"
+    path = real_os.path
+
+
+pe_reader.os = POSIX
 rv.toggle_play()                                          # not Windows: it says so and does nothing else
 assert "Windows" in rv.status.text() and not hub.running
-real_os = pe_reader.os
 
 
 class NT:                                                 # as on Windows
@@ -401,4 +409,44 @@ rv.stop_reading()
 pe_deps.voice_ready = real_ready
 pe_reader.os = real_os
 rv.shutdown()
+
+# ---------------------------------------------------------------- 11. the tab is closed while the support is still being downloaded
+import threading
+from PyQt6 import sip
+
+THREAD_ERRORS = []
+real_hook = threading.excepthook
+threading.excepthook = lambda a: THREAD_ERRORS.append(a)
+Backend.names = []
+rc = make_reader(book, hub=pe_speech.Hub(Backend()))
+pe_reader.os = NT
+entered, gate, after = threading.Event(), threading.Event(), []
+
+
+def slow_install(pins, target, progress):
+    entered.set()
+    gate.wait(20)                                         # ... the tab is closed while this "download" runs
+    progress("Downloading ...")                           # the first thing a download does next is to report
+    after.append("went on")
+
+
+pe_reader.ReaderTab.installer = staticmethod(slow_install)
+before = set(threading.enumerate())
+rc.view.set_read(3)
+rc.toggle_play()
+assert entered.wait(15), "the download of the voice support starts in a thread"
+workers = set(threading.enumerate()) - before
+rc.shutdown()
+assert rc.tell("progress", "x") is False, "a closed tab takes no more reports"
+gate.set()
+for t in workers:
+    t.join(15)
+assert workers and not any(t.is_alive() for t in workers), "the thread ends"
+assert not after, "the download stops at its next report instead of going on for a tab that is gone"
+assert not THREAD_ERRORS, "and it ends quietly: " + "; ".join(repr(e.exc_value) for e in THREAD_ERRORS)
+rc.closed = False                                         # the window can also go while a thread is in the middle of a report: Qt has deleted the signals by then
+sip.delete(rc.sig)
+assert rc.tell("done", False, "x") is False, "a report to signals Qt has already deleted is dropped, not an error"
+threading.excepthook = real_hook
+pe_reader.os = real_os
 print("OK test_pdf_editor_reader")

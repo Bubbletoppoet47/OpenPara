@@ -11,6 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 os.environ["OPARA_CHANNEL"] = "release"          # whatever channel.json says (a playground build carries one)
 os.environ.pop("OPARA_DEV_ADDONS", None)
+os.environ.pop("OPARA_ADDON_BASE", None)          # this test is about the address each channel works out by itself (the runner of All Tests sets another one)
 os.environ["OPARA_USER_DIR"] = tempfile.mkdtemp()
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 import channel, updater, addons, paths, version

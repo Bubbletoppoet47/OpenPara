@@ -45,9 +45,22 @@ for f in sorted(os.listdir(HERE)):
     if f.endswith(".py") and not f.startswith("test_"):
         text = open(os.path.join(HERE, f), encoding="utf-8").read()
         assert not re.search(r"^\s*(import|from)\s+(study_tab|study_ext|sim_tab|render_studio|motor_tab)\b", text, re.M) or f in ("gpd_app.py",), f
-# the version: one number everywhere
-for a in os.listdir(os.path.join(HERE, "addons_src")):
-    assert json.load(open(os.path.join(HERE, "addons_src", a, "addon.json")))["version"] == version.__version__, a
+# the version: one number in everything a release gives out.  In the source an add-on may count its own versions (the Trainer and the Annotator do); the
+# build writes the program's number into every add-on it packs (the released ones are checked above, here every add-on of the Playground build too),
+# and the program compares an add-on with its own source version, not with another add-on's (addons.target_version).
+OWN = {"trainer", "annotator"}                    # the add-ons that count their own versions; any other must carry the program's number
+out2 = tempfile.mkdtemp()
+try:
+    idx = build_addons.build(out2)
+    for a in os.listdir(os.path.join(HERE, "addons_src")):
+        src_v = json.load(open(os.path.join(HERE, "addons_src", a, "addon.json")))["version"]
+        assert re.fullmatch(r"\d+\.\d+\.\d+", src_v), (a, src_v)
+        assert a in OWN or src_v == version.__version__, (a, src_v)
+        assert addons.target_version(a) == src_v, a
+        import zipfile
+        assert json.loads(zipfile.ZipFile(os.path.join(out2, f"addon-{a}.zip")).read("addon.json"))["version"] == version.__version__ == idx["addons"][a]["version"], a
+finally:
+    shutil.rmtree(out2, ignore_errors=True)
 assert splash.version_text() == version.__version__
 print("release files ok")
 

@@ -37,7 +37,7 @@ f = texts("File")
 assert not any(l in f for l in ("New 1D FEA", "New 2D FEA", "New 2D CFD", "New Parametric Study...")), f              # a simulation and a study are blocks of a Workbench project: no entry of their own
 assert not any("Visualize" in t or "Motor" in t or "Remote" in t for t in f + texts("Add") + texts("Help")), (f, texts("Add"))
 assert not any("FEA" in t or "CFD" in t or "arametric" in t for t in texts("Add")), texts("Add")
-assert sorted(addons.tab_kinds()) == ["beam", "cfd", "fea"], sorted(addons.tab_kinds())
+assert sorted(addons.tab_kinds()) == ["beam", "cfd", "fea", "fence"], sorted(addons.tab_kinds())      # (the Fencing Generator is a released add-on with a tab of its own since FNC-1)
 wp = sh.new_part()
 tabs = [wp.ribbon.tabText(i) for i in range(wp.ribbon.count())]
 assert tabs == ["Part Features", "Sketch", "Evaluate"], tabs                      # (no 'Simulation' page: an analysis is made in the Workbench)

@@ -199,9 +199,10 @@ class FenceView(QWidget):
 
     # ------------------------------------------------------------------ the bar over the view
     def make_bar(self):
+        import asm_refs                                                      # the look of the bar is the assembly's, written once there
         bar = QWidget()
         bar.setObjectName("showbar")
-        bar.setStyleSheet("#showbar{background:#cfd9ea; border:none;}")
+        bar.setStyleSheet(asm_refs.SHOW_BAR_QSS)
         bl = QHBoxLayout(bar)
         bl.setContentsMargins(6, 3, 6, 0)
         bl.addStretch(1)
@@ -209,15 +210,14 @@ class FenceView(QWidget):
         sb.setText("Show  ▾")
         sb.setToolTip("Choose what is drawn in the view (tick as many as you like; click elsewhere to close)")
         sb.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        sb.setStyleSheet("QToolButton{background:rgba(255,255,255,170); border:1px solid #8fa6c8; border-radius:9px; padding:2px 14px; color:#1d2a44;}"
-                         "QToolButton:hover{background:rgba(255,255,255,240);} QToolButton::menu-indicator{image:none;}")
+        sb.setStyleSheet(asm_refs.SHOW_BTN_QSS)
         sm = QMenu(sb)
         self.show_checks = {}
         for key, label, _d, tip in SETTINGS_KEYS:
             cbx = QCheckBox(label)
             cbx.setChecked(self.vis[key])
             cbx.setToolTip(tip)
-            cbx.setStyleSheet("QCheckBox{padding:4px 14px 4px 10px;} QCheckBox:hover{background:#dbe8fa;}")
+            cbx.setStyleSheet(asm_refs.SHOW_CHECK_QSS)
             cbx.toggled.connect(lambda on, k=key: self.set_show(k, on))
             wa = QWidgetAction(sm)
             wa.setDefaultWidget(cbx)
@@ -231,7 +231,7 @@ class FenceView(QWidget):
         bl.addWidget(self.selector.widget)
         bl.addStretch(1)
         self.hint = QLabel("")
-        self.hint.setStyleSheet("color:#1d2a44; padding-right:6px;")
+        self.hint.setStyleSheet(f"color:{asm_refs.SHOW_INK}; padding-right:6px;")
         bl.addWidget(self.hint)
         bar.setFixedHeight(28)
         return bar

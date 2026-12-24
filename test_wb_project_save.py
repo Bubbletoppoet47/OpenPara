@@ -200,7 +200,8 @@ ok(all(p is not None for p in members_in(proj)), "turning it on wrote the projec
 ok(not A.state(tw)["on"] and A.state(W)["on"] and A.target(tw) is W, "the block's tab is never switched on by itself: the switch is the project's")
 store = open(autosave.STORE).read() if os.path.isfile(autosave.STORE) else ""
 ok("opara_wb_" not in store and "opara_emb_" not in store, "no workspace path was remembered for a block's tab")
-shown = (os.path.abspath(proj), proj, json.dumps(os.path.abspath(proj))[1:-1], json.dumps(proj)[1:-1])      # (the store is JSON text: a Windows path has its backslashes doubled in it)
+shown = (os.path.abspath(proj), proj, json.dumps(os.path.abspath(proj))[1:-1], json.dumps(proj)[1:-1],     # (the store is JSON text: a Windows path has its backslashes doubled in it)
+         json.dumps(autosave._key(proj))[1:-1])                                                             # (and it is kept the way autosave compares paths: on Windows in lower case)
 ok(any(x in store for x in shown), "the project's own path is what is remembered")
 # a later edit is written when the interval is up (once for a burst)
 tw.new_profile()

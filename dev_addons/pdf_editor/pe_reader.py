@@ -64,6 +64,7 @@ class ReaderTab(pe_aipanel.AiPanelMixin, QWidget):
         self.placed = False
         self.setup_busy = False
         self.sig = Signals()
+        self.closed = False                                      # True from shutdown(): a worker thread that is still running has nobody to report to
         self.sig.progress.connect(lambda t: self.status.say(t))
         self.sig.done.connect(self.voice_setup_done)
         self.sig.natural_done.connect(self.natural_setup_done)
@@ -509,14 +510,14 @@ class ReaderTab(pe_aipanel.AiPanelMixin, QWidget):
         def progress(text, frac=None):
             if cancel.is_set():
                 raise RuntimeError("Stopped.")                  # ends the download; what was half done is removed
-            self.sig.progress.emit(text)
+            self.tell("progress", text)
 
         def work():
             try:
                 pe_deps.install_natural(progress, self.natural_installer, self.natural_fetch)
-                self.sig.natural_done.emit(True, "")
+                self.tell("natural_done", True, "")
             except BaseException as e:                           # noqa: BLE001 - shown to the person, never raised in a thread
-                self.sig.natural_done.emit(False, str(e))
+                self.tell("natural_done", False, str(e))
         threading.Thread(target=work, daemon=True).start()
 
     def natural_setup_done(self, ok, message):
@@ -549,12 +550,17 @@ class ReaderTab(pe_aipanel.AiPanelMixin, QWidget):
         self.cancel_setup.clear()
         self.status.say(f"Getting the voice support (about {pe_deps.VOICE_MB} MB, once). This needs an internet connection ...")
 
+        def progress(text, frac=None):
+            if self.closed:
+                raise RuntimeError("Stopped.")                  # the tab was closed: the download ends and what was half done is removed
+            self.tell("progress", text)
+
         def work():
             try:
-                pe_deps.install_voice(lambda text, frac=None: self.sig.progress.emit(text), self.installer)
-                self.sig.done.emit(True, "")
+                pe_deps.install_voice(progress, self.installer)
+                self.tell("done", True, "")
             except BaseException as e:                           # noqa: BLE001 - shown to the person, never raised in a thread
-                self.sig.done.emit(False, str(e))
+                self.tell("done", False, str(e))
         threading.Thread(target=work, daemon=True).start()
 
     def voice_setup_done(self, ok, message):
@@ -815,8 +821,21 @@ class ReaderTab(pe_aipanel.AiPanelMixin, QWidget):
             self.write(interactive=False)
         self.pages_requested.emit(self.path)
 
+    def tell(self, name, *args):
+        """A worker thread (a download, the AI check) reports to the tab through one of its signals.  When the tab has been closed meanwhile there is
+        nobody to tell: the report is dropped and the thread ends.  -> False then.  (Qt may delete the signals' object between the check and the
+        call, when the window goes while a thread is in the middle of this line; that is the same case, not an error.)"""
+        if self.closed:
+            return False
+        try:
+            getattr(self.sig, name).emit(*args)
+            return True
+        except RuntimeError:
+            return False
+
     def shutdown(self):
         """The tab is closing: stop the voice, remember where you were, let go of the file."""
+        self.closed = True
         self.build_timer.stop()
         self.cancel_setup.set()                                  # a download that is running ends
         self.ai_shutdown()

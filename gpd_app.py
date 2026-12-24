@@ -373,7 +373,8 @@ class AppShell(QMainWindow):
 
     @staticmethod
     def dropped_paths(mime):
-        return [u.toLocalFile() for u in mime.urls() if u.isLocalFile() and u.toLocalFile()] if mime.hasUrls() else []
+        # (Qt writes a local file with forward slashes on Windows too; the program's own paths have the system's, so a dropped file gets them as well)
+        return [os.path.normpath(u.toLocalFile()) for u in mime.urls() if u.isLocalFile() and u.toLocalFile()] if mime.hasUrls() else []
 
     def dragEnterEvent(self, ev):
         if self.dropped_paths(ev.mimeData()):

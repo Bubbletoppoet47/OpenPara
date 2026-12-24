@@ -73,6 +73,8 @@ import gpd_app, update_ui
 sh = gpd_app.AppShell([])
 titles = [a.text() for a in sh.menuBar().actions()]; assert any("Help" in t for t in titles), titles
 assert sh.windowTitle() == "OpenPara"
+os.environ["OPARA_NO_UPDATE"] = "1"; assert not sh.updates.auto_enabled(), "a copy that is told not to update (a source copy, the runner of All Tests) never looks for updates by itself"
+del os.environ["OPARA_NO_UPDATE"]                # the rest is about a copy that does update
 assert sh.updates.auto_enabled(); sh.updates.set_auto(False); assert not update_ui.load_state()["auto"]
 sh.updates.set_auto(True)
 msgs = []
