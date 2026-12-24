@@ -682,15 +682,32 @@ diag.stop()
 faulthandler.dump_traceback_later(150, exit=True)
 
 # ============================================================ 14. reply time: how long each input takes to be answered, and in which code
-from PyQt6.QtCore import QEventLoop, QTimer
+from PyQt6.QtCore import QAbstractEventDispatcher, QEventLoop, QTimer
 from PyQt6.QtWidgets import QLineEdit
 
 
 def settle(ms=60):
-    """A real wait: the event loop blocks in it, and that is the moment an input counts as answered."""
-    lp = QEventLoop()
-    QTimer.singleShot(ms, lp.quit)
-    lp.exec()
+    """A real wait: the event loop blocks in it, and that is the moment an input counts as answered.  On a busy computer the time can be over before
+    the loop has come to wait even once (Ian's laptop with 15 tests at once: after settle(40) the wait of a click was still open, in three runs), so
+    this goes on, 5 ms at a time, until the loop has waited."""
+    waited = []
+
+    def note():
+        waited.append(1)
+    disp = QAbstractEventDispatcher.instance()
+    disp.aboutToBlock.connect(note)                          # (after diag's own connection: when this has been called, diag has seen the wait)
+    try:
+        lp = QEventLoop()
+        QTimer.singleShot(ms, lp.quit)
+        lp.exec()
+        for _n in range(400):
+            if waited:
+                break
+            lp = QEventLoop()
+            QTimer.singleShot(5, lp.quit)
+            lp.exec()
+    finally:
+        disp.aboutToBlock.disconnect(note)
 
 
 class SlowWheel(QWidget):
@@ -793,7 +810,7 @@ hover(hover14, 30, 30)
 QTest.mouseClick(slow14, Qt.MouseButton.LeftButton)
 settle(40)
 ok(row("click on button 'Slow'") is not None and row("hover over") is None, "a hover and a click before one answer are one wait named after the click: " + str([x["action"] for x in diag.latency_rows()])
-   + " | not yet answered: " + str(diag._pend[0] and (diag._pend[0]["kind"], diag._pend[0]["name"], diag._pend[0]["n"])))   # (says, when this fails, whether the wait was still open: seen failing on a first try with 15 tests at once, cause not yet known)
+   + " | not yet answered: " + str(diag._pend[0] and (diag._pend[0]["kind"], diag._pend[0]["name"], diag._pend[0]["n"])))   # (says whether the wait was still open: that is what it was when this failed on a busy laptop, see settle)
 diag.stop()
 n_rows = len(diag.latency_rows())
 QTest.mouseClick(slow14, Qt.MouseButton.LeftButton)

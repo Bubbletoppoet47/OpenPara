@@ -119,17 +119,28 @@ raises(errors.Cancelled, lambda: job("hang").slice(cancel=cancel, backend=BACKEN
 dt = time.time() - t0
 assert 0.5 < dt < 4, dt
 # 4b. the hard form: a backend that does not look; the worker is ended after the grace time, and is gone
+# The cancel comes 0.6 s after the backend is at work (it has written its pid), not 0.6 s after the start: on a busy computer the worker's Python was
+# not up yet after 0.6 s and was ended before it had written the pid this check reads (Ian's laptop with 15 tests at once, 2026-12-24).
 cancel = threading.Event()
-threading.Timer(0.6, cancel.set).start()
-t0 = time.time()
+t_cancel = []
+def cancel_when_at_work():
+    end = time.time() + 60
+    while time.time() < end:
+        if any(os.path.isfile(os.path.join(f, "pid")) for f in set(glob.glob(os.path.join(tempfile.gettempdir(), "orca_job_*"))) - before):
+            break
+        time.sleep(0.02)
+    time.sleep(0.6)
+    t_cancel.append(time.time())
+    cancel.set()
+threading.Thread(target=cancel_when_at_work, daemon=True).start()
 j = job("deaf")
 holder = {}
 def run_keep():
     return j.slice(cancel=cancel, backend=BACKEND, cancel_grace=0.5, keep_folder=True)
 raises(errors.Cancelled, run_keep)
-dt = time.time() - t0
-assert 1.0 < dt < 5, dt
-folders = sorted(glob.glob(os.path.join(tempfile.gettempdir(), "orca_job_*")), key=os.path.getmtime)
+dt = time.time() - t_cancel[0]
+assert 0.4 < dt < 4.4, dt                    # (the same limits as before, counted from the cancel: not before the grace time of 0.5 s, and soon after it)
+folders = [f for f in sorted(glob.glob(os.path.join(tempfile.gettempdir(), "orca_job_*")), key=os.path.getmtime) if f not in before]
 pidfile = os.path.join(folders[-1], "pid")
 pid = int(open(pidfile).read())
 a = alive(pid)
