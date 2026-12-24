@@ -8,6 +8,9 @@ if os.path.basename(HERE) == "tests":
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 TMP = tempfile.mkdtemp()
 os.environ["OPARA_USER_DIR"] = os.path.join(TMP, "user")
+sys.path.insert(0, os.path.join(HERE, "tests_support"))
+import no_torch
+no_torch.hide_from_children(os.path.join(TMP, "no_torch"))      # this test is about a Python without torch: every Python it starts is one, whatever this computer has
 CORE = os.path.join(HERE, "core") if os.path.isdir(os.path.join(HERE, "core")) else HERE
 ADD = os.path.join(HERE, "addons") if os.path.isdir(os.path.join(HERE, "addons")) else os.path.join(HERE, "addons_src")
 for p in (CORE, os.path.join(ADD, "annotator", "app"), os.path.join(ADD, "trainer")):

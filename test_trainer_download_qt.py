@@ -7,6 +7,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 TMP = tempfile.mkdtemp(prefix="opara_tdl_")
 os.environ["OPARA_USER_DIR"] = os.path.join(TMP, "user")
+sys.path.insert(0, os.path.join(HERE, "tests_support"))
+import no_torch
+no_torch.hide_from_children(os.path.join(TMP, "no_torch"))      # this test is about a Python without torch: every Python it starts is one, whatever this computer has
 for p in (HERE, os.path.join(HERE, "addons_src", "annotator", "app"), os.path.join(HERE, "addons_src", "trainer")):
     sys.path.insert(0, p)
 from PyQt6.QtWidgets import QApplication, QMessageBox
