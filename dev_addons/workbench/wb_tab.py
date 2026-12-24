@@ -40,7 +40,7 @@ QTreeWidget::item:hover { background: #eef2f9; }
 QTreeWidget::item:selected { background: #dfe8f8; color: #10204d; }
 """
 BAR_BUTTONS_CSS = """
-QToolBar#wbBar { %s spacing: 6px; }
+QToolBar#wbBar { %s spacing: 6px; padding: 0; }
 QToolBar#wbBar QToolButton { font-size: 13px; font-weight: 500; color: #10204d; background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 4px 8px; }
 QToolBar#wbBar QToolButton:hover { background: #e3e7ef; border-color: #c9d0dc; }
 QToolBar#wbBar QToolButton:pressed { background: #d6dce8; }
@@ -199,7 +199,7 @@ class WorkbenchTab(QWidget):
         bar.setStyleSheet(BAR_BUTTONS_CSS)
         self.acts = {}
         lead = QWidget()
-        lead.setFixedWidth(6)                                # (the bar's own padding would squeeze its buttons, so the space before the chip is a widget)
+        lead.setFixedWidth(12)                               # (the space before the block is a widget, not the bar's padding: Qt gives a toolbar its padding on ALL four sides, so the program's theme, "QToolBar { padding: 2px 6px }", left the block 28 of its 36 px and cut the stoplight off at the bottom)
         bar.addWidget(lead)
         self.quick_block = ui_kit.QuickBlock(self, row=True, undo=False)          # the fixed block of the program: Save, the stoplight (Update Project), the gear (BLK-1)
         bar.addWidget(self.quick_block)

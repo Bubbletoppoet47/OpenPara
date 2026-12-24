@@ -177,6 +177,39 @@ finally:
     kit._state["ok"] = None
 ok(kit.ready(), "(the kit is back)")
 
+# ------------------------------------------------------------------------------------------------------------------------ with the program's own theme the stoplight is whole
+# (Ian's screen, 2026-12-24: its lower half was cut off.  The program's style sheet says "QToolBar { padding: 2px 6px }", Qt takes the SIDE padding for all four sides of a toolbar, and the
+# block was given 28 of its 36 px.  The test runs with the same theme as the program, which the checks above did not.)
+import ast
+_theme = ""
+for _n in ast.parse(open(os.path.join(HERE, "pm_app.py"), encoding="utf-8").read()).body:
+    if isinstance(_n, ast.Assign) and any(getattr(t, "id", "") == "THEME" for t in _n.targets):
+        _theme = ast.literal_eval(_n.value)
+ok("QToolBar" in _theme and "padding" in _theme, "(the theme of the program was found, and it has a padding for toolbars)")
+app.setStyleSheet(_theme)
+try:
+    tab2 = wt.WorkbenchTab(None)
+    tab2.resize(1300, 760)
+    tab2.show()
+    app.processEvents()
+    qb = tab2.quick_block
+    lt = qb.light
+    ok(qb.height() >= lt.height() + 2 * lt.y() and lt.y() >= 0, "with the theme of the program the block is as high as the stoplight needs: %d px for a light of %d at y %d" % (qb.height(), lt.height(), lt.y()))
+    ok(qb.rect().contains(lt.geometry()), "and the stoplight lies inside the block (nothing of it is cut off)")
+    for st in ("ok", "failed"):
+        lt.set_state(st)
+        app.processEvents()
+        im2 = tab2.grab().toImage()
+        top = qb.mapTo(tab2, lt.geometry().topLeft())
+        navy = lambda r, g, b: abs(r - 0x10) < 40 and abs(g - 0x20) < 40 and abs(b - 0x4d) < 40
+        ok(navy(*px(im2, top.x() + 5, top.y() + lt.height() - 5)), "the foot of the housing is painted (%s)" % st)          # (beside the lowest lamp)
+        lamp = {"ok": (0x1f, 0xb8, 0x5a), "failed": (0xd6, 0x45, 0x3d)}[st]
+        found = count(im2, (top.x(), top.y(), lt.width(), lt.height()), lambda r, g, b: near((r, g, b), lamp, 40))
+        ok(found > 20, "and the lamp that is lit (%s) is there (%d px)" % (st, found))
+    tab2.close()
+finally:
+    app.setStyleSheet("")
+
 shutil.rmtree(T, ignore_errors=True)
 shutil.rmtree(UDIR, ignore_errors=True)
 print()
