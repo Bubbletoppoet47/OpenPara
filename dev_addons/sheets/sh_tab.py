@@ -1346,6 +1346,10 @@ class SheetsTab(QWidget):
         """The tab belongs to a Workbench block: `source` says which Part blocks the sheet is wired into (parts(), section(), candidates(), part_for(), choose(), chosen(), nothing_wired())."""
         self.part_source = source
         self.update_part_buttons()
+        try:                                                   # the red marks and the guide know the blocks now (a table opened before this showed marks made without them)
+            self.refresh_part_marks()
+        except Exception:                                      # noqa: BLE001
+            pass
 
     def part_blocks(self):
         try:

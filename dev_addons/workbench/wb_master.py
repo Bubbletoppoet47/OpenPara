@@ -1,0 +1,535 @@
+"""wb_master.py - the MASTER of a Sheets block: configuration NAMES only, and a tab of its own for every Part and Assembly block downstream of it (CFG-12).  No window in it: the Sheets
+block's context menu, the Part / Assembly "Sheets table" cell (wb_partsheet.pull) and the tests call it.
+
+    A Sheets block at the head of a chain holds a sheet called "Master": a table of names (Name | Sent as).  "Read the chain" walks the wires downstream of the block, finds every Part and
+    Assembly block there, and gives each one a TAB of its own, named after the block, that holds the block's table section (sh_partlink.py: the part table of a Part, the assembly table of an
+    Assembly: the same tables as before, CFG-7 and CFG-10), with one row for every name of the Master.  The block's Sheets table cell is wired to the Sheets block, so the blocks keep taking
+    their tables the way they always did.  Everything that is a value is typed in the block's own tab; the Master holds no values.
+
+    A name typed in the Master (or added by Add configuration name) is SENT: the next time a block pulls its table every tab gets a row of that name (a copy of the row above it, and in an
+    assembly's tab the part configuration of each component is the one of the same name when the part has it or is going to have it), a renamed name is renamed in every tab, and the column
+    "Sent as" says what was sent.  Picking a name in the last assembly therefore picks the same-named configuration of every block upstream of it: the rows of the tabs carry the same names.
+    The Truss Generator needs no tab: it builds every configuration of the sketch of the part it follows.  The Fencing and Chain Generators have none yet (they keep what they hold).
+
+    chain_blocks(tab, sheets)            the Part and Assembly blocks downstream of a Sheets block, upstream first
+    read_chain(tab, sheets, take_over, ask)   the Master, a tab for every block, the wires and the chosen sections -> (ok, text)
+    sync(tab, sheets)                    the names of the Master reach the tabs (rows added, rows renamed, tab titles follow block titles) -> how many changes
+    add_name(tab, sheets, name)          a name is added to the Master and sent -> (ok, text)
+    driven_by(tab, node)                 True when the block takes its table from a Sheets block that has it in its Master
+    read_names(wb) / ensure_master(wb, names)   the Master of a workbook (no project needed)
+"""
+import copy
+import re
+
+import wb_partsheet as ps
+
+SHEET = "Master"
+DEFINED = "Master_Configurations"
+FIRST = 3                                                        # the first row of names (row 1: the title, row 2: what the columns are)
+KINDS = ("part", "assembly")
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- the Master in a workbook
+def _master_sheet(wb):
+    """The name of the sheet that holds the Master, or None."""
+    ref = wb.names.get(DEFINED)
+    for s in wb.sheets:
+        if ref is None and DEFINED in s.names:
+            ref = s.names[DEFINED]
+    if ref is None:
+        return None
+    p = wb.parse_range(str(ref).lstrip("="))
+    return p[0] if p else None
+
+
+def read_names(wb):
+    """[{"row", "name", "sent"}] of the names in the Master of a workbook, in the order they are written; None when it has no Master."""
+    sh = _master_sheet(wb)
+    if sh is None:
+        return None
+    _cl, _sb, pl = ps._modules()
+    mr, _mc = wb.extent(sh)
+    out = []
+    for r in range(FIRST, mr + 1):
+        name = pl._text(wb, sh, r, 1)
+        if name:
+            out.append({"row": r, "name": name, "sent": pl._text(wb, sh, r, 2)})
+    return out
+
+
+def _mark_sent(wb, sh, row, name):
+    _cl, _sb, pl = ps._modules()
+    wb.set_raw(sh, row, 2, name)
+    wb.set_style(sh, (row, 2, row, 2), fg=pl.GREY)
+
+
+def ensure_master(wb, names=()):
+    """The Master sheet is made when the workbook has none (an empty first sheet is used for it), and every name that is not listed yet (whatever its case) is added.  -> [names added]."""
+    _cl, _sb, pl = ps._modules()
+    sh = _master_sheet(wb)
+    added = []
+    wb.begin_group("Master")
+    try:
+        if sh is None:
+            if len(wb.sheets) == 1 and wb.extent(wb.sheets[0].name)[0] == 0:
+                wb.rename_sheet(wb.sheets[0].name, SHEET)
+                sh = wb.sheets[0].name
+            else:
+                sh = wb.add_sheet(SHEET, index=0).name
+            wb.set_raw(sh, 1, 1, "Master")
+            wb.set_raw(sh, 1, 2, "Configurations")
+            wb.set_raw(sh, 2, 1, "Name")
+            wb.set_raw(sh, 2, 2, "Sent as")
+            wb.set_style(sh, (1, 1, 1, 2), bold=True)
+            wb.set_style(sh, (2, 1, 2, 2), bold=True, bg=pl.HEAD_FILL)
+            wb.set_name(DEFINED, pl._a1(sh, 1, 1, 2, 2))
+        have = {x["name"].casefold() for x in read_names(wb) or []}
+        last = max([FIRST - 1] + [x["row"] for x in read_names(wb) or []])
+        for n in names:
+            if n and n.casefold() not in have:
+                last += 1
+                wb.set_raw(sh, last, 1, n)
+                have.add(n.casefold())
+                added.append(n)
+        if added:
+            wb.set_name(DEFINED, pl._a1(sh, 1, 1, last, 2))
+    finally:
+        wb.end_group()
+    return added
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- the blocks of a chain
+def _reg(node):
+    return node.data.setdefault("master", {}).setdefault("blocks", {})
+
+
+def has_master(node):
+    return bool((node.data.get("master") or {}).get("blocks"))
+
+
+def driven_by(tab, node):
+    """True when `node` (a Part or Assembly block) takes its table from a Sheets block that has it in its Master."""
+    return any(node.id in ((n.data.get("master") or {}).get("blocks") or {}) for n in ps.sheets_blocks(tab, node))
+
+
+def fill_ids(tab, sheets_node, node, sec, model, target):
+    """A row the Master made (no id yet) whose configuration the block already has (an assembly made it to follow its part) gets that configuration's id in the Id column, so a
+    rename of the configuration in the block is followed by the row like any other (cfg_link.apply writes the ids of the configurations it makes, not of these)."""
+    import cfg_ids
+    if not driven_by(tab, node):
+        return 0
+    cfg = model.cfg
+    ids = {}
+    for r in sec.get("rows") or []:
+        if not r.get("id") and r.get("name") in (cfg.get("names") or ()):
+            cid = cfg_ids.id_of(cfg, r["name"])
+            if cid:
+                ids[r["name"]] = cid
+    return ps._write_ids(tab, sheets_node, sec["name"], ids, target) if ids else 0
+
+
+def renew_upstream(tab, node):
+    """The blocks before `node` that are stale (a truss that follows a part whose table just got a new configuration) are refreshed first, upstream first, so the parts of `node` hold the
+    configurations its table is about to pick.  The Sheets blocks are left to the sync, the cells that compute (analyses) to Update Project."""
+    prj = tab.project
+    ids = {n for n in prj.nodes if n != node.id and prj.nodes[n].kind != "sheets" and prj.reaches(n, node.id)}
+    done = 0
+    for st in prj.plan_update(ids) if ids else []:
+        if st["action"] == "refresh" and not tab.run_step(st["node"], st["cell"], "refresh"):
+            done += 1
+    return done
+
+
+def chain_blocks(tab, sheets_node):
+    """The Part and Assembly blocks downstream of a Sheets block (through any wire), upstream first."""
+    prj = tab.project
+    reach, todo = set(), [sheets_node.id]
+    while todo:
+        x = todo.pop()
+        for k in prj.outgoing(x):
+            if k.b not in reach and k.b in prj.nodes:
+                reach.add(k.b)
+                todo.append(k.b)
+    ids = [i for i in prj.nodes if i in reach and prj.nodes[i].kind in KINDS]
+    order = {i: n for n, i in enumerate(prj.nodes)}
+    up = {i: sum(1 for j in ids if j != i and prj.reaches(j, i)) for i in ids}
+    return [prj.nodes[i] for i in sorted(ids, key=lambda i: (up[i], order[i]))]
+
+
+def _follows(tab, node, ids, depth=0):
+    """True when the block has, or will have after its table was pulled, the names of the Master: a block of the chain, or a Truss Generator that follows the part of one."""
+    if node is None or depth > 8:
+        return False
+    if node.id in ids:
+        return True
+    if node.kind == "truss":
+        return any(_follows(tab, tab.project.nodes.get(k.a), ids, depth + 1) for k in tab.project.incoming_all(node.id, "sketch"))
+    return False
+
+
+def _comp_source(tab, X, comp):
+    """The block a component of an assembly block follows (the one it was linked to), or None."""
+    import asm_model as am
+    path = comp.get("path", "")
+    ent = ((X.data.get("asm") or {}).get("parts") or {}).get(am.embed_key(path)) if am.is_embedded(path) else None
+    lid = (ent or {}).get("link")
+    return tab.project.nodes.get(lid) if lid else None
+
+
+def _comp_has(tab, X, doc, comp, name, ids):
+    """True when the part of a component has a configuration called `name`, or will have it (its source is a block that follows the Master)."""
+    if name.casefold() in {str(n).casefold() for n in doc.cfg_part_names(comp)}:
+        return True
+    return _follows(tab, _comp_source(tab, X, comp), ids)
+
+
+def _new_row(tab, X, doc, cols, base, name, ids):
+    """A row for a name the block's tab has not got: a copy of `base`, and for every part configuration column the configuration of that name when the part has it or will have it."""
+    vals = copy.deepcopy((base or {}).get("values") or {})
+    if doc is not None and hasattr(doc, "comp"):
+        for key in cols:
+            if key.startswith("c:"):
+                comp = doc.comp(key[2:])
+                if comp is not None and _comp_has(tab, X, doc, comp, name, ids):
+                    vals[key] = name
+    return {"id": None, "name": name, "values": vals}
+
+
+def _section_for(tab, X, title, names, ids):
+    """The section of a block (its part table or assembly table) with one row for every name of the Master first, then the rows the block has that the Master has not."""
+    cfg_link, _sb, _pl = ps._modules()
+    doc = ps.part_doc(tab, X)
+    if doc is None:
+        return None
+    keys = None
+    if cfg_link.is_assembly(doc):
+        doc.cfg_capture()
+        keys = [k for k in doc.cfg["cols"] if cfg_link.key_problem(doc, k) is None]
+        for c in doc.components:                                   # a column for every part that has more than one configuration to pick from
+            k = f"c:{c['id']}"
+            if not c.get("derived") and k not in keys and (len(list(doc.cfg_part_names(c))) > 1 or _follows(tab, _comp_source(tab, X, c), ids)):
+                keys.append(k)
+    sec = cfg_link.make_section(doc, title, keys)
+    cols = [c["key"] for c in sec["cols"]]
+    by = {r["name"].casefold(): r for r in sec["rows"]}
+    base = next((r for r in sec["rows"] if r["id"] == sec.get("active")), sec["rows"][0] if sec["rows"] else None)
+    rows = [by.get(n.casefold()) or _new_row(tab, X, doc, cols, base, n, ids) for n in names]
+    listed = {n.casefold() for n in names}
+    sec["rows"] = rows + [r for r in sec["rows"] if r["name"].casefold() not in listed]
+    return sec
+
+
+def _tab_name(wb, title, own=None):
+    base = re.sub(r"[\[\]:*?/\\']", "", str(title or "")).strip()[:31].strip() or "Block"
+    if own is not None and base.casefold() == own.casefold():
+        return own
+    return wb.unique_name(base)
+
+
+def _with_book(tab, n, fn, make=False):
+    """Runs fn(workbook) on the workbook of a Sheets block: the open window's (one undo step) or the file the block keeps (stored again when fn says it changed something)."""
+    live = ps._live_workbook(tab, n)
+    if live is not None:
+        return fn(live)
+    with ps._book(tab, n, make=make) as bk:
+        if bk is None:
+            return None
+        res = fn(bk.wb)
+        if res:
+            ps._store(tab, n, bk)
+        return res
+
+
+def _cannot(tab, X):
+    import wb_linked as wl
+    if ps.part_doc(tab, X) is None:
+        return f"{X.title}: nothing in it yet, so there is no tab for it."
+    if wl.is_linked_copy(X):
+        return f"{X.title}: follows a file made by another project, so a sheet here cannot change it."
+    return ""
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- read the chain
+def read_chain(tab, sheets_node, take_over=(), ask=None):
+    """The Master of a Sheets block and a tab for every Part and Assembly block downstream of it; what the blocks take is wired and chosen.  A block that takes its table from another sheet
+    keeps it unless it is in `take_over` or ask(block, other sheets block) says yes.  Nothing typed in a tab or in the Master is changed.  -> (ok, what was done in words)."""
+    if sheets_node.kind != "sheets":
+        return False, "Read the chain is a command of a Sheets block."
+    try:
+        _cfg, _sb, pl = ps._modules()
+    except ImportError:
+        return False, "The Sheets add-on is not available here."
+    prj = tab.project
+    blocks = chain_blocks(tab, sheets_node)
+    if not blocks:
+        return False, (f"No Part or Assembly block is wired after '{sheets_node.title}': wire its Sheets cell into the Sheets table cell of a Part block first, then read the chain.")
+    tab.sync_editors(skip={sheets_node.id})
+    reg = _reg(sheets_node)
+    use, notes = [], []
+    for X in blocks:
+        why = _cannot(tab, X)
+        if why:
+            notes.append(why)
+            continue
+        other = [k for k in prj.incoming_all(X.id, "table") if k.a != sheets_node.id]
+        if other:
+            src = prj.nodes.get(other[0].a)
+            if X.id in take_over or (ask is not None and ask(X, src)):
+                pass
+            else:
+                notes.append(f"{X.title}: takes its table from {src.title if src else 'another sheet'}; left as it was.")
+                continue
+        use.append((X, other))
+    if not use:
+        return False, "Nothing was done. " + " ".join(notes)
+    ids = {X.id for X, _o in use} | set(reg)
+    out = {"tabs": [], "rows": 0, "names": []}
+
+    def work(wb):
+        names = [m["name"] for m in read_names(wb) or []]
+        have = {n.casefold() for n in names}
+        for X, _o in use:                                          # the names the blocks have already are the first names of the Master
+            doc = ps.part_doc(tab, X)
+            doc.cfg_capture()
+            for n in doc.cfg["names"]:
+                if n.casefold() not in have:
+                    names.append(n)
+                    have.add(n.casefold())
+        added = ensure_master(wb, names)
+        out["names"] = added
+        sh = _master_sheet(wb)
+        for X, _o in use:
+            ent = reg.get(X.id) or {}
+            sheet = ent.get("sheet") if ent.get("sheet") and wb.get_sheet(ent["sheet"]) is not None else None
+            title = ent.get("section") if sheet else None
+            if sheet is None:
+                sheet = _tab_name(wb, X.title)
+                title = sheet
+            sec = _section_for(tab, X, title, names, ids)
+            old = pl.read_section(wb, pl.defined_name(title, sec.get("target") or "part"))
+            n_before = len(old["rows"]) if old else 0
+            if wb.get_sheet(sheet) is None:
+                wb.add_sheet(sheet)
+                out["tabs"].append(X.title)
+            blk = pl.write_section(wb, sec, sheet=sheet, at=(1, 1), merge=True, label="Master: the tab of " + X.title)
+            out["rows"] += max(0, len(pl.read_section(wb, blk.defined)["rows"]) - n_before)
+            reg[X.id] = {"sheet": blk.sheet, "section": sec["name"], "defined": blk.defined, "name": X.title}
+        for m in read_names(wb) or []:
+            if not m["sent"]:
+                _mark_sent(wb, sh, m["row"], m["name"])
+        return True
+    ok = _with_book(tab, sheets_node, work, make=True)
+    if not ok:
+        return False, "The sheet could not be read."
+    wired = []
+    for X, other in use:
+        for k in other:
+            tab.scene.remove_link(k)
+        if not any(k.a == sheets_node.id for k in prj.incoming_all(X.id, "table")):
+            why = prj.why_not_link(sheets_node.id, "document", X.id, "table")
+            if why:
+                notes.append(f"{X.title}: not wired ({why})")
+            elif tab.scene.make_link(sheets_node.id, "document", X.id, "table") is not None:
+                wired.append(X.title)
+        ps.choose(X, reg[X.id]["section"])
+    parts = []
+    if out["tabs"]:
+        parts.append("tabs made for " + ", ".join(out["tabs"]))
+    if out["names"]:
+        parts.append("names in the Master: " + ", ".join(out["names"]))
+    if out["rows"]:
+        parts.append(f"{out['rows']} row(s) added to the tabs")
+    if wired:
+        parts.append("wired into " + ", ".join(wired))
+    text = f"{sheets_node.title}: " + ("; ".join(parts) if parts else "the tabs were already up to date") + ". Update Project sends the tables to the blocks."
+    return True, (text + " " + " ".join(notes)).strip()
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- sending the names
+def _block_of(wb, ent):
+    _cl, _sb, pl = ps._modules()
+    return pl.find_sections(wb).get(ent.get("defined"))
+
+
+def _rename_row(wb, ent, old, new):
+    _cl, _sb, pl = ps._modules()
+    b = _block_of(wb, ent)
+    lay = pl._layout(wb, b) if b is not None else None
+    if lay is None:
+        return 0
+    _head, first = lay
+    for r in range(first, b.r2 + 1):
+        if pl._text(wb, b.sheet, r, b.c1 + 1) == old:
+            wb.set_input(b.sheet, r, b.c1 + 1, new)
+            return 1
+    return 0
+
+
+def _rename_values(tab, wb, node, ent, old, new, ids):
+    """In an assembly's tab the part configuration cells that name the old name (of a component that follows the Master) name the new one."""
+    _cl, _sb, pl = ps._modules()
+    b = _block_of(wb, ent)
+    lay = pl._layout(wb, b) if b is not None else None
+    doc = ps.part_doc(tab, node) if node is not None else None
+    if lay is None or doc is None or not hasattr(doc, "comp"):
+        return 0
+    head, first = lay
+    n = 0
+    for c, key in pl._columns(wb, b, head)[0]:
+        comp = doc.comp(key[2:]) if key.startswith("c:") else None
+        if comp is None or not _follows(tab, _comp_source(tab, node, comp), ids):
+            continue
+        for r in range(first, b.r2 + 1):
+            if pl._text(wb, b.sheet, r, c) == old:
+                wb.set_input(b.sheet, r, c, new)
+                n += 1
+    return n
+
+
+def _follow_title(tab, wb, node, ent):
+    """The tab and the table of a block that was renamed take its new title.  -> 1 when something changed."""
+    _cl, _sb, pl = ps._modules()
+    if node.title == ent.get("name"):
+        return 0
+    b = _block_of(wb, ent)
+    if b is None:
+        ent["name"] = node.title
+        return 0
+    new = _tab_name(wb, node.title, own=ent["sheet"])
+    if new != ent["sheet"] and not wb.rename_sheet(ent["sheet"], new):
+        return 0
+    b = _block_of(wb, ent) or b
+    target = pl.target_of(b.defined)
+    dn = pl.defined_name(new, target)
+    ref = wb.names.get(b.defined) or next((s.names[b.defined] for s in wb.sheets if b.defined in s.names), None)
+    wb.set_input(b.sheet, b.r1, b.c1 + 1, new)
+    if dn != b.defined and ref is not None:
+        wb.delete_name(b.defined)
+        wb.set_name(dn, ref)
+    if (node.data.get("table") or {}).get("section") == ent.get("section"):
+        ps.choose(node, new)
+    ent.update(sheet=new, section=new, defined=dn, name=node.title)
+    return 1
+
+
+def _add_rows(tab, wb, node, ent, names, ids):
+    """The names the block's tab has no row for get one: a copy of the last row (for a part configuration column the one of the same name when the part has it or will have it)."""
+    _cl, _sb, pl = ps._modules()
+    sec = pl.read_section(wb, ent.get("defined") or ent.get("section"))
+    if sec is None:
+        return 0
+    have = {r["name"].casefold() for r in sec["rows"]}
+    missing = [n for n in names if n.casefold() not in have]
+    if not missing:
+        return 0
+    doc = ps.part_doc(tab, node)
+    cols = [c["key"] for c in sec["cols"]]
+    base = sec["rows"][-1] if sec["rows"] else None
+    rows = [_new_row(tab, node, doc, cols, base, n, ids) for n in missing]
+    pl.write_section(wb, dict(sec, rows=rows), merge=True, label="Master: new rows")
+    return len(missing)
+
+
+def _sync_wb(tab, wb, sheets_node):
+    reg = (sheets_node.data.get("master") or {}).get("blocks") or {}
+    names = read_names(wb)
+    if names is None or not reg:
+        return 0
+    sh = _master_sheet(wb)
+    ids = set(reg)
+    n = 0
+    wb.begin_group("Master: send the names")
+    try:
+        for bid, ent in list(reg.items()):
+            node = tab.project.nodes.get(bid)
+            if node is None:
+                reg.pop(bid)                                         # the block was deleted: its tab stays where it is
+                continue
+            n += _follow_title(tab, wb, node, ent)
+        for m in names:                                              # a name that was changed after it was sent: renamed in every tab
+            if m["sent"] and m["sent"] != m["name"]:
+                for bid, ent in reg.items():
+                    n += _rename_row(wb, ent, m["sent"], m["name"])
+                    n += _rename_values(tab, wb, tab.project.nodes.get(bid), ent, m["sent"], m["name"], ids)
+                _mark_sent(wb, sh, m["row"], m["name"])
+                n += 1
+        for bid, ent in reg.items():                                 # a name no tab has a row for: added everywhere
+            node = tab.project.nodes.get(bid)
+            n += _add_rows(tab, wb, node, ent, [m["name"] for m in read_names(wb)], ids)
+        for m in read_names(wb):
+            if not m["sent"]:
+                _mark_sent(wb, sh, m["row"], m["name"])
+                n += 1
+    finally:
+        wb.end_group()
+    return n
+
+
+def sync(tab, sheets_node):
+    """The names of the Master reach the tabs of the blocks.  -> how many changes were made (0: nothing to send)."""
+    if not has_master(sheets_node):
+        return 0
+    try:
+        return _with_book(tab, sheets_node, lambda wb: _sync_wb(tab, wb, sheets_node)) or 0
+    except ImportError:
+        return 0
+
+
+def after_rename(tab, nid):
+    """A block was renamed: its tab and its table follow its title in every Master it is in."""
+    n = 0
+    for s in list(tab.project.nodes.values()):
+        if s.kind == "sheets" and nid in ((s.data.get("master") or {}).get("blocks") or {}):
+            n += sync(tab, s)
+    return n
+
+
+def add_name(tab, sheets_node, name):
+    """A name is added to the Master (when the Sheets block has none yet, it is made) and sent to the tabs.  -> (ok, text)."""
+    name = str(name or "").strip()
+    if not name:
+        return False, "A configuration needs a name."
+    if sheets_node.kind != "sheets":
+        return False, "Names are added to the Master of a Sheets block."
+    tab.sync_editors(skip={sheets_node.id})
+    added = []
+
+    def work(wb):
+        added.extend(ensure_master(wb, [name]))
+        return True
+    if not _with_book(tab, sheets_node, work, make=True):
+        return False, "The sheet could not be read."
+    if not added:
+        return True, f"'{name}' is in the Master already."
+    sent = sync(tab, sheets_node)
+    return True, f"'{name}' is in the Master of {sheets_node.title}" + (f" and a row of that name is in {len(_reg(sheets_node))} tab(s)." if sent else ".")
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- the context menu of a Sheets block
+def ask_take_over(tab, X, src):
+    """The block already takes its table from another sheet: the person decides whether this one takes over."""
+    from PyQt6.QtWidgets import QMessageBox
+    return QMessageBox.question(tab, "Read the chain", f"'{X.title}' takes its table from '{src.title if src else 'another sheet'}'.\n\nTake it from this sheet instead? (The other sheet stays as it is, "
+                                "only the wire and the choice of table change.)") == QMessageBox.StandardButton.Yes
+
+
+def read_chain_ask(tab, node):
+    ok, text = read_chain(tab, node, ask=lambda X, src: ask_take_over(tab, X, src))
+    tab.say(text)
+    return ok
+
+
+def add_name_ask(tab, node):
+    from PyQt6.QtWidgets import QInputDialog
+    name, ok = QInputDialog.getText(tab, "Add configuration name", "Name of the configuration (it is sent to every tab):")
+    if ok and name.strip():
+        tab.say(add_name(tab, node, name)[1])
+
+
+def menu(tab, m, node):
+    """The entries of a Sheets block's context menu: read the chain, add a name."""
+    if node.kind != "sheets":
+        return
+    m.addSeparator()
+    m.addAction("Read the chain (Master names, a tab for each block)...", lambda: read_chain_ask(tab, node))
+    m.addAction("Add configuration name...", lambda: add_name_ask(tab, node))

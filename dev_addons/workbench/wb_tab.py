@@ -641,6 +641,8 @@ class WorkbenchTab(QWidget):
         t, ok = QInputDialog.getText(self, "Rename", "Name of the system:", text=n.title)
         if ok:
             self.project.rename_node(nid, t)
+            import wb_master
+            wb_master.after_rename(self, nid)
             self.scene.refresh()
             self.scene.edited.emit()
         return ok
@@ -836,9 +838,10 @@ class WorkbenchTab(QWidget):
         self.notes.append(str(text))
         self.say(text)
 
-    def run_plan(self, steps, what):
+    def run_plan(self, steps, what, keep_notes=False):
         done, failed, skip = 0, [], set()
-        self.notes = []
+        if not keep_notes:
+            self.notes = []
         self.busy_now = True
         try:
             for s in steps:
@@ -885,7 +888,17 @@ class WorkbenchTab(QWidget):
         with diag.timed("Workbench: read the open editors back", slow=0.5):
             self.sync_editors()
         with diag.timed("Workbench: update the project", slow=1.0, detail="only some blocks" if only else "all blocks"):
-            return self.run_plan(self.project.plan_update(only), "Update Project")
+            done, failed = self.run_plan(self.project.plan_update(only), "Update Project")
+            for _ in range(3):                                   # a step can change what a block gives to the next one (a table that added configurations to an assembly): look again (CFG-12)
+                if failed:
+                    break
+                self.sync_editors()
+                more = self.project.plan_update(only)
+                if not more:
+                    break
+                d2, f2 = self.run_plan(more, "Update Project", keep_notes=True)
+                done, failed = done + d2, failed + f2
+            return done, failed
 
     def update_node(self, nid):
         return self.update_project(only={nid})
@@ -921,6 +934,8 @@ class WorkbenchTab(QWidget):
             if a is not None and sp is not None and sp.standalone:
                 m.addAction("Save this system on its own...", lambda: self.export_node(nid))
             wl.menu(self, m, n)
+            import wb_master
+            wb_master.menu(self, m, n)
             m.addAction("Delete...", self.delete_selected)
         elif info["on"] == "link":
             m.addAction("Remove this wire", self.delete_selected)

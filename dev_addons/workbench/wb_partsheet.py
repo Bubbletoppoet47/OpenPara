@@ -153,16 +153,25 @@ model_of = part_doc
 
 
 def _write_ids(tab, n, name, ids, target=None):
-    """The ids the part made for new configurations go into the sheet's Id column (in the open window when the block is open)."""
+    """The ids the part made for new configurations go into the sheet's Id column (in the open window when the block is open).  The other blocks that take a table of the same sheet and
+    were up to date still are: only the ids of this block's own rows were written, which they do not read (CFG-12: several blocks share one sheet)."""
+    prj = tab.project
+    fresh = [k.b for k in prj.outgoing(n.id, "document") if k.b_cell == CELL and prj.status(k.b, CELL) == wp.OK]
+    done = False
     _cl, _sb, pl = _modules()
     live = _live_workbook(tab, n)
     if live is not None:
-        return pl.set_ids(live, name, ids, target)
-    with _book(tab, n) as bk:
-        if bk is not None and pl.set_ids(bk.wb, name, ids, target):
-            _store(tab, n, bk)
-            return True
-    return False
+        done = bool(pl.set_ids(live, name, ids, target))
+    else:
+        with _book(tab, n) as bk:
+            if bk is not None and pl.set_ids(bk.wb, name, ids, target):
+                _store(tab, n, bk)
+                done = True
+    if done:
+        for b in fresh:
+            if prj.status(b, CELL) != wp.OK:
+                prj.mark_refreshed(b, CELL)
+    return done
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the block's Sheets table cell
@@ -177,6 +186,12 @@ def pull(tab, node, adapter):
         return "The Sheets add-on is not available here, so the block cannot take its table from the sheet."
     target, field = target_of(node), _field(node)
     noun = target
+    import wb_master
+    for n in srcs:                                                     # a Master: its new and renamed names reach the tabs before any block reads its table (CFG-12)
+        wb_master.sync(tab, n)
+    if target == "assembly" and wb_master.driven_by(tab, node):        # the blocks before it and its parts are renewed first: a configuration the Master just named is in them when the table picks it
+        wb_master.renew_upstream(tab, node)
+        adapter.refresh(tab, node, "parts")
     w = tab.editor_of(node.id)
     tab.sync_editors(skip={node.id})
     if w is None and node.data.get(field) is None:
@@ -215,6 +230,7 @@ def pull(tab, node, adapter):
             return str(ex)
         if rep.new_ids:
             _write_ids(tab, n, sec["name"], rep.new_ids, target)
+        wb_master.fill_ids(tab, n, node, sec, model, target)
         if not want:
             choose(node, sec["name"])
         if model.cfg == before:
@@ -239,6 +255,7 @@ def pull(tab, node, adapter):
     new = json.loads(model.to_json())
     if rep.new_ids:                                                    # the configurations the sheet made get their ids written into the sheet's Id column
         _write_ids(tab, n, sec["name"], rep.new_ids, target)
+    wb_master.fill_ids(tab, n, node, sec, model, target)
     if not want:
         choose(node, sec["name"])
     if target == "assembly":                                           # only what the table changes (its rows, the parts' choices, what is suppressed): nothing else is read back and rewritten
