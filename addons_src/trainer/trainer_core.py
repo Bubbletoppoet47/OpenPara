@@ -654,13 +654,18 @@ def can_download(info):
     return bool(info) and is_own_python(info.get("python")) and any(missing_packages(info))
 
 
-def nvidia_gpu():
-    """The name of an NVIDIA GPU in this computer (nvidia-smi), or None."""
+def smi_places():
+    """Where nvidia-smi is looked for: on the PATH, and on Windows in the two folders the driver puts it (it is often not on the PATH there)."""
     cands = [shutil.which("nvidia-smi")]
     if os.name == "nt":
         cands += [os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe"),
                   os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")]
-    for exe in cands:
+    return cands
+
+
+def nvidia_gpu():
+    """The name of an NVIDIA GPU in this computer (nvidia-smi), or None."""
+    for exe in smi_places():
         if exe and os.path.isfile(exe):
             try:
                 kw = {"creationflags": 0x08000000} if os.name == "nt" else {}

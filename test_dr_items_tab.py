@@ -608,4 +608,16 @@ if FAILS:
     for f in FAILS:
         print("  -", f)
     sys.exit(1)
-print("ALL OK")
+print("ALL OK", flush=True)
+# On Windows the interpreter has crashed here, while collecting garbage at its very end (not the PDF document: that is closed above).  The window is
+# let go step by step, so that the output says at which step: what was last printed before a crash is the step before it.
+import gc
+for step, name in enumerate(("t2", "t"), 1):
+    w_ = globals().pop(name, None)
+    if w_ is not None:
+        w_.deleteLater()
+    del w_
+    app.processEvents(); gc.collect(); app.processEvents()
+    print(f"let go {step}: {name}", flush=True)
+gc.collect()
+print("collected", flush=True)

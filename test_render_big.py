@@ -170,5 +170,7 @@ if mi is not None:
         ok(sd < 1.6 * sd0 + 0.002 and st < 2.5 * st0 + 0.01, f"{name}: no seam (spread between rows {100 * sd:.2f} % against {100 * sd0:.2f} % in one go; biggest step {100 * st:.1f} % against {100 * st0:.1f} %)")
         ok(np.isfinite(im).all() and (im[..., 3] > 0.99).all(), f"{name}: every pixel is finite and covered")
     # the old way of adding up (three whole pictures) against the in-place one: the same mean
-print(f"\n{len(FAILS)} failed")
-os._exit(1 if FAILS else 0)
+print(f"\n{len(FAILS)} failed", flush=True)
+# A plain end, as the program's own render process has (render_core.py).  os._exit here made Windows report a crash (code 0xC0000409) on a computer
+# that renders with CUDA although every check had passed: Mitsuba's own shut-down was cut off.  Seen and measured on Ian's laptop, 2026-12-24.
+sys.exit(1 if FAILS else 0)

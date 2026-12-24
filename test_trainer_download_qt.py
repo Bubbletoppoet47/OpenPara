@@ -47,8 +47,8 @@ wheel(idx, "torch", "9.9.0", [], {"torch/__init__.py": '__version__ = "9.9.0"\nc
 wheel(idx, "torchvision", "9.9.1", ["torch==9.9.0"])
 wheel(idx, "ultralytics", "9.9.9", ["torch>=1.8", "torchvision>=0.9"])
 os.environ["OPARA_TRAIN_PIP_ARGS"] = f'--no-index --find-links "{idx}"'
-os.environ["PATH"] = os.path.join(TMP, "emptybin") + os.pathsep + os.environ["PATH"]    # no nvidia-smi: no GPU
-os.makedirs(os.path.join(TMP, "emptybin"))
+real_gpu = tc.nvidia_gpu
+tc.nvidia_gpu = lambda: None                              # no GPU for this part, whatever this computer has (the GPU question is further down)
 
 # ---- the tab opens, scans, finds that OpenPara's own Python has neither, and asks once - with the size, and no GPU question without a GPU
 w = tt.make_tab()

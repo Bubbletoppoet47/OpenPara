@@ -216,12 +216,22 @@ tc.remove_packages()
 bin_dir = os.path.join(TMP, "bin"); os.makedirs(bin_dir)
 old_path = os.environ["PATH"]
 os.environ["PATH"] = bin_dir                                         # nothing there: no NVIDIA GPU as far as the Trainer can tell
+real_places = tc.smi_places
+if os.name == "nt":                                                  # on Windows the driver's own two folders are looked into as well
+    assert [os.path.basename(p_) for p_ in real_places()[1:]] == ["nvidia-smi.exe"] * 2 and "System32" in real_places()[2] and "NVSMI" in real_places()[1], real_places()
+tc.smi_places = lambda: [shutil.which("nvidia-smi")]                 # here only the PATH counts: this computer may well have a GPU (Ian's laptop does), and the test is not about it
 assert tc.nvidia_gpu() is None
-smi = os.path.join(bin_dir, "nvidia-smi")
-open(smi, "w").write('#!/bin/sh\necho "NVIDIA GeForce RTX 4090"\n'); os.chmod(smi, 0o755)
-assert tc.nvidia_gpu() == "NVIDIA GeForce RTX 4090"
-open(smi, "w").write("#!/bin/sh\nexit 9\n")
+if os.name == "nt":                                                  # the stand-in for nvidia-smi: a small program that answers, then one that fails
+    smi = os.path.join(bin_dir, "nvidia-smi.cmd")
+    says, fails = "@echo NVIDIA GeForce RTX 4090\r\n", "@exit /b 9\r\n"
+else:
+    smi = os.path.join(bin_dir, "nvidia-smi")
+    says, fails = '#!/bin/sh\necho "NVIDIA GeForce RTX 4090"\n', "#!/bin/sh\nexit 9\n"
+open(smi, "w").write(says); os.chmod(smi, 0o755)
+assert tc.nvidia_gpu() == "NVIDIA GeForce RTX 4090", tc.nvidia_gpu()
+open(smi, "w").write(fails)
 assert tc.nvidia_gpu() is None, "nvidia-smi that fails means no usable GPU"
+tc.smi_places = real_places
 os.environ["PATH"] = old_path
 
 # ---- the Gimble's model export runs on OpenPara's own Python too: it gets the downloaded packages (and only then)
