@@ -329,6 +329,11 @@ def _scale_expr(text, k, to_mm=False):
     return t
 
 
+def scale_expr(text, k, to_mm=False):
+    """A formula with the length constants in it multiplied by k (the names stay).  to_mm: the result goes into the part, so a number within the rounding of what was shown is made tidy."""
+    return _scale_expr(str(text), k, to_mm)
+
+
 def _suffixes_to_mm(text, k):
     """'3 in + W' -> placeholders; returns (text with placeholders, {placeholder: mm}) and k is not applied to them."""
     found = {}

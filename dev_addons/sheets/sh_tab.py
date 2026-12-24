@@ -194,6 +194,7 @@ class SheetsTab(QWidget):
                        ("study_delete", "s_study_del", "Delete\nstudy", "Take the imported study off the sheet (Refresh no longer fills it)", self.study_delete)]),
             ("Part table", [("part_from", "s_part_from", "From\npart...", "Write the configurations of a wired Part block into the sheet as a table the part takes its values from", self.part_from),
                             ("part_add", "s_part_add", "Add\nitem...", "Add a global, a dimension, a feature value or a suppress switch of the part to the table as a column", self.part_add),
+                            ("part_convert", "s_part_conv", "To current\nunits", "Write the lengths of the part table the cursor is on in the length unit of File > Units (a table written in mm becomes inches in a US system, and back)", self.part_convert),
                             ("part_select", "s_part_sel", "Select\ntable", "Select all the cells of the part table the cursor is on", self.part_select),
                             ("part_delete", "s_part_del", "Delete\ntable", "Take the part table off the sheet (the part keeps its last values)", self.part_delete)]),
             ("Excel", [("xl_in", "s_xl_in", "Import\n.xlsx", "Open an Excel workbook", self.import_xlsx_dialog), ("xl_out", "s_xl_out", "Export\n.xlsx", "Save as an Excel workbook", self.export_xlsx_dialog)]),
@@ -1366,6 +1367,8 @@ class SheetsTab(QWidget):
         self.act["part_add"].setEnabled(wired and have)
         self.act["part_select"].setEnabled(have)
         self.act["part_delete"].setEnabled(have)
+        if "part_convert" in self.act:
+            self.act["part_convert"].setEnabled(have and self.part_noun() != "assembly")
         noun = self.part_noun()
         word = "assembly" if noun == "assembly" else "part"
         tip = "" if wired else (f"  (No Part or Assembly block is wired to this sheet: in the Workbench, wire this block's Sheets cell into the Sheets table cell of a Part block, "
@@ -1556,6 +1559,31 @@ class SheetsTab(QWidget):
         self.grid.select(blk.r1, blk.c1, blk.r2, blk.c2, active=(blk.r1, blk.c1))
         self.status.say(f"Added {len(keys)} column(s) to '{name}'. Their values are the {target}'s own until you type them here.", "good")
         return keys
+
+    def part_convert(self):
+        """Part table > To current units: the table the cursor is in is written in the length unit of File > Units.  -> ([columns converted], [(column, why left)]) or None."""
+        import unitctl
+        b = self.part_block_here("convert")
+        if b is None:
+            return None
+        if sh_partlink.target_of(b.defined) == "assembly":
+            self.status.say("An assembly table has no lengths in it: it only picks configurations and suppression.", "warn")
+            return None
+        unit = unitctl.length_unit()
+        res = sh_partlink.convert_units(self.wb, b.defined, unit)
+        if res is None:
+            self.status.say("The table cannot be read (its title or its Key row is gone).", "bad")
+            return None
+        done, left = res
+        word = "mm" if unit == "mm" else unit
+        if not done and not left:
+            self.status.say(f"The lengths of this table are in {word} already.", "good")
+        else:
+            text = (f"{len(done)} column(s) converted to {word} (Undo brings the old numbers back)." if done else "Nothing was converted.")
+            if left:
+                text += " Left as they are: " + "; ".join(f"{lab} ({why})" for lab, why in left) + "."
+            self.status.say(text, "warn" if left else "good")
+        return res
 
     def part_select(self):
         b = self.part_block_here("select")

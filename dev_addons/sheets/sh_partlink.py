@@ -339,6 +339,12 @@ def _merge(wb, old, section):
     if cur is None or lay is None:
         raise PlaceError("the table in the sheet cannot be read (its title or its Key row is gone), so nothing was merged")
     head, first = lay
+    units = {}                                                         # a column the table has keeps its own unit: what is added to it is written in that unit (a blank Unit is the part's own, mm)
+    for col in cur.get("cols") or []:
+        w = cfg_link._unit_word(col.get("unit"))
+        if w in cfg_link.LENGTH_UNITS or not w:
+            units[col["key"]] = w or "mm"
+    section = cfg_link.to_unit(section, None, per_key=units)
     sheet, r1, c1, r2, c2 = old.sheet, old.r1, old.c1, old.r2, old.c2
     have_cols = {key: c for c, key in _columns(wb, old, head)[0]}
     have_rows = {}
@@ -397,6 +403,55 @@ def _merge(wb, old, section):
     b = Block(old.defined, sheet, r1, c1, r2, c2)
     wb.set_name(old.defined, _a1(sheet, *b.rect()))
     return b
+
+
+def convert_units(wb, name, unit, label="Convert part table to the current units"):
+    """The length columns of the table (the ones whose Unit is mm, in, ft ...) are rewritten in `unit`: the Unit cell, the Min, Max and Default and every configuration's number or equation
+    (1524 mm -> 60 in).  A column that has a formula of the sheet in it is left as it is, and so is a column whose Unit is blank or is not a length.  One undo step.
+    -> (the labels of the columns converted, [(label, why) of the columns left]), or None when the sheet has no such table."""
+    b = _find(wb, name)
+    lay = _layout(wb, b) if b is not None else None
+    if lay is None:
+        return None
+    head, first = lay
+    cols, _notes = _columns(wb, b, head)
+    to = cfg_link._unit_word(unit)
+    if "unit" not in head or to not in cfg_link.LENGTH_UNITS:
+        return [], []
+    rows = [head[k] for k in ("min", "max", "default") if k in head] + list(range(first, b.r2 + 1))
+    plan, done, left = [], [], []
+    for c, key in cols:
+        cur = cfg_link._unit_word(_text(wb, b.sheet, head["unit"], c))
+        lab = _text(wb, b.sheet, head["item"], c) if "item" in head else key
+        lab = lab or key
+        if cur not in cfg_link.LENGTH_UNITS or cur == to:
+            continue
+        edits, formula = [(head["unit"], c, to)], False
+        for r in rows:
+            cell = wb.cell(b.sheet, r, c)
+            raw = None if cell is None else cell.raw
+            if raw is None or isinstance(raw, bool):
+                continue
+            if isinstance(raw, str) and raw.lstrip().startswith("="):
+                formula = True
+                break
+            new = cfg_link.convert_value(raw, cur, to)
+            if new != raw:
+                edits.append((r, c, new))
+        if formula:
+            left.append((lab, f"it has a formula in it: it stays in {cur}"))
+            continue
+        plan.append(edits)
+        done.append(lab)
+    if plan:
+        wb.begin_group(label)
+        try:
+            for edits in plan:
+                for r, c, raw in edits:
+                    wb.set_raw(b.sheet, r, c, raw)
+        finally:
+            wb.end_group()
+    return done, left
 
 
 def set_ids(wb, name, ids, target=None):

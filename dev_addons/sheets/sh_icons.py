@@ -59,6 +59,7 @@ SHEETS.update({
     # the Part table group (Data tab): a table that drives the configurations of a Part block
     "s_part_from": ('<path class="b" d="M2.500 2.500h8v4.500h-3.500v3h-4.500z"/><rect class="p" x="9" y="12" width="13" height="9" rx="1"/><path class="l" d="M9 16.500h13M15.500 12v9"/><path class="n" stroke-width="2.200" d="M15.500 2v6.500M13 6l2.500 2.500L18 6"/>', "ana"),
     "s_part_add": ('<rect class="p" x="3" y="3" width="18" height="18" rx="1"/><path class="l" d="M3 9h18M9 3v18M15 3v18"/><rect class="a" x="15" y="3" width="6" height="18"/><circle class="a" cx="8" cy="15.500" r="4.600"/><path class="l" stroke-width="1.600" d="M8 13v5M5.500 15.500h5"/>', "dat"),
+    "s_part_conv": ('<rect class="p" x="2" y="3" width="15" height="11" rx="1"/><path class="l" d="M2 7h15M7 3v11M12 3v11"/><path class="n" stroke-width="2" d="M5 18h14M16 15l3 3-3 3M8 21l-3-3 3-3" fill="none"/>', "ana"),
     "s_part_sel": ('<rect class="p" x="4" y="6" width="16" height="12" rx="1"/><path class="l" d="M4 10h16M9.500 6v12M14.500 6v12"/><rect class="n" stroke-width="1.800" stroke-dasharray="3 2" fill="none" x="2" y="3.500" width="20" height="17" rx="1"/>', "ana"),
     "s_part_del": ('<rect class="p" x="2" y="4" width="15" height="11" rx="1"/><path class="l" d="M2 8h15M7 4v11M12 4v11"/><path class="n" stroke-width="2.200" d="M14.500 14.500l7 7M21.500 14.500l-7 7"/>', "ana"),
 })

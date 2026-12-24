@@ -15,7 +15,8 @@ column (what the person typing a value needs to be told):
      "rows": [{"id": "<stable id>", "name": "Default", "values": {"g:Span": 4000.0, "s:f3": False}}, ...]}
 
     kind     number | whole (a count) | yesno | choice | text
-    unit     what the numbers are in: "mm", "deg" or "" (the part works in mm and degrees; File > Units only changes how they are shown)
+    unit     what the numbers are in: a length unit (mm, in, ft, cm, m), "deg" or "" (the part works in mm and degrees and converts what a sheet says back into them; a table made in the
+             Workbench is written in the length unit of File > Units, see make_section)
     expr     True: text that is an equation of the part is taken as it is (when the part can work it out)
     key      the column of the part's configuration table: g:<global>, d:<sketch>:<dimension>, f:<feature>:<field>, s:<feature> (pm_model.py)
 
@@ -74,8 +75,64 @@ def unit_factor(sheet_unit, part_unit):
     return None, f"unit '{sheet_unit}' does not fit this column: the part keeps it in {part_unit or 'plain numbers'}"
 
 
+def _tidy(v):
+    """A converted number without the dust of the conversion: 12 digits cannot bring 157.480314961 in back to exactly 4000 mm (it is 4000.00000001), so a number that is within 1e-9
+    (relative) of one with six decimals is that number."""
+    r = round(v, 6)
+    return r if abs(v - r) <= 1e-9 * max(1.0, abs(v)) else v
+
+
 def _scaled(v, factor):
-    return v if v is None or factor == 1.0 else float(f"{v * factor:.12g}")
+    return v if v is None or factor == 1.0 else _tidy(float(f"{v * factor:.12g}"))
+
+
+def _scale_equation(text, factor):
+    """An equation (text) with its length constants multiplied by `factor`; names, functions and factors such as the 2 of 2*W stay (unitctl decides which numbers are lengths)."""
+    import unitctl
+    return unitctl.scale_expr(text, factor, to_mm=factor > 1.0)
+
+
+def convert_value(v, from_unit, to_unit):
+    """A value of a table cell written in the length unit `from_unit`, in `to_unit` ('1524' mm -> 60 in; the equation 'W/2 + 3' mm -> 'W/2 + 0.11811024' in).  Anything that is not a
+    number or an equation (yes / no, a choice, text, a blank) and a unit that is not a length is returned as it is."""
+    a, b = _unit_word(from_unit), _unit_word(to_unit)
+    if a == b or a not in LENGTH_UNITS or b not in LENGTH_UNITS or v is None or isinstance(v, bool):
+        return v
+    k = LENGTH_UNITS[a] / LENGTH_UNITS[b]
+    n = _number_of(v)
+    if n is not None:
+        out = float(f"{n * k:.12g}")
+        return _tidy(out) if b == "mm" else out                        # (only what goes back into the part's millimetres is tidied: in inches the digits are all there are)
+    if isinstance(v, str) and v.strip() and not v.lstrip().startswith("="):
+        return _scale_equation(v, k)
+    return v
+
+
+def to_unit(section, unit, per_key=None):
+    """A copy of the section with its LENGTH columns (the ones whose Unit is a length: mm, in, ft ...) written in `unit`: the Unit, the limits, the default of every such column and the
+    value of every configuration (an equation too).  per_key = {column key: unit} gives some columns a unit of their own (merging into a table whose columns are in other units).
+    Angles, counts, yes / no, choices and text have no length in them and stay as they are.  With nothing to convert the section itself comes back."""
+    target = {c["key"]: (per_key or {}).get(c["key"], unit) for c in section.get("cols") or []}
+    todo = {}
+    for c in section.get("cols") or []:
+        a, b = _unit_word(c.get("unit")), _unit_word(target[c["key"]])
+        if a in LENGTH_UNITS and b in LENGTH_UNITS and a != b:
+            todo[c["key"]] = (a, b)
+    if not todo:
+        return section
+    out = copy.deepcopy(section)
+    for c in out["cols"]:
+        if c["key"] in todo:
+            a, b = todo[c["key"]]
+            for f in ("lo", "hi", "default"):
+                c[f] = convert_value(c.get(f), a, b)
+            c["unit"] = b
+    for r in out.get("rows") or []:
+        vals = r.get("values") or {}
+        for key, (a, b) in todo.items():
+            if key in vals:
+                vals[key] = convert_value(vals[key], a, b)
+    return out
 
 
 def is_assembly(doc):
@@ -269,9 +326,10 @@ def check_value(decl, value, doc=None, names=None):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- reading the part
-def make_section(doc, name=DEFAULT_NAME, keys=None):
+def make_section(doc, name=DEFAULT_NAME, keys=None, unit="mm"):
     """The section of a part as it is now.  keys: the columns (default: every column of the part's table); a key the table does not have yet gets a column with the part's current value
-    (a configuration has nothing of its own in it until a section is applied)."""
+    (a configuration has nothing of its own in it until a section is applied).  unit: the length unit the table is written in (File > Units: the Workbench passes the program's); the
+    part itself keeps millimetres, and apply() turns whatever unit a column says back into them."""
     doc.cfg_capture()
     cfg = doc.cfg
     keys = list(cfg["cols"] if keys is None else keys)
@@ -296,7 +354,7 @@ def make_section(doc, name=DEFAULT_NAME, keys=None):
     sec = {"format": FORMAT, "version": VERSION, "name": name, "active": ids[cfg["active"]], "cols": cols, "rows": rows}
     if is_assembly(doc):
         sec["target"] = "assembly"
-    return sec
+    return to_unit(sec, unit)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the report
@@ -315,6 +373,7 @@ class Report:
         self.blank = 0                    # cells left empty in the sheet: those values are not driven
         self.new_ids = {}                 # {name: id} of the configurations that got an id here (the sheet writes them in its Id column)
         self.unused = []                  # [(component, part configuration)] of an assembly: a configuration its part has that no row of the sheet uses (information)
+        self.converted = []               # ["Span: in -> mm"] columns the sheet wrote in another unit than the part keeps (said in text(); it is how a table in inches is read, not a problem)
         self.notes = []
 
     @property
@@ -341,6 +400,8 @@ class Report:
             out.append(f"{n} / {k}: {v!r} refused, {why}")
         if self.unused:
             out.append("no row uses: " + ", ".join(f"{c} / {n}" for c, n in self.unused))
+        if self.converted:
+            out.append("converted: " + ", ".join(self.converted))
         out.extend(self.notes)
         return "; ".join(out) if out else "nothing to change"
 
@@ -447,7 +508,7 @@ def _apply(doc, section, drop_missing, source, rep):
             rep.skipped_cols.append((key, why))
             continue
         if factor != 1.0:
-            rep.notes.append(f"{d.get('label') or key}: converted from {col.get('unit')} to {part_unit}")
+            rep.converted.append(f"{d.get('label') or key} from {_unit_word(col.get('unit'))} to {part_unit}")
         if key not in cfg["cols"]:
             doc.cfg_add_col(key)
             rep.added_cols.append(key)
@@ -459,13 +520,16 @@ def _apply(doc, section, drop_missing, source, rep):
             if v is None or (isinstance(v, str) and not v.strip()):
                 rep.blank += 1
                 continue
-            ok, why, clean = check_value(d, v, doc if factor == 1.0 else None)       # (the limits are in the sheet's unit: checked before the value is converted)
+            eq = factor != 1.0 and d.get("kind", "number") == "number" and d.get("expr") and isinstance(v, str) and v.strip() and _number_of(v) is None
+            if eq:                                                     # an equation written in the sheet's unit: its lengths go into the part's (W/2 + 3 in -> W/2 + 76.2)
+                v = _scale_equation(v, factor)
+            ok, why, clean = check_value(d, v, doc if (factor == 1.0 or eq) else None)       # (the limits are in the sheet's unit: checked before a number is converted)
             if not ok:
                 rep.refused.append((r["cur"], key, v, why))
                 continue
             if factor != 1.0:
-                if isinstance(clean, str):
-                    rep.refused.append((r["cur"], key, v, f"an equation cannot be converted from {d.get('unit')} to {part_unit}: type a number, or write the equation in {part_unit}"))
+                if isinstance(clean, str) and not eq:
+                    rep.refused.append((r["cur"], key, v, f"{clean!r} cannot be converted from {d.get('unit')} to {part_unit}"))
                     continue
                 if isinstance(clean, (int, float)) and not isinstance(clean, bool):
                     clean = _scaled(float(clean), factor)

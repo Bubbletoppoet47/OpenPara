@@ -209,7 +209,7 @@ def _section_for(tab, X, title, names, ids):
             k = f"c:{c['id']}"
             if not c.get("derived") and k not in keys and (len(list(doc.cfg_part_names(c))) > 1 or _follows(tab, _comp_source(tab, X, c), ids)):
                 keys.append(k)
-    sec = cfg_link.make_section(doc, title, keys)
+    sec = cfg_link.make_section(doc, title, keys, unit=ps.length_unit())
     cols = [c["key"] for c in sec["cols"]]
     by = {r["name"].casefold(): r for r in sec["rows"]}
     base = next((r for r in sec["rows"] if r["id"] == sec.get("active")), sec["rows"][0] if sec["rows"] else None)

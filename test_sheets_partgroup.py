@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import QApplication
 app = QApplication([])
 import cfg_link as cl
 import pm_model as pm
+import unitctl
 import sh_dialogs as D
 import sh_partlink as pl
 import sh_tab
@@ -69,7 +70,7 @@ class Source:
         return "P1" if self.wired else None
 
     def section(self, pid, name, keys=None):
-        return cl.make_section(self.doc, name, keys)
+        return cl.make_section(self.doc, name, keys, unit=unitctl.length_unit())      # (what the Workbench's source does: the table is in the length unit of File > Units)
 
     def names(self):
         return cl.known_names(self.doc)
@@ -98,10 +99,10 @@ def help_of(t):
 t, src = fresh(wired=False)
 data = [i for i in range(t.ribbon.count()) if t.ribbon.tabText(i) == "Data"]
 ok(bool(data), "the ribbon has a Data page")
-for k in ("part_from", "part_add", "part_select", "part_delete"):
+for k in ("part_from", "part_add", "part_convert", "part_select", "part_delete"):
     ok(k in t.act, f"the Data page has the button {k}")
-ok(not t.act["part_from"].isEnabled() and not t.act["part_add"].isEnabled() and not t.act["part_select"].isEnabled() and not t.act["part_delete"].isEnabled(),
-   "in a sheet of its own (no Part block wired) all four are off")
+ok(not t.act["part_from"].isEnabled() and not t.act["part_add"].isEnabled() and not t.act["part_convert"].isEnabled() and not t.act["part_select"].isEnabled() and not t.act["part_delete"].isEnabled(),
+   "in a sheet of its own (no Part block wired) all five are off")
 ok("wired" in t.act["part_from"].toolTip(), "(From part says why)")
 t.part_from()
 ok("not wired" in say(t) or "needs a Workbench block" in say(t), f"From part on a sheet that is not in a block says so: {say(t)}")
@@ -217,6 +218,41 @@ ok([c["key"] for c in pl.read_section(t.wb, "PartTable_Frame")["cols"]] == ["g:S
 ok(t.part_add(["g:Span"]) is None, "an item that is a column already adds nothing")
 t.part_add(["g:A"])
 ok(src.candidates("P1", exclude=["g:Span", "g:Depth", "g:A"]) and all(k != "g:A" for k, _l, _g in src.candidates("P1", exclude=["g:Span", "g:Depth", "g:A"])), "(the window offers only what is not in the table)")
+
+# ---------------------------------------------------------------------------------------------------------------------------- To current units
+t.wb.undo()
+t.wb.redo()
+t.grid.select(1, 1)
+blk = pl.find_sections(t.wb)["PartTable_Frame"]
+t.grid.select(blk.r1 + 1, blk.c1 + 2)
+ok(t.act["part_convert"].isEnabled(), "To current units is on when there is a table")
+ok(t.part_convert() == ([], []) and "in mm already" in say(t), f"a table in the unit of File > Units says so and changes nothing: {say(t)}")
+unitctl.set_units("US (in, lbf, psi)", persist=False)
+try:
+    v1 = t.wb.version
+    res = t.part_convert()
+    ok(res is not None and res[0] and not res[1] and "in (Undo" in say(t), f"in a US system the table is written in inches: {say(t)}")
+    sec = pl.read_section(t.wb, blk.defined)
+    ok(sec["cols"][0]["unit"] == "in" and abs(sec["rows"][0]["values"]["g:Span"] - 4000 / 25.4) < 1e-9, "its Unit row says in and 4000 mm is 157.48 in")
+    t.wb.undo()
+    ok(pl.read_section(t.wb, blk.defined)["cols"][0]["unit"] == "mm", "one Undo gives the mm table back")
+    t.wb.redo()
+    # Add item to a table in mm: the new column follows the unit setting, the old ones keep theirs
+    t.wb.undo()
+    t.part_add(["g:A"])
+    sec = pl.read_section(t.wb, blk.defined)
+    ok(sec["cols"][0]["unit"] == "mm" and [c["unit"] for c in sec["cols"] if c["key"] == "g:A"] == ["deg"], "Add item next to columns in mm: they stay in mm (an angle is in degrees)")
+    t.wb.undo()
+finally:
+    unitctl.set_units("Metric (mm, kg, N, s, MPa)", persist=False)
+bt = pl.find_sections(t.wb)["PartTable_Frame"]
+t.grid.select(bt.r1 + 1, bt.c1 + 2)
+# an assembly table has no lengths
+src.noun = lambda: "assembly"
+t.update_part_buttons()
+ok(not t.act["part_convert"].isEnabled(), "To current units is off for an assembly table (it has no lengths)")
+del src.noun
+t.update_part_buttons()
 
 # ---------------------------------------------------------------------------------------------------------------------------- Select and Delete
 t.grid.select(1, 1)

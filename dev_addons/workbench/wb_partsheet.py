@@ -63,6 +63,15 @@ def _modules():
     return cfg_link, sh_book, sh_partlink
 
 
+def length_unit():
+    """The length unit a table is written in: the one of File > Units (the part keeps millimetres; a table in inches is read back into mm when it is applied)."""
+    try:
+        import unitctl
+        return unitctl.length_unit()
+    except Exception:                                                  # noqa: BLE001 - no unit setting here: millimetres
+        return "mm"
+
+
 class _Book:
     def __init__(self, wb, path):
         self.wb, self.path = wb, path
@@ -314,7 +323,7 @@ def populate(tab, sheets_node, part_node, name=None, merge=True, keys=None):
     if doc is None:
         return False, f"'{part_node.title}' has nothing in it yet."
     name = name or (part_node.data.get("table") or {}).get("section") or cfg_link.DEFAULT_NAME
-    section = cfg_link.make_section(doc, name, keys)
+    section = cfg_link.make_section(doc, name, keys, unit=length_unit())
     try:
         live = _live_workbook(tab, sheets_node)
         if live is not None:
@@ -422,7 +431,7 @@ class PartSource:
         if doc is None:
             return None
         import cfg_link
-        return cfg_link.make_section(doc, name or cfg_link.DEFAULT_NAME, keys)
+        return cfg_link.make_section(doc, name or cfg_link.DEFAULT_NAME, keys, unit=length_unit())
 
     def candidates(self, pid, exclude=()):
         """[(key, label, group)] of what the block could put in a table column and the table does not have yet."""

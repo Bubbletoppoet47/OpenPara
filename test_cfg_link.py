@@ -236,7 +236,7 @@ row(sec, "Default")["values"][K["A"]] = 45.0
 rep = cl.apply(d, sec)
 ok(not rep.skipped_cols and float(d.cfg["cells"]["Default"][K["H"]]) == 25.4, "a column in inches is taken in mm (1 in = 25.4 mm)")
 ok(float(d.cfg["cells"]["Default"][K["A"]]) == 45.0 and float(d.cfg["cells"]["Default"][K["W"]]) == 40.0, "(a degree sign, and a blank unit, are the part's own unit: nothing is converted)")
-ok(any("converted from in to mm" in n for n in rep.notes), "the report says what was converted")
+ok(any("from in to mm" in n for n in rep.converted) and "from in to mm" in rep.text() and not rep.notes, "the report says what was converted (it is said in the report, not as a note: a table in another unit is no problem)")
 ok(d.cfg["decl"][K["H"]]["unit"] == "mm" and abs(d.cfg["decl"][K["H"]]["lo"] - 5.08) < 1e-9 and abs(d.cfg["decl"][K["H"]]["hi"] - 101.6) < 1e-9, "the part keeps the declaration in its own unit, limits converted")
 row(sec, "Default")["values"][K["H"]] = 5.0
 rep = cl.apply(d, sec)
@@ -257,8 +257,24 @@ d, K = make_part()
 sec = cl.make_section(d)
 col(sec, K["H"])["unit"] = "m"
 row(sec, "Default")["values"][K["H"]] = "H/2"
+row(sec, "Default")["values"][K["H"]] = "H/2 + 0.5"
 rep = cl.apply(d, sec)
-ok(d.cfg["cells"]["Default"][K["H"]] == "10" and any("cannot be converted" in w for _n, _k, _v, w in rep.refused), "an equation cannot be converted from another unit: refused with the reason")
+ok(d.cfg["cells"]["Default"][K["H"]] == "H/2 + 500" and not rep.refused, "an equation written in another unit is converted: the length in it is (H/2 + 0.5 m = H/2 + 500 mm), the name is not (it is in mm already)")
+d, K = make_part()
+sec = cl.make_section(d)
+col(sec, K["H"])["unit"] = "in"
+row(sec, "Default")["values"][K["H"]] = "H/2 + 3"
+rep = cl.apply(d, sec)
+ok(d.cfg["cells"]["Default"][K["H"]] == "H/2 + 76.2" and not rep.refused, "3 in in an equation is 76.2 mm")
+row(sec, "Default")["values"][K["H"]] = "Nope/2 + 3"
+rep = cl.apply(d, sec)
+ok(d.cfg["cells"]["Default"][K["H"]] == "H/2 + 76.2" and any("Nope" in w for _n, _k, _v, w in rep.refused), "an equation in another unit is still checked: a name the part does not know is refused, the old value stays")
+d, K = make_part()
+sec = cl.make_section(d)
+col(sec, K["H"])["unit"] = "m"
+row(sec, "Default")["values"][K["H"]] = "H/2"
+rep = cl.apply(d, sec)
+ok(d.cfg["cells"]["Default"][K["H"]] == "H/2" and not rep.refused, "an equation with no length in it ('H/2') is taken as it is in any unit")
 d, K = make_part()
 sec = cl.make_section(d)
 col(sec, K["H"])["unit"] = "kg"
