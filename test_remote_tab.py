@@ -200,7 +200,11 @@ w.tree.clearSelection(); [w.tree.topLevelItem(i).setSelected(True) for i in rang
 n = len(ASK); w.delete_selected()
 assert len(ASK) == n + 1 and "cannot be undone" in ASK[-1] and "1 of them is a folder" in ASK[-1] and "Bench Pi" in ASK[-1]
 assert sorted(os.listdir(os.path.join(D, "there"))) == ["made here", "mine.dat"] and "Deleted 2 items" in w.status.text()
-w.browse(os.path.join(D, "nowhere")); assert "No such file" in w.status.text() and w.rdir == os.path.join(D, "there"), "a folder that is not there is said, the list stays"
+try:
+    os.listdir(os.path.join(D, "nowhere")); raise SystemExit("the folder is there")
+except OSError as e:
+    SAYS = e.strerror                                    # the system's own words for it ("No such file or directory"; on Windows "The system cannot find the path specified")
+w.browse(os.path.join(D, "nowhere")); assert SAYS in w.status.text() and w.rdir == os.path.join(D, "there"), ("a folder that is not there is said, the list stays", w.status.text())
 
 # ---- commands
 w.pages.setCurrentIndex(2)

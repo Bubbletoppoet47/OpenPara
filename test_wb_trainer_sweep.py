@@ -370,7 +370,7 @@ pn.browse()
 ok(pn.ed_out.text() == OUT2 and S.data.sweep["out"] == OUT2 and member.tab.config["out"] == OUT2, "Browse sets the output folder")
 pn.ed_out.setText(OUT)
 OPENED = []
-tsp.QDesktopServices = types.SimpleNamespace(openUrl=lambda url: OPENED.append(url.toLocalFile()) or True)
+tsp.QDesktopServices = types.SimpleNamespace(openUrl=lambda url: OPENED.append(os.path.normpath(url.toLocalFile())) or True)      # (Qt writes a local file with forward slashes on Windows too)
 ok(pn.open_folder() and OPENED == [os.path.join(OUT, "sweep 2")], f"Open folder opens the last sweep's ({OPENED})")
 
 print("--- the panel: Resume unfinished")

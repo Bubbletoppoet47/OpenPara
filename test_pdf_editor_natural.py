@@ -419,6 +419,13 @@ class NT:
 
 
 real_pe_speech_os = pe_speech.os
+
+
+class POSIX:                                              # as on a system that is not Windows (this test runs on Windows too)
+    name = "posix"
+
+
+pe_speech.os = POSIX
 nat, win = FakeNat(), FakeWin()
 FakeWin.names, FakeWin.avail = [], False
 mb = pe_speech.MixedBackend(nat, win)

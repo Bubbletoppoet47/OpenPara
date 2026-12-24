@@ -108,10 +108,14 @@ saves = []
 real_save = tp.data.save_manifest
 tp.data.save_manifest = lambda: (saves.append(1), real_save())[1]
 prog = []
+real_cpus = os.cpu_count
+os.cpu_count = lambda: 2                                  # one picture at a time here: on a computer with many cores all four are in work before Stop is looked at, and work that has begun is finished
 try:
     tp.prepare_distortions(lambda d, t: prog.append((d, t)), stop=lambda: len(prog) >= 2); raise SystemExit("should have stopped")
 except tc.Cancelled:
     pass
+finally:
+    os.cpu_count = real_cpus
 have = sum(1 for v in tp.data.manifest["distortions"].values() if len(v) == 4)
 assert prog[0] == (0, 4) and 1 <= have < 4 and prog[-1] == (have, 4), (prog, have)
 assert len(os.listdir(tp.data.dist_images_dir)) == have * 4                    # what was made is recorded and kept

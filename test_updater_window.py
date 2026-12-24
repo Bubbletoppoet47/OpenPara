@@ -84,15 +84,31 @@ def started_fine(inst, w):
     pump(lambda: core.read_run_state(inst).get("ok") and not w.busy, what="started fine")
 
 
-def kill_by_command(inst):
-    """A build from before the start note leaves no run_state.json: find its process by the command line."""
+def pids_with_command(text):
+    """The ids of the processes whose command line holds `text` (Linux: /proc; Windows: asked from the system through PowerShell)."""
+    if os.name == "nt":
+        import subprocess
+        ps = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:OPARA_FIND) } | ForEach-Object { $_.ProcessId }"
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, text=True, env=dict(os.environ, OPARA_FIND=text), timeout=60)
+        return [int(x) for x in r.stdout.split() if x.isdigit() and int(x) != os.getpid()]
+    out = []
     for pth in os.listdir("/proc"):
         if pth.isdigit():
             try:
-                if os.path.join(inst.app, "gpd_app.py") in open(f"/proc/{pth}/cmdline").read():
-                    os.kill(int(pth), signal.SIGTERM)
+                if text in open(f"/proc/{pth}/cmdline").read():
+                    out.append(int(pth))
             except OSError:
                 pass
+    return out
+
+
+def kill_by_command(inst):
+    """A build from before the start note leaves no run_state.json: find its process by the command line."""
+    for pid in pids_with_command(os.path.join(inst.app, "gpd_app.py")):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
     time.sleep(0.3)
 
 

@@ -297,6 +297,24 @@ def raises(exc, fn, *a, **k):
     raise AssertionError(f"{exc.__name__} was not raised")
 
 
+def pids_with_command(text):
+    """The ids of the processes whose command line holds `text` (Linux: /proc; Windows: asked from the system through PowerShell)."""
+    if os.name == "nt":
+        import subprocess
+        ps = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:OPARA_FIND) } | ForEach-Object { $_.ProcessId }"
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, text=True, env=dict(os.environ, OPARA_FIND=text), timeout=60)
+        return [int(x) for x in r.stdout.split() if x.isdigit() and int(x) != os.getpid()]
+    out = []
+    for pth in os.listdir("/proc"):
+        if pth.isdigit():
+            try:
+                if text in open(f"/proc/{pth}/cmdline").read():
+                    out.append(int(pth))
+            except OSError:
+                pass
+    return out
+
+
 def main():
     # ============================================================================================== 1. the list of builds
     inst, user = make_install()
@@ -578,13 +596,11 @@ def main():
     assert rc == 0 and "cannot confirm that it started fine" in out and "did not start properly" not in out, (rc, out)
     assert inst_o.version == "0.8.6.90" and inst_o.saved_version() == "0.8.6.106", "no verdict: the safety copy stays"
     assert not core.supports_start_note(inst_o) and not core.supports_safe_start(inst_o)
-    for pth in os.listdir("/proc"):                                    # the old program does not write a note, so it is found by its command line
-        if pth.isdigit():
-            try:
-                if os.path.join(inst_o.app, "gpd_app.py") in open(f"/proc/{pth}/cmdline").read():
-                    os.kill(int(pth), signal.SIGTERM)
-            except OSError:
-                pass
+    for pid in pids_with_command(os.path.join(inst_o.app, "gpd_app.py")):   # the old program does not write a note, so it is found by its command line
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
     time.sleep(0.5)
     rc, out = cli(inst_o, user_o, "--start-safe")
     assert rc == 1 and "older than the safe start" in out and not core.program_running(inst_o), (rc, out)

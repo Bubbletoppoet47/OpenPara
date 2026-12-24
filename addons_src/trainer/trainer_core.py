@@ -1796,8 +1796,12 @@ class Job:
         else:
             kw["start_new_session"] = True                          # so Stop can end the whole group (the data loader workers too)
         env = child_env(python, {"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"})
-        proc = subprocess.Popen([python, "-u", script, os.path.join(run_dir, "job.json")], stdout=log, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, cwd=cwd or run_dir, env=env, **kw)
+        try:
+            proc = subprocess.Popen([python, "-u", script, os.path.join(run_dir, "job.json")], stdout=log, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, cwd=cwd or run_dir, env=env, **kw)
+        except OSError as e:                                        # (Windows does not say WHICH file it could not find or start)
+            log.close()
+            raise OSError(f"The training Python could not be started ({python}): {e.strerror or e}") from e
         log.close()
         return cls(run_dir, proc, log_path)
 
