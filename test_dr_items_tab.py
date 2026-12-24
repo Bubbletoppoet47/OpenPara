@@ -570,7 +570,8 @@ t2.close()
 pdf = os.path.join(tmp, "items.pdf")
 ok(t.export_pdf(pdf) == pdf and os.path.getsize(pdf) > 0, "exported")
 import fitz
-page = fitz.open(pdf)[0]
+pdf_doc = fitz.open(pdf)                                 # kept and closed below: a page whose document is let go first has crashed the interpreter at its end (Windows, after "ALL OK")
+page = pdf_doc[0]
 words = page.get_text()
 ok("MATERIAL: STEEL" in words and "Drill 16 thru" in words and "Break all" in words and "sharp edges" in words, f"the notes are text in the PDF ({words.split()[:6]})")
 ok(all(x in words.split() for x in ("1", "2", "A")), "so are the numbers of the balloons")
@@ -597,6 +598,8 @@ ok(len(fills) >= 4, f"the arrows of the leaders are filled shapes ({len(fills)} 
 rects = page.search_for("Drill 16 thru")
 hmm = rects[0].height * 25.4 / 72 if rects else 0
 ok(rects and 3.0 < hmm < 8.0, f"14 points: the text is {hmm:.1f} mm tall")
+del page, draw, fills, rects
+pdf_doc.close()
 
 t.shutdown()
 print()

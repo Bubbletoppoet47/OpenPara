@@ -217,7 +217,8 @@ edit(tab, [{"op": "format", "block": "b4", "find": "aluminium", "color": "#00aa0
 edit(tab, [{"op": "format", "block": "b4", "find": "aluminium", "color": "none"}])
 ok(runs(tab, 3) == [{"text": "Second paragraph about steel and aluminium."}], "colour 'none' takes the colour away")
 
-fams = [f for f in QFontDatabase.families() if f[:1].isalpha() and f.isascii()]                  # (a family with an @ or a symbol in front of its name is a vertical or a symbol font: not one to try)
+fams = [f for f in QFontDatabase.families() if f[:1].isalpha() and f.isascii()                   # (a family with an @ or a symbol in front of its name is a vertical or a symbol font: not one to try)
+        and f.lower() != Q.DEFAULT_FONT.lower()]                                                  # (nor the document's own font: setting it changes nothing, so no run carries it - on Windows it is the first family)
 if fams:
     err, msg, _ = edit(tab, [{"op": "format", "block": "b4", "find": "aluminium", "font": fams[0]}])
     got = runs(tab, 3)
