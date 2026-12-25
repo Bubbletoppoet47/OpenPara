@@ -217,6 +217,7 @@ ok(not failed, f"the fence takes the part ({failed})")
 fw = W.open_cell(nF.id, "document")
 pn = fw.add_panel()
 fw.pick_at((5, 5, 10))
+fw.plane_ok()
 fw.pick_at((5, 5, 10))
 pn["params"]["pattern"] = "welded"
 pn["params"]["mesh"] = "5"

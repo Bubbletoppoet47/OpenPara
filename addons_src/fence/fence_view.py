@@ -4,8 +4,8 @@ The input assembly is drawn as the Part and Assembly windows draw it: each part 
 faces meet at an angle, lighter where they meet smoothly), the soft floor shadow and the hover outline of what a click would take.  On top of it the fence panels
 (wires), the picks and the area of the selected panel.
 
-The bar above the view has the same Show menu as the assembly's - here with Planes (the Front / Top / Right planes of the assembly and the reference planes it was given; a
-plane is picked by clicking its square) and "Fade the input" - and the General / Edge / Face selector.
+The bar above the view has the same Show menu as the assembly's - here with Planes (the Front / Top / Right planes of the assembly and the reference planes it was given, its origin
+and its reference axes; a plane is picked by clicking its square) and "Fade the input" - and the General / Point / Edge / Face selector.
 
 What a click would take is found here (item_at): the face under the cursor (a ray through the pixel), the edge nearest the cursor on the screen (measured in pixels, as the
 assembly does), or a plane.  The window (fence_tab.py) decides what to do with it.  Nothing in this file knows about panels or picks beyond drawing them."""
@@ -34,9 +34,12 @@ MESH_COL = (0.74, 0.78, 0.84)
 MESH_SEL = (0.20, 0.45, 0.95)
 PICK_COL = (1.0, 0.45, 0.0)
 PLANE_PICK_COL = (0.20, 0.45, 0.95)
+AXIS_COL = (0.85, 0.50, 0.15)                # as the assembly draws a reference axis
+ORIGIN_COL = (0.80, 0.15, 0.55)
+DASH = (0.05, 0.025)                         # a plane that is made, not picked: its outline is dashed - (dash, gap) as a part of the size of the view
 REGION_COL = (0.05, 0.62, 0.58)
 FADE = 0.3                                   # the opacity of the input when it is faded
-SETTINGS_KEYS = (("planes", "Planes", "1", "The Front, Top and Right planes of the assembly and the reference planes it has.  Click a plane to lay the mesh in it."),
+SETTINGS_KEYS = (("planes", "Planes", "1", "The Front, Top and Right planes of the assembly, the reference planes it has, its origin and its reference axes.  Click one to use it for the plane."),
                  ("fade", "Fade the input", "0", "Draws the input assembly faded so that the fence is easier to see"))
 
 
@@ -62,6 +65,22 @@ def lines_poly(polys):
     m.points = np.vstack(pts)
     m.lines = np.array(cells)
     return m
+
+
+def dashed(poly, dash, gap):
+    """A closed or open polyline [(3,)] as short pieces (polylines) with gaps between them."""
+    out = []
+    pts = np.asarray(poly, float).reshape(-1, 3)
+    for a, b in zip(pts[:-1], pts[1:]):
+        L = float(np.linalg.norm(b - a))
+        if L < 1e-9:
+            continue
+        d = (b - a) / L
+        t = 0.0
+        while t < L:
+            out.append(np.array([a + d * t, a + d * min(L, t + dash)]))
+            t += dash + gap
+    return out
 
 
 def seg_dist(P, a, b):
@@ -91,6 +110,19 @@ class BodyData:
         except Exception:                                                    # noqa: BLE001
             self.sharp = None
         self._faces, self._edges, self._fe = None, None, None
+        self._verts, self._vpts = None, None
+
+    def vertices(self):
+        if self._verts is None:
+            self._verts = list(self.body.solid.vertices())
+        return self._verts
+
+    def vertex_pts(self):
+        """The corners in the assembly's frame, (n, 3)."""
+        if self._vpts is None:
+            P = np.array([[v.center().X, v.center().Y, v.center().Z] for v in self.vertices()], float).reshape(-1, 3)
+            self._vpts = self.body.to_world(P) if len(P) else P
+        return self._vpts
 
     def faces(self):
         if self._faces is None:
@@ -253,7 +285,7 @@ class FenceView(QWidget):
         """What a click takes: "plane", "bnd" or None.  The selector greys the kinds that do not apply."""
         self.mode = mode
         if mode == "plane":
-            self.selector.allow(("general", "face"), "A plane is a flat face or a plane of the assembly.")
+            self.selector.allow(("general", "point", "edge", "face"), "Not used here.")
         elif mode == "bnd":
             self.selector.allow(("general", "edge", "face"), "Not used here.")
         else:
@@ -429,13 +461,28 @@ class FenceView(QWidget):
                 continue
             x, n = np.array(am.BASE_X[nm], float), np.array(am.BASE_N[nm], float)
             planetag.draw_plane(pl, pv, nm, half, PLANE_COL[nm], 0.12, 1.25)
-            self.geo.append({"spec": {"k": "base", "n": nm}, "label": f"{nm} plane", "p": np.zeros(3), "x": x, "y": np.cross(n, x), "n": n, "half": half, "rgb": PLANE_COL[nm]})
+            self.geo.append({"type": "plane", "spec": {"k": "base", "n": nm}, "label": f"{nm} plane", "p": np.zeros(3), "x": x, "y": np.cross(n, x), "n": n, "half": half,
+                             "rgb": PLANE_COL[nm]})
+        if asm.world_show.get("origin", True):                              # the origin: its three axes and a dot, as the assembly draws it
+            L = 0.3 * size
+            for vec, col in (((L, 0, 0), (0.85, 0.2, 0.2)), ((0, L, 0), (0.2, 0.7, 0.2)), ((0, 0, L), (0.2, 0.35, 0.9))):
+                pl.add_mesh(pv.Line((0, 0, 0), vec), color=col, line_width=2.5, pickable=False, reset_camera=False)
+            pl.add_mesh(pv.PolyData(np.array([[0.0, 0.0, 0.0]])), color=ORIGIN_COL, point_size=9, render_points_as_spheres=True, pickable=False, reset_camera=False)
+            self.geo.append({"type": "point", "ref": {"c": "@", "k": "origin", "r": None}, "label": "Origin", "p": np.zeros(3)})
         for f in asm.refs:
-            if f.get("suppressed") or f.get("kind") != "refplane" or not f.get("show", True):
+            if f.get("suppressed") or not f.get("show", True):
                 continue
             try:
                 ent = asm.ref_entity(f["id"])
             except Exception:                                                # noqa: BLE001
+                continue
+            if f.get("kind") != "refplane":                                  # a reference axis: a thin tube through its point, long enough to find
+                if ent.get("d") is None:
+                    continue
+                p, d = np.asarray(ent["p"], float), np.asarray(ent["d"], float)
+                L = 0.7 * size
+                pl.add_mesh(pv.Tube(pointa=tuple(p - d * L), pointb=tuple(p + d * L), radius=size * 0.006), color=AXIS_COL, pickable=False, lighting=False, reset_camera=False)
+                self.geo.append({"type": "line", "ref": {"c": "@", "k": "axis", "r": {"id": f["id"]}}, "label": f["name"], "p": p, "d": d, "L": L})
                 continue
             p, n = np.asarray(ent["p"], float), np.asarray(ent["n"], float)
             if ent.get("x") is not None:
@@ -448,14 +495,15 @@ class FenceView(QWidget):
                         reset_camera=False)
             cor = np.array([p - x * half - y * half, p + x * half - y * half, p + x * half + y * half, p - x * half + y * half, p - x * half - y * half])
             pl.add_mesh(lines_poly([cor]), color=REF_COL, line_width=2.5, pickable=False, reset_camera=False)
-            self.geo.append({"spec": {"k": "aref", "id": f["id"]}, "label": f["name"], "p": p, "x": x, "y": y, "n": n, "half": half, "rgb": REF_COL})
+            self.geo.append({"type": "plane", "spec": {"k": "aref", "id": f["id"]}, "label": f["name"], "p": p, "x": x, "y": y, "n": n, "half": half, "rgb": REF_COL})
 
     def spec_geometry(self, spec):
         """(kind, mesh or lines, world polylines) of a pick spec for drawing it, or None."""
         sc = self.scene
         try:
             if spec["k"] == "base" or spec["k"] == "aref":
-                g = next((g for g in self.geo if g["spec"] == spec), None)
+                want = {k: v for k, v in spec.items() if k != "off"}               # an offset does not make it another plane
+                g = next((g for g in self.geo if g.get("type") == "plane" and g["spec"] == want), None)
                 if g is None:
                     return None
                 h = g["half"]
@@ -474,31 +522,93 @@ class FenceView(QWidget):
         except Exception:                                                    # noqa: BLE001
             return None
 
+    def plane_square(self, p, n, x=None):
+        """(mesh, closed outline) of a square of the size of the view in the plane through p with normal n."""
+        import pyvista as pv
+        import refgeo
+        n = np.asarray(n, float)
+        x = np.asarray(refgeo.frame_x(n) if x is None else x, float)
+        y = np.cross(n, x)
+        p, h = np.asarray(p, float), self.size / 2
+        cor = np.array([p - x * h - y * h, p + x * h - y * h, p + x * h + y * h, p - x * h + y * h])
+        return pv.Plane(center=tuple(p), direction=tuple(n), i_size=2 * h, j_size=2 * h), np.vstack([cor, cor[:1]])
+
+    def ref_geometry(self, ref):
+        """(kind, mesh, [polylines]) of what an assembly-style reference points at, for drawing it: kind "face" | "edge" | "point" | "plane" | "line"; None when it cannot be found."""
+        sc = self.scene
+        try:
+            c, k = ref["c"], ref["k"]
+            if c == "@" or k in ("plane", "axis", "origin"):
+                ent = fc.ref_entity(sc, ref)
+                if k == "plane":
+                    mesh, outline = self.plane_square(ent["p"], ent["n"], ent.get("x"))
+                    return "plane", mesh, [outline]
+                if k == "axis":
+                    p, d, L = np.asarray(ent["p"], float), np.asarray(ent["d"], float), 0.7 * self.size
+                    return "line", None, [np.array([p - d * L, p + d * L])]
+                return "point", None, [np.asarray(ent["p"], float).reshape(1, 3)]
+            b = sc.body(c)
+            if k == "vertex":
+                return "point", None, [np.asarray(fc.ref_entity(sc, ref)["p"], float).reshape(1, 3)]
+            if k == "face":
+                return self.spec_geometry({"k": "face", "c": c, "r": ref["r"]})
+            return self.spec_geometry({"k": "edge", "c": c, "r": ref["r"]})
+        except Exception:                                                    # noqa: BLE001
+            return None
+
+    def draw_ref_item(self, pl, pv, kind, mesh, polys, col):
+        """One picked thing, lit in the colour col."""
+        if kind == "plane":
+            pl.add_mesh(mesh, color=col, opacity=0.22, pickable=False, lighting=False, reset_camera=False)
+            ml = lines_poly(polys)
+            if ml is not None:
+                pl.add_mesh(ml, color=col, line_width=4, pickable=False, reset_camera=False)
+        elif kind == "face" and mesh is not None:
+            a = pl.add_mesh(view3d._lift(mesh, 3e-4), color=col, opacity=0.9, smooth_shading=False, pickable=False, reset_camera=False, lighting=False)
+            view3d.HoverLayer._bias(a)
+        elif kind == "point":
+            a = pl.add_mesh(pv.PolyData(np.vstack(polys)), color=col, point_size=13, render_points_as_spheres=True, pickable=False, reset_camera=False, lighting=False)
+            view3d.HoverLayer._bias(a)
+        else:
+            ml = lines_poly(polys)
+            if ml is not None:
+                a = pl.add_mesh(ml, color=col, line_width=5, pickable=False, reset_camera=False, lighting=False)
+                view3d.HoverLayer._bias(a)
+
     def draw_picks(self, pl, pv):
+        """The picks: what the plane is made of is lit (in blue) and the plane itself is drawn with a dashed outline - as the assembly draws a reference plane that is being made; the
+        boundary picks are lit in orange."""
         tab = self.tab
         pn = tab.panel()
         if pn is None or self.scene is None:
             return
         pk = pn["pick"]
-        items = ([(pk["plane"], PLANE_PICK_COL)] if pk["plane"] else []) + [(s, PICK_COL) for s in pk["bnd"]]
-        for spec, col in items:
+        if pk["plane"]:
+            spec = fc.as_ref_plane(pk["plane"])
+            first = None
+            for ref in spec["refs"]:
+                g = self.ref_geometry(ref)
+                if g is None:
+                    continue
+                first = first or g[0]
+                self.draw_ref_item(pl, pv, *g, PLANE_PICK_COL)
+            if spec["refs"]:
+                try:
+                    ent = fc.ref_plane(self.scene, spec)
+                    t = fc.ref_type(self.scene, spec)
+                    lies_on_pick = first in ("plane", "face") and (t == "coincident" or (t == "offset" and abs(fc.num(spec.get("d", "0"))) < 1e-9))
+                    if not lies_on_pick:                                     # the plane is the picked one itself: nothing more to draw
+                        mesh, outline = self.plane_square(ent["p"], ent["n"], ent.get("x"))
+                        pl.add_mesh(mesh, color=PLANE_PICK_COL, opacity=0.10, pickable=False, lighting=False, reset_camera=False)
+                        ml = lines_poly(dashed(outline, DASH[0] * self.size, DASH[1] * self.size))
+                        if ml is not None:
+                            pl.add_mesh(ml, color=PLANE_PICK_COL, line_width=3.5, pickable=False, reset_camera=False)
+                except Exception:                                            # noqa: BLE001 - what it says is shown in the panel
+                    pass
+        for spec in pk["bnd"]:
             g = self.spec_geometry(spec)
-            if g is None:
-                continue
-            kind, mesh, polys = g
-            if kind == "plane":
-                pl.add_mesh(mesh, color=col, opacity=0.22, pickable=False, lighting=False, reset_camera=False)
-                ml = lines_poly(polys)
-                if ml is not None:
-                    pl.add_mesh(ml, color=col, line_width=4, pickable=False, reset_camera=False)
-            elif kind == "face" and mesh is not None:
-                a = pl.add_mesh(view3d._lift(mesh, 3e-4), color=col, opacity=0.9, smooth_shading=False, pickable=False, reset_camera=False, lighting=False)
-                view3d.HoverLayer._bias(a)
-            else:
-                ml = lines_poly(polys)
-                if ml is not None:
-                    a = pl.add_mesh(ml, color=col, line_width=5, pickable=False, reset_camera=False, lighting=False)
-                    view3d.HoverLayer._bias(a)
+            if g is not None:
+                self.draw_ref_item(pl, pv, *g, PICK_COL)
 
     # ------------------------------------------------------------------ what is under the cursor
     def ray(self, x, y):
@@ -526,6 +636,8 @@ class FenceView(QWidget):
         o, d = self.ray(x, y)
         best = None
         for g in self.geo:
+            if g.get("type") != "plane":
+                continue
             den = float(d @ g["n"])
             if abs(den) < 1e-9:
                 continue
@@ -572,16 +684,88 @@ class FenceView(QWidget):
         ci, k = own[i]
         return ci, k, float(dist[i])
 
+    def vertex_near(self, x, y, hit):
+        """The corner (of the input, or the origin of the assembly) nearest the pixel within the picking reach for a point: {"kind": "vertex", "body", "vi", "pt"} |
+        {"kind": "origin", ...} | None.  A corner must be near the surface under the cursor (not one behind it)."""
+        if self.plotter is None or self.scene is None:
+            return None
+        reach = view3d.pick_px("point")
+        cur = np.array([float(x), float(y)])
+        wpp = viewpick.world_per_pixel(self.plotter)
+        near = max(1e-6, 30.0 * reach * wpp)
+        best = None
+        for ci, b in enumerate(self.scene.bodies):
+            P = data_of(b).vertex_pts()
+            if not len(P):
+                continue
+            S = viewpick.project_display(self.plotter, P)
+            dpx = np.linalg.norm(S - cur, axis=1)
+            dpx[np.isnan(dpx)] = 1e18
+            if hit is not None:
+                dpx[np.linalg.norm(P - hit[0], axis=1) > near] = 1e18
+            i = int(np.argmin(dpx))
+            if dpx[i] <= reach and (best is None or dpx[i] < best[0]):
+                best = (float(dpx[i]), {"kind": "vertex", "body": b, "vi": i, "pt": P[i]})
+        for g in self.geo:
+            if g.get("type") != "point" or self.behind(hit, x, y, g["p"]):
+                continue
+            S = viewpick.project_display(self.plotter, np.asarray(g["p"], float).reshape(1, 3))
+            if np.isnan(S).any():
+                continue
+            dd = float(np.linalg.norm(S[0] - cur))
+            if dd <= reach and (best is None or dd < best[0]):
+                best = (dd, {"kind": "origin", "ref": g["ref"], "label": g["label"], "pt": np.asarray(g["p"], float)})
+        return None if best is None else best[1]
+
+    def behind(self, hit, x, y, p):
+        """The point p lies behind the surface under the pixel (hit, from surface_hit), so it cannot be clicked."""
+        if hit is None or self.navview is None:
+            return False
+        o, d = self.ray(x, y)
+        return float((np.asarray(p, float) - o) @ d) > hit[3] + 0.002 * max(self.size, 1.0)
+
+    def axis_near(self, x, y, hit=None):
+        """(distance in pixels, item) of the reference axis nearest the pixel within the picking reach for an edge, or None.  An axis behind the surface under the pixel is not taken."""
+        if self.plotter is None:
+            return None
+        reach = view3d.pick_px("edge")
+        cur = np.array([float(x), float(y)])
+        best = None
+        for g in self.geo:
+            if g.get("type") != "line":
+                continue
+            S = viewpick.project_display(self.plotter, np.array([g["p"] - g["d"] * g["L"], g["p"] + g["d"] * g["L"]]))
+            if np.isnan(S).any():
+                continue
+            dd = float(viewpick.seg_distance_px(cur, S[:1], S[1:])[0])
+            if dd <= reach and hit is not None and self.navview is not None:
+                o, dr = self.ray(x, y)                                      # where along the ray the axis comes nearest: behind the surface, it is hidden
+                w, b = o - g["p"], float(dr @ g["d"])
+                den = 1.0 - b * b
+                if abs(den) > 1e-9 and (b * float(w @ g["d"]) - float(w @ dr)) / den > hit[3] + 0.002 * max(self.size, 1.0):
+                    continue
+            if dd <= reach and (best is None or dd < best[0]):
+                best = (dd, {"kind": "axis", "ref": g["ref"], "label": g["label"]})
+        return best
+
     def item_at(self, x, y, mode=None):
-        """What a click at the pixel would take now: {"kind": "face", "body", "fi", "face", "pt"} | {"kind": "edge", "body", "ei", "edge"} | {"kind": "plane", "spec",
-        "label"} | None.  An edge near the cursor wins over the face under it; a face wins over a plane square unless the plane is in front of it."""
+        """What a click at the pixel would take now: {"kind": "face", "body", "fi", "face", "pt"} | {"kind": "edge", "body", "ei", "edge"} | {"kind": "plane", "spec", "label"} - and, for the
+        plane, {"kind": "vertex", "body", "vi", "pt"} | {"kind": "origin" | "axis", "ref", "label"} | None.  A corner near the cursor wins over an edge, an edge over the face under
+        it; a face wins over a plane square unless the plane is in front of it."""
         mode = mode or self.mode
         if mode is None or self.scene is None or self.plotter is None:
             return None
         kind = self.selector.kind
         hit = self.surface_hit(x, y)
-        if mode == "bnd" and kind in ("general", "edge"):
+        if mode == "plane" and kind in ("general", "point"):
+            v = self.vertex_near(x, y, hit)
+            if v is not None:
+                return v
+        if kind in ("general", "edge") and mode in ("bnd", "plane"):
             e = self.edge_near(x, y, hit)
+            ax = self.axis_near(x, y, hit) if mode == "plane" and self.vis["planes"] else None
+            if ax is not None and (e is None or ax[0] < e[2]):
+                return ax[1]
             if e is not None:
                 b = self.scene.bodies[e[0]]
                 return {"kind": "edge", "body": b, "ei": e[1], "edge": data_of(b).edges()[e[1]]}
@@ -643,7 +827,7 @@ class FenceView(QWidget):
         self.show_hover(self.item_at(x, y))
 
     def show_hover(self, it):
-        key = None if it is None else (it["kind"], id(it.get("body")), it.get("fi"), it.get("ei"), str(it.get("spec")))
+        key = None if it is None else (it["kind"], id(it.get("body")), it.get("fi"), it.get("ei"), it.get("vi"), str(it.get("spec")), str(it.get("ref")))
         if key == getattr(self.hover, "key", None) and (it is not None or self.hover.actor is None):
             return
         self.hover.clear()
@@ -654,6 +838,12 @@ class FenceView(QWidget):
                     self.hover.show_outline(m, key=key)
             elif it["kind"] == "edge":
                 self.hover.show_lines(lines_poly([data_of(it["body"]).polys[it["ei"]]]), key=key)
+            elif it["kind"] in ("vertex", "origin"):
+                self.hover.show_point(it["pt"], key=key)
+            elif it["kind"] == "axis":
+                g = self.ref_geometry(it["ref"])
+                if g is not None:
+                    self.hover.show_lines(lines_poly(g[2]), key=key)
             else:
                 g = self.spec_geometry(it["spec"])
                 if g is not None:

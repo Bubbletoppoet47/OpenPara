@@ -12,6 +12,10 @@ So the fence can be put in a bigger assembly like any other part, and it moves w
                     {"k": "face"|"edge", "c": component id, "r": ref}  a face / an edge of a component, as asm_model.face_ref / edge_ref (or, for a round face, {"c": [x, y, z], "g": "CYLINDER"})
                     a boundary pick may also carry "off": its own offset (text or number), in place of the panel's, perpendicular to the edge in the plane
                     the plane pick may carry "off" too: a distance (text or number) the plane is moved along its normal - a base plane, a reference plane or a face
+                    {"k": "ref", "refs": [assembly reference, ...], "t": plane type of refgeo.PLANE_TYPES or None (follows the picks), "d": distance, "ang": angle, "flip": bool}
+                      a plane made the way the assembly makes a reference plane (asm_refs.py): up to three references - {"c": component id, "k": "face"|"edge"|"vertex", "r": ref}, or of the
+                      assembly {"c": "@", "k": "plane"|"axis"|"origin", "r": {"n": base plane name} | {"id": reference id} | None} - and a type (offset, angle, parallel, perpendicular, mid plane,
+                      through 3 points, coincident).  The older "base" / "aref" / "face" picks (with "off") still work; the window shows them as the same plane made with this tool (as_ref_plane).
   Scene(text, cfg=None)   the input assembly loaded without a window: the placed bodies, in the assembly's frame, in the configuration cfg ({"id", "name"}; cfg_model.py)
   build_panel       picks -> plane, boundary, region, wires (wiremesh.py)          make_output   the output assembly
 All lengths are mm.
@@ -344,8 +348,11 @@ def _wire_polylines(wire):
 
 
 def plane_of(scene, spec):
-    """The Frame a plane pick gives: a base plane of the assembly, a reference plane or a flat face of a component - moved along its normal by the pick's own "off"
+    """The Frame a plane pick gives: a plane made with the tool ("ref"), or - the older picks - a base plane of the assembly, a reference plane or a flat face of a component, moved along its normal by the pick's own "off"
     (positive: the way the normal points, the way the view draws it), so a plane that is only there to hold an offset needs no assembly of its own."""
+    if spec["k"] == "ref":
+        ent = ref_plane(scene, spec)
+        return W.Frame(np.asarray(ent["p"], float), np.asarray(ent["n"], float), np.asarray(ent["x"], float) if ent.get("x") is not None else None)
     fr = _plane_frame(scene, spec)
     o = own_offset(spec)
     if o is not None:
@@ -375,6 +382,73 @@ def _plane_frame(scene, spec):
     if face.geom_type.name != "PLANE":
         raise FenceError("the plane must be a flat face, or a plane")
     return W.Frame(b.R @ _v(face.center()) + b.t, b.R @ _v(face.normal_at()), None)
+
+
+def new_ref_plane():
+    """A plane pick that has nothing picked yet (what the tool keeps while the person chooses the type before picking).  The distance starts at 0: the mesh lies in what is picked."""
+    return {"k": "ref", "refs": [], "t": None, "d": "0", "ang": "45", "flip": False}
+
+
+def plane_picked(spec):
+    """The plane pick has something to make a plane of."""
+    return bool(spec) and (spec["k"] != "ref" or bool(spec["refs"]))
+
+
+def ref_entity(scene, ref):
+    """The geometry (refgeo entity, in the assembly's frame) an assembly-style reference points at - a face, an edge or a vertex of a component of the input, or a plane, an axis or the
+    origin of the assembly itself.  Raises FenceError."""
+    import asm_model as am
+    try:
+        if ref["c"] == "@" or ref["k"] in ("plane", "axis"):
+            return scene.asm.entity(ref)
+        b = scene.body(ref["c"])
+        r = ref.get("r") or {}
+        if ref["k"] == "face" and not (r.get("g") or "name" in r):          # an old pick: a flat face, found by where it was
+            ref = dict(ref, r=dict(r, g="PLANE"))
+        return am.to_world(am.local_entity(ref, b.solid), (b.R, b.t))
+    except FenceError:
+        raise
+    except Exception as ex:                                                  # noqa: BLE001 - MateError and the kernel's own
+        raise FenceError(str(ex))
+
+
+def ref_plane(scene, spec):
+    """The plane (a refgeo entity) a "ref" pick makes."""
+    import refgeo
+    ents = [ref_entity(scene, r) for r in spec["refs"]]
+    try:
+        return refgeo.compute_plane(spec.get("t") or None, ents, num(spec.get("d", "10")), num(spec.get("ang", "45")), bool(spec.get("flip")))
+    except refgeo.RefError as ex:
+        raise FenceError(str(ex))
+
+
+def ref_type(scene, spec):
+    """The type a "ref" pick has: the one chosen, else the one its references call for (as the assembly's tool does)."""
+    import refgeo
+    if spec.get("t"):
+        return spec["t"]
+    ents = []
+    for r in spec["refs"]:
+        try:
+            ents.append(ref_entity(scene, r))
+        except FenceError:
+            ents.append({"t": "point"})
+    return refgeo.infer_plane_type(ents)
+
+
+def as_ref_plane(spec):
+    """A plane pick in the form of the tool, without changing it: a base plane, a reference plane or a flat face (with its own offset) is the plane the tool makes from that one item - "Offset
+    distance" by the offset (none: 0).  A "ref" pick is itself."""
+    if spec["k"] == "ref":
+        return spec
+    if spec["k"] == "base":
+        ref = {"c": "@", "k": "plane", "r": {"n": spec["n"]}}
+    elif spec["k"] == "aref":
+        ref = {"c": "@", "k": "plane", "r": {"id": spec["id"]}}
+    else:
+        ref = {"c": spec["c"], "k": "face", "r": spec["r"]}
+    o = own_offset(spec)
+    return {"k": "ref", "refs": [ref], "t": None, "d": str(o) if o is not None else "0", "ang": "45", "flip": False}
 
 
 CRIMP_REACH = 4.0                       # a crimped end reaches at most this many tube widths past the round part
@@ -563,7 +637,7 @@ def make_mesh(fr, bnd, v, density=7850.0, per=None):
 
 def waiting(panel):
     pk = panel["pick"]
-    return not pk["plane"] or not pk["bnd"]
+    return not plane_picked(pk["plane"]) or not pk["bnd"]
 
 
 def build_panel(scene, panel, density=7850.0):

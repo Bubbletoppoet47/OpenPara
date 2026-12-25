@@ -131,6 +131,7 @@ ok(fw is not None and fw.wb is not None and fw.scene is not None and len(fw.scen
 ok("Plate" in fw.lbl_input.text(), f"it says what the input is ('{fw.lbl_input.text()}')")
 pn = fw.add_panel()
 fw.pick_at((0, 0, 20))
+fw.plane_ok()
 fw.pick_at((0, 0, 20))
 pn["params"]["pattern"] = "welded"
 pn["params"]["mesh"] = "100"

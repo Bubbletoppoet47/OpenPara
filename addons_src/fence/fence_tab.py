@@ -4,18 +4,20 @@ A ribbon across the top has the steps in the order they are done - Input, Plane,
 the steps is the list of panels (one piece of mesh each; a fence can have several).  Right: the 3D view of the input as the Part and Assembly windows show it (fence_view.py),
 with a Show menu (planes, fade the input), the hover outline of what a click would take and the selector.  The Plane and Boundary steps pick in the view the way a mate does:
 a prompt line, a labelled box for each pick, and a red line when a click cannot be used.  The engine is fence_core.py; the wire mesh geometry is wiremesh.py."""
+import copy
 import math
 import os
 
 import numpy as np
 from PyQt6.QtCore import QObject, Qt, QTimer
 from PyQt6.QtGui import QKeySequence, QShortcut
-from PyQt6.QtWidgets import (QButtonGroup, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea,
-                             QSplitter, QToolButton, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QRadioButton,
+                             QScrollArea, QSplitter, QToolButton, QVBoxLayout, QWidget)
 
 import fence_core as fc
 import fence_icons
 import fence_view as fv
+import refgeo
 import ui_kit as K
 import unitctl
 from mate_slots import PromptBar, SlotBox
@@ -28,7 +30,7 @@ SEG_CSS = (f"QPushButton {{ padding:4px 10px; border:1px solid {K.LINE}; backgro
            f"QPushButton:hover:!checked {{ background:{K.BG}; }}")
 # the steps of the ribbon: key, name, what it is for
 STEPS = [("input", "Input", "The part, assembly or truss the fence goes on."),
-         ("plane", "Plane", "The plane the mesh lies in: a flat face of the input, or a plane of the assembly."),
+         ("plane", "Plane", "The plane the mesh lies in, made the way the assembly makes a reference plane."),
          ("bnd", "Boundary", "The edges, flat faces or tubes that mark the edge of the mesh."),
          ("offset", "Offset", "How far the mesh stops short of the boundary - for all of it, or for each edge."),
          ("pattern", "Pattern", "Chicken wire, welded mesh or chain link: the size of an opening and the wire."),
@@ -120,6 +122,7 @@ class FenceTab(QWidget):
         self.sel = None                                          # the selected panel's id
         self.step = "input"                                      # the step of the ribbon that is showing
         self.slot = None                                         # "plane" / "bnd": the box that waits for a click in the view
+        self.plane_orig = None                                   # (panel id, the plane pick as it was when the Plane step was opened): what Cancel brings back
         self.dirty = False
         self.busy = False
         self.wb = None
@@ -505,7 +508,7 @@ class FenceTab(QWidget):
         pn = self.panel()
         if pn is None or self.scene is None:
             return None
-        return "plane" if not pn["pick"]["plane"] else "bnd" if not pn["pick"]["bnd"] else None
+        return "plane" if not fc.plane_picked(pn["pick"]["plane"]) else "bnd" if not pn["pick"]["bnd"] else None
 
     def first_step(self):
         """The step a fence opens on: what is still missing, else the pattern."""
@@ -551,6 +554,8 @@ class FenceTab(QWidget):
         """Show a step of the ribbon.  The Plane and Boundary steps wait for clicks in the view; the others do not."""
         if key not in self.pages:
             return
+        if key != "plane":
+            self.plane_orig = None
         self.step = key
         self.slot = {"plane": "plane", "bnd": "bnd"}.get(key) if self.scene is not None and self.panel() is not None else None
         self.ribbon.select(key, emit=False)
@@ -577,7 +582,7 @@ class FenceTab(QWidget):
         pn = self.panel()
         rb = self.ribbon
         rb.set_mark("input", "check" if self.p.get("source") else "ask")
-        rb.set_mark("plane", "check" if pn is not None and pn["pick"]["plane"] else None)
+        rb.set_mark("plane", "check" if pn is not None and fc.plane_picked(pn["pick"]["plane"]) else None)
         rb.set_mark("bnd", "check" if pn is not None and pn["pick"]["bnd"] else None)
         for key in ("plane", "bnd"):
             rb.set_step_enabled(key, self.scene is not None and pn is not None)
@@ -587,9 +592,11 @@ class FenceTab(QWidget):
         """What a click on this item would take, in words (the hint over the view)."""
         if it is None:
             return ""
-        if it["kind"] == "plane":
+        if it["kind"] in ("plane", "origin", "axis"):
             return it["label"]
         n = it["body"].name
+        if it["kind"] == "vertex":
+            return f"{n}: point"
         if it["kind"] == "edge":
             return f"{n}: edge"
         return f"{n}: {'flat face' if it['face'].geom_type.name == 'PLANE' else 'curved face'}"
@@ -614,26 +621,14 @@ class FenceTab(QWidget):
         pk = pn["pick"]
         src = pn["params"].get("src", "outline")
         if self.slot == "plane":
-            if it["kind"] == "plane":
-                pk["plane"] = dict(it["spec"])
-                what = f"The {it['label']}"
-            elif it["kind"] == "face":
-                if it["face"].geom_type.name != "PLANE":
-                    self.say("That face is curved - the plane must be a flat face, or a plane of the assembly.", bad=True)
-                    return True
-                pk["plane"] = fc.face_pick(it["body"], it["face"])
-                what = "That face"
-            else:
-                self.say("An edge is not a plane: click a flat face or a plane square.", bad=True)
+            ref = self.ref_of_item(it)
+            if ref is None:
+                self.say("That cannot be used for the plane.", bad=True)
                 return True
-            if not pk["bnd"]:
-                self.say(f"{what} is the plane.  Now pick the boundary.")
-                self.changed(structural=False)
-                self.set_step("bnd")
-            else:
-                self.say(f"{what} is the plane.")
-                self.changed(structural=True)
-                self.arm()
+            self.toggle_plane_ref(ref, self.describe_item(it))
+            return True
+        if it["kind"] in ("vertex", "origin", "axis"):
+            self.say("A point or an axis is not part of the boundary: click an edge or a flat face of the input.", bad=True)
             return True
         if it["kind"] == "plane":
             self.say("A plane is not part of the boundary: click an edge or a flat face of the input.", bad=True)
@@ -664,18 +659,56 @@ class FenceTab(QWidget):
         return True
 
     def pick_base_plane(self, name):
-        """The Front / Top / Right plane of the assembly as the plane (a test calls this; a click on its square does the same)."""
+        """The Front / Top / Right plane of the assembly picked for the plane (a test calls this; a click on its square does the same)."""
+        if self.panel() is None:
+            return
+        self.toggle_plane_ref({"c": "@", "k": "plane", "r": {"n": name}}, f"The {name} plane of the assembly")
+
+    def ref_of_item(self, it):
+        """The assembly-style reference (asm_refs.py) of what was clicked in the Plane step, or None."""
+        import asm_model as am
+        k = it["kind"]
+        if k == "face":
+            return fc.face_pick(it["body"], it["face"])
+        if k == "edge":
+            return fc.edge_pick(it["body"], it["edge"])
+        if k == "vertex":
+            b = it["body"]
+            return {"k": "vertex", "c": b.id, "r": am.vertex_ref(fv.data_of(b).vertices()[it["vi"]], b.solid)}
+        if k == "plane":
+            sp = it["spec"]
+            return {"c": "@", "k": "plane", "r": {"n": sp["n"]} if sp["k"] == "base" else {"id": sp["id"]}}
+        if k in ("origin", "axis"):
+            return it["ref"]
+        return None
+
+    def plane_spec(self, pn):
+        """The plane pick of the panel in the form of the tool, made (or turned from an older pick) so that it can be changed."""
+        pk = pn["pick"]
+        if pk["plane"] is None:
+            pk["plane"] = fc.new_ref_plane()
+        elif pk["plane"]["k"] != "ref":
+            pk["plane"] = fc.as_ref_plane(pk["plane"])
+        return pk["plane"]
+
+    def toggle_plane_ref(self, ref, what):
+        """A click in the Plane step: the thing becomes one of the references of the plane (up to three, the newest kept); clicked again it is taken away - as in the assembly."""
         pn = self.panel()
         if pn is None:
             return
-        pn["pick"]["plane"] = {"k": "base", "n": name}
-        if not pn["pick"]["bnd"]:
-            self.say(f"The {name} plane of the assembly picked.  Now pick the boundary.")
-            self.changed(structural=False)
-            self.set_step("bnd")
+        spec = self.plane_spec(pn)
+        refs = spec["refs"]
+        if ref in refs:
+            refs.remove(ref)
+            self.say(f"Dropped.  {len(refs)} picked.")
         else:
-            self.say(f"The {name} plane of the assembly picked.")
-            self.changed(structural=True)
+            refs.append(ref)
+            spec["refs"] = refs[-3:]
+            self.say(f"{what} picked.  Pick more if the type needs them, click one again to drop it; OK when the plane is right.")
+        if not spec["refs"]:
+            pn["pick"]["plane"] = None
+        self.changed(structural=True)
+        QTimer.singleShot(0, self.arm)
 
     # ------------------------------------------------------------------ the left column
     def refresh_all(self, fit=False):
@@ -743,11 +776,62 @@ class FenceTab(QWidget):
         except fc.FenceError:
             return "(gone)"
 
+    def ref_text(self, ref):
+        """What an assembly-style reference points at, in words."""
+        k, c = ref["k"], ref["c"]
+        r = ref.get("r") or {}
+        if c == "@":
+            if k == "origin":
+                return "Origin"
+            if "n" in r:
+                return f"{r['n']} plane"
+            f = next((f for f in getattr(self.scene.asm, "refs", []) if f["id"] == r.get("id")), None) if self.scene is not None else None
+            return f"{f['name']} ({'reference plane' if k == 'plane' else 'reference axis'})" if f is not None else "(gone)"
+        try:
+            n = self.scene.body(c).name
+        except fc.FenceError:
+            return "(gone)"
+        return f"{n}: " + {"face": "face", "edge": "edge", "vertex": "point", "origin": "origin", "plane": "plane", "axis": "axis"}.get(k, k)
+
+    def plane_state(self, spec):
+        """(complete, the plane or None, why not) of a plane pick: complete when it has the picks its type asks for (the optional ones aside)."""
+        spec = fc.as_ref_plane(spec)
+        need = sum(1 for _l, opt in refgeo.SLOTS[fc.ref_type(self.scene, spec)] if not opt)
+        if len(spec["refs"]) < need:
+            return False, None, ""
+        try:
+            return True, fc.ref_plane(self.scene, spec), ""
+        except fc.FenceError as ex:
+            return True, None, str(ex)
+
+    def plane_summary(self, spec):
+        """What the plane is, in a line: "Right plane", "Parallel to Right plane, 0.125 in off", "Half way between ... and ..."."""
+        spec = fc.as_ref_plane(spec)
+        names = [self.ref_text(r) for r in spec["refs"]]
+        if not names:
+            return ""
+        t = fc.ref_type(self.scene, spec)
+        a, b = names[0], names[1] if len(names) > 1 else "?"
+        if t == "offset":
+            d = spec.get("d", "0")
+            txt = a if (not self._is_number(d) or abs(fc.num(d)) == 0.0) else f"Parallel to {a}, {disp(d)} {unitctl.length_unit()} off"
+        elif t == "angle":
+            txt = f"{a} turned {spec.get('ang', '45')} deg about {b}"
+        elif t == "parallel":
+            txt = f"Parallel to {a}, through {b}"
+        elif t == "perp":
+            txt = f"Square to {a}" + (f", through {b}" if len(names) > 1 else "")
+        elif t == "mid":
+            txt = f"Half way between {a} and {b}"
+        elif t == "three":
+            txt = "Through " + ", ".join(names[:-1]) + (" and " if len(names) > 1 else "") + names[-1]
+        else:
+            txt = a if len(names) == 1 else f"Through {a} and {b}"
+        return txt + (", flipped" if spec.get("flip") else "")
+
     def plane_text(self, spec):
-        """The plane's name, with its offset when it has one."""
-        t = self.pick_text(spec)
-        o = fc.own_offset(spec)
-        return t if o is None or not self._is_number(o) or abs(fc.num(o)) == 0.0 else f"{t}, {disp(o)} {unitctl.length_unit()} off"
+        """The plane's name for the Plane box of the Boundary step."""
+        return self.plane_summary(spec)
 
     def show_panel(self):
         """Make the panel of the step that is showing again from the data (the buttons of the Input and Output steps stay)."""
@@ -783,9 +867,7 @@ class FenceTab(QWidget):
         pk = pn["pick"]
         src = pn["params"].get("src", "outline")
         if self.step == "plane":
-            if self.slot != "plane":
-                return PromptBar("Plane picked.  Click the Plane box to pick another", "", tone="done") if pk["plane"] else PromptBar("Click the Plane box, then click in the view", "")
-            return PromptBar("Pick the plane the mesh lies in: click a flat face of the input, or a plane square (Show > Planes)", "Plane" + (" - done" if pk["plane"] else ""))
+            return self.plane_prompt(pn)
         if self.slot != "bnd":
             return PromptBar("Mesh laid.  Click the Boundary box to add to the boundary" if pk["bnd"] else "Click the Boundary box, then click in the view", "", tone="done" if pk["bnd"] else "prompt")
         what = "click edges or flat faces" if src == "outline" else "click a flat face of each tube, its round face, or the top of a frame"
@@ -815,7 +897,7 @@ class FenceTab(QWidget):
 
         def activate(i):
             self.set_step("plane" if i == 0 else "bnd")
-            self.say("Click a flat face of the input, or a plane square." if i == 0 else "Click an edge or a flat face." if src == "outline"
+            self.say("Click a plane, a flat face, an edge or a point in the view." if i == 0 else "Click an edge or a flat face." if src == "outline"
                      else "Click a flat face of a tube, its round face, or the top of a frame.")
 
         def clear(i):
@@ -871,35 +953,198 @@ class FenceTab(QWidget):
                 lab.setStyleSheet(f"color:{K.BAD};")
                 form.addRow(lab)
 
-    def build_plane(self, form, pn):
-        form.addRow(self.prompt(pn))
-        self.slot_boxes(form, pn)
+    def plane_prompt(self, pn):
+        """The line on top of the Plane step: what to pick next, or what the plane is."""
         pl = pn["pick"]["plane"]
-        if pl:
-            own = fc.own_offset(pl)
-            e = QLineEdit(disp(own) if own is not None else "")
-            e.setPlaceholderText("0")
-            e.setToolTip("Moves the plane along its normal, in " + unitctl.length_unit() + ".  Positive goes the way the normal points (the way the view draws it), negative the other way.\n"
-                         "So a plane of the input needs no plane of its own at the right distance.")
-            e.setProperty("key", "plane_off")
-            e.editingFinished.connect(lambda e=e: self.set_plane_offset(e.text()))
-            form.addRow(f"Offset ({unitctl.length_unit()})", e)
-        form.addRow(K.note("Planes are drawn in the view (Show > Planes): Front, Top and Right of the assembly, and the reference planes it has.  Click a square, or a flat face of the input - "
-                           "a face wins over a plane square where it is in front.  The offset moves the plane along its normal: the mesh lies there, the boundary is taken square onto it."))
+        refs = fc.as_ref_plane(pl)["refs"] if pl else []
+        if not refs:
+            return PromptBar("Pick the plane: click a plane, a flat face, an edge or a point in the view", "Plane") if self.slot == "plane" else PromptBar("Click a box, then click in the view", "")
+        done, ent, _err = self.plane_state(pl)
+        if done and ent is not None:
+            return PromptBar(self.plane_summary(pl), "Plane - done" if self.slot == "plane" else "", tone="done")
+        slots = refgeo.SLOTS[fc.ref_type(self.scene, fc.as_ref_plane(pl))]
+        if len(refs) < len(slots):
+            return PromptBar(f"Pick {slots[len(refs)][0].lower()}: click a plane, a flat face, an edge or a point in the view", "Plane")
+        return PromptBar("Change the picks or the type: the plane cannot be made from these", "Plane")
 
-    def set_plane_offset(self, text):
+    @staticmethod
+    def slot_hint(label):
+        low = label.lower()
+        if "point" in low and "edge" in low:
+            return "click a point or an edge"
+        if "point" in low:
+            return "click a point"
+        if "edge" in low or "axis" in low:
+            return "click an edge or an axis"
+        return "click a plane or a flat face"
+
+    def build_plane(self, form, pn):
+        """The Plane step: the plane is made the way the assembly makes a reference plane - the picks, the type, a distance or an angle, flip."""
+        pk = pn["pick"]
+        if self.plane_orig is None or self.plane_orig[0] != pn["id"]:
+            self.plane_orig = (pn["id"], copy.deepcopy(pk["plane"]))
+        spec = fc.as_ref_plane(pk["plane"]) if pk["plane"] else fc.new_ref_plane()
+        refs = spec["refs"]
+        t = fc.ref_type(self.scene, spec)
+        slots = refgeo.SLOTS[t]
+        picking = self.slot == "plane"
+        form.addRow(self.plane_prompt(pn))
+        if picking:
+            row = QWidget()
+            h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            ok = QPushButton("✔  OK")
+            ok.setToolTip("The plane is right: go on (to the Boundary when it is not picked yet)")
+            ok.clicked.connect(self.plane_ok)
+            cancel = QPushButton("✖  Cancel")
+            cancel.setToolTip("Bring the plane back as it was when you opened this step")
+            cancel.clicked.connect(self.plane_cancel)
+            h.addWidget(ok)
+            h.addWidget(cancel)
+            form.addRow(row)
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(6)
+        boxes = []
+        for k in range(max(len(slots), len(refs))):
+            used = k < len(slots)
+            lab = (slots[k][0] + (" (optional)" if slots[k][1] else "")) if used else "Not used by this type"
+            sb = SlotBox(k, lab, self.ref_text(refs[k]) if k < len(refs) else "", self.slot_hint(slots[k][0]) if used else "click it to see, ✕ to drop it", picking and k == len(refs))
+            sb.picked.connect(self.plane_box_clicked)
+            sb.cleared.connect(self.drop_plane_ref)
+            bl.addWidget(sb)
+            boxes.append(sb)
+        self.slot_widgets = tuple(boxes)
+        form.addRow(box)
+        lab = QLabel("Type")
+        lab.setStyleSheet(f"color:{K.MUTED}; font-size:11px;")
+        form.addRow(lab)
+        tbox = QWidget()
+        tl = QVBoxLayout(tbox)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(3)
+        grp = QButtonGroup(tbox)
+        for tp, name, needs, tip in refgeo.PLANE_TYPES:
+            rb = QRadioButton(name)
+            rb.setToolTip(f"{tip}.  Needs: {needs}")
+            rb.setChecked(tp == t)
+            rb.toggled.connect(lambda on, tp=tp: on and self.set_plane_type(tp))
+            grp.addButton(rb)
+            tl.addWidget(rb)
+        form.addRow(tbox)
+        if not spec.get("t"):
+            form.addRow(K.note("The type follows what you pick; choose one to fix it."))
+
+        def field(label, key, length):
+            shown = disp(spec[key]) if length else str(spec[key])
+            e = QLineEdit(shown)
+            e.setProperty("key", "plane_" + key)
+            e.editingFinished.connect(lambda e=e, shown=shown: self.set_plane_value(key, e.text(), length) if e.text() != shown else None)
+            form.addRow(f"{label} ({unitctl.length_unit()})" if length else label, e)
+        if t == "offset":
+            field("Distance", "d", True)
+        if t == "angle":
+            field("Angle (deg)", "ang", False)
+        cb = QCheckBox()
+        cb.setChecked(bool(spec.get("flip")))
+        cb.setToolTip("Turns the plane over: the way its normal points, and so the way a distance goes")
+        cb.toggled.connect(self.set_plane_flip)
+        form.addRow("Flip", cb)
+        if refs:
+            done, ent, err = self.plane_state(spec)
+            if done and ent is None:
+                msg = QLabel(err)
+                msg.setWordWrap(True)
+                msg.setStyleSheet(f"color:{K.BAD};")
+                form.addRow(msg)
+        form.addRow(K.note("The plane is drawn in the view, as the assembly draws a reference plane; the boundary is taken square onto it."))
+
+    def plane_box_clicked(self, _i):
+        """A box of the Plane step was clicked: the view takes the next pick."""
+        self.set_step("plane")
+        self.say("Click a plane, a flat face, an edge or a point in the view.")
+
+    def drop_plane_ref(self, i):
         pn = self.panel()
         if pn is None or not pn["pick"]["plane"]:
             return
-        spec = pn["pick"]["plane"]
-        t = store(text)
-        if t == (fc.own_offset(spec) or ""):
-            return
-        if t == "":
-            spec.pop("off", None)
-        else:
-            spec["off"] = t
+        spec = self.plane_spec(pn)
+        if i < len(spec["refs"]):
+            del spec["refs"][i]
+        if not spec["refs"]:
+            pn["pick"]["plane"] = None
+        self.say(f"Dropped.  {len(spec['refs'])} picked.")
         self.changed(structural=True)
+        self.arm()
+
+    def set_plane_type(self, t):
+        pn = self.panel()
+        if pn is None or self.busy:
+            return
+        spec = self.plane_spec(pn)
+        if spec.get("t") == t:
+            return
+        spec["t"] = t
+        self.changed(structural=True)
+
+    def set_plane_value(self, key, text, length):
+        pn = self.panel()
+        if pn is None:
+            return
+        spec = self.plane_spec(pn)
+        t = store(text) if length else str(text).strip()
+        if t == "":
+            t = "0" if key == "d" else str(spec.get(key))                  # no distance is distance 0; an angle is not emptied
+        if t == str(spec.get(key)):
+            return
+        spec[key] = t
+        self.changed(structural=True)
+
+    def set_plane_flip(self, on):
+        pn = self.panel()
+        if pn is None or self.busy:
+            return
+        spec = self.plane_spec(pn)
+        if bool(spec.get("flip")) == bool(on):
+            return
+        spec["flip"] = bool(on)
+        self.changed(structural=True)
+
+    def plane_ok(self):
+        """OK: the plane is right - stop picking and go on to the Boundary when it is not picked yet."""
+        pn = self.panel()
+        if pn is None:
+            return
+        pl = pn["pick"]["plane"]
+        if not fc.plane_picked(pl):
+            self.say("Pick the references first.", bad=True)
+            return
+        done, ent, err = self.plane_state(pl)
+        if ent is None:
+            self.say(err or "The plane is not complete yet: pick what the type needs.", bad=True)
+            return
+        self.slot = None
+        self.plane_orig = None                                   # what Cancel brings back from here on is this plane
+        if not pn["pick"]["bnd"]:
+            self.say("The plane is made.  Now pick the boundary.")
+            self.set_step("bnd")
+        else:
+            self.say("The plane is made.")
+            self.show_panel()
+            self.arm()
+
+    def plane_cancel(self):
+        """Cancel: the plane is brought back as it was when the Plane step was opened."""
+        pn = self.panel()
+        if pn is None:
+            return
+        if self.plane_orig is not None and self.plane_orig[0] == pn["id"]:
+            pn["pick"]["plane"] = copy.deepcopy(self.plane_orig[1])
+        self.slot = None
+        self.say("Cancelled: the plane is as it was.")
+        self.changed(structural=True)
+        self.arm()
 
     def build_bnd(self, form, pn):
         pk = pn["pick"]
