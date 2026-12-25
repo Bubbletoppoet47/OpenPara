@@ -341,20 +341,9 @@ def edge_pick(body, edge):
 # the next) and the place of its faces differ from size to size, while the member (the component) stays the same.  A pick is therefore also remembered by what it IS in the member -
 # a round wall of this radius along this axis, a flat face that faces this way at this place in the member, an edge that runs this way there - the "role" of the pick.  The role is
 # read from the size the picks were made in (the project's configuration) every time the panel is built, so nothing extra is saved in the project, and it is what finds the pick again
-# in every other size.  Everything is in the member's own coordinates, so where the assembly puts the member does not matter.
-ROLE_ACCEPT = 0.1                       # how far (as a fraction of the member's size) a flat face or an edge may lie from where the role says; farther is another face
-ROLE_LOOSE = 0.25                       # ... the same for a face found by its name: the name is kept unless the role says it is something else altogether
-ROLE_PARALLEL = 0.999                   # |cos| of the angle between two axes that are the same axis
-ROLE_FACING = 0.98                      # cos of the angle between the normals of two flat faces that face the same way
-
-
-def _extent(solid):
-    """(low corner, size) of the box round a member's shape in its own coordinates; the size never reaches zero."""
-    bb = solid.bounding_box()
-    lo = np.array([bb.min.X, bb.min.Y, bb.min.Z], float)
-    hi = np.array([bb.max.X, bb.max.Y, bb.max.Z], float)
-    diag = max(float(np.linalg.norm(hi - lo)), 1e-9)
-    return lo, np.maximum(hi - lo, 1e-3 * diag), diag
+# in every other size.  Everything is in the member's own coordinates, so where the assembly puts the member does not matter.  The roles themselves are read and looked for in
+# naming.py (role_of_face, role_of_edge, role_fits_face, role_fits_edge, role_find_face, role_find_edge): naming.py is the one door through which a face or an edge is found.
+ROLE_LOOSE = 0.25                       # how far (as a fraction of the member's size) a face found by its name may lie from where the role says: the name is kept unless the role says it is something else altogether
 
 
 def _unit3(v):
@@ -363,120 +352,43 @@ def _unit3(v):
     return v / n if n > 1e-12 else v
 
 
-def _role_point(solid, p):
-    lo, size, diag = _extent(solid)
-    return [float(x) for x in p], [float(x) for x in (np.asarray(p, float) - lo) / size], diag
-
-
 def role_of_face(solid, face):
     """What a picked face is in its member (a dict that is kept as JSON), or None for a kind of face a pick is never made of."""
-    import asm_model as am
-    g = face.geom_type.name
-    if g not in ("PLANE", "CYLINDER"):
-        return None
-    p, fr, diag = _role_point(solid, _v(face.center()))
-    role = {"g": g, "p": p, "fr": fr, "diag": diag}
-    if g == "PLANE":
-        role["n"] = [float(x) for x in _unit3(_v(face.normal_at()))]
-    else:
-        ent = am.face_entity(face)
-        role.update(r=float(ent["r"]), d=[float(x) for x in _unit3(ent["d"])], ap=[float(x) for x in ent["p"]])
-    return role
+    import naming as nmg
+    return nmg.role_of_face(solid, face)
 
 
 def role_of_edge(solid, edge):
     """What a picked edge is in its member: its kind, the way it runs, where its middle is (and its radius for a circle)."""
-    p, fr, diag = _role_point(solid, _v(edge.position_at(0.5)))
-    role = {"g": edge.geom_type.name, "p": p, "fr": fr, "diag": diag, "d": [float(x) for x in _unit3(_v(edge.tangent_at(0.5)))]}
-    if role["g"] == "CIRCLE":
-        role["r"] = float(edge.radius)
-    return role
-
-
-def _role_score(role, solid, q):
-    """How far the point q (in the member's coordinates, in the size it is in now) is from where the role says, as a fraction of the member: the nearer of 'the same place in
-    the member' (a face at the far end stays at the far end) and 'the same distance from where the member starts' (a face a hand from the start stays a hand from it)."""
-    lo, size, _d = _extent(solid)
-    near_abs = float(np.linalg.norm(np.asarray(q, float) - np.asarray(role["p"], float))) / max(role["diag"], 1e-9)
-    near_rel = float(np.linalg.norm((np.asarray(q, float) - lo) / size - np.asarray(role["fr"], float)))
-    return min(near_abs, near_rel)
-
-
-def _same_radius(a, b):
-    return abs(float(a) - float(b)) <= 1e-4 * max(float(a), 1.0)
+    import naming as nmg
+    return nmg.role_of_edge(solid, edge)
 
 
 def _face_fits(role, solid, face, limit):
-    """Is this face what the role says: the same kind, and the same radius round the same axis (a round wall), or facing the same way at about the same place (a flat face)?"""
-    import asm_model as am
-    if face.geom_type.name != role["g"]:
-        return False
-    if role["g"] == "CYLINDER":
-        ent = am.face_entity(face)
-        return _same_radius(ent["r"], role["r"]) and abs(float(_unit3(ent["d"]) @ np.asarray(role["d"], float))) >= ROLE_PARALLEL
-    if float(_unit3(_v(face.normal_at())) @ np.asarray(role["n"], float)) < ROLE_FACING:
-        return False
-    return _role_score(role, solid, _v(face.center())) <= limit
+    import naming as nmg
+    return nmg.role_fits_face(role, solid, face, limit)
 
 
 def _edge_fits(role, solid, edge, limit):
-    if edge.geom_type.name != role["g"]:
-        return False
-    if abs(float(_unit3(_v(edge.tangent_at(0.5))) @ np.asarray(role["d"], float))) < ROLE_FACING:
-        return False
-    if role["g"] == "CIRCLE" and not _same_radius(edge.radius, role["r"]):
-        return False
-    return _role_score(role, solid, _v(edge.position_at(0.5))) <= limit
-
-
-def _the_one(cands, what, where, accept=ROLE_ACCEPT):
-    """The best of [(score, thing)] that is near enough.  Raises FenceError when there is none, or when the two best are equally good."""
-    cands = sorted((c for c in cands if c[0] <= accept), key=lambda c: c[0])
-    if not cands:
-        raise FenceError(f"{where} has no {what} like the one that was picked")
-    if len(cands) > 1 and cands[1][0] - cands[0][0] < 1e-4:
-        raise FenceError(f"{where} has more than one {what} like the one that was picked, and nothing says which")
-    return cands[0][1]
-
-
-def _off_axis(p, ap0, d0):
-    """How far the point p is from the line through ap0 along d0."""
-    v = np.asarray(p, float) - ap0
-    return float(np.linalg.norm(v - (v @ d0) * d0))
+    import naming as nmg
+    return nmg.role_fits_edge(role, solid, edge, limit)
 
 
 def role_find_face(body, role):
     """The face of the member that the role describes, in the size the member is in now.  Raises FenceError."""
-    import asm_model as am
-    where = f"{body.name}"
-    if role["g"] == "CYLINDER":
-        ap0, d0, r0 = np.asarray(role["ap"], float), _unit3(role["d"]), float(role["r"])
-        tol = 1e-3 * max(r0, 1.0)
-        lines = []                                                           # [axis point, axis direction, [faces]]: the walls that lie round the same axis line are one tube
-        for f in body.solid.faces():
-            if f.geom_type.name != "CYLINDER" or not _face_fits(role, body.solid, f, 1.0):
-                continue
-            ent = am.face_entity(f)
-            p = np.asarray(ent["p"], float)
-            ln = next((ln for ln in lines if _off_axis(p, ln[0], ln[1]) <= tol), None)
-            if ln is None:
-                lines.append([p, _unit3(ent["d"]), [f]])
-            else:
-                ln[2].append(f)
-        if not lines:
-            raise FenceError(f"{where} has no round wall of radius {r0:.4g} along the axis that was picked")
-        lines.sort(key=lambda ln: _off_axis(ln[0], ap0, d0))
-        if len(lines) > 1 and _off_axis(lines[1][0], ap0, d0) - _off_axis(lines[0][0], ap0, d0) < tol:
-            raise FenceError(f"{where} has more than one round tube of radius {r0:.4g}, and nothing says which")
-        return max(lines[0][2], key=lambda f: float(f.area))                  # the biggest wall of the tube
-    cands = [(_role_score(role, body.solid, _v(f.center())), f) for f in body.solid.faces()
-             if f.geom_type.name == role["g"] and float(_unit3(_v(f.normal_at())) @ np.asarray(role["n"], float)) >= ROLE_FACING]
-    return _the_one(cands, "flat face that faces the same way near the same place", where)
+    import naming as nmg
+    try:
+        return nmg.role_find_face(body.solid, body.name, role)
+    except nmg.NamingError as ex:
+        raise FenceError(str(ex)) from None
 
 
 def role_find_edge(body, role):
-    cands = [(_role_score(role, body.solid, _v(e.position_at(0.5))), e) for e in body.solid.edges() if _edge_fits(role, body.solid, e, 1e9)]
-    return _the_one(cands, "edge that runs the same way near the same place", f"{body.name}")
+    import naming as nmg
+    try:
+        return nmg.role_find_edge(body.solid, body.name, role)
+    except nmg.NamingError as ex:
+        raise FenceError(str(ex)) from None
 
 
 def _own_feature_names(ref, solid):
