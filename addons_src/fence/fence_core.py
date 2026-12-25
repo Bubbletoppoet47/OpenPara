@@ -293,7 +293,10 @@ class Scene:
     def body(self, cid):
         b = next((b for b in self.bodies if b.id == cid), None)
         if b is None:
-            raise FenceError(f"the component {cid} it refers to is no longer in the assembly")
+            c = next((c for c in self.asm.components if c["id"] == cid), None)
+            if c is None:
+                raise FenceError(f"the component {cid} it refers to is no longer in the assembly")
+            raise FenceError(f"the component {cid} ({c['name']}) it refers to is no longer in the assembly in this configuration (suppressed, hidden or without a shape there)")
         return b
 
     def size(self):
@@ -333,6 +336,231 @@ def edge_pick(body, edge):
     return {"k": "edge", "c": body.id, "r": am.edge_ref(edge, body.solid)}
 
 
+# ------------------------------------------------------------------------------------------------------- picks that follow a member from size to size
+# An input with several sizes (the Truss Generator's configurations) gives a member one stored shape for each size, so the names of its faces ("F1/face/2" in one size, "F2/face/2" in
+# the next) and the place of its faces differ from size to size, while the member (the component) stays the same.  A pick is therefore also remembered by what it IS in the member -
+# a round wall of this radius along this axis, a flat face that faces this way at this place in the member, an edge that runs this way there - the "role" of the pick.  The role is
+# read from the size the picks were made in (the project's configuration) every time the panel is built, so nothing extra is saved in the project, and it is what finds the pick again
+# in every other size.  Everything is in the member's own coordinates, so where the assembly puts the member does not matter.
+ROLE_ACCEPT = 0.1                       # how far (as a fraction of the member's size) a flat face or an edge may lie from where the role says; farther is another face
+ROLE_LOOSE = 0.25                       # ... the same for a face found by its name: the name is kept unless the role says it is something else altogether
+ROLE_PARALLEL = 0.999                   # |cos| of the angle between two axes that are the same axis
+ROLE_FACING = 0.98                      # cos of the angle between the normals of two flat faces that face the same way
+
+
+def _extent(solid):
+    """(low corner, size) of the box round a member's shape in its own coordinates; the size never reaches zero."""
+    bb = solid.bounding_box()
+    lo = np.array([bb.min.X, bb.min.Y, bb.min.Z], float)
+    hi = np.array([bb.max.X, bb.max.Y, bb.max.Z], float)
+    diag = max(float(np.linalg.norm(hi - lo)), 1e-9)
+    return lo, np.maximum(hi - lo, 1e-3 * diag), diag
+
+
+def _unit3(v):
+    v = np.asarray(v, float)
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-12 else v
+
+
+def _role_point(solid, p):
+    lo, size, diag = _extent(solid)
+    return [float(x) for x in p], [float(x) for x in (np.asarray(p, float) - lo) / size], diag
+
+
+def role_of_face(solid, face):
+    """What a picked face is in its member (a dict that is kept as JSON), or None for a kind of face a pick is never made of."""
+    import asm_model as am
+    g = face.geom_type.name
+    if g not in ("PLANE", "CYLINDER"):
+        return None
+    p, fr, diag = _role_point(solid, _v(face.center()))
+    role = {"g": g, "p": p, "fr": fr, "diag": diag}
+    if g == "PLANE":
+        role["n"] = [float(x) for x in _unit3(_v(face.normal_at()))]
+    else:
+        ent = am.face_entity(face)
+        role.update(r=float(ent["r"]), d=[float(x) for x in _unit3(ent["d"])], ap=[float(x) for x in ent["p"]])
+    return role
+
+
+def role_of_edge(solid, edge):
+    """What a picked edge is in its member: its kind, the way it runs, where its middle is (and its radius for a circle)."""
+    p, fr, diag = _role_point(solid, _v(edge.position_at(0.5)))
+    role = {"g": edge.geom_type.name, "p": p, "fr": fr, "diag": diag, "d": [float(x) for x in _unit3(_v(edge.tangent_at(0.5)))]}
+    if role["g"] == "CIRCLE":
+        role["r"] = float(edge.radius)
+    return role
+
+
+def _role_score(role, solid, q):
+    """How far the point q (in the member's coordinates, in the size it is in now) is from where the role says, as a fraction of the member: the nearer of 'the same place in
+    the member' (a face at the far end stays at the far end) and 'the same distance from where the member starts' (a face a hand from the start stays a hand from it)."""
+    lo, size, _d = _extent(solid)
+    near_abs = float(np.linalg.norm(np.asarray(q, float) - np.asarray(role["p"], float))) / max(role["diag"], 1e-9)
+    near_rel = float(np.linalg.norm((np.asarray(q, float) - lo) / size - np.asarray(role["fr"], float)))
+    return min(near_abs, near_rel)
+
+
+def _same_radius(a, b):
+    return abs(float(a) - float(b)) <= 1e-4 * max(float(a), 1.0)
+
+
+def _face_fits(role, solid, face, limit):
+    """Is this face what the role says: the same kind, and the same radius round the same axis (a round wall), or facing the same way at about the same place (a flat face)?"""
+    import asm_model as am
+    if face.geom_type.name != role["g"]:
+        return False
+    if role["g"] == "CYLINDER":
+        ent = am.face_entity(face)
+        return _same_radius(ent["r"], role["r"]) and abs(float(_unit3(ent["d"]) @ np.asarray(role["d"], float))) >= ROLE_PARALLEL
+    if float(_unit3(_v(face.normal_at())) @ np.asarray(role["n"], float)) < ROLE_FACING:
+        return False
+    return _role_score(role, solid, _v(face.center())) <= limit
+
+
+def _edge_fits(role, solid, edge, limit):
+    if edge.geom_type.name != role["g"]:
+        return False
+    if abs(float(_unit3(_v(edge.tangent_at(0.5))) @ np.asarray(role["d"], float))) < ROLE_FACING:
+        return False
+    if role["g"] == "CIRCLE" and not _same_radius(edge.radius, role["r"]):
+        return False
+    return _role_score(role, solid, _v(edge.position_at(0.5))) <= limit
+
+
+def _the_one(cands, what, where, accept=ROLE_ACCEPT):
+    """The best of [(score, thing)] that is near enough.  Raises FenceError when there is none, or when the two best are equally good."""
+    cands = sorted((c for c in cands if c[0] <= accept), key=lambda c: c[0])
+    if not cands:
+        raise FenceError(f"{where} has no {what} like the one that was picked")
+    if len(cands) > 1 and cands[1][0] - cands[0][0] < 1e-4:
+        raise FenceError(f"{where} has more than one {what} like the one that was picked, and nothing says which")
+    return cands[0][1]
+
+
+def _off_axis(p, ap0, d0):
+    """How far the point p is from the line through ap0 along d0."""
+    v = np.asarray(p, float) - ap0
+    return float(np.linalg.norm(v - (v @ d0) * d0))
+
+
+def role_find_face(body, role):
+    """The face of the member that the role describes, in the size the member is in now.  Raises FenceError."""
+    import asm_model as am
+    where = f"{body.name}"
+    if role["g"] == "CYLINDER":
+        ap0, d0, r0 = np.asarray(role["ap"], float), _unit3(role["d"]), float(role["r"])
+        tol = 1e-3 * max(r0, 1.0)
+        lines = []                                                           # [axis point, axis direction, [faces]]: the walls that lie round the same axis line are one tube
+        for f in body.solid.faces():
+            if f.geom_type.name != "CYLINDER" or not _face_fits(role, body.solid, f, 1.0):
+                continue
+            ent = am.face_entity(f)
+            p = np.asarray(ent["p"], float)
+            ln = next((ln for ln in lines if _off_axis(p, ln[0], ln[1]) <= tol), None)
+            if ln is None:
+                lines.append([p, _unit3(ent["d"]), [f]])
+            else:
+                ln[2].append(f)
+        if not lines:
+            raise FenceError(f"{where} has no round wall of radius {r0:.4g} along the axis that was picked")
+        lines.sort(key=lambda ln: _off_axis(ln[0], ap0, d0))
+        if len(lines) > 1 and _off_axis(lines[1][0], ap0, d0) - _off_axis(lines[0][0], ap0, d0) < tol:
+            raise FenceError(f"{where} has more than one round tube of radius {r0:.4g}, and nothing says which")
+        return max(lines[0][2], key=lambda f: float(f.area))                  # the biggest wall of the tube
+    cands = [(_role_score(role, body.solid, _v(f.center())), f) for f in body.solid.faces()
+             if f.geom_type.name == role["g"] and float(_unit3(_v(f.normal_at())) @ np.asarray(role["n"], float)) >= ROLE_FACING]
+    return _the_one(cands, "flat face that faces the same way near the same place", where)
+
+
+def role_find_edge(body, role):
+    cands = [(_role_score(role, body.solid, _v(e.position_at(0.5))), e) for e in body.solid.edges() if _edge_fits(role, body.solid, e, 1e9)]
+    return _the_one(cands, "edge that runs the same way near the same place", f"{body.name}")
+
+
+def _own_feature_names(ref, solid):
+    """The ref with its names turned to the feature the member has in this size: a member kept one stored shape for each size (feature F1 for one, F2 for the next) and
+    only the one of the size it is in is on, so the names of a pick made in another size are the same names under this feature's id.  None when there is nothing to turn."""
+    import re
+    import naming as nmg
+    nm = nmg.names_of(solid)
+    names = ref.get("name")
+    if nm is None or not len(nm) or not names:
+        return None
+    fids = {n.split("/")[0] for n in nm.inverse()}
+    if len(fids) != 1:
+        return None
+    (fid,) = fids
+    new = [re.sub(r"(?<![\w])F\d+(?=/)", fid, n) for n in names]
+    return None if new == list(names) else dict(ref, name=new)
+
+
+def pick_face(body, spec, role=None):
+    """The face a boundary pick is of, in the size `body` is in.  Without a role (the size the picks were made in) it is found as always, by its names and then by where it was.  With
+    the role of the pick (read in the size it was made in) a face found by its names is kept if it fits the role; if not, the names under this size's own feature are tried, and
+    then the role itself: what the face is in the member."""
+    if role is None:
+        return find_face(body.solid, spec["r"])
+    tries = [spec["r"]]
+    own = _own_feature_names(spec["r"], body.solid)
+    if own is not None:
+        tries.append(own)
+    for r in tries:
+        try:
+            f = find_face(body.solid, r)
+        except FenceError:
+            continue
+        if _face_fits(role, body.solid, f, ROLE_LOOSE):
+            return f
+    return role_find_face(body, role)
+
+
+def pick_edge(body, spec, role=None):
+    if role is None:
+        return find_edge(body.solid, spec["r"])
+    tries = [spec["r"]]
+    own = _own_feature_names(spec["r"], body.solid)
+    if own is not None:
+        tries.append(own)
+    for r in tries:
+        try:
+            e = find_edge(body.solid, r)
+        except FenceError:
+            continue
+        if _edge_fits(role, body.solid, e, ROLE_LOOSE):
+            return e
+    return role_find_edge(body, role)
+
+
+def _role_of_ref(scene, ref):
+    """The role of a face or an edge of a member that a reference or a pick points at, read in this scene; None for anything else or for what cannot be found here."""
+    try:
+        if ref.get("c") == "@" or ref.get("k") not in ("face", "edge"):
+            return None
+        b = scene.body(ref["c"])
+        if ref["k"] == "face":
+            return role_of_face(b.solid, find_face(b.solid, ref["r"]))
+        return role_of_edge(b.solid, find_edge(b.solid, ref["r"]))
+    except Exception:                                                        # noqa: BLE001 - the pick itself says what is wrong when the panel is built
+        return None
+
+
+def pick_roles(scene, panel):
+    """{"bnd": [the role of each boundary pick of the panel], "plane": [the role of each pick the plane is made of]}, read in this scene (the size the picks were made in);
+    None for a pick that is no face or edge of a member, or cannot be read here."""
+    pl = panel["pick"].get("plane")
+    if not pl:
+        plane = []
+    elif pl["k"] == "ref":
+        plane = [_role_of_ref(scene, r) for r in pl["refs"]]
+    elif pl["k"] == "face":
+        plane = [_role_of_ref(scene, {"c": pl["c"], "k": "face", "r": pl["r"]})]
+    else:
+        plane = []
+    return {"bnd": [_role_of_ref(scene, spec) for spec in panel["pick"]["bnd"]], "plane": plane}
+
+
 def _edge_pts(e):
     import settings
     return np.array([tuple(p) for p in settings.edge_points(e)], float).reshape(-1, 3)
@@ -347,13 +575,14 @@ def _wire_polylines(wire):
     return [_edge_pts(e) for e in wire.edges()]
 
 
-def plane_of(scene, spec):
-    """The Frame a plane pick gives: a plane made with the tool ("ref"), or - the older picks - a base plane of the assembly, a reference plane or a flat face of a component, moved along its normal by the pick's own "off"
+def plane_of(scene, spec, roles=None):
+    """roles: what the picks the plane is made of are in their members (pick_roles), for a scene of another size than the one they were picked in.
+    The Frame a plane pick gives: a plane made with the tool ("ref"), or - the older picks - a base plane of the assembly, a reference plane or a flat face of a component, moved along its normal by the pick's own "off"
     (positive: the way the normal points, the way the view draws it), so a plane that is only there to hold an offset needs no assembly of its own."""
     if spec["k"] == "ref":
-        ent = ref_plane(scene, spec)
+        ent = ref_plane(scene, spec, roles)
         return W.Frame(np.asarray(ent["p"], float), np.asarray(ent["n"], float), np.asarray(ent["x"], float) if ent.get("x") is not None else None)
-    fr = _plane_frame(scene, spec)
+    fr = _plane_frame(scene, spec, roles[0] if roles else None)
     o = own_offset(spec)
     if o is not None:
         d = num(o)
@@ -362,7 +591,7 @@ def plane_of(scene, spec):
     return fr
 
 
-def _plane_frame(scene, spec):
+def _plane_frame(scene, spec, role=None):
     """The plane a pick names, before its offset."""
     import asm_model as am
     if spec["k"] == "base":
@@ -378,7 +607,7 @@ def _plane_frame(scene, spec):
     if spec["k"] != "face":
         raise FenceError("the plane is a flat face or a plane")
     b = scene.body(spec["c"])
-    face = find_face(b.solid, spec["r"])
+    face = pick_face(b, spec, role)
     if face.geom_type.name != "PLANE":
         raise FenceError("the plane must be a flat face, or a plane")
     return W.Frame(b.R @ _v(face.center()) + b.t, b.R @ _v(face.normal_at()), None)
@@ -394,9 +623,23 @@ def plane_picked(spec):
     return bool(spec) and (spec["k"] != "ref" or bool(spec["refs"]))
 
 
-def ref_entity(scene, ref):
+def _ref_by_role(b, ref, role):
+    """The entity (in the member's coordinates) of a face or an edge reference in another size than the one it was picked in: found by its names, else by what it is in the member."""
+    import asm_model as am
+    import naming as nmg
+    r = ref.get("r") or {}
+    if ref["k"] == "face":
+        ent = am.face_entity(pick_face(b, {"r": r}, role))
+    else:
+        ent = am.edge_entity(pick_edge(b, {"r": r}, role))
+    if ent.get("t") in ("axis", "line", "circle") and "d" in ent:
+        ent["d"] = ent["d"] * nmg.turn_to(ent["d"], r)
+    return ent
+
+
+def ref_entity(scene, ref, role=None):
     """The geometry (refgeo entity, in the assembly's frame) an assembly-style reference points at - a face, an edge or a vertex of a component of the input, or a plane, an axis or the
-    origin of the assembly itself.  Raises FenceError."""
+    origin of the assembly itself.  Raises FenceError.  role: what the face or the edge is in its member (role_of_face), for a scene of another size than the one it was picked in."""
     import asm_model as am
     try:
         if ref["c"] == "@" or ref["k"] in ("plane", "axis"):
@@ -405,6 +648,8 @@ def ref_entity(scene, ref):
         r = ref.get("r") or {}
         if ref["k"] == "face" and not (r.get("g") or "name" in r):          # an old pick: a flat face, found by where it was
             ref = dict(ref, r=dict(r, g="PLANE"))
+        if role is not None and ref["k"] in ("face", "edge"):
+            return am.to_world(_ref_by_role(b, ref, role), (b.R, b.t))
         return am.to_world(am.local_entity(ref, b.solid), (b.R, b.t))
     except FenceError:
         raise
@@ -412,10 +657,10 @@ def ref_entity(scene, ref):
         raise FenceError(str(ex))
 
 
-def ref_plane(scene, spec):
-    """The plane (a refgeo entity) a "ref" pick makes."""
+def ref_plane(scene, spec, roles=None):
+    """The plane (a refgeo entity) a "ref" pick makes.  roles: the role of each of its references (pick_roles), or None."""
     import refgeo
-    ents = [ref_entity(scene, r) for r in spec["refs"]]
+    ents = [ref_entity(scene, r, roles[i] if roles else None) for i, r in enumerate(spec["refs"])]
     try:
         return refgeo.compute_plane(spec.get("t") or None, ents, num(spec.get("d", "10")), num(spec.get("ang", "45")), bool(spec.get("flip")))
     except refgeo.RefError as ex:
@@ -508,21 +753,23 @@ def _centre_of_face(body, face, fr):
     raise FenceError("a tube is picked by a flat face or a round (cylindrical) face")
 
 
-def boundary_region(scene, panel, fr, detail=False):
+def boundary_region(scene, panel, fr, detail=False, roles=None):
     """The area the picks of a panel enclose (before the offset): a region in the uv of the plane.  detail: (region, owners) where owners says, for every edge of
-    every ring of the region, which pick it lies on (W.segment_owners; None when the boundary is made of tubes)."""
+    every ring of the region, which pick it lies on (W.segment_owners; None when the boundary is made of tubes).  roles: for a scene that is another size than the one the picks
+    were made in, what each pick is in its member (pick_roles), so that it is found again there."""
     src = (panel.get("params") or {}).get("src", "outline")
     polys, owner, lines, loops = [], [], [], []
     try:
         for i, spec in enumerate(panel["pick"]["bnd"]):
             k = spec["k"]
             b = scene.body(spec["c"])
+            role = roles[i] if roles else None
             if src == "outline":
                 if k == "edge":
-                    polys.append(fr.uv(b.to_world(_edge_pts(find_edge(b.solid, spec["r"])))))
+                    polys.append(fr.uv(b.to_world(_edge_pts(pick_edge(b, spec, role)))))
                     owner.append(i)
                 elif k == "face":
-                    face = find_face(b.solid, spec["r"])
+                    face = pick_face(b, spec, role)
                     if face.geom_type.name != "PLANE":
                         raise FenceError("an outline is taken from a flat face")
                     ps = [fr.uv(b.to_world(p)) for p in _face_polylines(face)]
@@ -533,7 +780,7 @@ def boundary_region(scene, panel, fr, detail=False):
             else:
                 if k != "face":
                     raise FenceError("tubes are picked by a face of each")
-                ln, lp = _centre_of_face(b, find_face(b.solid, spec["r"]), fr)
+                ln, lp = _centre_of_face(b, pick_face(b, spec, role), fr)
                 lines += ln
                 loops += lp
         region = W.region_from_polylines(polys) if src == "outline" else W.region_from_centrelines(lines, loops=loops)
@@ -640,13 +887,14 @@ def waiting(panel):
     return not plane_picked(pk["plane"]) or not pk["bnd"]
 
 
-def build_panel(scene, panel, density=7850.0):
-    """A panel's plane, boundary, area and wires: {"frame", "bnd", "region", "mesh"}; None while a pick is still missing.  Raises FenceError."""
+def build_panel(scene, panel, density=7850.0, roles=None):
+    """A panel's plane, boundary, area and wires: {"frame", "bnd", "region", "mesh"}; None while a pick is still missing.  Raises FenceError.  roles: what the picks are in their
+    members (pick_roles), for a scene of another size than the one the picks were made in."""
     if waiting(panel):
         return None
     v = numbers(panel["params"])
-    fr = plane_of(scene, panel["pick"]["plane"])
-    bnd, owners = boundary_region(scene, panel, fr, detail=True)
+    fr = plane_of(scene, panel["pick"]["plane"], roles["plane"] if roles else None)
+    bnd, owners = boundary_region(scene, panel, fr, detail=True, roles=roles["bnd"] if roles else None)
     region, res = make_mesh(fr, bnd, v, density, edge_insets(panel, v, owners))
     return {"frame": fr, "bnd": bnd, "region": region, "mesh": res}
 
@@ -788,6 +1036,7 @@ def build_each(project, scene=None):
     scene = scene or Scene(src["asm"], src.get("config"))
     shown = scene.shown if scene.shown in names else names[0]
     res = {q["name"]: {} for q in project["panels"]}
+    roles = {q["name"]: pick_roles(scene, q) for q in project["panels"]} if len(names) > 1 else {}        # what each pick is, read in the size the picks were made in
     for name in (names if len(names) > 1 else [shown]):
         try:
             sc = scene if name == shown else Scene(src["asm"], cfg_model.spec_of(base, name))
@@ -797,7 +1046,7 @@ def build_each(project, scene=None):
             continue
         for q in project["panels"]:
             try:
-                b = build_panel(sc, q)
+                b = build_panel(sc, q, roles=None if sc is scene else roles.get(q["name"]))
                 if b is not None and b["mesh"]["stats"]["pieces"] > MAX_SOLIDS:
                     raise FenceError(f"this panel has {b['mesh']['stats']['pieces']:,} wires: as solids the most is {MAX_SOLIDS:,} - use a larger mesh size or make the panel in parts")
                 res[q["name"]][name] = b
