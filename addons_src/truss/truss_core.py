@@ -667,6 +667,9 @@ def resolve_end(project, lines, m, end, names=None):
 
 # ---------------------------------------------------------------------------------------------------- one member
 CRIMP_FIELDS = ("len", "w", "h")
+CRIMP_SEAT = 0.02          # mm: how far past its oval an end on another member is built (and cut away again by that member).  The last edge of the oval touches the other member at one point and
+#                            with the end built exactly there the cut is a boolean of two surfaces that only just touch: OpenCascade then, for some lengths and not for the next, returns a broken shape (a
+#                            shell with no volume, saved and shown as loose faces).  A hair of overlap makes the two cross, and the cut leaves the same member (0.5 mm3 of 235000 mm3).
 
 
 def crimp_defaults(od):
@@ -1037,9 +1040,10 @@ class Member:
                 planes[end] = 0.0 if end == "start" else g.L0
         ts, te = planes["start"], planes["end"]
         self.crimp_at = (ts, te)                                  # where along the axis (from the start of the line) the two ovals are
+        seat = {end: CRIMP_SEAT if end in made else 0.0 for end in ("start", "end")}
         if te - ts < 2.0 * c["len"] + 1e-6:
             raise TrussError(f"{self.m['name']} is too short to crimp both ends: the two crimps are {2.0 * c['len']:.1f} mm long together and the member has {max(te - ts, 0.0):.1f} mm between where its ends reach the other members")
-        return g.crimped(ts, te)
+        return g.crimped(ts - seat["start"], te + seat["end"])         # an end on another member is built a hair past its oval (see CRIMP_SEAT); a free end is not
 
     def bevel_of(self, n):
         """The bevel of a flat cut whose normal is n: how far the cut leans out of the plane of the member's sketch (0 when it does not), in degrees."""

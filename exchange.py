@@ -240,7 +240,9 @@ def healed(shape):
         out = Shape.cast(fx.Shape())
         if isinstance(shape, Solid) and not isinstance(out, Solid):
             one = out.solids()
-            out = one[0] if len(one) == 1 else out
+            if len(one) != 1:                                  # the repair left a shell or loose faces, not the solid: that is no repair
+                return None
+            out = one[0]
         return out
     except Exception:
         return None
