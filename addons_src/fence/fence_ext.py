@@ -7,7 +7,7 @@ def build(doc, f, solid):
     """The wires of a panel as solids (six-sided prisms of the area of the round wire).  The mesh itself is kept in doc.ext_out[feature id] for the read-outs."""
     from pm_model import ModelError
     try:
-        comp, res, fr = fc.mesh_solid(f["recipe"])
+        comp, res, fr = fc.mesh_solid(f["recipe"], (getattr(doc, "cfg", None) or {}).get("active"))
     except fc.FenceError as ex:
         raise ModelError(str(ex))
     except (KeyError, ValueError, TypeError) as ex:

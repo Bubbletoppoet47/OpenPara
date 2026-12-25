@@ -743,6 +743,12 @@ class FenceTab(QWidget):
         except fc.FenceError:
             return "(gone)"
 
+    def plane_text(self, spec):
+        """The plane's name, with its offset when it has one."""
+        t = self.pick_text(spec)
+        o = fc.own_offset(spec)
+        return t if o is None or not self._is_number(o) or abs(fc.num(o)) == 0.0 else f"{t}, {disp(o)} {unitctl.length_unit()} off"
+
     def show_panel(self):
         """Make the panel of the step that is showing again from the data (the buttons of the Input and Output steps stay)."""
         self.busy = True
@@ -795,7 +801,7 @@ class FenceTab(QWidget):
         bl = QVBoxLayout(box)
         bl.setContentsMargins(0, 0, 0, 0)
         bl.setSpacing(6)
-        ptxt = self.pick_text(pk["plane"]) if pk["plane"] else ""
+        ptxt = self.plane_text(pk["plane"]) if pk["plane"] else ""
         sp = SlotBox(0, "Plane", ptxt, "click a flat face or a plane square", self.slot == "plane")
         btxt = ""
         if pk["bnd"]:
@@ -868,8 +874,32 @@ class FenceTab(QWidget):
     def build_plane(self, form, pn):
         form.addRow(self.prompt(pn))
         self.slot_boxes(form, pn)
+        pl = pn["pick"]["plane"]
+        if pl:
+            own = fc.own_offset(pl)
+            e = QLineEdit(disp(own) if own is not None else "")
+            e.setPlaceholderText("0")
+            e.setToolTip("Moves the plane along its normal, in " + unitctl.length_unit() + ".  Positive goes the way the normal points (the way the view draws it), negative the other way.\n"
+                         "So a plane of the input needs no plane of its own at the right distance.")
+            e.setProperty("key", "plane_off")
+            e.editingFinished.connect(lambda e=e: self.set_plane_offset(e.text()))
+            form.addRow(f"Offset ({unitctl.length_unit()})", e)
         form.addRow(K.note("Planes are drawn in the view (Show > Planes): Front, Top and Right of the assembly, and the reference planes it has.  Click a square, or a flat face of the input - "
-                           "a face wins over a plane square where it is in front."))
+                           "a face wins over a plane square where it is in front.  The offset moves the plane along its normal: the mesh lies there, the boundary is taken square onto it."))
+
+    def set_plane_offset(self, text):
+        pn = self.panel()
+        if pn is None or not pn["pick"]["plane"]:
+            return
+        spec = pn["pick"]["plane"]
+        t = store(text)
+        if t == (fc.own_offset(spec) or ""):
+            return
+        if t == "":
+            spec.pop("off", None)
+        else:
+            spec["off"] = t
+        self.changed(structural=True)
 
     def build_bnd(self, form, pn):
         pk = pn["pick"]
@@ -1032,6 +1062,37 @@ class FenceTab(QWidget):
         form.addRow("Output", ow)
         n_ok = sum(1 for q in self.p["panels"] if self.built.get(q["id"]) is not None)
         form.addRow(QLabel(f"{n_ok} of {len(self.p['panels'])} panel{'s' if len(self.p['panels']) != 1 else ''} laid"))
+        self.config_status(form)
+
+    def config_status(self, form):
+        """An input with several configurations: for each panel, the configurations it could be made in and, for those it could not, why."""
+        if self.scene is None or not self.p.get("source") or not self.p["panels"]:
+            return
+        try:
+            names, shown, res = fc.build_each(self.p, self.scene)
+        except Exception:                                                    # noqa: BLE001 - a status line is not worth an error box
+            return
+        if len(names) < 2:
+            return
+        head = QLabel(f"The input has {len(names)} configurations")
+        head.setStyleSheet(f"color:{K.INK}; font-weight:700;")
+        form.addRow(head)
+        form.addRow(K.note("Each panel is made on the input in each configuration with the same picks.  The output's table picks the panel's configuration of the same name, "
+                           "and a panel that could not be made in one is switched off there."))
+        for q in self.p["panels"]:
+            per = res.get(q["name"], {})
+            bad = [(n, v) for n, v in per.items() if isinstance(v, str)]
+            waiting = [n for n, v in per.items() if v is None]
+            if waiting and len(waiting) == len(per):
+                txt, tone = f"{q['name']}: waiting for its plane and boundary", K.MUTED
+            elif bad:
+                txt, tone = f"{q['name']}: not in " + "; ".join(f"{n} ({v})" for n, v in bad), K.BAD
+            else:
+                txt, tone = f"{q['name']}: in all {len(names)}", K.INK
+            lab = QLabel(txt)
+            lab.setWordWrap(True)
+            lab.setStyleSheet(f"color:{tone};")
+            form.addRow(lab)
 
     def change_src(self, v):
         pn = self.panel()

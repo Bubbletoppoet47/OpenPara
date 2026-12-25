@@ -491,7 +491,7 @@ def fence_assembly(tab, node):
             obj, errs = fc.make_output(p)
             if errs:
                 why = "left out: " + "; ".join(f"{k}: {v}" for k, v in list(errs.items())[:3])
-                if len(errs) >= len(p["panels"]):                # no panel could be built: there is no fence to give
+                if len([k for k in errs if k in {q["name"] for q in p["panels"]}]) >= len(p["panels"]):      # no panel could be built (one that only failed in some configurations is in it): there is no fence to give
                     obj = None
         else:
             why = "it has no input assembly or no panel yet"

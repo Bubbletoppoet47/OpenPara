@@ -22,7 +22,9 @@ which an assembly, a Drawing or Visualize takes like any other.
                   "contacts": {"assembly": true, "ignore": [component ids], "floor": {"on": false, "z": 0}, "friction": 0.5},
                   "gravity": [0, 0, -1], "solve": {"steps", "seconds", "free" (the free orientation, experimental), "alpha" (its smoothing, 0.02..1)},
                   "lock": None or {"sig", "inputs", "links": [{"pos", "rv"}], "check", "count", "when"},
-                  "output": {"chain_only": false}}
+                  "output": {"chain_only": false},
+                  "ref": None or {"c": component id, "name"}      the reference part: in the output the links are one rigid component locked to it (one Lock mate), so the chain moves with that part from
+                                                                  one configuration of the input to the next instead of staying where it was solved (CFG-16)}
 All lengths are mm."""
 import collections
 import hashlib
@@ -52,7 +54,8 @@ def new_project(name="Chain"):
             "count": {"mode": "fit", "n": 30},
             "pins": [{"link": "start", "point": None, "axis": None}, {"link": "end", "point": None, "axis": None}],
             "contacts": {"assembly": True, "ignore": [], "floor": {"on": False, "z": 0.0}, "friction": 0.5},
-            "gravity": [0.0, 0.0, -1.0], "solve": {"steps": 6000, "seconds": 90.0}, "sim": {"mode": "float", "g": 1.0, "damping": 1.5}, "lock": None, "output": {"chain_only": False}}
+            "gravity": [0.0, 0.0, -1.0], "solve": {"steps": 6000, "seconds": 90.0}, "sim": {"mode": "float", "g": 1.0, "damping": 1.5}, "lock": None, "output": {"chain_only": False},
+            "ref": None}
 
 
 def to_json(p):
@@ -117,7 +120,7 @@ def load(folder):
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the input assembly
 def wrap_part(text, name):
-    """A part file's text as an assembly of one component (the part is kept inside it)."""
+    """A part file's text as an assembly of one component (the part is kept inside it); a part with several configurations gives an assembly with a row of each name."""
     import asm_model as am
     try:
         obj = json.loads(text)
@@ -125,7 +128,9 @@ def wrap_part(text, name):
         raise ChainError(f"{name} is not a part file: {ex}")
     a = am.Assembly()
     path = a.embed_part(name, "part", obj)
-    a.add_component(path, name, fixed=True)
+    comp = a.add_component(path, name, fixed=True)
+    import asm_cfg_follow
+    asm_cfg_follow.follow(a.cfg, [comp], lambda c: obj.get("cfg"))           # a part with several configurations: the assembly has a row for each (CFG-16), as one made in its window has
     return a.to_json()
 
 
@@ -259,6 +264,27 @@ def _solid_edges(solid, doc):
         while len(_EDGE_CACHE) > 80:
             _EDGE_CACHE.popitem(last=False)
     return polys, sharp
+
+
+def solved_assembly(text):
+    """The input assembly as the Scene has it (its parts wired in, patterns made, the mates solved) without making any solid but the ones a mate needs: (loader, assembly)."""
+    import assembly                                                          # noqa: F401 - installs the loader's methods (part_doc, ...)
+    import asm_model as am
+    import asm_patterns
+    import asm_sub
+    L = asm_sub.Loader("chain-input", None, ())
+    try:
+        L.asm = am.Assembly.from_json(text)
+        L.wire(L.asm)
+        try:
+            asm_patterns.rebuild_derived(L)
+            L.asm.solve()
+            asm_patterns.rebuild_derived(L)
+        except am.MateError:
+            pass
+    except Exception as ex:                                                  # noqa: BLE001
+        raise ChainError(f"the input assembly could not be loaded: {ex}")
+    return L, L.asm
 
 
 class Scene:
@@ -1071,9 +1097,16 @@ def link_part(p):
     return obj
 
 
+def reference_of(p):
+    """The id of the component the output locks the chain to, or None."""
+    r = p.get("ref")
+    return r.get("c") if isinstance(r, dict) and r.get("c") else None
+
+
 def make_output(p, scene=None):
     """The output assembly (a JSON-able dict) and {what: why} for what is not in it.  The input as it is (unless the project asks for the chain only) plus one component for each locked link, all
-    instances of ONE link part.  (None, errors) when the chain is not locked."""
+    instances of ONE link part.  With a reference part the links are ONE rigid component, "Chain", locked to that part by one Lock mate: when a configuration of the input moves the part the
+    chain moves with it, and it is switched off in the configurations where the part is.  (None, errors) when the chain is not locked."""
     import asm_model as am
     errors = {}
     lk = p.get("lock")
@@ -1086,10 +1119,49 @@ def make_output(p, scene=None):
         part = link_part(p)
     except Exception as ex:                                                  # noqa: BLE001
         return None, {"link": f"the link could not be made: {ex}"}
-    path = asm.embed_part("Link", "part", part)
+    ref = reference_of(p)
+    rc = None
+    if ref and chain_only:
+        errors["reference"] = "not used: the chain alone has nothing to be locked to"
+    elif ref:
+        rc = asm.comp(ref)
+        if rc is None:
+            errors["reference"] = f"the reference part {(p.get('ref') or {}).get('name', ref)} is no longer in the input: the chain is placed where it was solved"
+    holder = asm
+    if rc is not None:                                                       # the links go in a sub-assembly of their own, placed where they were solved (its origin is the world's)
+        holder = am.Assembly()
+    path = holder.embed_part("Link", "part", part)
     for i, k in enumerate(lk["links"], 1):
-        c = asm.add_component(path, f"Link {i}", pos=k["pos"], fixed=True)
+        c = holder.add_component(path, f"Link {i}", pos=k["pos"], fixed=True)
         c["rv"] = list(map(float, k["rv"]))
+    if rc is None:
+        return json.loads(asm.to_json()), errors
+    try:                                                                     # where the reference part is when the input is solved: the chain was solved against that
+        _L, solved = solved_assembly(src["asm"]) if scene is None else (None, scene.asm)
+        sr = solved.comp(ref)
+        if sr is not None:
+            rc["pos"], rc["rv"] = list(sr["pos"]), list(sr.get("rv") or [0.0, 0.0, 0.0])
+    except ChainError:
+        pass
+    chain = asm.add_component(asm.embed_part("Chain", "assembly", json.loads(holder.to_json())), "Chain", pos=(0.0, 0.0, 0.0), fixed=False)
+    mate = asm.add_mate("lock", [{"c": rc["id"], "k": "origin", "r": {}}, {"c": chain["id"], "k": "origin", "r": {}}])
+    try:
+        asm.prepare(mate)
+    except am.MateError as ex:
+        errors["reference"] = f"the chain could not be locked to {rc['name']}: {ex}"
+        asm.mates.remove(mate)
+        chain["fixed"] = True
+        return json.loads(asm.to_json()), errors
+    asm.cfg_capture()
+    off = [n for n in asm.cfg["names"] if asm.cfg["cells"].get(n, {}).get(f"x:{rc['id']}")]
+    if off:                                                                  # the reference part is switched off in these configurations: so is the chain, and the lock
+        for key in (f"x:{chain['id']}", f"m:{mate['id']}"):
+            asm.cfg["cols"].append(key)
+            for n in asm.cfg["names"]:
+                asm.cfg["cells"].setdefault(n, {})[key] = n in off
+        errors["chain"] = f"switched off in {', '.join(off)}: the reference part {rc['name']} is switched off there"
+        if rc.get("suppressed"):
+            chain["suppressed"], mate["suppressed"] = True, True
     return json.loads(asm.to_json()), errors
 
 

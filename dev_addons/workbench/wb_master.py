@@ -1,17 +1,22 @@
-"""wb_master.py - the MASTER of a Sheets block: configuration NAMES only, and a tab of its own for every Part and Assembly block downstream of it (CFG-12).  No window in it: the Sheets
-block's context menu, the Part / Assembly "Sheets table" cell (wb_partsheet.pull) and the tests call it.
+"""wb_master.py - the MASTER of a Sheets block: configuration NAMES only, and a tab of its own for the START and the END of the chain downstream of it (CFG-12, CFG-16).  No window in it: the
+Sheets block's context menu, the Part / Assembly "Sheets table" cell (wb_partsheet.pull) and the tests call it.
 
-    A Sheets block at the head of a chain holds a sheet called "Master": a table of names (Name | Sent as).  "Read the chain" walks the wires downstream of the block, finds every Part and
-    Assembly block there, and gives each one a TAB of its own, named after the block, that holds the block's table section (sh_partlink.py: the part table of a Part, the assembly table of an
-    Assembly: the same tables as before, CFG-7 and CFG-10), with one row for every name of the Master.  The block's Sheets table cell is wired to the Sheets block, so the blocks keep taking
-    their tables the way they always did.  Everything that is a value is typed in the block's own tab; the Master holds no values.
+    A Sheets block at the head of a chain holds a sheet called "Master": a table of names (Name | Sent as).  "Read the chain" walks the wires downstream of the block, finds the Part and
+    Assembly blocks there, and gives the START (the first Part or Assembly: nothing before it) and the END (the last Assembly: no Assembly after it) a TAB of its own, named after the block, that
+    holds the block's table section (sh_partlink.py: the part table of a Part, the assembly table of an Assembly: the same tables as before, CFG-7 and CFG-10), with one row for every name of
+    the Master.  The Assemblies between them (any number) are the MIDDLE: they have no tab, the names pass straight through them - an assembly follows the configurations of the parts it holds
+    (asm_cfg_follow.py), and so do the Truss, Fencing and Chain Generators in between.  A middle assembly that already has a tab (a project read before CFG-16) keeps it and goes on getting the
+    names.  The block's Sheets table cell is wired to the Sheets block, so the blocks keep taking their tables the way they always did.  Everything that is a value is typed in the block's
+    own tab; the Master holds no values.
 
     A name typed in the Master (or added by Add configuration name) is SENT: the next time a block pulls its table every tab gets a row of that name (a copy of the row above it, and in an
     assembly's tab the part configuration of each component is the one of the same name when the part has it or is going to have it), a renamed name is renamed in every tab, and the column
     "Sent as" says what was sent.  Picking a name in the last assembly therefore picks the same-named configuration of every block upstream of it: the rows of the tabs carry the same names.
-    The Truss Generator needs no tab: it builds every configuration of the sketch of the part it follows.  The Fencing and Chain Generators have none yet (they keep what they hold).
+    The Truss Generator needs no tab: it builds every configuration of the sketch of the part it follows.  The Fencing Generator makes a panel for every configuration of its input and the Chain
+    Generator locks its links to a reference part, so both pass the configurations on.
 
     chain_blocks(tab, sheets)            the Part and Assembly blocks downstream of a Sheets block, upstream first
+    chain_roles(tab, sheets)             {block id: "start" | "middle" | "end"} of those blocks: a middle block is an Assembly with a Part or Assembly before it and an Assembly after it
     read_chain(tab, sheets, take_over, ask)   the Master, a tab for every block, the wires and the chosen sections -> (ok, text)
     sync(tab, sheets)                    the names of the Master reach the tabs (rows added, rows renamed, tab titles follow block titles) -> how many changes
     add_name(tab, sheets, name)          a name is added to the Master and sent -> (ok, text)
@@ -129,14 +134,20 @@ def fill_ids(tab, sheets_node, node, sec, model, target):
 
 
 def renew_upstream(tab, node):
-    """The blocks before `node` that are stale (a truss that follows a part whose table just got a new configuration) are refreshed first, upstream first, so the parts of `node` hold the
-    configurations its table is about to pick.  The Sheets blocks are left to the sync, the cells that compute (analyses) to Update Project."""
+    """The blocks before `node` that are stale (a truss that follows a part whose table just got a new configuration, and the assembly that holds the truss: its table follows the truss) are
+    refreshed first, upstream first and as many times as each one makes the next stale, so the parts of `node` hold the configurations its table is about to pick.  The Sheets blocks are left to the sync, the cells that compute (analyses) to Update Project."""
     prj = tab.project
     ids = {n for n in prj.nodes if n != node.id and prj.nodes[n].kind != "sheets" and prj.reaches(n, node.id)}
     done = 0
-    for st in prj.plan_update(ids) if ids else []:
-        if st["action"] == "refresh" and not tab.run_step(st["node"], st["cell"], "refresh"):
-            done += 1
+    for _ in range(6):                                           # a block that was refreshed makes the one after it stale (a part -> a truss -> an assembly with the truss): look again, upstream first
+        steps = [st for st in (prj.plan_update(ids) if ids else []) if st["action"] == "refresh"]
+        ran = 0
+        for st in steps:
+            if not tab.run_step(st["node"], st["cell"], "refresh"):
+                ran += 1
+        done += ran
+        if not ran:
+            break
     return done
 
 
@@ -156,15 +167,34 @@ def chain_blocks(tab, sheets_node):
     return [prj.nodes[i] for i in sorted(ids, key=lambda i: (up[i], order[i]))]
 
 
+PASS_THROUGH = {"truss": "sketch", "fence": "source", "chain": "source", "assembly": "parts"}      # a block without a tab of its own -> the cell its configurations come from
+
+
+def chain_roles(tab, sheets_node, blocks=None):
+    """{block id: "start" | "middle" | "end"} for the Part and Assembly blocks downstream of a Sheets block.  START: nothing of the chain comes before it (the first Part or Assembly).  MIDDLE: an
+    Assembly with a Part or Assembly before it and an Assembly after it - the names pass straight through it.  END: the rest (the last Assembly)."""
+    prj = tab.project
+    blocks = chain_blocks(tab, sheets_node) if blocks is None else blocks
+    ids = [b.id for b in blocks]
+    roles = {}
+    for b in blocks:
+        before = any(j != b.id and prj.reaches(j, b.id) for j in ids)
+        after = any(j != b.id and prj.nodes[j].kind == "assembly" and prj.reaches(b.id, j) for j in ids)
+        roles[b.id] = "start" if not before else "middle" if (b.kind == "assembly" and after) else "end"
+    return roles
+
+
 def _follows(tab, node, ids, depth=0):
-    """True when the block has, or will have after its table was pulled, the names of the Master: a block of the chain, or a Truss Generator that follows the part of one."""
+    """True when the block has, or will have after its table was pulled, the names of the Master: a block with a tab, or a block that passes them on - a Truss Generator that follows the part
+    of one, a Fencing or Chain Generator whose input does, a middle Assembly that holds parts that do."""
     if node is None or depth > 8:
         return False
     if node.id in ids:
         return True
-    if node.kind == "truss":
-        return any(_follows(tab, tab.project.nodes.get(k.a), ids, depth + 1) for k in tab.project.incoming_all(node.id, "sketch"))
-    return False
+    cell = PASS_THROUGH.get(node.kind)
+    if cell is None:
+        return False
+    return any(_follows(tab, tab.project.nodes.get(k.a), ids, depth + 1) for k in tab.project.incoming_all(node.id, cell))
 
 
 def _comp_source(tab, X, comp):
@@ -265,8 +295,13 @@ def read_chain(tab, sheets_node, take_over=(), ask=None):
         return False, (f"No Part or Assembly block is wired after '{sheets_node.title}': wire its Sheets cell into the Sheets table cell of a Part block first, then read the chain.")
     tab.sync_editors(skip={sheets_node.id})
     reg = _reg(sheets_node)
-    use, notes = [], []
+    roles = chain_roles(tab, sheets_node, blocks)
+    use, notes, middle = [], [], []
     for X in blocks:
+        if roles.get(X.id) == "middle":
+            middle.append(X.title)
+            if X.id not in reg:                                    # the names pass straight through it: no tab (one that has a tab keeps it)
+                continue
         why = _cannot(tab, X)
         if why:
             notes.append(why)
@@ -342,6 +377,12 @@ def read_chain(tab, sheets_node, take_over=(), ask=None):
     if wired:
         parts.append("wired into " + ", ".join(wired))
     text = f"{sheets_node.title}: " + ("; ".join(parts) if parts else "the tabs were already up to date") + ". Update Project sends the tables to the blocks."
+    order = {"start": 0, "middle": 1, "end": 2}
+    if middle:
+        shown = sorted(((roles[b.id], b.title) for b in blocks), key=lambda rt: order[rt[0]])
+        kept = [t for t in middle if any(b.title == t and b.id in reg for b in blocks)]
+        text += (" The chain: " + ", ".join(f"{r} {t}" for r, t in shown) + f".  Only the start and the end have a tab; the names pass straight through {', '.join(middle)}"
+                 + (f" (a tab it already had is kept: {', '.join(kept)})" if kept else "") + ".")
     return True, (text + " " + " ".join(notes)).strip()
 
 

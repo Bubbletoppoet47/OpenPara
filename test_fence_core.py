@@ -371,4 +371,40 @@ ok(b_old is not None and abs(b_old["frame"].o[2]) < 1e-9, "a pick of a base plan
 back = fc.from_json(fc.to_json(old_pj))
 ok(back["panels"][0]["pick"]["plane"] == {"k": "base", "n": "Top"} and "off" not in back["panels"][0]["pick"]["bnd"][0], "and a project with them is written back without any offsets of its own")
 
+# =============================================================================================== the plane's own offset (CFG-16)
+pq = fc.add_panel(pj, {"pattern": "welded", "mesh": "50", "wire": "3"})
+pq["pick"]["bnd"] = [fc.face_pick(b, tf)]
+pq["pick"]["plane"] = {"k": "base", "n": "Top", "off": "40"}
+fq = fc.build_panel(sc, pq)
+ok(abs(fq["frame"].o[2] - 40) < 1e-9 and abs(fq["frame"].n[2] - 1) < 1e-9, f"a base plane moved by 40 along its normal: z = {fq['frame'].o[2]:.1f}")
+ok(abs(fq["mesh"]["stats"]["area"] - 240000) < 1e-3, "the boundary is taken square onto the moved plane: the same 600 x 400 area")
+pq["pick"]["plane"]["off"] = "-25"
+ok(abs(fc.build_panel(sc, pq)["frame"].o[2] + 25) < 1e-9, "a negative offset goes the other way")
+pq["pick"]["plane"]["off"] = "2*10"
+ok(abs(fc.plane_of(sc, pq["pick"]["plane"]).o[2] - 20) < 1e-9, "the offset may be a formula (2*10 = 20)")
+for none in ("", "  ", None, "0"):
+    pq["pick"]["plane"]["off"] = none
+    ok(abs(fc.plane_of(sc, pq["pick"]["plane"]).o[2]) < 1e-9, f"an empty or zero offset ({none!r}) leaves the plane where it is")
+pq["pick"]["plane"] = fc.face_pick(b, tf)
+pq["pick"]["plane"]["off"] = "-5"
+ok(abs(fc.plane_of(sc, pq["pick"]["plane"]).o[2]) < 1e-9, "a face of the input moved by -5 along its outward normal: the top face (z = 5) comes to z = 0")
+pq["pick"]["plane"]["off"] = "abc"
+try:
+    fc.plane_of(sc, pq["pick"]["plane"])
+    ok(False, "text that is not a number is not an offset")
+except fc.FenceError as ex:
+    ok("abc" in str(ex), "text that is not a number is not an offset: " + str(ex))
+asm_r.refs[0]["suppressed"] = False
+scR2 = fc.Scene(asm_r.to_json())
+ok(abs(fc.plane_of(scR2, {"k": "aref", "id": "R1", "off": "10"}).o[2] - 80.0) < 1e-6, "a reference plane of the assembly (z = 70) moved by 10: z = 80 - no assembly in between to hold the offset")
+# the part of that panel keeps the moved plane, and so does the output assembly
+pq["pick"]["plane"] = {"k": "base", "n": "Top", "off": "40"}
+fq = fc.build_panel(sc, pq)
+ok(abs(fc.recipe_of(fq, pq)["frame"]["o"][2] - 40) < 1e-9, "the recipe of the panel's part has the moved plane")
+back2 = fc.from_json(fc.to_json(pj))
+ok(back2["panels"][-1]["pick"]["plane"].get("off") == "40", "the offset is written to the project file and read back")
+pj["panels"] = [q for q in pj["panels"] if q is pq]
+oq, eq = fc.make_output(pj, sc)
+ok(oq is not None and not eq and len(am.Assembly.from_json(json.dumps(oq)).components) == 2, "the output assembly has the plate and the panel on the moved plane")
+
 print("fence core ok")

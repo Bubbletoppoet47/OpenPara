@@ -11,6 +11,7 @@ So the fence can be put in a bigger assembly like any other part, and it moves w
                     {"k": "aref", "id": reference plane id}  a reference plane the input assembly was given
                     {"k": "face"|"edge", "c": component id, "r": ref}  a face / an edge of a component, as asm_model.face_ref / edge_ref (or, for a round face, {"c": [x, y, z], "g": "CYLINDER"})
                     a boundary pick may also carry "off": its own offset (text or number), in place of the panel's, perpendicular to the edge in the plane
+                    the plane pick may carry "off" too: a distance (text or number) the plane is moved along its normal - a base plane, a reference plane or a face
   Scene(text, cfg=None)   the input assembly loaded without a window: the placed bodies, in the assembly's frame, in the configuration cfg ({"id", "name"}; cfg_model.py)
   build_panel       picks -> plane, boundary, region, wires (wiremesh.py)          make_output   the output assembly
 All lengths are mm.
@@ -171,7 +172,7 @@ def remove_panel(p, pid):
 
 # ------------------------------------------------------------------------------------------------------- the input
 def wrap_part(text, name):
-    """A part file's text as an assembly of one component (the part is kept inside it)."""
+    """A part file's text as an assembly of one component (the part is kept inside it); a part with several configurations gives an assembly with a row of each name."""
     import asm_model as am
     try:
         obj = json.loads(text)
@@ -179,7 +180,9 @@ def wrap_part(text, name):
         raise FenceError(f"{name} is not a part file: {ex}")
     a = am.Assembly()
     path = a.embed_part(name, "part", obj)
-    a.add_component(path, name, fixed=True)
+    comp = a.add_component(path, name, fixed=True)
+    import asm_cfg_follow
+    asm_cfg_follow.follow(a.cfg, [comp], lambda c: obj.get("cfg"))           # a part with several configurations: the assembly has a row for each (CFG-16), as one made in its window has
     return a.to_json()
 
 
@@ -341,7 +344,19 @@ def _wire_polylines(wire):
 
 
 def plane_of(scene, spec):
-    """The Frame a plane pick gives: a base plane of the assembly, or a flat face of a component."""
+    """The Frame a plane pick gives: a base plane of the assembly, a reference plane or a flat face of a component - moved along its normal by the pick's own "off"
+    (positive: the way the normal points, the way the view draws it), so a plane that is only there to hold an offset needs no assembly of its own."""
+    fr = _plane_frame(scene, spec)
+    o = own_offset(spec)
+    if o is not None:
+        d = num(o)
+        if abs(d) > 0.0:
+            fr = W.Frame(fr.o + d * fr.n, fr.n, fr.ex)
+    return fr
+
+
+def _plane_frame(scene, spec):
+    """The plane a pick names, before its offset."""
     import asm_model as am
     if spec["k"] == "base":
         return W.Frame(np.zeros(3), am.BASE_N[spec["n"]], am.BASE_X[spec["n"]])
@@ -610,9 +625,23 @@ def wire_solids(res, fr):
     return out
 
 
-def mesh_solid(recipe):
-    """The solid of a panel's part, from the recipe kept in its fencemesh feature: (compound of the wires, the mesh dict, the frame)."""
+def recipe_at(recipe, cfg=None):
+    """The recipe of a panel's part in the configuration `cfg` of the part: a panel made for an input with several configurations keeps its own plane and area for each
+    ("by_cfg": {configuration name: {"frame", "region"}}); one that could not be made in a configuration says why ("why").  A recipe without them is the same in every configuration."""
+    by = recipe.get("by_cfg")
+    if not by or cfg is None:
+        return recipe
+    r = by.get(cfg)
+    if r is None:
+        why = (recipe.get("why") or {}).get(cfg)
+        raise FenceError(f"this panel could not be made in the configuration {cfg}" + (f": {why}" if why else ""))
+    return {**recipe, "frame": r["frame"], "region": r["region"]}
+
+
+def mesh_solid(recipe, cfg=None):
+    """The solid of a panel's part, from the recipe kept in its fencemesh feature (in the configuration cfg of the part): (compound of the wires, the mesh dict, the frame)."""
     from build123d import Compound
+    recipe = recipe_at(recipe, cfg)
     fr = W.Frame(recipe["frame"]["o"], recipe["frame"]["n"], recipe["frame"].get("x"))
     v = numbers(recipe["params"])
     region = [(np.array(o, float), [np.array(h, float) for h in hs]) for o, hs in recipe["region"]]
@@ -637,12 +666,29 @@ def recipe_of(built, panel, density=7850.0):
             "params": {k: ("" if v is None else str(v)) for k, v in numbers(panel["params"]).items()}, "density": density}
 
 
-def panel_part(built, panel, density=7850.0):
-    """The part file (JSON object) of a panel: one fencemesh feature."""
+def panel_part(built, panel, density=7850.0, configs=None, active=None):
+    """The part file (JSON object) of a panel: one fencemesh feature.  configs: for an input with several configurations, {configuration name: the built panel (build_panel), or the
+    reason (text) it could not be made there}, in the order of the input's table - the part then has a configuration of each name (the one called `active` is on), and its feature
+    makes the panel of the configuration the part is in.  `built` is the one the recipe's own plane and area are of (the configuration the person worked in)."""
     import pm_model as pm
     doc = pm.Document()
     doc.material = {**doc.material, "density": density}
-    f = pm.new_feature(KIND, recipe=recipe_of(built, panel, density))
+    recipe = recipe_of(built, panel, density)
+    if configs and len(configs) > 1:
+        by, why = {}, {}
+        for name, b in configs.items():
+            if isinstance(b, str):
+                why[name] = b
+            elif b is not None:
+                r = recipe_of(b, panel, density)
+                by[name] = {"frame": r["frame"], "region": r["region"]}
+        recipe["by_cfg"], recipe["why"] = by, why
+        names = list(configs)
+        doc.cfg_rename(doc.cfg["active"], names[0])
+        for n in names[1:]:
+            doc.cfg_add(n, copy_of=names[0])
+        doc.cfg_apply(active if active in names else names[0])
+    f = pm.new_feature(KIND, recipe=recipe)
     f["name"], f["id"] = panel["name"].replace(" ", "-"), "F1"
     doc.features.append(f)
     doc.counter[KIND] = 1
@@ -650,36 +696,98 @@ def panel_part(built, panel, density=7850.0):
 
 
 # ------------------------------------------------------------------------------------------------------- the output
+def input_configs(project):
+    """([configuration names of the input in the order of its table], the base assembly)."""
+    import asm_model as am
+    import cfg_model
+    base = am.Assembly.from_json(project["source"]["asm"])
+    return [n for _i, n in cfg_model.configs(base)[0]] or ["Default"], base
+
+
+def build_each(project, scene=None):
+    """Every panel of the project made in every configuration of the input (same picks: a face or an edge is found again by its names in each one):
+    (the configuration names in the order of the input's table, the name of the one the project is on, {panel name: {configuration name: the built panel (build_panel),
+    None while a pick is still missing, or the reason (text) it could not be made}}).  An input with one configuration is made once, as before."""
+    import cfg_model
+    src = project["source"]
+    names, base = input_configs(project)
+    scene = scene or Scene(src["asm"], src.get("config"))
+    shown = scene.shown if scene.shown in names else names[0]
+    res = {q["name"]: {} for q in project["panels"]}
+    for name in (names if len(names) > 1 else [shown]):
+        try:
+            sc = scene if name == shown else Scene(src["asm"], cfg_model.spec_of(base, name))
+        except FenceError as ex:
+            for q in project["panels"]:
+                res[q["name"]][name] = str(ex)
+            continue
+        for q in project["panels"]:
+            try:
+                b = build_panel(sc, q)
+                if b is not None and b["mesh"]["stats"]["pieces"] > MAX_SOLIDS:
+                    raise FenceError(f"this panel has {b['mesh']['stats']['pieces']:,} wires: as solids the most is {MAX_SOLIDS:,} - use a larger mesh size or make the panel in parts")
+                res[q["name"]][name] = b
+            except FenceError as ex:
+                res[q["name"]][name] = str(ex)
+    return names, shown, res
+
+
 def make_output(project, scene=None):
-    """The output assembly (a JSON-able dict) and {panel name: why it is not in it}.  The input as it is (unless the project asks for the fence only) plus one component for each
-    panel that is ready.  Returns (None, errors) when there is nothing to give."""
+    """The output assembly (a JSON-able dict) and {panel name: why it is not in it} (a panel that could not be made in some configurations only is in it and, for each such
+    configuration, "<panel> (<configuration>)": why).  The input as it is (unless the project asks for the fence only) plus one component for each panel that is ready.
+    For an input with several configurations each panel is a part with a configuration of the same name for each, made on the input in that configuration, and the output's table
+    picks it: choosing a configuration of the output puts the input and the panels in it.  Returns (None, errors) when there is nothing to give."""
+    import asm_cfg_follow
     import asm_model as am
     src = project.get("source")
     if not src or not src.get("asm"):
         return None, {"input": "no input assembly yet"}
-    scene = scene or Scene(src["asm"], src.get("config"))
+    names, shown, res = build_each(project, scene)
+    several = len(names) > 1
     errors = {}
-    asm = am.Assembly() if project["output"].get("fence_only") else am.Assembly.from_json(src["asm"])
-    if not project["output"].get("fence_only"):
+    fence_only = bool(project["output"].get("fence_only"))
+    asm = am.Assembly() if fence_only else am.Assembly.from_json(src["asm"])
+    if not fence_only:
         import cfg_model
         name = cfg_model.resolve(asm, src.get("config"))                     # the input in the configuration the panels were made on
         if name and name != asm.cfg["active"]:
             asm.cfg_apply(name)
+    elif several:                                                            # the panels alone still have one row for each configuration of the input
+        asm.cfg_rename(asm.cfg["active"], names[0])
+        for n in names[1:]:
+            asm.cfg_add(n)
+        asm.cfg_apply(shown)
     n = 0
     for panel in project["panels"]:
+        per = res[panel["name"]]
+        built = [b for b in per.values() if isinstance(b, dict)]
+        if not built:
+            why = [b for b in per.values() if isinstance(b, str)]
+            errors[panel["name"]] = (why[0] if why else None) or "its plane or its boundary has not been picked"
+            continue
+        main = per.get(shown) if isinstance(per.get(shown), dict) else built[0]
         try:
-            built = build_panel(scene, panel)
-            if built is None:
-                errors[panel["name"]] = "its plane or its boundary has not been picked"
-                continue
-            if built["mesh"]["stats"]["pieces"] > MAX_SOLIDS:
-                raise FenceError(f"this panel has {built['mesh']['stats']['pieces']:,} wires: as solids the most is {MAX_SOLIDS:,} - use a larger mesh size or make the panel in parts")
-            path = asm.embed_part(panel["name"], "part", panel_part(built, panel))
-            asm.add_component(path, panel["name"], fixed=True)
-            n += 1
+            part = panel_part(main, panel, configs=({k: v for k, v in per.items() if v is not None} if several else None), active=shown)
         except FenceError as ex:
             errors[panel["name"]] = str(ex)
-    if not n and project["output"].get("fence_only"):
+            continue
+        path = asm.embed_part(panel["name"], "part", part)
+        comp = asm.add_component(path, panel["name"], fixed=True)
+        n += 1
+        if not several:
+            continue
+        asm_cfg_follow.follow(asm.cfg, [comp], lambda c, pc=part["cfg"]: pc, fresh=[comp["id"]])          # a column that picks the panel's configuration, the same name in each row
+        missing = {k: v for k, v in per.items() if isinstance(v, str)}
+        if missing:                                                          # not made in a configuration: it is suppressed there, and says why
+            key = f"x:{comp['id']}"
+            asm.cfg["cols"].append(key)
+            for row in asm.cfg["names"]:
+                asm.cfg["cells"].setdefault(row, {})[key] = row in missing
+            for k, why in missing.items():
+                errors[f"{panel['name']} ({k})"] = why
+            if shown in missing:
+                comp["suppressed"] = True
+    if not n and fence_only:
         return None, errors
     return json.loads(asm.to_json()), errors
 

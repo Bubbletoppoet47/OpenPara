@@ -364,6 +364,18 @@ ok(pn["pick"]["plane"] == {"k": "base", "n": "Front"} and pn["id"] in t.errors, 
 pn["pick"]["plane"] = fc.face_pick(t.scene.bodies[0], max(t.scene.bodies[0].solid.faces(), key=lambda f: f.center().Z))
 t.changed(structural=True)
 ok(pn["id"] not in t.errors, "and the top face again")
+# ---- the plane's own offset (CFG-16): a field on the Plane step, kept in the pick
+go(t, "plane")
+ok("plane_off" in fields(t) and fields(t)["plane_off"] == "", "the Plane step has an Offset field, empty to start with")
+edit(t, "plane_off", "12")
+ok(pn["pick"]["plane"].get("off") == "12" and pn["id"] not in t.errors and abs(t.built[pn["id"]]["frame"].o[2] - 17.0) < 1e-6, f"an offset of 12 moves the top face (z = 5) to z = 17: {pn['pick']['plane'].get('off')}")
+ok("12 mm off" in t.slot_widgets[0].text, f"and the Plane box says the plane is moved: '{t.slot_widgets[0].text}'")
+edit(t, "plane_off", "")
+ok("off" not in pn["pick"]["plane"] and abs(t.built[pn["id"]]["frame"].o[2] - 5.0) < 1e-6, "emptying the field takes the offset away")
+edit(t, "plane_off", "abc")
+ok(pn["id"] in t.errors, "text that is not a number is an error on the panel, not a crash")
+edit(t, "plane_off", "")
+ok(pn["id"] not in t.errors, "and it clears")
 p2 = t.add_panel()
 ok(t.sel == p2["id"] and t.slot == "plane" and t.step == "plane" and t.lst.count() == 2 and fc.waiting(p2), "a second panel waits for its picks on the Plane step")
 click(t, (0, 0, 5))
@@ -496,5 +508,67 @@ f_ = fields(t5)
 ok(abs(float(f_["mesh_w"]) - 40 * 2 ** 0.5) < 0.01, f"with the opening fields showing what the mesh size stood for: {f_}")
 t5.close()
 
+
+# ======================================================================================================================================== an input with several configurations (CFG-16)
+import cfg_model
+import sk_tools as sk
+
+
+def block_part_cfg():
+    d = pm.Document()
+    d.params = {"L": "20"}
+    s_ = d.add(pm.new_feature("sketch", plane={"base": "Top"}))
+    d.rebuild()
+    m_ = d.models[s_["id"]]
+    sk.add_rect_corner(m_, (0, 0), (20, 20))
+    sk.solve_model(m_)
+    d.store_sketch(s_["id"])
+    d.add(pm.new_feature("extrude", sketch=s_["id"], depth="L"))
+    d.rebuild()
+    d.cfg_add_col("g:L")
+    for n_, v_ in (("Short", 10), ("Long", 40)):
+        d.cfg_add(n_)
+        d.cfg_set_cell(n_, "g:L", str(v_))
+    d.cfg_apply("Default")
+    d.rebuild()
+    return json.loads(d.to_json())
+
+
+A6 = am.Assembly()
+path6 = A6.embed_part("Block", "part", block_part_cfg())
+cA6 = A6.add_component(path6, "Block A", pos=(0, 0, 0), fixed=True)
+cB6 = A6.add_component(path6, "Block B", pos=(100, 0, 0), fixed=True)
+for c_ in (cA6, cB6):
+    A6.cfg_add_col(f"c:{c_['id']}")
+A6.cfg_add_col(f"x:{cB6['id']}")
+for n_, pc_ in (("Tiny", "Short"), ("Huge", "Long")):
+    A6.cfg_add(n_)
+    for c_ in (cA6, cB6):
+        A6.cfg_set_cell(n_, f"c:{c_['id']}", pc_)
+for n_ in A6.cfg["names"]:
+    A6.cfg_set_cell(n_, f"x:{cB6['id']}", n_ == "Tiny")
+A6.cfg_apply("Default")
+t6 = ft.FenceTab()
+show(t6)
+t6.set_source_text(A6.to_json(), "frame", "assembly")
+t6.after_input()
+q6 = t6.panel()
+bA, bB = t6.scene.body(cA6["id"]), t6.scene.body(cB6["id"])
+topA, topB = (max(b_.solid.faces(), key=lambda f: f.center().Z) for b_ in (bA, bB))
+q6["pick"]["plane"], q6["pick"]["bnd"] = fc.face_pick(bA, topA), [fc.edge_pick(bA, e_) for e_ in topA.edges()]
+q6b = t6.add_panel()
+q6b["pick"]["plane"], q6b["pick"]["bnd"] = fc.face_pick(bB, topB), [fc.edge_pick(bB, e_) for e_ in topB.edges()]
+t6.rebuild(q6)
+t6.changed(structural=True)
+go(t6, "output")
+tx = texts(t6)
+ok("The input has 3 configurations" in tx and "2 of 2 panels laid" in tx, f"the Output step says the input has three configurations: {tx[:120]}")
+ok("Panel 1: in all 3" in tx, "a panel that could be made in each says so")
+ok("Panel 2: not in Tiny" in tx and "no longer in the assembly" in tx, "a panel that could not be made in Tiny says where and why")
+out6, errs6 = t6.output_assembly()
+ok(out6 is not None and list(errs6) == ["Panel 2 (Tiny)"], f"the output assembly is made with the same report: {errs6}")
+go(t, "output")
+ok("configurations" not in texts(t), "an input with one configuration shows no such list")
+t6.close()
 ok(not getattr(t, "last_view_error", None) and not getattr(t3, "last_view_error", None), "the view drew everything: " + str(getattr(t, "last_view_error", "")))
 print("fence tab ok")

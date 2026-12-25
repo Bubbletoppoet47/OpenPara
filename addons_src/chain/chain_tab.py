@@ -499,6 +499,17 @@ class ChainTab(QWidget):
         self.chk_only = QCheckBox("The chain alone (leave the input out)")
         self.chk_only.toggled.connect(self.only_toggled)
         f.addRow(self.chk_only)
+        self.cmb_ref = QComboBox()
+        self.cmb_ref.setToolTip("Nothing: the links are components of the output, where they were solved.\n"
+                                "A part of the input: the links are ONE rigid piece locked to that part (one Lock mate), so when a configuration of the input moves the part, "
+                                "the chain moves with it - it is not solved again.")
+        self.cmb_ref.activated.connect(self.ref_picked)
+        f.addRow("Locked to", self.cmb_ref)
+        note = QLabel("Pick the part the chain hangs from (a post, a bar): in each configuration of the input the chain keeps its place relative to that part.  "
+                      "Where the part is switched off, so is the chain.")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color:{K.MUTED};")
+        f.addRow(note)
         self.btn_save_asm = self.button("Save assembly...", lambda: self.save_assembly(), "Write the output - the input and the locked links - as an assembly file, with its parts inside it")
         row = QHBoxLayout()
         row.addWidget(self.btn_save_asm)
@@ -938,6 +949,30 @@ class ChainTab(QWidget):
     def fill_output(self):
         self.chk_only.setChecked(bool(self.p["output"].get("chain_only")))
         self.chk_only.setEnabled(bool(self.p.get("source")))
+        cur = cc.reference_of(self.p)
+        self.cmb_ref.blockSignals(True)
+        self.cmb_ref.clear()
+        self.cmb_ref.addItem("Nothing - where it was solved", None)
+        ids = []
+        if self.scene is not None:
+            for b in self.scene.bodies:
+                self.cmb_ref.addItem(b.name, b.id)
+                ids.append(b.id)
+        if cur and cur not in ids:
+            self.cmb_ref.addItem(f"{(self.p.get('ref') or {}).get('name', cur)} (no longer in the input)", cur)
+        self.cmb_ref.setCurrentIndex(max(self.cmb_ref.findData(cur), 0))
+        self.cmb_ref.setEnabled(bool(self.p.get("source")) and not self.p["output"].get("chain_only"))
+        self.cmb_ref.blockSignals(False)
+
+    def ref_picked(self, _i=0):
+        if self.busy:
+            return
+        cid = self.cmb_ref.currentData()
+        if cid == cc.reference_of(self.p):
+            return
+        self.p["ref"] = {"c": cid, "name": self.cmb_ref.currentText()} if cid else None
+        self.touch()
+        self.say(f"The output locks the chain to {self.cmb_ref.currentText()}." if cid else "The output places the links where they were solved.")
 
     def refresh_input(self):
         src = self.p.get("source")
@@ -2038,6 +2073,7 @@ class ChainTab(QWidget):
             return
         self.p["output"]["chain_only"] = bool(on)
         self.touch()
+        self.fill_output()
         self.update_readouts()
 
     def output_assembly(self):
