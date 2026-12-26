@@ -124,13 +124,11 @@ pn = fc.add_panel(pj, {"src": "centre", "pattern": "welded", "mesh": "20", "wire
 pn["pick"]["plane"] = {"k": "base", "n": "Front"}
 pn["pick"]["bnd"] = [fc.face_pick(long_sc.body(C[n]["id"]), wall_of(long_sc.body(C[n]["id"]), 10.0)) for n in ("Post A", "Post B", "Rail low", "Rail high")]
 
-# the way it was: the picks of the first size do not find their faces in the second
-failed = None
-try:
-    fc.build_panel(short_sc, pn)
-except fc.FenceError as e:
-    failed = str(e)
-ok(failed is not None and "no longer exists" in failed, f"without the roles the picks are not found in the other size: {failed}")
+# the way it was (FNC-10): the picks of the first size did not find their faces in the second ("no longer exists (F1/face/2)").  Since MATE-1 naming.resolve itself looks the same names up under the
+# feature the member has in the size (naming.own_feature_names, tested in test_mate_sizes.py), so a pick of faces that keep their order from size to size is found even without its role: the panel
+# is the right one.  The role is what finds the pick when no name does, or when a name finds another kind of face: the checks below ("the role finds the face when no name does").
+nofix = fc.build_panel(short_sc, pn)
+ok(nofix is not None and abs(nofix["mesh"]["stats"]["area"] - LEN["Short"] * H) < 0.01 * LEN["Short"] * H, f"without the roles the picks are found in the other size by naming's own-feature lookup: the panel is {nofix['mesh']['stats']['area']:.0f} mm2")
 
 # =============================================================================================== tube picks: a panel in every size
 names, shown, res = fc.build_each(pj, long_sc)

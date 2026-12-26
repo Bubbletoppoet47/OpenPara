@@ -51,13 +51,14 @@ TOL_FACE, TOL_EDGE, TOL_POINT = 2.0, 2.0, 1.0            # mm: tier 2 takes the 
 class Names:
     """The names of the faces of one shape: {Face: (name, ...)}, the first name of a face is its primary one.  Attached to the shape (attach) and carried through
     every operation of the part (see after_op)."""
-    __slots__ = ("m", "_inv", "_ix", "_cf")
+    __slots__ = ("m", "_inv", "_ix", "_cf", "_fid")
 
     def __init__(self, m=None):
         self.m = m if m is not None else {}
         self._inv = None
         self._ix = {}
         self._cf = None
+        self._fid = None
 
     def __deepcopy__(self, memo):                        # a deep copy of a shape has new faces: the names of the old ones mean nothing there
         return Names()
@@ -87,6 +88,7 @@ class Names:
         self._inv = None
         self._ix = {}
         self._cf = None
+        self._fid = None
 
 
 def attach(shape, names):
@@ -763,9 +765,104 @@ def _lost_reason(names, noun):
     return f"the {noun} it refers to no longer exists" + (f" ({_describe(n)})" if n else "")
 
 
+# A member that keeps one stored shape for each size of its configurations (the Truss Generator: an imported feature F1 for one size, F2 for the next; only the one of the size it is in is on)
+# names its faces F1/face/3 in one size and F2/face/3 in the other: the same face, under the id of the feature that made it ("order" naming: the faces of a body brought in are numbered in the
+# stored order, see NAMING in pm_model.py).  A reference made in one size is then looked for under the feature the member has now.  It is only that, and only for that kind of member:
+#   the name is of the stored-body form F<n>/face/<i> (inside a sub-assembly the member's own prefix C2/ comes first), and
+#   every name the member has in this shape is of that form and of ONE feature (a member with a sketch feature, a fillet, a second stored shape ... keeps the names it has: its feature
+#   ids are its own and a feature that is gone is gone, as any part has it).
+# What is found that way must also be the same kind of thing (see _disagrees).
+SAME_AXIS = 0.999                                          # |cos| of the angle between two axes that are the same axis (a thing found under the member's own feature id must lie along the one it had)
+_LEADING_STORED = re.compile(r"(?<![^+])((?:C\d+/)*)(F\d+)(?=/face/\d)")           # the start of a name, or of one of the names an edge or a point is made of (A+B), of a stored body's face
+_FEATURE_OF = re.compile(r"^((?:C\d+/)*)(F\d+)/(face/\d)?")
+
+
+def feature_ids(nm):
+    """{member prefix: the feature id of its stored shape} of one shape, for each member whose names are all of the stored-body form and of one feature: "" for a part, "C2/" for
+    member C2 of a sub-assembly ..."""
+    if nm._fid is None:
+        ids, other = {}, set()
+        for n in nm.inverse():
+            mt = _FEATURE_OF.match(n)
+            if mt is None:
+                continue
+            ids.setdefault(mt.group(1), set()).add(mt.group(2))
+            if mt.group(3) is None:
+                other.add(mt.group(1))
+        nm._fid = {pre: next(iter(f)) for pre, f in ids.items() if len(f) == 1 and pre not in other}
+    return nm._fid
+
+
+def own_feature_names(names, shape):
+    """`names` (of a face, an edge or a point, made in another size of its member) with the feature id the member has in `shape` as it is now; None when there is nothing to turn
+    (every name is already of the feature that is there, or the member is not one stored shape)."""
+    nm = names_of(shape)
+    if nm is None or not len(nm) or not names:
+        return None
+    own = feature_ids(nm)
+
+    def turn(mt):
+        fid = own.get(mt.group(1))
+        return mt.group(0) if fid is None or fid == mt.group(2) else mt.group(1) + fid
+
+    new = [_LEADING_STORED.sub(turn, n) for n in names]
+    return None if new == list(names) else new
+
+
+def _disagrees(ref, el, kind):
+    """Why `el`, found under the member's own feature id, is not what `ref` pointed at ("" when it is the same kind of thing).  Where it lies is not asked (the member may have moved
+    with the size): its kind, the way it faces or runs, and for a round edge its size."""
+    g = ref.get("g")
+    if g and el.geom_type.name != g:
+        return f"it is a {el.geom_type.name.lower()} there, not a {g.lower()}"
+    try:
+        if kind == "face":
+            n0 = ref.get("n")
+            if n0 is not None and float(_v(el.normal_at()) @ _unit(np.asarray(n0, float))) < 0.98:
+                return "it faces another way there"
+            d0 = ref.get("dir")
+            if g == "CYLINDER" and d0 is not None:
+                d1 = _face_dir(el)
+                if d1 is None or abs(float(np.dot(_unit(np.asarray(d0, float)), _unit(np.asarray(d1, float))))) < SAME_AXIS:
+                    return "its axis runs another way there"
+        elif kind == "edge":
+            if g == "LINE" and ref.get("d") is not None:
+                if abs(float(_unit(_v(el.tangent_at(0.5))) @ _unit(np.asarray(ref["d"], float)))) < 0.99:
+                    return "it runs another way there"
+            if g == "CIRCLE":
+                d0, d1 = ref.get("dir"), _edge_dir(el)
+                if d0 is not None and d1 is not None and abs(float(np.dot(_unit(np.asarray(d0, float)), _unit(np.asarray(d1, float))))) < SAME_AXIS:
+                    return "it lies in another plane there"
+                l0 = ref.get("l")
+                if l0 and abs(float(el.length) - float(l0)) > 0.02 * float(l0):
+                    return "it is of another size there"
+    except Exception:                                    # noqa: BLE001  (what cannot be measured is not a reason to refuse it)
+        return ""
+    return ""
+
+
+def _by_own_feature(ref, shape, nm, names, kind, noun, inv, amb):
+    """The thing `ref` points at, looked for under the feature ids the shape has now.  -> (Resolution or None, why-not text): None when the names have nothing to turn or the turned
+    names find nothing; a "found" Resolution (how "alias"); or (None, the reason) when something was found that is not the same kind of thing."""
+    turned = own_feature_names(names, shape)
+    if turned is None:
+        return None, ""
+    el, _how, _cands = _by_name(turned, inv, amb, noun)
+    if el is None:
+        return None, ""
+    if kind == "face":
+        el = _canon_face(shape, nm, el)
+    why = _disagrees(ref, el, kind)
+    if why:
+        return None, f"the {noun} it refers to ({_describe(names[0])}) is not the same in this size of its part: {why}"
+    return Resolution("found", el, "alias"), ""
+
+
 def _describe(name):
     """A name in words, for a message: F3/side/ln7 -> 'the side made by line 7 of F3'."""
     try:
+        if "+" in name:                                  # an edge or a point: the faces it joins, each said in words
+            return " and ".join(_describe(x) for x in name.split("+"))
         parts = name.split("/")
         inside = []
         while len(parts) > 1 and re.fullmatch(r"C\d+", parts[0]):          # a face of a part inside a sub-assembly: <component>/<its name there>
@@ -794,7 +891,7 @@ def resolve(ref, shape, kind=None):
     nm = names_of(shape)
     names = list(ref.get("name") or [])
     noun = {"face": "face", "edge": "edge", "vertex": "point"}[kind]
-    amb_cands = []
+    amb_cands, not_same = [], ""
     if names and nm is not None and len(nm):
         if kind == "face":
             inv, amb = nm.inverse(), set()
@@ -806,10 +903,14 @@ def resolve(ref, shape, kind=None):
             if kind == "face":
                 el = _canon_face(shape, nm, el)
             return Resolution("found", el, how)
+        if not amb_cands:                                # tier 1b: the same names under the feature the member has in this size
+            hit, not_same = _by_own_feature(ref, shape, nm, names, kind, noun, inv, amb)
+            if hit is not None:
+                return hit
     # tier 2: the shape
     r = _shape_tier(ref, shape, kind, noun, amb_cands, strict=bool(names) and not amb_cands)
     if r.status == "lost" and names:
-        r.reason = _lost_reason(names, noun)
+        r.reason = not_same or _lost_reason(names, noun)
     return r
 
 

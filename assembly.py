@@ -429,6 +429,10 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
     def config_changed(self):
         self.doc_memo.clear()
         self.asm._cache.clear()
+        try:
+            self.follow_report = self.asm.follow_refs(True)         # every mate looks its faces up in the parts of the configuration that is on now, and learns the names they have there
+        except Exception:                                           # noqa: BLE001
+            self.follow_report = None
         self.solve_all()
         self.update_all()
         self.show_comp_props()
@@ -779,6 +783,36 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         except am.MateError as ex:
             self.say("Mate problem: " + str(ex))
         self.refresh_derived()
+        self.note_lost_refs()
+
+    def note_lost_refs(self):
+        """Which mates cannot find the face, edge or point they point at in the parts as they are now (a component whose configuration has another shape): said once in the status line,
+        listed in the stoplight, and kept in self.mate_lost.  Nothing is changed here."""
+        try:
+            rep = self.asm.follow_refs(False) if self.asm.mates else None
+        except Exception:                                           # noqa: BLE001
+            rep = None
+        a = self.asm
+        out, seen = [], set()
+        for p in (rep or {}).get("problems", []):
+            if not p["mate"] or p["suppressed"]:
+                continue
+            key = (p["label"], p["comp"])
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                cfg = a.cfg_read("c:" + p["comp"])
+            except Exception:                                       # noqa: BLE001
+                cfg = None
+            where = p["comp_name"] + (f" in {cfg}" if cfg else "")
+            out.append(f"{p['label']} cannot find its {p['kind'] or 'face'} in {where}: {p['why']}")
+        self.mate_lost = out
+        text = "  |  ".join(out)
+        if text != getattr(self, "_lost_say", ""):                  # say it once, not at every solve
+            self._lost_say = text
+            if text:
+                self.say("A mate is not holding - " + text + ".  Pick it again in the Mates list.")
 
     def update_all(self, fit=False):
         self.rec_ver += 1
@@ -795,6 +829,8 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
             return "off", "Nothing to update yet: no component"
         if getattr(self, "block_problems", None):
             return "failed", "Not all of it is drawn: " + "  |  ".join(self.block_problems[:2]) + ".  Press to rebuild."
+        if getattr(self, "mate_lost", None):
+            return "failed", "A mate is not holding: " + "  |  ".join(self.mate_lost[:2]) + (f"  (and {len(self.mate_lost) - 2} more)" if len(self.mate_lost) > 2 else "")
         if getattr(self, "block_stale", None):
             return "stale", "A linked part changed: press to bring the new version in"
         return "ok", "Up to date"

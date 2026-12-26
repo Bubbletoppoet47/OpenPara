@@ -393,19 +393,11 @@ def role_find_edge(body, role):
 
 def _own_feature_names(ref, solid):
     """The ref with its names turned to the feature the member has in this size: a member kept one stored shape for each size (feature F1 for one, F2 for the next) and
-    only the one of the size it is in is on, so the names of a pick made in another size are the same names under this feature's id.  None when there is nothing to turn."""
-    import re
+    only the one of the size it is in is on, so the names of a pick made in another size are the same names under this feature's id (naming.own_feature_names, the one door
+    for it).  None when there is nothing to turn."""
     import naming as nmg
-    nm = nmg.names_of(solid)
-    names = ref.get("name")
-    if nm is None or not len(nm) or not names:
-        return None
-    fids = {n.split("/")[0] for n in nm.inverse()}
-    if len(fids) != 1:
-        return None
-    (fid,) = fids
-    new = [re.sub(r"(?<![\w])F\d+(?=/)", fid, n) for n in names]
-    return None if new == list(names) else dict(ref, name=new)
+    new = nmg.own_feature_names(ref.get("name"), solid)
+    return None if new is None else dict(ref, name=new)
 
 
 def pick_face(body, spec, role=None):

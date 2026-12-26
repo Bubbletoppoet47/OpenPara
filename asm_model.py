@@ -780,10 +780,11 @@ class Assembly:
     def follow_refs(self, reanchor=True):
         """Look every face, edge and point that a mate (or an assembly reference plane / axis) points at up again in the parts as they are now, and bring each reference up to date
         (where it is now, the names it has gained; its first name and the direction it was made with stay).  Call after parts were rebuilt.
-        -> {"mates": mates that point at geometry, "followed": of those, all found, "lost": [(mate label, why)], "ambiguous": [(mate label, why)], "changed": references brought up to date}"""
-        out = {"mates": 0, "followed": 0, "lost": [], "ambiguous": [], "changed": 0}
-        items = [(self.mate_label(m), m["refs"], True) for m in self.mates] + [(r.get("name") or r.get("id"), r["refs"], False) for r in self.refs]
-        for label, refs, is_mate in items:
+        -> {"mates": mates that point at geometry, "followed": of those, all found, "lost": [(mate label, why)], "ambiguous": [(mate label, why)], "changed": references brought up to date,
+        "problems": [one dict for each reference that is not found: label, mate (False for a reference plane or axis), comp (id), comp_name, kind, status, why, suppressed]}"""
+        out = {"mates": 0, "followed": 0, "lost": [], "ambiguous": [], "changed": 0, "problems": []}
+        items = [(self.mate_label(m), m["refs"], True, m) for m in self.mates] + [(r.get("name") or r.get("id"), r["refs"], False, r) for r in self.refs]
+        for label, refs, is_mate, owner in items:
             seen, bad = False, False
             for ref in refs:
                 if ref.get("c") == "@" or ref.get("k") not in ("vertex", "face", "edge"):
@@ -802,6 +803,8 @@ class Assembly:
                 else:
                     bad = True
                     out["lost" if res.status == "lost" else "ambiguous"].append((str(label), f"{c['name']}: {res.reason}"))
+                    out["problems"].append({"label": str(label), "mate": is_mate, "comp": c["id"], "comp_name": c["name"], "kind": ref.get("k"), "status": res.status,
+                                            "why": res.reason, "suppressed": bool(owner.get("suppressed"))})
             if is_mate and seen:
                 out["mates"] += 1
                 out["followed"] += 0 if bad else 1
