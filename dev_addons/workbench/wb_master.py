@@ -2,12 +2,17 @@
 Sheets block's context menu, the Part / Assembly "Sheets table" cell (wb_partsheet.pull) and the tests call it.
 
     A Sheets block at the head of a chain holds a sheet called "Master": a table of names (Name | Sent as).  "Read the chain" walks the wires downstream of the block, finds the Part and
-    Assembly blocks there, and gives the START (the first Part or Assembly: nothing before it) and the END (the last Assembly: no Assembly after it) a TAB of its own, named after the block, that
-    holds the block's table section (sh_partlink.py: the part table of a Part, the assembly table of an Assembly: the same tables as before, CFG-7 and CFG-10), with one row for every name of
-    the Master.  The Assemblies between them (any number) are the MIDDLE: they have no tab, the names pass straight through them - an assembly follows the configurations of the parts it holds
-    (asm_cfg_follow.py), and so do the Truss, Fencing and Chain Generators in between.  A middle assembly that already has a tab (a project read before CFG-16) keeps it and goes on getting the
-    names.  The block's Sheets table cell is wired to the Sheets block, so the blocks keep taking their tables the way they always did.  Everything that is a value is typed in the block's
-    own tab; the Master holds no values.
+    Assembly blocks there, and gives every Part that starts a chain and EVERY Assembly (the middle ones and the final ones, CFG-18) a TAB of its own, named after the block, that holds the
+    block's table section (sh_partlink.py: the part table of a Part, the assembly table of an Assembly: the same tables as before, CFG-7 and CFG-10), with one row for every name of the Master.
+    An assembly's tab has the columns in three groups: the part configuration each component uses (c:), a component suppressed (x:) and a mate suppressed (m:, only the ones that were added).  The Truss,
+    Fencing and Chain Generators in between have no table: the names pass straight through them (an assembly follows the configurations of the parts it holds, asm_cfg_follow.py).  The
+    block's Sheets table cell is wired to the Sheets block, so the blocks keep taking their tables the way they always did.  Everything that is a value is typed in the block's own tab; the
+    Master holds no values, and next to the names it holds the NETWORK: a table, written by Read the chain, of the blocks the Master owns (what each is: start part, middle assembly, final
+    assembly) and what each feeds.
+
+    ONE MASTER PER NETWORK (CFG-18).  A network is every Part, Assembly, Truss, Fencing and Chain block that is wired to another (in either direction).  A block takes its names from the one Master
+    that has it in its chain, so a Master that would take a block of a network another Master has refuses (Read the chain changes nothing and says which Master), a wire that would join two
+    networks that have a Master each is refused (wb_project.why_not_link), and a project that has two Masters in one network says so in Update Project and in the light.
 
     A name typed in the Master (or added by Add configuration name) is SENT: the next time a block pulls its table every tab gets a row of that name (a copy of the row above it, and in an
     assembly's tab the part configuration of each component is the one of the same name when the part has it or is going to have it), a renamed name is renamed in every tab, and the column
@@ -17,7 +22,9 @@ Sheets block's context menu, the Part / Assembly "Sheets table" cell (wb_partshe
 
     chain_blocks(tab, sheets)            the Part and Assembly blocks downstream of a Sheets block, upstream first
     chain_roles(tab, sheets)             {block id: "start" | "middle" | "end"} of those blocks: a middle block is an Assembly with a Part or Assembly before it and an Assembly after it
-    read_chain(tab, sheets, take_over, ask)   the Master, a tab for every block, the wires and the chosen sections -> (ok, text)
+    network_of(prj, ids)                 the ids of the blocks wired together with `ids`
+    one_owner_problems(prj)              [what is wrong] where a network has two Masters
+    read_chain(tab, sheets, take_over, ask)   the Master, the Network table, a tab for every block, the wires and the chosen sections -> (ok, text)
     sync(tab, sheets)                    the names of the Master reach the tabs (rows added, rows renamed, tab titles follow block titles) -> how many changes
     add_name(tab, sheets, name)          a name is added to the Master and sent -> (ok, text)
     driven_by(tab, node)                 True when the block takes its table from a Sheets block that has it in its Master
@@ -184,6 +191,142 @@ def chain_roles(tab, sheets_node, blocks=None):
     return roles
 
 
+# ---------------------------------------------------------------------------------------------------------------------------- one Master per network (CFG-18)
+NET_KINDS = KINDS + ("truss", "fence", "chain")                    # the blocks that make a network: what a Master's names pass through
+
+
+def network_of(prj, ids):
+    """The ids of the blocks that are wired together with any of `ids` (through Part, Assembly, Truss, Fencing and Chain blocks, in either direction): one network."""
+    adj = {}
+    for k in prj.links:
+        a, b = prj.nodes.get(k.a), prj.nodes.get(k.b)
+        if a is not None and b is not None and a.kind in NET_KINDS and b.kind in NET_KINDS:
+            adj.setdefault(k.a, set()).add(k.b)
+            adj.setdefault(k.b, set()).add(k.a)
+    seen, todo = set(), [i for i in ids if i in prj.nodes]
+    while todo:
+        x = todo.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        todo.extend(adj.get(x, ()))
+    return seen
+
+
+def claims(prj, sheets_node):
+    """The ids of the blocks a Sheets block has in its Master and is still wired into (a block whose wire was taken away is not its any more)."""
+    reg = (sheets_node.data.get("master") or {}).get("blocks") or {}
+    return [bid for bid in reg if bid in prj.nodes and any(k.a == sheets_node.id for k in prj.incoming_all(bid, "table"))]
+
+
+def other_masters(prj, ids, me=None):
+    """{Sheets block id: (the Sheets block, [titles of its blocks in the network of `ids`])} of the Masters other than `me` that have a block in that network."""
+    net = network_of(prj, ids)
+    out = {}
+    for s in prj.nodes.values():
+        if s.kind != "sheets" or s.id == me:
+            continue
+        mine = [prj.nodes[b].title for b in claims(prj, s) if b in net]
+        if mine:
+            out[s.id] = (s, mine)
+    return out
+
+
+def why_not_join(prj, a, b):
+    """The reason why a wire from block `a` to block `b` cannot be made because of the Masters (it would join two networks that have a Master each, or give a Master a block of a network
+    that has another one), or None.  (wb_project.why_not_link asks.)"""
+    na, nb = prj.nodes.get(a), prj.nodes.get(b)
+    if na is None or nb is None:
+        return None
+    if na.kind in NET_KINDS and nb.kind in NET_KINDS:
+        net_a, net_b = network_of(prj, [a]), network_of(prj, [b])
+        if b in net_a:
+            return None                                                # the same network already
+        own_a, own_b = other_masters(prj, [a]), other_masters(prj, [b])
+        if own_a and own_b and set(own_a) | set(own_b) != set(own_a) & set(own_b):
+            ta, tb = ", ".join(f"'{s.title}'" for s, _t in own_a.values()), ", ".join(f"'{s.title}'" for s, _t in own_b.values())
+            return (f"'{na.title}' is in the network of the Master {ta} and '{nb.title}' in the network of the Master {tb}: a network has one Master, so these two cannot be wired together. "
+                    "Remove one of the Masters first.")
+    elif na.kind == "sheets" and nb.kind in NET_KINDS and has_master(na):
+        own = other_masters(prj, [b], me=na.id)
+        if own:
+            s, titles = next(iter(own.values()))
+            return f"'{nb.title}' is in a network that has the Master '{s.title}' ({', '.join(titles)}): a network has one Master. Remove '{s.title}' first."
+    return None
+
+
+def one_owner_problems(prj):
+    """[a sentence for every pair of Masters that have blocks in one network]; [] when every network has one Master (or none)."""
+    masters = [s for s in prj.nodes.values() if s.kind == "sheets" and claims(prj, s)]
+    out, done = [], set()
+    for s in masters:
+        mine = claims(prj, s)
+        for tid, (t, titles) in other_masters(prj, mine, me=s.id).items():
+            key = frozenset((s.id, tid))
+            if key in done:
+                continue
+            done.add(key)
+            out.append(f"Two Masters in one network: '{s.title}' and '{t.title}' (blocks of '{t.title}' in it: {', '.join(titles[:4])}).  A name added in one does not reach the blocks of the other: "
+                       f"remove one of the two Masters.")
+    return out
+
+
+def _role_word(b, role):
+    if role == "start":
+        return "Start " + ("part" if b.kind == "part" else "assembly")
+    if role == "middle":
+        return "Middle assembly"
+    return "Final " + ("assembly" if b.kind == "assembly" else "part")
+
+
+def _feeds(prj, blocks):
+    """{block id: [the blocks right after it in the chain]}: the ones it reaches that no other block between reaches too."""
+    ids = [b.id for b in blocks]
+    out = {}
+    for b in blocks:
+        after = [j for j in ids if j != b.id and prj.reaches(b.id, j)]
+        out[b.id] = [j for j in after if not any(k != j and prj.reaches(k, j) for k in after)]
+    return out
+
+
+NETWORK_AT = 4                                                    # the column of the Network table on the Master sheet (D): next to the names (A, B) and a blank column
+
+
+def write_network(wb, tab, sheets_node, blocks, roles):
+    """The Network table: the blocks of the chain, what each is, what it feeds.  Written again every time the chain is read; whatever is in it by hand is replaced.  Left alone (False)
+    when the place is taken by something else."""
+    _cl, _sb, pl = ps._modules()
+    sh = _master_sheet(wb)
+    if sh is None:
+        return False
+    here = pl._text(wb, sh, 1, NETWORK_AT)
+    if here and not here.casefold().startswith("network"):
+        return False
+    prj = tab.project
+    feeds = _feeds(prj, blocks)
+    mr, _mc = wb.extent(sh)
+    if here:
+        wb.clear(sh, (1, NETWORK_AT, max(mr, 2 + len(blocks)) + 1, NETWORK_AT + 2), styles=True)
+    wb.set_raw(sh, 1, NETWORK_AT, "Network")
+    wb.set_raw(sh, 1, NETWORK_AT + 1, "Written by Read the chain")
+    for j, head in enumerate(("Block", "Role", "Feeds")):
+        wb.set_raw(sh, 2, NETWORK_AT + j, head)
+    for i, b in enumerate(blocks):
+        r = 3 + i
+        wb.set_raw(sh, r, NETWORK_AT, b.title)
+        wb.set_raw(sh, r, NETWORK_AT + 1, _role_word(b, roles.get(b.id, "end")))
+        wb.set_raw(sh, r, NETWORK_AT + 2, ", ".join(prj.nodes[j].title for j in feeds[b.id]) or "none")
+    wb.set_style(sh, (1, NETWORK_AT, 1, NETWORK_AT + 2), bold=True)
+    wb.set_style(sh, (2, NETWORK_AT, 2, NETWORK_AT + 2), bold=True, bg=pl.HEAD_FILL)
+    sheet = wb.get_sheet(sh)
+    for j, width in enumerate((96, 130, 170)):                    # wide enough for "Final assembly" and a list of blocks; a width the person set is left as it is
+        if sheet is not None and NETWORK_AT + j not in sheet.col_w:
+            sheet.col_w[NETWORK_AT + j] = width
+    if blocks:
+        wb.set_style(sh, (3, NETWORK_AT + 2, 2 + len(blocks), NETWORK_AT + 2), fg=pl.GREY)
+    return True
+
+
 def _follows(tab, node, ids, depth=0):
     """True when the block has, or will have after its table was pulled, the names of the Master: a block with a tab, or a block that passes them on - a Truss Generator that follows the part
     of one, a Fencing or Chain Generator whose input does, a middle Assembly that holds parts that do."""
@@ -239,6 +382,11 @@ def _section_for(tab, X, title, names, ids):
             k = f"c:{c['id']}"
             if not c.get("derived") and k not in keys and (len(list(doc.cfg_part_names(c))) > 1 or _follows(tab, _comp_source(tab, X, c), ids)):
                 keys.append(k)
+        for c in doc.components:                                   # and a yes / no column for every component: what can be left out is in sight (CFG-18); a mate's column only when it was added
+            k = f"x:{c['id']}"
+            if not c.get("derived") and k not in keys:
+                keys.append(k)
+        keys.sort(key=lambda k: "cxm".index(k[0]))                 # the three groups together: picks, components suppressed, mates suppressed (a stable sort keeps each group's order)
     sec = cfg_link.make_section(doc, title, keys, unit=ps.length_unit())
     cols = [c["key"] for c in sec["cols"]]
     by = {r["name"].casefold(): r for r in sec["rows"]}
@@ -293,15 +441,16 @@ def read_chain(tab, sheets_node, take_over=(), ask=None):
     blocks = chain_blocks(tab, sheets_node)
     if not blocks:
         return False, (f"No Part or Assembly block is wired after '{sheets_node.title}': wire its Sheets cell into the Sheets table cell of a Part block first, then read the chain.")
+    own = other_masters(prj, [b.id for b in blocks], me=sheets_node.id)
+    if own:                                                        # a network has one Master: nothing is changed
+        s, titles = next(iter(own.values()))
+        return False, (f"Nothing was changed: '{sheets_node.title}' cannot read this chain.  {', '.join(titles[:4])} {'is' if len(titles) == 1 else 'are'} already in the network of the Master '{s.title}', "
+                       f"and a network has one Master.  Wire the blocks to '{s.title}' instead, or remove '{s.title}' first.")
     tab.sync_editors(skip={sheets_node.id})
     reg = _reg(sheets_node)
     roles = chain_roles(tab, sheets_node, blocks)
-    use, notes, middle = [], [], []
+    use, notes = [], []
     for X in blocks:
-        if roles.get(X.id) == "middle":
-            middle.append(X.title)
-            if X.id not in reg:                                    # the names pass straight through it: no tab (one that has a tab keeps it)
-                continue
         why = _cannot(tab, X)
         if why:
             notes.append(why)
@@ -352,6 +501,7 @@ def read_chain(tab, sheets_node, take_over=(), ask=None):
         for m in read_names(wb) or []:
             if not m["sent"]:
                 _mark_sent(wb, sh, m["row"], m["name"])
+        write_network(wb, tab, sheets_node, blocks, roles)
         return True
     ok = _with_book(tab, sheets_node, work, make=True)
     if not ok:
@@ -378,11 +528,9 @@ def read_chain(tab, sheets_node, take_over=(), ask=None):
         parts.append("wired into " + ", ".join(wired))
     text = f"{sheets_node.title}: " + ("; ".join(parts) if parts else "the tabs were already up to date") + ". Update Project sends the tables to the blocks."
     order = {"start": 0, "middle": 1, "end": 2}
-    if middle:
-        shown = sorted(((roles[b.id], b.title) for b in blocks), key=lambda rt: order[rt[0]])
-        kept = [t for t in middle if any(b.title == t and b.id in reg for b in blocks)]
-        text += (" The chain: " + ", ".join(f"{r} {t}" for r, t in shown) + f".  Only the start and the end have a tab; the names pass straight through {', '.join(middle)}"
-                 + (f" (a tab it already had is kept: {', '.join(kept)})" if kept else "") + ".")
+    shown = sorted(((roles[b.id], b.title) for b in blocks), key=lambda rt: order[rt[0]])
+    if len(blocks) > 1:
+        text += " The chain: " + ", ".join(f"{'final' if r == 'end' else r} {t}" for r, t in shown) + "."
     return True, (text + " " + " ".join(notes)).strip()
 
 

@@ -501,7 +501,7 @@ def _apply(doc, section, drop_missing, source, rep):
         d = effective_decl(doc, key, col)
         part_unit = default_decl(doc, key)["unit"]
         if doc.cfg_read(key) is None and key not in cfg["cols"]:
-            rep.skipped_cols.append((key, "the part has nothing by that key"))
+            rep.skipped_cols.append((key, "the assembly has no such component or mate any more: take the column out of the sheet" if is_assembly(doc) else "the part has nothing by that key"))
             continue
         factor, why = unit_factor(col.get("unit"), part_unit)
         if factor is None:

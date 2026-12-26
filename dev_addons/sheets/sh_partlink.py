@@ -46,6 +46,8 @@ WORD_TYPES = {"number": "number", "numeric": "number", "whole number": "whole", 
               "boolean": "yesno", "bool": "yesno", "choice": "choice", "list": "choice", "text": "text"}
 HEAD_FILL = "#cfe3fb"
 GREY = "#6b7280"
+BANDS = {"c": "Part picks", "x": "Suppress component", "m": "Suppress mate"}         # the title row of an assembly's table says which columns are which (CFG-18)
+BAND_FILL = {"c": "#d9e7fb", "x": "#fde7c6", "m": "#fde7c6"}
 
 
 class PlaceError(Exception):
@@ -294,7 +296,10 @@ def write_section(wb, section, sheet=None, at=None, merge=False, label="Insert p
     wb.begin_group(label)
     try:
         if old is not None and merge:
-            return _merge(wb, old, section)
+            b = _merge(wb, old, section)
+            if section.get("target") == "assembly":
+                _bands(wb, b)
+            return b
         if old is not None:
             sheet, (r0, c0) = old.sheet, (old.r1, old.c1)
             wb.clear(sheet, old.rect(), styles=True)
@@ -309,9 +314,32 @@ def write_section(wb, section, sheet=None, at=None, merge=False, label="Insert p
         b = Block(dn, sheet, r0, c0, r0 + nr - 1, c0 + nc - 1)
         _style(wb, b, len(section.get("rows") or []))
         wb.set_name(dn, _a1(sheet, *b.rect()))
+        if section.get("target") == "assembly":
+            _bands(wb, b)
         return b
     finally:
         wb.end_group()
+
+
+def _bands(wb, b):
+    """An assembly's table names its column groups in the title row, right of the table's name: where a run of part picks (c:), of components suppressed (x:) or of mates suppressed (m:)
+    starts, its words (and the colour of the group over all its columns).  Text of a person's own in that row is left alone."""
+    lay = _layout(wb, b)
+    if lay is None:
+        return
+    head, _first = lay
+    words, prev = set(BANDS.values()), None
+    for c, key in _columns(wb, b, head)[0]:
+        g = key.partition(":")[0]
+        cur = _text(wb, b.sheet, b.r1, c)
+        want = BANDS.get(g, "") if g != prev else ""
+        if want and cur != want and (not cur or cur in words):
+            wb.set_raw(b.sheet, b.r1, c, want)
+        elif not want and cur in words:
+            wb.clear(b.sheet, (b.r1, c, b.r1, c))
+        if g in BAND_FILL:
+            wb.set_style(b.sheet, (b.r1, c, b.r1, c), bold=True, bg=BAND_FILL[g])
+        prev = g
 
 
 def _need_room(wb, sheet, r1, c1, r2, c2):

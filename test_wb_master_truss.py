@@ -195,8 +195,8 @@ ok(W.scene.make_link(nC.id, "geometry", nK.id, "parts") is not None, "and the as
 ok([n.title for n in wm.chain_blocks(W, nL)] == ["Frame sketch", "Frame", "Machine"], f"the blocks that take a table, the truss between them without one ({[n.title for n in wm.chain_blocks(W, nL)]})")
 
 good, text = wm.read_chain(W, nL)
-ok(good and "tabs made for Frame sketch, Machine" in text and "start Frame sketch, middle Frame, end Machine" in text, f"read the chain: the start and the end get a tab: {text}")
-ok(read_wb(nL, lambda wb: wb.sheet_names()) == ["Master", "Frame sketch", "Machine"], "neither the truss nor the assembly around it has a tab: the names pass straight through")
+ok(good and "tabs made for Frame sketch, Frame, Machine" in text and "start Frame sketch, middle Frame, final Machine" in text, f"read the chain: the start and every assembly get a tab: {text}")
+ok(read_wb(nL, lambda wb: wb.sheet_names()) == ["Master", "Frame sketch", "Frame", "Machine"], "the truss has no tab (the names pass straight through it), the assemblies around it have one each")
 KT, KF = f"c:{comp_id(nC, 'Roof')}", f"c:{comp_id(nK, 'Frame')}"
 ma = rows_of(nL, "AssemblyTable_Machine")
 ok(names_of(nL) == [("Default", "Default"), ("Wide", "Wide")] and ma["Wide"][KF] == "Wide" and ma["Default"][KF] == "Default", f"the end picks the configuration of the same name of the assembly in the middle ({ma})")
@@ -208,7 +208,7 @@ ok(not noid, f"every row has its configuration's id ({noid})")
 
 # a name sent at the head: the part, the truss, the assembly with the truss and the next one all get it
 good, text = wm.add_name(W, nL, "Narrow")
-ok(good and rows_of(nL, "AssemblyTable_Machine")["Narrow"][KF] == "Narrow" and "Narrow" in rows_of(nL, "PartTable_Frame_sketch"), f"a row Narrow in each tab, the end picking the same name: {text}")
+ok(good and rows_of(nL, "AssemblyTable_Machine")["Narrow"][KF] == "Narrow" and "Narrow" in rows_of(nL, "PartTable_Frame_sketch") and rows_of(nL, "AssemblyTable_Frame")["Narrow"][KT] == "Narrow", f"a row Narrow in each tab, the assemblies picking the same name: {text}")
 put(nL, "PartTable_Frame_sketch", "Narrow", "g:Span", "2000")
 W.notes = []
 done, failed = update()

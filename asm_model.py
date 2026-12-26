@@ -625,10 +625,28 @@ class Assembly:
                     gone.add(r["id"])
                     grew = True
         self.refs = [r for r in self.refs if r["id"] not in gone]
-        self.mates = [m for m in self.mates if all(r["c"] not in gone_c and not (r["c"] == "@" and (r.get("r") or {}).get("id") in gone) for r in m["refs"])]
+        kept = [m for m in self.mates if all(r["c"] not in gone_c and not (r["c"] == "@" and (r.get("r") or {}).get("id") in gone) for r in m["refs"])]
+        gone_m = {m["id"] for m in self.mates} - {m["id"] for m in kept}
+        self.mates = kept
         for p in self.patterns:
             p["seeds"] = [x for x in p.get("seeds", []) if x not in gone_c]
         self.patterns = [p for p in self.patterns if p.get("seeds")]
+        self._drop_cfg_cols({f"{k}:{i}" for i in gone_c for k in ("c", "x")} | {f"m:{i}" for i in gone_m})
+
+    def _drop_cfg_cols(self, keys):
+        """The table columns of a component (the part configuration it uses, whether it is suppressed) and of a mate (whether it is suppressed) that left the assembly go with it (CFG-18):
+        no row picks a part that is not there.  A sheet that drives the table keeps its own column; it is refused there, with the reason, until it is taken out of the sheet."""
+        cfg = getattr(self, "cfg", None) or {}
+        cols = cfg.get("cols") or []
+        gone = [k for k in cols if k in keys]
+        for k in gone:
+            cols.remove(k)
+            for row in (cfg.get("cells") or {}).values():
+                row.pop(k, None)
+            (cfg.get("decl") or {}).pop(k, None)
+        src = cfg.get("src")
+        if gone and src and src.get("keys"):
+            src["keys"] = [k for k in src["keys"] if k not in keys]
 
     @staticmethod
     def pose(c):

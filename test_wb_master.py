@@ -1,5 +1,5 @@
 """The MASTER of a Sheets block (CFG-12), in the real program window: a Sheets block at the head of a chain holds a sheet called "Master" of configuration NAMES only; "Read the chain" makes
-a tab of its own (the part table of a Part, the assembly table of an Assembly) for the START and the END of the chain downstream of it (the Assemblies in between have none: the names pass straight through them, CFG-16), wires the block's Sheets table cell and chooses the section,
+a tab of its own (the part table of a Part, the assembly table of an Assembly) for the START and for EVERY Assembly of the chain downstream of it (the middle ones too, CFG-18: what is suppressed in a middle assembly is part of its configurations), wires the block's Sheets table cell and chooses the section,
 and every name of the Master is a row in every tab; the part configuration cells of an assembly's tab name the same-named configuration of the parts that follow the Master; a name typed in the
 Master (or added by "Add configuration name") reaches every tab and every block at the next Update Project, a renamed name is renamed everywhere, a block that is renamed keeps its tab; a block that
 takes its table from another sheet keeps it unless it is told to take over; what is typed in a tab is never overwritten.
@@ -185,48 +185,50 @@ ok(wm.chain_roles(W, nL) == {nA.id: "start", nC.id: "middle", nK.id: "end"}, f"P
 
 # ---------------------------------------------------------------------------------------------------------------------------- read the chain
 good, text = wm.read_chain(W, nL)
-ok(good and "tabs made for Post, Machine" in text and "Update Project" in text, f"read the chain: only the start and the end get a tab: {text}")
-ok("start Post, middle Frame, end Machine" in text and "pass straight through Frame" in text, f"and it says which block is which ({text})")
+ok(good and "tabs made for Post, Frame, Machine" in text and "Update Project" in text, f"read the chain: the start and every assembly get a tab: {text}")
+ok("start Post, middle Frame, final Machine" in text, f"and it says which block is which ({text})")
 ok(names_of(nL) == [("Default", "Default"), ("Large", "Large")], f"the Master holds the names the blocks had, and says they were sent ({names_of(nL)})")
 sheets = read_wb(nL, lambda wb: wb.sheet_names())
-ok(sheets == ["Master", "Post", "Machine"], f"the workbook has the Master and a tab for the start and the end, none for the middle ({sheets})")
+ok(sheets == ["Master", "Post", "Frame", "Machine"], f"the workbook has the Master and a tab for the start and for each assembly ({sheets})")
 dn = read_wb(nL, lambda wb: sorted(pl.find_sections(wb)))
-ok(dn == ["AssemblyTable_Machine", "PartTable_Post"], f"each tab holds the table of its kind ({dn})")
-ok(read_wb(nL, lambda wb: {k: b.sheet for k, b in pl.find_sections(wb).items()}) == {"PartTable_Post": "Post", "AssemblyTable_Machine": "Machine"}, "on its own tab")
+ok(dn == ["AssemblyTable_Frame", "AssemblyTable_Machine", "PartTable_Post"], f"each tab holds the table of its kind ({dn})")
+ok(read_wb(nL, lambda wb: {k: b.sheet for k, b in pl.find_sections(wb).items()}) == {"PartTable_Post": "Post", "AssemblyTable_Frame": "Frame", "AssemblyTable_Machine": "Machine"}, "on its own tab")
 ok(read_wb(nL, lambda wb: [wb.names.get(wm.DEFINED), wb.value("Master", 1, 1), wb.value("Master", 2, 2)]) == ["='Master'!$A$1:$B$4", "Master", "Sent as"], "the Master is a named block of names")
-ok([k.a for k in P.incoming_all(nK.id, "table")] == [nL.id] and [k.a for k in P.incoming_all(nA.id, "table")] == [nL.id] and not P.incoming_all(nC.id, "table"), "the sheet is wired into the start and the end, not into the middle")
-ok(nA.data["table"] == {"section": "Post"} and nK.data["table"] == {"section": "Machine"} and not nC.data.get("table"), "and each of them chose the table of its own tab; Frame has none")
+ok(all([k.a for k in P.incoming_all(n.id, "table")] == [nL.id] for n in (nA, nC, nK)), "the sheet is wired into the start, the middle and the end")
+ok(nA.data["table"] == {"section": "Post"} and nK.data["table"] == {"section": "Machine"} and nC.data["table"] == {"section": "Frame"}, "and each of them chose the table of its own tab")
 KP, KB, KF = f"c:{comp_id(nC, 'Post')}", f"c:{comp_id(nC, 'Bolt')}", f"c:{comp_id(nK, 'Frame')}"
-ok(rows_of(nL, "AssemblyTable_Frame") is None, "there is no table of Frame in the workbook")
+fr = rows_of(nL, "AssemblyTable_Frame")
+ok(set(fr) == {"Default", "Large"} and fr["Large"].get(KP) == "Large" and fr["Large"].get(KB) == "Default", f"Frame's tab picks Post's Large; the Bolt has no Large, so its pick stays Default ({fr})")
+ok(fr["Large"].get(f"x:{comp_id(nC, 'Post')}") is False and fr["Large"].get(f"x:{comp_id(nC, 'Bolt')}") is False, f"and a yes / no column for each component (nothing suppressed) is there ({fr['Large']})")
 ma = rows_of(nL, "AssemblyTable_Machine")
 ok(set(ma) == {"Default", "Large"} and ma["Large"].get(KF) == "Large", f"Machine's tab picks the configuration of the same name of Frame, which passes the name on ({ma})")
 ok(set(rows_of(nL, "PartTable_Post")) == {"Default", "Large"}, "Post's tab keeps its two configurations")
 good2, text2 = wm.read_chain(W, nL)
-ok(good2 and "already up to date" in text2 and len(P.incoming_all(nK.id, "table")) == 1 and not P.incoming_all(nC.id, "table"), f"reading the chain again changes nothing ({text2})")
+ok(good2 and "already up to date" in text2 and len(P.incoming_all(nK.id, "table")) == 1 and len(P.incoming_all(nC.id, "table")) == 1, f"reading the chain again changes nothing ({text2})")
 
 # ---------------------------------------------------------------------------------------------------------------------------- Update Project: the names are configurations all the way down
 W.notes = []
 done, failed = update()
 ok(not failed, f"Update Project takes every table ({done} done, {failed})")
 ok(settled(), f"every cell of every block is ok after ONE Update Project ({[P.status(n.id, 'table') for n in (nA, nK)]})")
-noid = read_wb(nL, lambda wb: [(dn, r["name"]) for dn in ("PartTable_Post", "AssemblyTable_Machine") for r in pl.read_section(wb, dn)["rows"] if not r.get("id")])
+noid = read_wb(nL, lambda wb: [(dn, r["name"]) for dn in ("PartTable_Post", "AssemblyTable_Frame", "AssemblyTable_Machine") for r in pl.read_section(wb, dn)["rows"] if not r.get("id")])
 ok(not noid, f"every row of every tab has the id of its configuration now ({noid})")
 ok(doc_of(nA).cfg["names"] == ["Default", "Large"], "Post: Default, Large")
 a = asm_of(nC)
-ok(a.cfg["names"] == ["Default", "Large"] and a.cfg["cells"]["Large"][KP] == "Large" and KB not in a.cfg["cols"], f"Frame (no tab, no table; the Bolt has one configuration, so no column): the configuration Large uses Post's Large ({a.cfg['names']}, {a.cfg['cells']})")
+ok(a.cfg["names"] == ["Default", "Large"] and a.cfg["cells"]["Large"][KP] == "Large" and a.cfg["cells"]["Large"][KB] == "Default", f"Frame (its own tab; the Bolt has no Large): the configuration Large uses Post's Large and the Bolt's Default ({a.cfg['names']}, {a.cfg['cells']})")
 a = asm_of(nK)
 ok(a.cfg["names"] == ["Default", "Large"] and a.cfg["cells"]["Large"][KF] == "Large" and a.cfg["cells"]["Default"][KF] == "Default", f"Machine: Large picks Frame's Large ({a.cfg['cells']})")
 ok(not any("refused" in t.lower() for t in W.notes), f"nothing was refused ({W.notes[:2]})")
 
 # ---------------------------------------------------------------------------------------------------------------------------- a name added at the head reaches every block
 good, text = wm.add_name(W, nL, "Tall")
-ok(good and "Tall" in text and "2 tab" in text, f"Add configuration name: {text}")
-for dnm, who in (("PartTable_Post", "Post"), ("AssemblyTable_Machine", "Machine")):
+ok(good and "Tall" in text and "3 tab" in text, f"Add configuration name: {text}")
+for dnm, who in (("PartTable_Post", "Post"), ("AssemblyTable_Frame", "Frame"), ("AssemblyTable_Machine", "Machine")):
     ok("Tall" in (rows_of(nL, dnm) or {}), f"{who}'s tab has a row called Tall")
 ok(rows_of(nL, "AssemblyTable_Machine")["Tall"].get(KF) == "Tall", "in Machine, Frame's Tall")
 ok(rows_of(nL, "PartTable_Post")["Tall"].get("g:H") in (30, 30.0, "30"), f"the row of Post starts as a copy of the row above ({rows_of(nL, 'PartTable_Post')['Tall']})")
 put(nL, "PartTable_Post", "Tall", "g:H", "50")
-ok(all(P.status(n.id, "table") == wp.REFRESH for n in (nA, nK)), f"the two table cells say refresh ({[P.status(n.id, 'table') for n in (nA, nK)]})")
+ok(all(P.status(n.id, "table") == wp.REFRESH for n in (nA, nC, nK)), f"the three table cells say refresh ({[P.status(n.id, 'table') for n in (nA, nC, nK)]})")
 done, failed = update()
 ok(not failed and settled(), f"Update Project ({done} done, {failed})")
 ok(doc_of(nA).cfg["names"] == ["Default", "Large", "Tall"], "Post has the configuration Tall")
@@ -244,7 +246,7 @@ ok(P.status(nA.id, "table") == wp.REFRESH, "the cell of the blocks say refresh")
 done, failed = update()
 ok(not failed, f"Update Project ({failed})")
 ok(names_of(nL)[-1] == ("Short", "Short"), "the name was sent (the grey column says so)")
-ok(all("Short" in (rows_of(nL, d) or {}) for d in ("PartTable_Post", "AssemblyTable_Machine")), "every tab has a row called Short")
+ok(all("Short" in (rows_of(nL, d) or {}) for d in ("PartTable_Post", "AssemblyTable_Frame", "AssemblyTable_Machine")), "every tab has a row called Short")
 ok(asm_of(nK).cfg["names"] == ["Default", "Large", "Tall", "Short"] and asm_of(nK).cfg["cells"]["Short"][KF] == "Short", "and Machine picks Frame's Short")
 ok(settled(), "all ok again")
 
@@ -262,9 +264,9 @@ edit_sheet(nL, rename)
 done, failed = update()
 ok(not failed, f"Update Project ({failed})")
 ok(names_of(nL)[-1] == ("Low", "Low"), "the Master says Low was sent")
-ok("Low" in rows_of(nL, "PartTable_Post") and "Short" not in rows_of(nL, "PartTable_Post") and "Low" in rows_of(nL, "AssemblyTable_Machine"), "the rows of every tab were renamed")
+ok("Low" in rows_of(nL, "PartTable_Post") and "Short" not in rows_of(nL, "PartTable_Post") and "Low" in rows_of(nL, "AssemblyTable_Machine") and "Low" in rows_of(nL, "AssemblyTable_Frame"), "the rows of every tab were renamed")
 ok(rows_of(nL, "AssemblyTable_Machine")["Low"].get(KF) == "Low", "and so are the cells that picked that name")
-ok(asm_of(nC).cfg["names"][-1] == "Low" and asm_of(nC).cfg["cells"]["Low"][KP] == "Low", "Frame (no tab) got the name through its Post")
+ok(asm_of(nC).cfg["names"][-1] == "Low" and asm_of(nC).cfg["cells"]["Low"][KP] == "Low", "Frame got the name (its tab, and its Post's Low)")
 ok(doc_of(nA).cfg["names"] == ["Default", "Large", "Tall", "Low"] and doc_of(nA).cfg["ids"]["Low"] == idA, "Post: the same configuration (same id) with the new name")
 ok(asm_of(nK).cfg["names"][-1] == "Low" and asm_of(nK).cfg["cells"]["Low"][KF] == "Low", "Machine: Low picks Frame's Low")
 
@@ -287,8 +289,8 @@ W.rename(nA.id)
 ok(P.status(nA.id, "table") == wp.REFRESH, "renaming the block: the cell says refresh (the sheet changed)")
 done, failed = update()
 ok(not failed, f"Update Project after the rename ({failed})")
-ok(read_wb(nL, lambda wb: wb.sheet_names()) == ["Master", "Column", "Machine"], f"the tab is called Column now ({read_wb(nL, lambda wb: wb.sheet_names())})")
-ok(read_wb(nL, lambda wb: sorted(pl.find_sections(wb))) == ["AssemblyTable_Machine", "PartTable_Column"], "and so is its table")
+ok(read_wb(nL, lambda wb: wb.sheet_names()) == ["Master", "Column", "Frame", "Machine"], f"the tab is called Column now ({read_wb(nL, lambda wb: wb.sheet_names())})")
+ok(read_wb(nL, lambda wb: sorted(pl.find_sections(wb))) == ["AssemblyTable_Frame", "AssemblyTable_Machine", "PartTable_Column"], "and so is its table")
 ok(nA.data["table"] == {"section": "Column"} and P.status(nA.id, "table") == wp.OK, "the block chose it again and takes it")
 ok(abs(height_of(nA, "Large") - 35) < 1e-6, "(and still has what it had)")
 

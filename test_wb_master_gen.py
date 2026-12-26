@@ -1,6 +1,6 @@
-"""The Master and the blocks between its start and its end (CFG-16): the START of a chain is the first Part or Assembly, the END the last Assembly, and every Assembly in between is the MIDDLE - it gets
-no tab, the names pass straight through it - and so do the Truss, Fencing and Chain Generators.  In the real program window: the roles of a chain of any shape; a middle assembly that already has a
-tab (a project read before) keeps it and still gets the names; a name typed in the Master reaches the end assembly through a Fencing Generator (the panel is made in every configuration, the assembly
+"""The Master and the blocks between its start and its end (CFG-16, CFG-18): the START of a chain is the first Part or Assembly, the END the last Assembly, and every Assembly in between is the MIDDLE - every
+assembly gets a tab (what is suppressed in a middle assembly is part of its configurations), while the Truss, Fencing and Chain Generators have none and pass the names straight through.  In the real program
+window: the roles of a chain of any shape; reading the chain again changes nothing and a new name reaches every tab; a name typed in the Master reaches the end assembly through a Fencing Generator (the panel is made in every configuration, the assembly
 that holds the fence follows it); a Chain Generator passes the names on; a fence whose panel cannot be made in one configuration still gives the others (wb_tools.fence_assembly).
 python test_wb_master_gen.py"""
 import atexit
@@ -165,9 +165,9 @@ for a, b in ((a1, m1), (m1, m2), (m2, m3)):
 W.scene.make_link(L.id, "document", a1.id, "table")
 ok(titles(wm.chain_roles(W, L)) == {"Post": "start", "Frame": "middle", "Bay": "middle", "Hall": "end"}, f"a Part and three Assemblies: the first Part starts it, the last Assembly ends it, the two in between are the middle ({titles(wm.chain_roles(W, L))})")
 good, text = wm.read_chain(W, L)
-ok(good and "tabs made for Post, Hall" in text and "pass straight through Frame, Bay" in text, f"read the chain: {text}")
-ok(read_wb(L, lambda wb: wb.sheet_names()) == ["Master", "Post", "Hall"], "tabs for the start and the end only")
-ok(not P.incoming_all(m1.id, "table") and not P.incoming_all(m2.id, "table") and [k.a for k in P.incoming_all(m3.id, "table")] == [L.id], "the Sheets block is wired into those two")
+ok(good and "tabs made for Post, Frame, Bay, Hall" in text and "start Post, middle Frame, middle Bay, final Hall" in text, f"read the chain: {text}")
+ok(read_wb(L, lambda wb: wb.sheet_names()) == ["Master", "Post", "Frame", "Bay", "Hall"], "a tab for the start and for every assembly, the middle ones too")
+ok(all([k.a for k in P.incoming_all(m.id, "table")] == [L.id] for m in (m1, m2, m3)), "the Sheets block is wired into all three assemblies")
 
 # a Sheets block wired straight into an Assembly: that Assembly starts the chain (what comes before it is not in the Master)
 L2 = W.add_block("sheets", 40, 360, title="Second study")
@@ -188,23 +188,12 @@ c2 = W.add_block("part", 560, 560, title="Derived part", data={"doc": part_json(
 ok(titles(wm.chain_roles(W, L3, [c1, c2])) == {"Source asm": "start", "Derived part": "start"}, "blocks that nothing connects are each a start")
 W.scene.remove_nodes([L3.id, c1.id, c2.id])
 
-# ---------------------------------------------------------------------------------------------------------------------------- a middle assembly that already has a tab keeps it
-real_roles = wm.chain_roles
-
-
-def legacy_roles(tab, sheets_node, blocks=None):
-    r = real_roles(tab, sheets_node, blocks)
-    return {k: ("end" if v == "middle" else v) for k, v in r.items()}
-
-
-wm.chain_roles = legacy_roles                                              # a project read before CFG-16: every block had a tab
-ok(wm.read_chain(W, L)[0] and sorted(read_wb(L, lambda wb: wb.sheet_names())) == sorted(["Master", "Post", "Frame", "Bay", "Hall"]), "(a chain read the old way: a tab for every block)")
-wm.chain_roles = real_roles
+# ---------------------------------------------------------------------------------------------------------------------------- reading again changes nothing; a new name reaches every tab (the middle ones too)
 good, text = wm.read_chain(W, L)
-ok(good and "already up to date" in text and "a tab it already had is kept: Frame, Bay" in text, f"read again under the new rule: nothing is taken away, and it says so: {text}")
-ok(sorted(read_wb(L, lambda wb: wb.sheet_names())) == sorted(["Master", "Post", "Frame", "Bay", "Hall"]) and [k.a for k in P.incoming_all(m1.id, "table")] == [L.id], "the tabs of Frame and Bay are still there and still wired")
+ok(good and "already up to date" in text, f"reading the chain again changes nothing: {text}")
+ok(read_wb(L, lambda wb: wb.sheet_names()) == ["Master", "Post", "Frame", "Bay", "Hall"] and all([k.a for k in P.incoming_all(m.id, "table")] == [L.id] for m in (m1, m2, m3)), "the tabs are all still there and still wired")
 good, text = wm.add_name(W, L, "Tall")
-ok(good and "4 tab" in text and all("Tall" in (rows_of(L, d) or {}) for d in ("PartTable_Post", "AssemblyTable_Frame", "AssemblyTable_Bay", "AssemblyTable_Hall")), f"and they still get a row for a new name: {text}")
+ok(good and "4 tab" in text and all("Tall" in (rows_of(L, d) or {}) for d in ("PartTable_Post", "AssemblyTable_Frame", "AssemblyTable_Bay", "AssemblyTable_Hall")), f"a new name gets a row in every tab: {text}")
 W.scene.remove_nodes([L.id, a1.id, m1.id, m2.id, m3.id])
 
 # ---------------------------------------------------------------------------------------------------------------------------- a name typed at the head reaches the end through a Fencing Generator

@@ -408,7 +408,11 @@ class Project:
             return f"{nb.cell_name(b_cell)} already has a source: remove that link first."
         if self.reaches(b, a):
             return "That link would make a loop: the first node already depends on the second."
-        return None
+        try:
+            import wb_master                                           # a network has one Master (CFG-18): a wire that would join two networks that have one each is refused
+        except ImportError:
+            return None
+        return wb_master.why_not_join(self, a, b)
 
     def reaches(self, a, b):
         """True when node b is downstream of node a (a link path a -> ... -> b)."""

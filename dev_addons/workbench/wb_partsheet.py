@@ -254,6 +254,8 @@ def pull(tab, node, adapter):
             w.say(text)
         if not rep.clean:
             tab.note(f"{node.label} {node.title}: {rep.text()}")
+        if target == "assembly":
+            note_missing(tab, node, model)
         return None
     obj = node.data.get(field)
     model = part_doc(tab, node)
@@ -287,7 +289,34 @@ def pull(tab, node, adapter):
         tab.project.set_ready(node.id, "geometry", bool(adapter.ready_of(tab, node, None, node.data[field])))
     if not rep.clean:
         tab.note(f"{node.label} {node.title}: {rep.text()}")
+    if target == "assembly":
+        note_missing(tab, node, model)
     return None
+
+
+def missing_names(model):
+    """{configuration name: [components whose part has it]} of the configurations that the parts of an assembly have and the assembly has not: its table cannot pick them (CFG-18)."""
+    if not (hasattr(model, "components") and hasattr(model, "cfg_part_names")):
+        return {}
+    have = {str(n).casefold() for n in (model.cfg.get("names") or ())}
+    out = {}
+    for c in model.components:
+        if c.get("derived"):
+            continue
+        for n in model.cfg_part_names(c):
+            if str(n).casefold() not in have:
+                out.setdefault(str(n), []).append(c.get("name") or c["id"])
+    return out
+
+
+def note_missing(tab, node, model):
+    """An assembly whose sheet has no row for a configuration its parts have says so (it used to be silent: the row was just not there)."""
+    miss = missing_names(model)
+    if miss:
+        names = list(miss)
+        who = sorted({x for v in miss.values() for x in v})
+        tab.note(f"{node.label} {node.title} has no configuration called {', '.join(names[:4])}{' ...' if len(names) > 4 else ''}, which {', '.join(who[:3])} "
+                 f"{'has' if len(who) == 1 else 'have'}: add a row of that name to the table it takes from its sheet.")
 
 
 def relink_part(tab, node, adapter):

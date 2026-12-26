@@ -279,6 +279,10 @@ class WorkbenchTab(QWidget):
         sts = [prj.node_status(nid) for nid in prj.nodes]
         if not sts:
             return "off", "Nothing to update: the project has no block yet"
+        import wb_master
+        two = wb_master.one_owner_problems(prj)
+        if two:
+            return "failed", two[0]
         if wp.FAILED in sts:
             return "failed", wp.STATUS_TEXT[wp.FAILED] + ". Press to update again (Update Project)."
         if wp.REFRESH in sts:
@@ -838,10 +842,10 @@ class WorkbenchTab(QWidget):
         self.notes.append(str(text))
         self.say(text)
 
-    def run_plan(self, steps, what, keep_notes=False):
+    def run_plan(self, steps, what, keep_notes=False, notes=()):
         done, failed, skip = 0, [], set()
         if not keep_notes:
-            self.notes = []
+            self.notes = [str(x) for x in notes]
         self.busy_now = True
         try:
             for s in steps:
@@ -888,7 +892,8 @@ class WorkbenchTab(QWidget):
         with diag.timed("Workbench: read the open editors back", slow=0.5):
             self.sync_editors()
         with diag.timed("Workbench: update the project", slow=1.0, detail="only some blocks" if only else "all blocks"):
-            done, failed = self.run_plan(self.project.plan_update(only), "Update Project")
+            import wb_master
+            done, failed = self.run_plan(self.project.plan_update(only), "Update Project", notes=wb_master.one_owner_problems(self.project))      # (CFG-18: a network has one Master)
             for _ in range(3):                                   # a step can change what a block gives to the next one (a table that added configurations to an assembly): look again (CFG-12)
                 if failed:
                     break
