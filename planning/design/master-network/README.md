@@ -23,6 +23,12 @@ Asked for by Ian, 2026-12-25 (22:13 to 23:17, agreed 23:33 "I am agree with your
 
 `dev_addons/workbench/wb_master.py` (`network_of`, `claims`, `other_masters`, `why_not_join`, `one_owner_problems`, `write_network`), `wb_project.py` (`why_not_link`), `wb_tab.py` (`run_plan(notes=)`, `block_light`), `wb_partsheet.py` (`missing_names`, `note_missing`), `dev_addons/sheets/sh_partlink.py` (bands), `asm_model.py` (`_drop_cfg_cols`), `cfg_link.py` (skipped-column text). Tests: `test_wb_master_net.py` (new), `test_wb_master.py`, `test_wb_master_gen.py`, `test_wb_master_truss.py` (changed on purpose to the new rule).
 
+## CFG-19 (Analyze network, Table ribbon, Remove / Restore master)
+
+7. `ribbon_rework.png`: the Data page with the Master group and the Table group that follows the cursor (approved by Ian, 00:49; placeholder icons).
+8. `plan_names_flow.png`: what each action does to the Master, the tabs and the blocks, today and after the update.
+9. `plan_messages.png`: the question box (Remove / Restore master), the list, the nothing-left box and the lock tips as planned. The record has the real renders.
+
 ## Limits
 
-See CFG-18 in `planning/ISSUES.md`.
+See CFG-18 and CFG-19 in `planning/ISSUES.md`.

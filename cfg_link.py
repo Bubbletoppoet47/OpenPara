@@ -421,8 +421,9 @@ def _same(a, b):
     return a == b
 
 
-def apply(doc, section, drop_missing=False, source=None):
-    """The part takes the section (see the top of the file).  -> Report."""
+def apply(doc, section, drop_missing=False, source=None, drop=()):
+    """The part takes the section (see the top of the file).  `drop` = names of configurations that go when the sheet does not list them (the Master removed them); every other
+    configuration the sheet does not list is kept.  -> Report."""
     _check(section)
     want = section.get("target") or "part"
     if want != ("assembly" if is_assembly(doc) else "part"):
@@ -432,7 +433,7 @@ def apply(doc, section, drop_missing=False, source=None):
     prev = getattr(doc, "_link_writing", False)
     doc._link_writing = True                                           # the part's own guard (a driven column is read-only) lets this module write
     try:
-        _apply(doc, section, drop_missing, source, rep)
+        _apply(doc, section, drop_missing, source, rep, drop)
     finally:
         doc._link_writing = prev
     return rep
@@ -443,7 +444,7 @@ def preview(doc, section, drop_missing=False):
     return apply(doc.copy(), section, drop_missing)
 
 
-def _apply(doc, section, drop_missing, source, rep):
+def _apply(doc, section, drop_missing, source, rep, drop=()):
     cfg = doc.cfg
     # ---- 1. which configuration of the part each row is: by id first, then by name
     ids = cfg_ids.ids_of(cfg)
@@ -546,6 +547,13 @@ def _apply(doc, section, drop_missing, source, rep):
                 doc.cfg_delete(n)
                 rep.dropped.append(n)
     else:
+        gone = {str(d).casefold() for d in drop or ()}
+        if gone and rows:                                                  # the ones the Master removed go; the others the sheet does not list stay
+            for n in list(extra):
+                if n.casefold() in gone and len(cfg["names"]) > 1:
+                    doc.cfg_delete(n)
+                    rep.dropped.append(n)
+                    extra.remove(n)
         rep.kept_extra = extra
     # ---- 6. what the part keeps: the declarations, and whom it takes its values from
     store = cfg.setdefault("decl", {})

@@ -1,20 +1,26 @@
 """wb_master.py - the MASTER of a Sheets block: configuration NAMES only, and a tab of its own for the START and the END of the chain downstream of it (CFG-12, CFG-16).  No window in it: the
 Sheets block's context menu, the Part / Assembly "Sheets table" cell (wb_partsheet.pull) and the tests call it.
 
-    A Sheets block at the head of a chain holds a sheet called "Master": a table of names (Name | Sent as).  "Read the chain" walks the wires downstream of the block, finds the Part and
+    A Sheets block at the head of a chain holds a sheet called "Master": a table of names (Name | Sent as).  "Analyze network" walks the wires downstream of the block, finds the Part and
     Assembly blocks there, and gives every Part that starts a chain and EVERY Assembly (the middle ones and the final ones, CFG-18) a TAB of its own, named after the block, that holds the
     block's table section (sh_partlink.py: the part table of a Part, the assembly table of an Assembly: the same tables as before, CFG-7 and CFG-10), with one row for every name of the Master.
     An assembly's tab has the columns in three groups: the part configuration each component uses (c:), a component suppressed (x:) and a mate suppressed (m:, only the ones that were added).  The Truss,
     Fencing and Chain Generators in between have no table: the names pass straight through them (an assembly follows the configurations of the parts it holds, asm_cfg_follow.py).  The
     block's Sheets table cell is wired to the Sheets block, so the blocks keep taking their tables the way they always did.  Everything that is a value is typed in the block's own tab; the
-    Master holds no values, and next to the names it holds the NETWORK: a table, written by Read the chain, of the blocks the Master owns (what each is: start part, middle assembly, final
+    Master holds no values, and next to the names it holds the NETWORK: a table, written by Analyze network, of the blocks the Master owns (what each is: start part, middle assembly, final
     assembly) and what each feeds.
 
     ONE MASTER PER NETWORK (CFG-18).  A network is every Part, Assembly, Truss, Fencing and Chain block that is wired to another (in either direction).  A block takes its names from the one Master
-    that has it in its chain, so a Master that would take a block of a network another Master has refuses (Read the chain changes nothing and says which Master), a wire that would join two
+    that has it in its chain, so a Master that would take a block of a network another Master has refuses (Analyze network changes nothing and says which Master), a wire that would join two
     networks that have a Master each is refused (wb_project.why_not_link), and a project that has two Masters in one network says so in Update Project and in the light.
 
-    A name typed in the Master (or added by Add configuration name) is SENT: the next time a block pulls its table every tab gets a row of that name (a copy of the row above it, and in an
+    THE MASTER DECIDES THE NAMES (CFG-19).  Where the tabs of the blocks hold a name the Master has not (the person deleted it in the Master), the person is asked ONCE (settle_gone, by
+    Update Project and by Analyze network): REMOVE takes the row of each name out of every tab and each block drops that configuration the next time it takes its table (node.data["master"]["drop"],
+    cfg_link.apply(drop=)); RESTORE MASTER puts the names back into the Master.  "Default" is never one of them.  Nobody to ask (a test, a script): nothing is changed and a note names the
+    names.  Analyze network reads the names of a block into the Master only the first time it reads that block; a name that was removed is not carried back from the block (_section_for(skip=)).
+    The Sheets window has the same two commands in Data > Master (MasterSource: Analyze network, Add name); the context menu of the block keeps only Analyze network.
+
+    A name typed in the Master (or added by Add name) is SENT: the next time a block pulls its table every tab gets a row of that name (a copy of the row above it, and in an
     assembly's tab the part configuration of each component is the one of the same name when the part has it or is going to have it), a renamed name is renamed in every tab, and the column
     "Sent as" says what was sent.  Picking a name in the last assembly therefore picks the same-named configuration of every block upstream of it: the rows of the tabs carry the same names.
     The Truss Generator needs no tab: it builds every configuration of the sketch of the part it follows.  The Fencing Generator makes a panel for every configuration of its input and the Chain
@@ -25,7 +31,8 @@ Sheets block's context menu, the Part / Assembly "Sheets table" cell (wb_partshe
     network_of(prj, ids)                 the ids of the blocks wired together with `ids`
     one_owner_problems(prj)              [what is wrong] where a network has two Masters
     read_chain(tab, sheets, take_over, ask)   the Master, the Network table, a tab for every block, the wires and the chosen sections -> (ok, text)
-    sync(tab, sheets)                    the names of the Master reach the tabs (rows added, rows renamed, tab titles follow block titles) -> how many changes
+    sync(tab, sheets)                    the names of the Master reach the tabs (rows added, rows renamed, tab titles follow block titles; names the Master lacks are asked about) -> how many changes
+    settle_gone(tab, sheets)             the names the tabs hold and the Master has not: Remove or Restore master, asked once
     add_name(tab, sheets, name)          a name is added to the Master and sent -> (ok, text)
     driven_by(tab, node)                 True when the block takes its table from a Sheets block that has it in its Master
     read_names(wb) / ensure_master(wb, names)   the Master of a workbook (no project needed)
@@ -39,6 +46,7 @@ SHEET = "Master"
 DEFINED = "Master_Configurations"
 FIRST = 3                                                        # the first row of names (row 1: the title, row 2: what the columns are)
 KINDS = ("part", "assembly")
+KEEP = "Default"                                                 # the configuration every block has: the Master never loses it (CFG-19)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the Master in a workbook
@@ -308,7 +316,7 @@ def write_network(wb, tab, sheets_node, blocks, roles):
     if here:
         wb.clear(sh, (1, NETWORK_AT, max(mr, 2 + len(blocks)) + 1, NETWORK_AT + 2), styles=True)
     wb.set_raw(sh, 1, NETWORK_AT, "Network")
-    wb.set_raw(sh, 1, NETWORK_AT + 1, "Written by Read the chain")
+    wb.set_raw(sh, 1, NETWORK_AT + 1, "Written by Analyze network")
     for j, head in enumerate(("Block", "Role", "Feeds")):
         wb.set_raw(sh, 2, NETWORK_AT + j, head)
     for i, b in enumerate(blocks):
@@ -368,8 +376,9 @@ def _new_row(tab, X, doc, cols, base, name, ids):
     return {"id": None, "name": name, "values": vals}
 
 
-def _section_for(tab, X, title, names, ids):
-    """The section of a block (its part table or assembly table) with one row for every name of the Master first, then the rows the block has that the Master has not."""
+def _section_for(tab, X, title, names, ids, skip=()):
+    """The section of a block (its part table or assembly table) with one row for every name of the Master first, then the rows the block has that the Master has not (except the names in
+    `skip`: the ones the person removed, which the block still has until it takes its table)."""
     cfg_link, _sb, _pl = ps._modules()
     doc = ps.part_doc(tab, X)
     if doc is None:
@@ -392,7 +401,7 @@ def _section_for(tab, X, title, names, ids):
     by = {r["name"].casefold(): r for r in sec["rows"]}
     base = next((r for r in sec["rows"] if r["id"] == sec.get("active")), sec["rows"][0] if sec["rows"] else None)
     rows = [by.get(n.casefold()) or _new_row(tab, X, doc, cols, base, n, ids) for n in names]
-    listed = {n.casefold() for n in names}
+    listed = {n.casefold() for n in names} | {n.casefold() for n in skip}
     sec["rows"] = rows + [r for r in sec["rows"] if r["name"].casefold() not in listed]
     return sec
 
@@ -428,11 +437,11 @@ def _cannot(tab, X):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- read the chain
-def read_chain(tab, sheets_node, take_over=(), ask=None):
+def read_chain(tab, sheets_node, take_over=(), ask=None, ask_names=None):
     """The Master of a Sheets block and a tab for every Part and Assembly block downstream of it; what the blocks take is wired and chosen.  A block that takes its table from another sheet
     keeps it unless it is in `take_over` or ask(block, other sheets block) says yes.  Nothing typed in a tab or in the Master is changed.  -> (ok, what was done in words)."""
     if sheets_node.kind != "sheets":
-        return False, "Read the chain is a command of a Sheets block."
+        return False, "Analyze network is a command of a Sheets block."
     try:
         _cfg, _sb, pl = ps._modules()
     except ImportError:
@@ -440,14 +449,15 @@ def read_chain(tab, sheets_node, take_over=(), ask=None):
     prj = tab.project
     blocks = chain_blocks(tab, sheets_node)
     if not blocks:
-        return False, (f"No Part or Assembly block is wired after '{sheets_node.title}': wire its Sheets cell into the Sheets table cell of a Part block first, then read the chain.")
+        return False, (f"No Part or Assembly block is wired after '{sheets_node.title}': wire its Sheets cell into the Sheets table cell of a Part block first, then analyze the network.")
     own = other_masters(prj, [b.id for b in blocks], me=sheets_node.id)
     if own:                                                        # a network has one Master: nothing is changed
         s, titles = next(iter(own.values()))
-        return False, (f"Nothing was changed: '{sheets_node.title}' cannot read this chain.  {', '.join(titles[:4])} {'is' if len(titles) == 1 else 'are'} already in the network of the Master '{s.title}', "
+        return False, (f"Nothing was changed: '{sheets_node.title}' cannot analyze this network.  {', '.join(titles[:4])} {'is' if len(titles) == 1 else 'are'} already in the network of the Master '{s.title}', "
                        f"and a network has one Master.  Wire the blocks to '{s.title}' instead, or remove '{s.title}' first.")
     tab.sync_editors(skip={sheets_node.id})
     reg = _reg(sheets_node)
+    gone = settle_gone(tab, sheets_node, ask_names) if reg else {"text": ""}     # (CFG-19) names the tabs hold and the Master does not have: asked before anything is written
     roles = chain_roles(tab, sheets_node, blocks)
     use, notes = [], []
     for X in blocks:
@@ -472,7 +482,9 @@ def read_chain(tab, sheets_node, take_over=(), ask=None):
     def work(wb):
         names = [m["name"] for m in read_names(wb) or []]
         have = {n.casefold() for n in names}
-        for X, _o in use:                                          # the names the blocks have already are the first names of the Master
+        for X, _o in use:                                          # the names a block has already are names of the Master the first time it is read; after that the Master decides (CFG-19)
+            if X.id in reg:
+                continue
             doc = ps.part_doc(tab, X)
             doc.cfg_capture()
             for n in doc.cfg["names"]:
@@ -489,7 +501,7 @@ def read_chain(tab, sheets_node, take_over=(), ask=None):
             if sheet is None:
                 sheet = _tab_name(wb, X.title)
                 title = sheet
-            sec = _section_for(tab, X, title, names, ids)
+            sec = _section_for(tab, X, title, names, ids, skip=drops_for([sheets_node], X))
             old = pl.read_section(wb, pl.defined_name(title, sec.get("target") or "part"))
             n_before = len(old["rows"]) if old else 0
             if wb.get_sheet(sheet) is None:
@@ -531,6 +543,8 @@ def read_chain(tab, sheets_node, take_over=(), ask=None):
     shown = sorted(((roles[b.id], b.title) for b in blocks), key=lambda rt: order[rt[0]])
     if len(blocks) > 1:
         text += " The chain: " + ", ".join(f"{'final' if r == 'end' else r} {t}" for r, t in shown) + "."
+    if gone["text"]:
+        notes.insert(0, gone["text"])
     return True, (text + " " + " ".join(notes)).strip()
 
 
@@ -619,6 +633,13 @@ def _add_rows(tab, wb, node, ent, names, ids):
     return len(missing)
 
 
+def _tab_names(wb, ent):
+    """The names of the rows of the tab of one block."""
+    _cl, _sb, pl = ps._modules()
+    sec = pl.read_section(wb, ent.get("defined") or ent.get("section"))
+    return [r["name"] for r in (sec or {}).get("rows") or [] if r["name"]]
+
+
 def _sync_wb(tab, wb, sheets_node):
     reg = (sheets_node.data.get("master") or {}).get("blocks") or {}
     names = read_names(wb)
@@ -629,6 +650,9 @@ def _sync_wb(tab, wb, sheets_node):
     n = 0
     wb.begin_group("Master: send the names")
     try:
+        if KEEP.casefold() not in {m["name"].casefold() for m in names} and any(KEEP.casefold() in {x.casefold() for x in _tab_names(wb, ent)} for ent in reg.values()):
+            n += len(ensure_master(wb, [KEEP]))                      # "Default" is every block's first configuration: the Master keeps it
+            names = read_names(wb)
         for bid, ent in list(reg.items()):
             node = tab.project.nodes.get(bid)
             if node is None:
@@ -654,12 +678,142 @@ def _sync_wb(tab, wb, sheets_node):
     return n
 
 
-def sync(tab, sheets_node):
+# ---------------------------------------------------------------------------------------------------------------------------- names the Master does not have (CFG-19)
+def _gone(wb, reg):
+    """[(name, [ids of the blocks whose tab holds it])]: the names that the tabs of the blocks hold and the Master has not, in the order of the tabs.  "Default" is never one of them."""
+    _cl, _sb, pl = ps._modules()
+    names = read_names(wb)
+    if names is None:
+        return []
+    have = {m["name"].casefold() for m in names}
+    out = {}
+    for bid, ent in reg.items():
+        sec = pl.read_section(wb, ent.get("defined") or ent.get("section"))
+        for r in (sec or {}).get("rows") or []:
+            n = r["name"]
+            if n and n.casefold() not in have and n.casefold() != KEEP.casefold():
+                out.setdefault(n.casefold(), (n, []))[1].append(bid)
+    return list(out.values())
+
+
+def ask_gone(tab, sheets_node, gone):
+    """The person decides what happens to the names the Master does not have.  -> "remove" | "restore" | None (nobody to ask, as in a test or a script: nothing is changed)."""
+    from PyQt6.QtGui import QGuiApplication
+    from PyQt6.QtWidgets import QApplication, QMessageBox
+    if QApplication.instance() is None or QGuiApplication.platformName() == "offscreen":
+        return None
+    ids = []
+    for _n, bids in gone:
+        ids += [b for b in bids if b not in ids]
+    titles = [tab.project.nodes[b].title for b in ids if b in tab.project.nodes]
+    where = ", ".join(titles[:-1]) + (" and " if len(titles) > 1 else "") + titles[-1] if titles else "the tabs"
+    text = (f"The Master does not have: {', '.join(n for n, _b in gone)}.\n\nRemove them from {where}? The row of each name in those tabs goes with it, with the values typed there, "
+            "and the parts and assemblies lose those configurations.")
+    if ps._live_workbook(tab, sheets_node) is not None:
+        text += "\n\nUndo in the sheet window brings the rows back."
+    box = QMessageBox(QMessageBox.Icon.Question, "Remove names", text, parent=tab)
+    rm = box.addButton("Remove", QMessageBox.ButtonRole.AcceptRole)
+    rs = box.addButton("Restore master", QMessageBox.ButtonRole.ActionRole)
+    box.setDefaultButton(rs)
+    box.setEscapeButton(rs)                                      # (closing the box is Restore master: nothing the person typed is lost; the person is not asked a second time)
+    box.exec()
+    got = box.clickedButton()
+    return "remove" if got is rm else "restore" if got is rs else None
+
+
+def settle_gone(tab, sheets_node, ask=None):
+    """The names the tabs hold and the Master does not have: the person is asked once for all of them.  REMOVE: the row of each name leaves every tab, and each block drops that configuration
+    when it next takes its table (pull).  RESTORE MASTER: the names go back into the Master (and every tab that lacks one gets its row).  Nobody to ask: nothing is changed.
+    -> {"answer": "remove" | "restore" | None, "names": [...], "changes": rows removed or names restored, "text": what to tell the person, "" when there is nothing to say}."""
+    out = {"answer": None, "names": [], "changes": 0, "text": ""}
+    reg = (sheets_node.data.get("master") or {}).get("blocks") or {}
+    if not reg or not has_master(sheets_node):
+        return out
+    found = []
+
+    def look(wb):
+        found.extend(_gone(wb, reg))
+        return False
+    try:
+        _with_book(tab, sheets_node, look)
+    except ImportError:
+        return out
+    said = tab.__dict__.setdefault("_master_gone_said", {})
+    if not found:
+        said.pop(sheets_node.id, None)
+        return out
+    names = [n for n, _b in found]
+    out["names"] = names
+    answer = (ask or ask_gone)(tab, sheets_node, found)
+    out["answer"] = answer
+    if answer not in ("remove", "restore"):
+        key = tuple(sorted(n.casefold() for n in names))
+        if said.get(sheets_node.id) != key:                       # said once for the same names, not at every block that takes its table
+            said[sheets_node.id] = key
+            out["text"] = (f"{sheets_node.title}: the Master does not have {', '.join(names)}; the tabs still do, so nothing was removed.  Analyze network asks what to do.")
+        return out
+    said.pop(sheets_node.id, None)
+    _cl, _sb, pl = ps._modules()
+
+    def work(wb):
+        if answer == "restore":
+            return len(ensure_master(wb, names))
+        wb.begin_group("Master: remove names")
+        try:
+            return sum(pl.delete_rows(wb, ent.get("defined") or ent.get("section"), names) for ent in reg.values())
+        finally:
+            wb.end_group()
+    n = _with_book(tab, sheets_node, work)
+    out["changes"] = n or 0
+    if answer == "remove":
+        drop = sheets_node.data.setdefault("master", {}).setdefault("drop", {})
+        for bid in reg:
+            drop[bid] = sorted(set(drop.get(bid, [])) | set(names))
+        out["text"] = f"{sheets_node.title}: removed {', '.join(names)} from the tabs; each block drops them when it takes its table."
+    else:
+        out["text"] = f"{sheets_node.title}: {', '.join(names)} are in the Master again."
+    return out
+
+
+def source_of(sheets_node, node):
+    """What a block's table remembers of the Sheets block it took the table from: the block's title, and "master" when that block's Master has it (the lock tips then say names come from
+    the Master and values from the tab)."""
+    out = {"block": sheets_node.title}
+    if node.id in ((sheets_node.data.get("master") or {}).get("blocks") or {}):
+        out["master"] = True
+    return out
+
+
+def drops_for(sheets_nodes, node):
+    """The configuration names a Master removed that `node` (a block of its chain) has still to drop when it takes its table."""
+    out = set()
+    for n in sheets_nodes:
+        out |= set((((n.data.get("master") or {}).get("drop") or {}).get(node.id)) or ())
+    return sorted(out)
+
+
+def drop_done(sheets_nodes, node):
+    """`node` took its table: what the Masters had removed is gone from it."""
+    for n in sheets_nodes:
+        drop = (n.data.get("master") or {}).get("drop")
+        if drop:
+            drop.pop(node.id, None)
+
+
+def sync(tab, sheets_node, ask=None):
     """The names of the Master reach the tabs of the blocks.  -> how many changes were made (0: nothing to send)."""
     if not has_master(sheets_node):
         return 0
     try:
-        return _with_book(tab, sheets_node, lambda wb: _sync_wb(tab, wb, sheets_node)) or 0
+        n = _with_book(tab, sheets_node, lambda wb: _sync_wb(tab, wb, sheets_node)) or 0
+        got = settle_gone(tab, sheets_node, ask)
+        if got["text"]:
+            tab.note(got["text"])
+        if got["changes"]:
+            n += got["changes"]
+            if got["answer"] == "restore":                         # the names are back: the tabs that lacked one get their row
+                n += _with_book(tab, sheets_node, lambda wb: _sync_wb(tab, wb, sheets_node)) or 0
+        return n
     except ImportError:
         return 0
 
@@ -698,7 +852,7 @@ def add_name(tab, sheets_node, name):
 def ask_take_over(tab, X, src):
     """The block already takes its table from another sheet: the person decides whether this one takes over."""
     from PyQt6.QtWidgets import QMessageBox
-    return QMessageBox.question(tab, "Read the chain", f"'{X.title}' takes its table from '{src.title if src else 'another sheet'}'.\n\nTake it from this sheet instead? (The other sheet stays as it is, "
+    return QMessageBox.question(tab, "Analyze network", f"'{X.title}' takes its table from '{src.title if src else 'another sheet'}'.\n\nTake it from this sheet instead? (The other sheet stays as it is, "
                                 "only the wire and the choice of table change.)") == QMessageBox.StandardButton.Yes
 
 
@@ -715,10 +869,26 @@ def add_name_ask(tab, node):
         tab.say(add_name(tab, node, name)[1])
 
 
+class MasterSource:
+    """What the Sheets window of a Sheets block asks of the Workbench (Data > Master): Analyze network and Add name.  The window writes into its own workbook, so each is one undo step of the sheet."""
+
+    def __init__(self, tab, node):
+        self.tab, self.node = tab, node
+
+    def analyze(self):
+        ok, text = read_chain(self.tab, self.node, ask=lambda X, src: ask_take_over(self.tab, X, src))
+        self.tab.say(text)
+        return ok, text
+
+    def add_name(self, name):
+        ok, text = add_name(self.tab, self.node, name)
+        self.tab.say(text)
+        return ok, text
+
+
 def menu(tab, m, node):
-    """The entries of a Sheets block's context menu: read the chain, add a name."""
+    """The entry of a Sheets block's context menu: Analyze network (the names are added in the Sheets window, Data > Master)."""
     if node.kind != "sheets":
         return
     m.addSeparator()
-    m.addAction("Read the chain (Master names, a tab for each block)...", lambda: read_chain_ask(tab, node))
-    m.addAction("Add configuration name...", lambda: add_name_ask(tab, node))
+    m.addAction("Analyze network", lambda: read_chain_ask(tab, node))

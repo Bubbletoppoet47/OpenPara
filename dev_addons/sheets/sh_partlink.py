@@ -527,6 +527,27 @@ def delete_section(wb, name, label="Delete part table"):
     return True
 
 
+def delete_rows(wb, name, names, label="Remove configurations"):
+    """The rows of the table section `name` (its defined name, its title or the name of the part table) whose configuration is one of `names` (any case) leave the sheet, and what is
+    under them moves up: the table keeps its place and its defined name follows.  One undo step.  -> how many rows went."""
+    b = _find(wb, name)
+    lay = _layout(wb, b) if b is not None else None
+    if lay is None:
+        return 0
+    _head, first = lay
+    gone = {str(n).casefold() for n in names}
+    rows = [r for r in range(first, b.r2 + 1) if _text(wb, b.sheet, r, b.c1 + 1).casefold() in gone]
+    if not rows:
+        return 0
+    wb.begin_group(label)
+    try:
+        for r in reversed(rows):
+            wb.delete(b.sheet, "r", r, 1)
+    finally:
+        wb.end_group()
+    return len(rows)
+
+
 # ---------------------------------------------------------------------------------------------------------------------------- the guide for the person typing
 def _problem(col, v, names=None, live=None):
     """What is wrong with the typed value v in the column `col` of a section ('' when nothing is).  names: what an equation may use (the part's); None = only its make-up is checked.

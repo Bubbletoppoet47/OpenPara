@@ -106,7 +106,7 @@ ok(not t.act["part_from"].isEnabled() and not t.act["part_add"].isEnabled() and 
 ok("wired" in t.act["part_from"].toolTip(), "(From part says why)")
 t.part_from()
 ok("not wired" in say(t) or "needs a Workbench block" in say(t), f"From part on a sheet that is not in a block says so: {say(t)}")
-ok(t.part_select() is None and "no part table" in say(t), "Select table with no table says so")
+ok(t.part_select() is None and "no table" in say(t), f"Select table with no table says so: {say(t)}")
 t, src = fresh()
 ok(t.act["part_from"].isEnabled() and not t.act["part_add"].isEnabled() and not t.act["part_select"].isEnabled(), "with a part wired: From part is on, the others wait for a table")
 
@@ -247,11 +247,23 @@ finally:
     unitctl.set_units("Metric (mm, kg, N, s, MPa)", persist=False)
 bt = pl.find_sections(t.wb)["PartTable_Frame"]
 t.grid.select(bt.r1 + 1, bt.c1 + 2)
-# an assembly table has no lengths
-src.noun = lambda: "assembly"
+# the Table group follows the cursor (CFG-19, approved 26 Dec 2026: before it, the sheet's wiring decided; now the table under the cursor does)
 t.update_part_buttons()
-ok(not t.act["part_convert"].isEnabled(), "To current units is off for an assembly table (it has no lengths)")
-del src.noun
+cap = lambda: t.part_caption.text()
+lab = lambda k: t.act[k].label.replace("\n", " ")
+ok(t.act["part_convert"].isEnabled() and cap() == "Part table" and lab("part_add") == "Add column...", f"the cursor in a part table: caption {cap()!r}, Add column, To current units on")
+asec = cl.make_section(part(), "Asm", None, unit=unitctl.length_unit())
+asec["target"] = "assembly"
+ab = pl.write_section(t.wb, asec, at=(90, 1))
+t.grid.select(ab.r1 + 1, ab.c1 + 1)
+t.update_part_buttons()
+ok(not t.act["part_convert"].isEnabled() and cap() == "Assembly table" and lab("part_add") == "Add mate..." and "no lengths" in t.act["part_convert"].toolTip(),
+   f"the cursor in an assembly table: caption {cap()!r}, Add mate, To current units off and says why")
+t.grid.select(70, 1)
+t.update_part_buttons()
+ok(cap() == "Table" and lab("part_add") == "Add column..." and t.act["part_convert"].isEnabled() and lab("part_from") == "New table...", f"the cursor in no table: caption {cap()!r}, a part table exists so To current units stays on")
+pl.delete_section(t.wb, ab.defined)
+t.grid.select(bt.r1 + 1, bt.c1 + 2)
 t.update_part_buttons()
 
 # ---------------------------------------------------------------------------------------------------------------------------- Select and Delete
@@ -274,7 +286,33 @@ t.grid.select(30, 1)
 t.part_from(("P1", "Second"))
 ok(sorted(pl.find_sections(t.wb)) == ["PartTable_Frame", "PartTable_Second"], "two tables in one workbook")
 t.grid.select(60, 1)
-ok(t.part_select() is None and "2 part tables" in say(t), f"with the cursor in neither, an action for 'the' table asks for the cursor to be in one: {say(t)}")
+# (CFG-19, approved 26 Dec 2026: with the cursor in no table, an action for 'the' table asks WHICH one in a list; it used to say "put the cursor in one")
+asked = []
+t.pick_table = lambda blocks, verb: (asked.append((sorted(blocks), verb)), None)[1]
+ok(t.part_select() is None and asked == [(["PartTable_Frame", "PartTable_Second"], "select")], f"with the cursor in neither, Select table asks which one (both tables are offered): {asked}")
+ok(t.part_delete() is None and sorted(pl.find_sections(t.wb)) == ["PartTable_Frame", "PartTable_Second"] and asked[-1][1] == "delete", "cancelling that list changes nothing (Delete table asked too, deleted nothing)")
+t.pick_table = lambda blocks, verb: blocks["PartTable_Second"]
+got = t.part_select()
+ok(got is not None and got.defined == "PartTable_Second", "picking one in the list selects that table")
+del t.pick_table                                                # (the real list: the window is built from the two tables of the workbook)
+seen = {}
+_orig_exec = D.TablePickDialog.exec
+def _exec_cancel(self):
+    seen["labels"] = [self.list.item(i).text() for i in range(self.list.count())]
+    seen["title"] = self.windowTitle()
+    return 0
+def _exec_second(self):
+    self.list.setCurrentRow(1)
+    return 1
+D.TablePickDialog.exec = _exec_cancel
+t.grid.select(60, 1)
+ok(t.part_delete() is None and sorted(pl.find_sections(t.wb)) == ["PartTable_Frame", "PartTable_Second"], "the real list, closed with Cancel, deletes nothing")
+ok(seen.get("title") == "Delete table" and len(seen.get("labels", [])) == 2 and all(x.startswith("Part table: ") for x in seen["labels"]), f"the list is titled for the command and shows both tables: {seen}")
+D.TablePickDialog.exec = _exec_second
+t.grid.select(60, 1)
+pk = t.part_select()
+ok(pk is not None and pk.defined in ("PartTable_Frame", "PartTable_Second") and (pk.r1, pk.c1) == (t.grid.r, t.grid.c), f"picking the second row in the real list selects that table: {pk}")
+D.TablePickDialog.exec = _orig_exec
 bs = pl.find_sections(t.wb)["PartTable_Second"]
 t.grid.select(bs.r1 + 1, bs.c1 + 2)
 ok(t.part_delete() == "Second" and list(pl.find_sections(t.wb)) == ["PartTable_Frame"], "with the cursor in one, that one is the table: Delete takes it")

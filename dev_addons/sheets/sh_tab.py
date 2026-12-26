@@ -61,7 +61,8 @@ class SheetsTab(QWidget):
         start_standards()
         self.host = None
         self.path = None
-        self.part_source = None                # in a Workbench block: the Part blocks this sheet is wired into (Data > Part table); None = a Sheets tab of its own
+        self.part_source = None                # in a Workbench block: the Part blocks this sheet is wired into (Data > Table); None = a Sheets tab of its own
+        self.master_source = None              # in the window of a Sheets block of the Workbench: what Data > Master asks of it (Analyze network, Add name); None = a Sheets tab of its own
         self.study_source = None               # in a Workbench block: what says which studies may be imported (the ones wired into the block); None = any study (a Sheets tab of its own)
         self.title_text = "Sheets"
         self.wb = B.Workbook()
@@ -192,11 +193,14 @@ class SheetsTab(QWidget):
                        ("study_refresh", "s_study_refresh", "Refresh from\nstudy", "Read the study again; formulas next to it fill down", self.study_refresh),
                        ("study_select", "s_study_sel", "Select\nstudy", "Select all the cells of the imported study the cursor is on", self.study_select),
                        ("study_delete", "s_study_del", "Delete\nstudy", "Take the imported study off the sheet (Refresh no longer fills it)", self.study_delete)]),
-            ("Part table", [("part_from", "s_part_from", "From\npart...", "Write the configurations of a wired Part block into the sheet as a table the part takes its values from", self.part_from),
-                            ("part_add", "s_part_add", "Add\nitem...", "Add a global, a dimension, a feature value or a suppress switch of the part to the table as a column", self.part_add),
-                            ("part_convert", "s_part_conv", "To current\nunits", "Write the lengths of the part table the cursor is on in the length unit of File > Units (a table written in mm becomes inches in a US system, and back)", self.part_convert),
-                            ("part_select", "s_part_sel", "Select\ntable", "Select all the cells of the part table the cursor is on", self.part_select),
-                            ("part_delete", "s_part_del", "Delete\ntable", "Take the part table off the sheet (the part keeps its last values)", self.part_delete)]),
+            ("Table", [("part_from", "s_part_from", "New\ntable...", "Write the configurations of a wired Part or Assembly block into the sheet as a table the block takes its values or choices from", self.part_from),
+                       ("part_add", "s_part_add", "Add\ncolumn...", "Add a global, a dimension, a feature value or a suppress switch of the part to the table as a column", self.part_add),
+                       ("part_convert", "s_part_conv", "To current\nunits", "Write the lengths of the part table the cursor is on in the length unit of File > Units (a table written in mm becomes inches in a US system, and back)", self.part_convert),
+                       ("part_select", "s_part_sel", "Select\ntable", "Select all the cells of the table the cursor is on", self.part_select),
+                       ("part_delete", "s_part_del", "Delete\ntable", "Take the table off the sheet (the block keeps its last values)", self.part_delete)]),
+            ("Master", [("master_read", "s_part_from", "Analyze\nnetwork", "Make a tab for every block after this sheet, wire it in and list the blocks in the Network table (the Master sheet).  Asks what to do with names the Master does not have",
+                         self.master_analyze),
+                        ("master_add", "s_part_add", "Add\nname...", "Add a configuration name to the Master: every tab gets a row of that name at the next Update Project", self.master_add_name)]),
             ("Excel", [("xl_in", "s_xl_in", "Import\n.xlsx", "Open an Excel workbook", self.import_xlsx_dialog), ("xl_out", "s_xl_out", "Export\n.xlsx", "Save as an Excel workbook", self.export_xlsx_dialog)]),
             ("Names", [("names", "s_names", "Names", "Names for cells and ranges (NumScrews)", self.names_dialog)]),
             ("Sheets", [("sh_add", "s_sh_add", "Add\nsheet", "Add a sheet", self.add_sheet), ("sh_dup", "s_sh_dup", "Copy\nsheet", "Copy the sheet", self.duplicate_sheet),
@@ -298,8 +302,8 @@ class SheetsTab(QWidget):
             cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
             cap.setStyleSheet(f"color:{ui_kit.FAINT};")
             self.ribbon_captions.append(cap)
-            if caption == "Part table":
-                self.part_caption = cap                              # (named for the blocks the sheet is wired into: Part table / Assembly table)
+            if caption == "Table":
+                self.part_caption = cap                              # (follows the cursor: Table / Part table / Assembly table)
             v.addWidget(cap)
             lay.addWidget(box)
         lay.addStretch(1)
@@ -1358,31 +1362,49 @@ class SheetsTab(QWidget):
         except Exception:                                      # noqa: BLE001 - a workbook that is being rebuilt
             return {}
 
+    def table_here(self):
+        """The Block of the table the cursor is in, or None."""
+        g = self.grid
+        try:
+            return sh_partlink.section_at(self.wb, g.sheet, g.r, g.c)
+        except Exception:                                      # noqa: BLE001 - a workbook that is being rebuilt
+            return None
+
     def update_part_buttons(self):
+        """The Table group follows the cursor: its caption says what the cursor is in (Table, Part table, Assembly table), Add column is Add mate in an assembly table, and To current units is off in one."""
         if "part_from" not in self.act:
             return
+        if "_part_convert_tip" not in self.__dict__ and "part_convert" in self.act:
+            self._part_convert_tip = self.act["part_convert"].toolTip()          # (the text the ribbon was built with)
         wired = bool(self.part_source is not None and self.part_source.parts())
-        have = bool(self.part_blocks())
+        blocks = self.part_blocks()
+        have = bool(blocks)
+        here = self.table_here()
+        kind = sh_partlink.target_of(here.defined) if here is not None else None
         self.act["part_from"].setEnabled(wired)
         self.act["part_add"].setEnabled(wired and have)
         self.act["part_select"].setEnabled(have)
         self.act["part_delete"].setEnabled(have)
         if "part_convert" in self.act:
-            self.act["part_convert"].setEnabled(have and self.part_noun() != "assembly")
+            parts_exist = any(sh_partlink.target_of(k) != "assembly" for k in blocks)
+            self.act["part_convert"].setEnabled(parts_exist if here is None else kind != "assembly")
+            self.act["part_convert"].setToolTip("An assembly table has no lengths in it: it only picks configurations and suppression." if kind == "assembly" else
+                                                self._part_convert_tip)
         noun = self.part_noun()
-        word = "assembly" if noun == "assembly" else "part"
+        word = "assembly" if kind == "assembly" else "part" if kind == "part" else None
         tip = "" if wired else (f"  (No Part or Assembly block is wired to this sheet: in the Workbench, wire this block's Sheets cell into the Sheets table cell of a Part block, "
                                 "or of an Assembly block.)")
-        if noun == "assembly":
-            self.act["part_from"].setToolTip("Write the configurations of a wired Assembly block into the sheet as a table the assembly takes its choices from: which configuration of each part, "
-                                             "and what is suppressed" + tip)
+        self.act["part_from"].setToolTip("Write the configurations of a wired Assembly block into the sheet as a table the assembly takes its choices from: which configuration of each part, "
+                                         "and what is suppressed" + tip if noun == "assembly" else
+                                         "Write the configurations of a wired Part block into the sheet as a table the part takes its values from" + tip)
+        if kind == "assembly":
             self.act["part_add"].setToolTip("Add a part's configuration, a suppressed part or a suppressed mate of the assembly to the table as a column")
         else:
-            self.act["part_from"].setToolTip("Write the configurations of a wired Part block into the sheet as a table the part takes its values from" + tip)
             self.act["part_add"].setToolTip("Add a global, a dimension, a feature value or a suppress switch of the part to the table as a column")
-        self.act["part_select"].setToolTip(f"Select all the cells of the {word} table the cursor is on")
-        self.act["part_delete"].setToolTip(f"Take the {word} table off the sheet (the {word} keeps its last values)")
-        for key, text in (("part_from", f"From\n{word}..."), ("part_select", "Select\ntable"), ("part_delete", "Delete\ntable"), ("part_add", "Add\nitem...")):
+        self.act["part_select"].setToolTip(f"Select all the cells of the {word or 'part or assembly'} table the cursor is on")
+        self.act["part_delete"].setToolTip(f"Take the {word or 'part or assembly'} table off the sheet (the block keeps its last values)")
+        for key, text in (("part_from", "New\ntable..."), ("part_select", "Select\ntable"), ("part_delete", "Delete\ntable"),
+                          ("part_add", "Add\nmate..." if kind == "assembly" else "Add\ncolumn...")):
             b = self.act[key]
             if getattr(b, "label", text) != text:
                 b.label = text
@@ -1391,7 +1413,8 @@ class SheetsTab(QWidget):
                 b.update()
         cap = getattr(self, "part_caption", None)
         if cap is not None:
-            cap.setText("Assembly table" if noun == "assembly" else "Part table")
+            cap.setText("Assembly table" if kind == "assembly" else "Part table" if kind == "part" else "Table")
+        self.update_master_buttons()
 
     def part_noun(self):
         """"assembly" when every block this sheet is wired into is an Assembly, else "part"."""
@@ -1497,20 +1520,40 @@ class SheetsTab(QWidget):
                         f"Refresh the {'assembly' if asm else 'part'}'s Sheets table cell for it to take the {'choices' if asm else 'values'}.", "good")
         return blk
 
+    TABLE_ASKS = {"add to": ("Add column", "Add a column to which table?"), "convert": ("To current units", "Convert which table to the current units?"),
+                  "select": ("Select table", "Select which table?"), "delete": ("Delete table", "Delete which table?")}
+
+    def pick_table(self, blocks, verb):
+        """Which of `blocks` ({defined name: Block}) a table command is for, asked in a list (None when the person cancels)."""
+        title, prompt = self.TABLE_ASKS.get(verb, ("Table", "Which table?"))
+        items = []
+        for d in blocks:
+            sec = sh_partlink.read_section(self.wb, d)
+            items.append((f"{'Assembly' if sh_partlink.target_of(d) == 'assembly' else 'Part'} table: {sec['name'] if sec else d}", d))
+        dlg = D.TablePickDialog(items, title, prompt, self)
+        if not dlg.exec():
+            return None
+        return blocks.get(dlg.result_defined())
+
     def part_block_here(self, verb):
-        """The part table an action is for: the one the cursor is in; the only one when there is just one; else None (and the status line says why)."""
+        """The table a command is for: the one the cursor is in; the only one when there is just one; else the person picks it from a list (None when there is none or the pick is cancelled)."""
         blocks = self.part_blocks()
+        if verb == "convert":
+            blocks = {k: b for k, b in blocks.items() if sh_partlink.target_of(k) != "assembly"}
+            if not blocks:
+                self.status.say("An assembly table has no lengths in it: it only picks configurations and suppression." if self.part_blocks() else
+                                "There is no table on this workbook: Data > Table > New table writes one.", "warn")
+                return None
         if not blocks:
-            self.status.say(f"There is no {self.part_noun()} table on this workbook: Data > {self.part_noun().capitalize()} table > From {self.part_noun()} writes one.", "warn")
+            self.status.say("There is no table on this workbook: Data > Table > New table writes one.", "warn")
             return None
         g = self.grid
         b = sh_partlink.section_at(self.wb, g.sheet, g.r, g.c)
-        if b is not None:
+        if b is not None and b.defined in blocks:
             return b
         if len(blocks) == 1:
             return next(iter(blocks.values()))
-        self.status.say(f"{len(blocks)} {self.part_noun()} tables are on this workbook: put the cursor in the one to {verb}.", "warn")
-        return None
+        return self.pick_table(blocks, verb)
 
     def part_add(self, keys=None):
         """Part table > Add item: `keys` = the items to add (tests); else a window lists what the part has that the table does not."""
@@ -1537,10 +1580,16 @@ class SheetsTab(QWidget):
         have = [c["key"] for c in sec.get("cols") or []]
         if keys is None:
             items = src.candidates(pid, exclude=have)
-            dlg = D.PartItemsDialog(items, f"Add items to '{name}'", self)
             if not items:
+                block = next((t for i, t in src.parts() if i == pid), name)
+                if target == "assembly":
+                    title, text = "Add mate", f"{block} has nothing left to add.\n\nIts part picks, its component suppression and its mate suppression are all in the table already."
+                else:
+                    title, text = "Add column", f"{block} has nothing left to add.\n\nEvery global, dimension, feature value and suppress switch of the part is in the table already."
                 self.status.say(f"Everything the {target} can offer is in the table already.", "warn")
+                QMessageBox.information(self, title, text)
                 return None
+            dlg = D.PartItemsDialog(items, f"Add items to '{name}'", self)
             if not dlg.exec():
                 return None
             keys = dlg.result_keys()
@@ -1605,6 +1654,49 @@ class SheetsTab(QWidget):
         target = (sec or {}).get("target") or "part"
         self.status.say(f"{target.capitalize()} table '{name}' deleted (Undo brings it back). {'An assembly' if target == 'assembly' else 'A part'} that took it keeps its last values.", "good")
         return name
+
+    # ------------------------------------------------------------------ Data > Master (wb_master.py): Analyze network and Add name, for the Sheets block of a Workbench
+    def attach_master_source(self, source):
+        """The window belongs to a Sheets block of the Workbench: `source` (wb_master.MasterSource) runs Analyze network and Add name for it."""
+        self.master_source = source
+        self.update_master_buttons()
+
+    def update_master_buttons(self):
+        if "master_read" not in self.act:
+            return
+        on = self.master_source is not None
+        tip = "" if on else "  (Only in the window of a Sheets block of the Workbench.)"
+        self.act["master_read"].setEnabled(on)
+        self.act["master_add"].setEnabled(on)
+        self.act["master_read"].setToolTip("Make a tab for every block after this sheet, wire it in and list the blocks in the Network table (the Master sheet).  Asks what to do with names the Master does not have" + tip)
+        self.act["master_add"].setToolTip("Add a configuration name to the Master: every tab gets a row of that name at the next Update Project" + tip)
+
+    def master_analyze(self):
+        src = self.master_source
+        if src is None:
+            return None
+        ok, text = src.analyze()
+        self.status.say(text, "good" if ok else "warn")
+        self.refresh_part_marks()
+        self.update_part_buttons()
+        return ok
+
+    def master_add_name(self, name=None):
+        """Data > Master > Add name: `name` skips the window (tests)."""
+        src = self.master_source
+        if src is None:
+            return None
+        if name is None:
+            name, ok = QInputDialog.getText(self, "Add name", "Name of the configuration (it is sent to every tab):")
+            if not ok:
+                return None
+        name = (name or "").strip()
+        if not name:
+            return None
+        ok, text = src.add_name(name)
+        self.status.say(text, "good" if ok else "warn")
+        self.refresh_part_marks()
+        return ok
 
     def attach_study_source(self, source):
         """The tab belongs to a Workbench block: `source` says which studies it may import (projects(), node_of(), name_of(), nothing_to_import(), path_of(node id)).  The imported

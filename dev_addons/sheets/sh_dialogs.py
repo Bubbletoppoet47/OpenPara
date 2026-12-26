@@ -787,6 +787,36 @@ class PartTableDialog(QDialog):
         return self.part.currentData(), self.name.text().strip()
 
 
+class TablePickDialog(QDialog):
+    """A table command (Add column, To current units, Select table, Delete table) with the cursor outside every table: which table.  `items` = [(label, defined name)];
+    `result_defined()` = the defined name of the one picked."""
+
+    def __init__(self, items, title, prompt, parent=None, current=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(380)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(prompt))
+        self.list = QListWidget()
+        for label, defined in items:
+            it = QListWidgetItem(label)
+            it.setData(Qt.ItemDataRole.UserRole, defined)
+            self.list.addItem(it)
+        row = next((i for i, (_l, d) in enumerate(items) if d == current), 0)
+        self.list.setCurrentRow(row)
+        self.list.itemDoubleClicked.connect(lambda _i: self.accept())
+        lay.addWidget(self.list)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        ui_kit.primary(bb.button(QDialogButtonBox.StandardButton.Ok))
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def result_defined(self):
+        it = self.list.currentItem()
+        return it.data(Qt.ItemDataRole.UserRole) if it is not None else None
+
+
 class PartItemsDialog(QDialog):
     """Data > Part table > Add item: the items of a part (globals, dimensions, feature values, suppress switches) that are not columns of the table yet, with a search box.
     `result_keys()` = the keys that are ticked."""

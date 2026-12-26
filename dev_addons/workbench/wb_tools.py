@@ -686,6 +686,9 @@ class SheetsAdapter(FileToolAdapter):
         if w is not None and hasattr(w, "attach_part_source"):                     # Data > Part table: the Part blocks this sheet is wired into
             import wb_partsheet
             w.attach_part_source(wb_partsheet.PartSource(tab, node))
+        if w is not None and hasattr(w, "attach_master_source"):                   # Data > Master: Analyze network, Add name
+            import wb_master
+            w.attach_master_source(wb_master.MasterSource(tab, node))
         return w
 
     def refresh(self, tab, node, key):

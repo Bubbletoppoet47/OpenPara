@@ -323,8 +323,9 @@ sw = W.open_cell(nAS.id, "document")
 ok(sw is not None and getattr(sw, "part_source", None) is not None, "the Sheets window of the block has the source")
 src = sw.part_source
 ok([t for _i, t in src.parts()] == ["Machine"] and src.noun() == "assembly", "it knows the Assembly block the sheet is wired into")
-ok(sw.part_caption.text() == "Assembly table", f"the ribbon group is called Assembly table ({sw.part_caption.text()!r})")
-ok(sw.act["part_from"].label.replace("\n", " ") == "From assembly..." and "Assembly block" in sw.act["part_from"].toolTip(), "and the button says From assembly")
+# (CFG-19, approved 26 Dec 2026: the group's caption follows the cursor, here in the assembly's table (cell A1); New table... replaces From part/From assembly, the tooltip still says which block it reads)
+ok(sw.part_caption.text() == "Assembly table", f"the ribbon group is called Assembly table while the cursor is in the assembly's table ({sw.part_caption.text()!r})")
+ok(sw.act["part_from"].label.replace("\n", " ") == "New table..." and "Assembly block" in sw.act["part_from"].toolTip(), "and the button says New table, its tooltip names the Assembly block")
 ok(sw.act["part_from"].isEnabled() and sw.act["part_add"].isEnabled() and sw.act["part_select"].isEnabled() and sw.act["part_delete"].isEnabled(), "the whole group is on")
 ok(src.part_for("Variants", "assembly") == nA.id and src.part_for("Variants", "part") is None, "the table belongs to the assembly that takes it")
 cands = src.candidates(nA.id, exclude=[KF, KB, XB, XS])
@@ -379,7 +380,7 @@ ok(sorted(ps.sections_of(W, nAS, "assembly")) == ["Second", "Variants"] and ps.s
 
 # ---------------------------------------------------------------------------------------------------------------------------- a sheet wired to a part keeps its own words
 sf = W.open_cell(nFS.id, "document")
-ok(sf.part_source.noun() == "part" and sf.part_caption.text() == "Part table" and sf.act["part_from"].label.replace("\n", " ") == "From part...", "a sheet wired to a part still says Part table and From part")
+ok(sf.part_source.noun() == "part" and sf.part_caption.text() == "Part table" and sf.act["part_from"].label.replace("\n", " ") == "New table..." and "Part block" in sf.act["part_from"].toolTip(), "a sheet wired to a part, cursor in its table, says Part table and New table, its tooltip names the Part block")
 W.close_editors()
 
 # ---------------------------------------------------------------------------------------------------------------------------- double-click

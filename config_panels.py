@@ -139,7 +139,7 @@ class ConfigPanel(QWidget):
             it.setData(0, Qt.ItemDataRole.UserRole, n)
             if n in dnames:
                 it.setIcon(0, lock_icon())
-                it.setToolTip(0, self.lock_tip(src, f"The configuration {n} comes from the sheet table"))
+                it.setToolTip(0, self.lock_tip(src, f"The configuration {n} comes from the sheet table", names=True))
             if act:
                 f = it.font(0)
                 f.setBold(True)
@@ -162,7 +162,7 @@ class ConfigPanel(QWidget):
             if n in dnames:
                 it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)           # (it can still be ticked: which configuration is active is the part's own choice)
                 it.setIcon(lock_icon())
-                it.setToolTip(self.lock_tip(src, f"The configuration {n} comes from the sheet table"))
+                it.setToolTip(self.lock_tip(src, f"The configuration {n} comes from the sheet table", names=True))
             it.setCheckState(Qt.CheckState.Checked if n == c["active"] else Qt.CheckState.Unchecked)
             if n == c["active"]:
                 f = it.font()
@@ -200,7 +200,12 @@ class ConfigPanel(QWidget):
         block, section = src.get("block"), src.get("section") or "the sheet"
         return f"{block} > {section}" if block else section
 
-    def lock_tip(self, src, what):
+    def lock_tip(self, src, what, names=False):
+        if src.get("master"):                                                  # a table a Master drives (wb_master.py): the names are the Master's, the values the tab's
+            tab = src.get("section") or "sheet"
+            if names:
+                return f"Names come from the Master '{src.get('block') or 'Master'}'. Values are typed in the tab '{tab}'.\nChange a name in the Master, a value in the tab."
+            return f"Values come from the tab '{tab}' of the Master '{src.get('block') or 'Master'}': change them there."
         return f"{what} '{src.get('section') or 'sheet'}': change it there"
 
     def show_chip(self, src, dkeys, m):

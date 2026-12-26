@@ -317,7 +317,8 @@ ok(wm._follows(W, nT, {nA.id}) and not wm._follows(W, nT, {nC.id}), "a truss fol
 m = QMenu()
 wm.menu(W, m, nL)
 acts = [a.text() for a in m.actions() if a.text()]
-ok(any(t.startswith("Read the chain") for t in acts) and any(t.startswith("Add configuration name") for t in acts), f"the Sheets block's menu has the two commands ({acts})")
+# (CFG-19, approved 26 Dec 2026: the menu keeps only Analyze network; Add name moved to the Sheets window, Data > Master)
+ok(acts == ["Analyze network"], f"the Sheets block's menu has the one command, Analyze network ({acts})")
 m2 = QMenu()
 wm.menu(W, m2, nA)
 ok(not [a for a in m2.actions() if a.text()], "other blocks' menus are as they were")

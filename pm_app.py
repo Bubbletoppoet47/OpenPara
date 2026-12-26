@@ -1880,7 +1880,8 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             t.setItem(r, 0, QTableWidgetItem(k))
             t.setItem(r, 1, QTableWidgetItem(unitctl.expr_to_display(str(e), kind)))
             if k in driven:
-                tip = f"{k} is driven by the sheet table '{src.get('section') or 'sheet'}': change it there"
+                tip = (f"{k} comes from the tab '{src.get('section') or 'sheet'}' of the Master '{src.get('block') or 'Master'}': change it there" if src.get("master")
+                       else f"{k} is driven by the sheet table '{src.get('section') or 'sheet'}': change it there")
                 for col in (0, 1):
                     it = t.item(r, col)
                     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)

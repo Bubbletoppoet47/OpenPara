@@ -217,7 +217,7 @@ def pull(tab, node, adapter):
     if not found:
         other = [n.title for n in srcs if sections_of(tab, n, "assembly" if target == "part" else "part")]
         more = f" ({', '.join(other)} has {'an assembly' if target == 'part' else 'a part'} table: that is for {'an assembly' if target == 'part' else 'a part'}.)" if other else ""
-        return f"The wired sheet has no {noun} table yet: put one in it first (the Sheets ribbon: Data > {noun.capitalize()} table).{more}"
+        return f"The wired sheet has no {noun} table yet: put one in it first (the Sheets ribbon: Data > Table > New table).{more}"
     if len(found) > 1:
         return f"The wired sheets hold several {noun} tables (" + ", ".join(sorted({s['name'] for _n, s in found})) + f"): choose which one this {noun} takes."
     n, sec = found[0]
@@ -233,10 +233,11 @@ def pull(tab, node, adapter):
         before = copy.deepcopy(model.cfg)
         w.snapshot()
         try:
-            rep = cfg_link.apply(model, sec, source={"block": n.title})
+            rep = cfg_link.apply(model, sec, source=wb_master.source_of(n, node), drop=wb_master.drops_for(srcs, node))
         except cfg_link.LinkError as ex:
             w.undo_pop()
             return str(ex)
+        wb_master.drop_done(srcs, node)
         if rep.new_ids:
             _write_ids(tab, n, sec["name"], rep.new_ids, target)
         wb_master.fill_ids(tab, n, node, sec, model, target)
@@ -260,9 +261,10 @@ def pull(tab, node, adapter):
     obj = node.data.get(field)
     model = part_doc(tab, node)
     try:
-        rep = cfg_link.apply(model, sec, source={"block": n.title})
+        rep = cfg_link.apply(model, sec, source=wb_master.source_of(n, node), drop=wb_master.drops_for(srcs, node))
     except cfg_link.LinkError as ex:
         return str(ex)
+    wb_master.drop_done(srcs, node)
     new = json.loads(model.to_json())
     if rep.new_ids:                                                    # the configurations the sheet made get their ids written into the sheet's Id column
         _write_ids(tab, n, sec["name"], rep.new_ids, target)
