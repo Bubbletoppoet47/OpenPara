@@ -89,8 +89,11 @@ w.set_tool("select")
 ed.sel = [("ci", list(m().cis)[0])]
 n0 = len(m().cis); ed.command_mirror(); a, b = m().line_pts(cl); mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2); click(*mid)
 print("mirror: circles", n0, "->", len(m().cis)); assert len(m().cis) == n0 + 1
-ed.sel = [("ci", list(m().cis)[0])]; n0 = len(m().cis); ed.command_linear(); print("linear pattern:", n0, "->", len(m().cis)); assert len(m().cis) == n0 + 2
-ed.sel = [("ci", list(m().cis)[0])]; n0 = len(m().cis); ed.command_circular(); print("circular pattern:", n0, "->", len(m().cis)); assert len(m().cis) == n0 + 3
+# the pattern commands open a side panel (sketch_pattern_ui.py): the selected items go in, OK makes the copies (test_sketch_pattern.py tests the panel itself)
+ed.sel = [("ci", list(m().cis)[0])]; n0 = len(m().cis); ed.command_linear(); assert ed.pat is not None and len(ed.pat["items"]) == 1; ed.pattern_ok()
+print("linear pattern:", n0, "->", len(m().cis)); assert len(m().cis) == n0 + 2
+ed.sel = [("ci", list(m().cis)[0])]; n0 = len(m().cis); ed.command_circular(); ed.pat["centre"] = ("pt", 0); ed.pattern_ok()
+print("circular pattern:", n0, "->", len(m().cis)); assert len(m().cis) == n0 + 3
 pp = [i for i in m().pts if abs(m().pts[i][0]) < 1e-9 and abs(m().pts[i][1] - 40) < 1e-9][0]
 ed.sel = [("pt", pp)]; ed.command_move(); c1 = m().pts[pp]; print("move", c1); assert abs(c1[0] - 1) < 1e-6 and abs(c1[1] - 42) < 1e-6
 # fillet a rectangle corner

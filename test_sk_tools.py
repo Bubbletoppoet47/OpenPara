@@ -59,7 +59,7 @@ T.solve_model(m)
 # patterns
 m = fresh(); T.add_circle(m, (0, 0), (3, 0)); T.solve_model(m)
 T.linear_pattern(m, [("ci", list(m.cis)[0])], 3, 10, 0); T.solve_model(m); assert len(m.cis) == 4
-T.circular_pattern(m, [("ci", list(m.cis)[0])], 3, 90, 0, 0); assert len(m.cis) == 7
+T.circular_pattern(m, [("ci", list(m.cis)[0])], 3, 90, (50, 0)); assert len(m.cis) == 7      # copies are held to the originals; a centre given as numbers becomes a fixed point (the circle is AT the origin, so that is no centre to turn about)
 print("regions with holes:")
 m = fresh(); T.add_rect_corner(m, (-20, -10), (20, 10)); T.add_circle(m, (0, 0), (5, 0)); T.add_circle(m, (10, 0), (12, 0)); T.add_rect_corner(m, (-3, -3), (3, 3)); T.solve_model(m)
 rg = T.regions(m); print("   regions", len(rg), [len(r["holes"]) for r in rg])

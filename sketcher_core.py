@@ -77,7 +77,8 @@ TOL = 1e-6
 GEOMETRIC = ("coincident", "horizontal", "vertical", "parallel", "perpendicular", "collinear",
              "equal", "concentric", "tangent", "fixed", "midpoint",
              "rigid_pt", "rigid_len", "rigid_rad",      # these hold the outline of a placed part rigid (see Solver.rigid)
-             "proj_pt")                                # a point of a 3D placed part, projected into an assembly sketch (see Solver.proj)
+             "proj_pt",                                # a point of a 3D placed part, projected into an assembly sketch (see Solver.proj)
+             "pat_lin", "pat_rot", "centroid")         # a copy of a sketch pattern is held to its original (sk_tools.linear_pattern / circular_pattern)
 DIMENSIONS = ("dim_h", "dim_v", "dim_len", "dim_rad", "dim_dia", "dim_ang", "dim_off")
 DIM_PREFIX = {"dim_h": "H", "dim_v": "V", "dim_len": "L", "dim_rad": "R", "dim_dia": "D", "dim_ang": "A", "dim_off": "O"}
 LABEL = {"coincident": "Coincident", "horizontal": "Horizontal", "vertical": "Vertical", "parallel": "Parallel",
@@ -85,7 +86,8 @@ LABEL = {"coincident": "Coincident", "horizontal": "Horizontal", "vertical": "Ve
          "tangent": "Tangent", "fixed": "Fixed", "midpoint": "Midpoint", "dim_h": "Horizontal dim",
          "dim_v": "Vertical dim", "dim_len": "Length dim", "dim_rad": "Radius dim", "dim_dia": "Diameter dim",
          "dim_ang": "Angle dim", "dim_off": "Offset dim", "rigid_pt": "Part point", "rigid_len": "Part size",
-         "rigid_rad": "Part radius", "proj_pt": "3D part point"}
+         "rigid_rad": "Part radius", "proj_pt": "3D part point", "pat_lin": "Pattern copy", "pat_rot": "Pattern copy",
+         "centroid": "Centroid"}
 
 
 def wrap(a):
@@ -393,6 +395,9 @@ class Model:
         grps = {c["grp"] for c in self.cons if c["id"] in gone and c.get("grp") is not None}
         if grps:                                              # an offset dimension goes with all the ones sharing its symbol
             dead |= {("con", c["id"]) for c in self.cons if c.get("grp") in grps}
+        pats = {c["pat"] for c in self.cons if c["id"] in gone and c.get("pat") is not None}
+        if pats:                                              # a pattern's relations are one thing: deleting one lets all its copies go free
+            dead |= {("con", c["id"]) for c in self.cons if c.get("pat") in pats}
         changed = True
         while changed:
             changed = False
@@ -1827,6 +1832,8 @@ class Solver:
             p = self.pt(x, refs[0][1])
             a, b = self.ln(x, refs[1][1])
             return [p[0] - (a[0] + b[0]) / 2, p[1] - (a[1] + b[1]) / 2]
+        if t in ("pat_lin", "pat_rot", "centroid"):
+            return self.pattern_rows(c, x)
         if t in ("rigid_pt", "rigid_len", "rigid_rad"):
             return self.rigid(c, x)
         if t == "proj_pt":
@@ -1888,6 +1895,30 @@ class Solver:
             dlt = ang - c.get("eps", 1) * math.radians(v)
             return [(dlt + math.pi / 2) % math.pi - math.pi / 2]
         raise ValueError(t)
+
+    def pattern_rows(self, c, x):
+        """The relations of a sketch pattern (sk_tools.linear_pattern / circular_pattern), two rows each, so a copy has no freedom of its own:
+        pat_lin   refs [original, copy, seed start A, seed end A1]:        copy = original + n * (A1 - A)
+        pat_rot   refs [original, copy, centre O, seed start A, seed end A1]:   copy = O + turn(n * angle(OA -> OA1)) * (original - O)
+        centroid  refs [point, p1, p2 ...]:                             point = the average of p1, p2 ...
+        n is the number of the copy (1 = the first).  The seed is the first copy of one point, put in place by ordinary dimensions."""
+        t, refs = c["type"], c["refs"]
+        if t == "centroid":
+            q = self.pt(x, refs[0][1])
+            ps = [self.pt(x, r[1]) for r in refs[1:]]
+            k = float(len(ps)) or 1.0
+            return [q[0] - sum(p[0] for p in ps) / k, q[1] - sum(p[1] for p in ps) / k]
+        n = c.get("n", 1)
+        p, q = self.pt(x, refs[0][1]), self.pt(x, refs[1][1])
+        if t == "pat_lin":
+            a, b = self.pt(x, refs[2][1]), self.pt(x, refs[3][1])
+            return [q[0] - p[0] - n * (b[0] - a[0]), q[1] - p[1] - n * (b[1] - a[1])]
+        o, a, b = self.pt(x, refs[2][1]), self.pt(x, refs[3][1]), self.pt(x, refs[4][1])
+        va, vb = (a[0] - o[0], a[1] - o[1]), (b[0] - o[0], b[1] - o[1])
+        th = math.atan2(va[0] * vb[1] - va[1] * vb[0], va[0] * vb[0] + va[1] * vb[1])
+        ca, sa = math.cos(n * th), math.sin(n * th)
+        dx, dy = p[0] - o[0], p[1] - o[1]
+        return [q[0] - (o[0] + dx * ca - dy * sa), q[1] - (o[1] + dx * sa + dy * ca)]
 
     def proj(self, c, x):
         """A vertex (or circle centre) of a 3D placed part, projected into this assembly sketch: the point sits where the pose puts it.

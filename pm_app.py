@@ -33,6 +33,7 @@ import evaluate
 import config_panels
 import material_look
 import sketch_edit
+import sketch_pattern_ui
 import sketch_rel_ui
 import icons
 import icon_set
@@ -1598,10 +1599,14 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
     def show_props(self):
         self.clear_props()
         panel = self.ed is not None and self.ed.active and self.ed.panel is not None
-        self.b_ok.setVisible(not panel)                            # the Add Relation / Dimension panel has its own OK and Cancel
-        self.b_cancel.setVisible(not panel)
+        pat = self.ed is not None and self.ed.active and self.ed.pat is not None
+        self.b_ok.setVisible(not (panel or pat))                   # the Add Relation / Dimension and Sketch Pattern panels have their own OK and Cancel
+        self.b_cancel.setVisible(not (panel or pat))
         if panel:
             self.panel_widgets = sketch_rel_ui.fill(self, self.ed)
+            return
+        if pat:
+            self.panel_widgets = sketch_pattern_ui.fill(self, self.ed)
             return
         d = self.doc
         f = d.feature(self.sel) if self.sel else None
@@ -1708,11 +1713,21 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
                 self.update_all()
         t.itemChanged.connect(edited)
         t.setItemDelegateForColumn(1, suggest.SuggestDelegate(self.suggest_names, t))
-        rels = [c for c in m.cons if c["type"] not in sketch_edit.DIMS]
+        rels, pat_n = [], {}
+        for c in m.cons:                                  # a sketch pattern's relations are one row ("pattern": how many it holds)
+            if c["type"] in sketch_edit.DIMS:
+                continue
+            g = c.get("pat")
+            if g is not None:
+                pat_n[g] = pat_n.get(g, 0) + 1
+                if pat_n[g] > 1:
+                    continue
+            rels.append(c)
         rt = sketch_tables.ConTable(["Relation", "Applies to", ""])
         rt.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         rt.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        rt.fill([(c["id"], [c["type"], " ".join(k + str(i) for k, i in c["refs"]), "auto" if c.get("auto") else ""]) for c in rels])
+        rt.fill([(c["id"], ["pattern", f"{sum(1 for x in m.cons if x.get('pat') == c['pat'])} relations", ""] if c.get("pat") is not None else
+                 [c["type"], " ".join(k + str(i) for k, i in c["refs"]), "auto" if c.get("auto") else ""]) for c in rels])
         self.sk_tables = {"dims": t, "rels": rt, "sid": sk["id"]}
 
         def lit(table, which):
@@ -1725,6 +1740,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             other.clearSelection()
             other.blockSignals(False)
             cons = [m.con_by_id(i) for i in picked]
+            cons += [x for c in list(cons) if c and c.get("pat") is not None for x in m.cons if x.get("pat") == c["pat"] and x is not c]
             self.ed.hl = {tuple(r) for c in cons if c for r in c["refs"]}
             self.ed.sel = [("con", i) for i in picked] if which == "dims" else []
             self.ed.redraw()

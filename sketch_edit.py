@@ -225,7 +225,7 @@ DRAW = {                                   # name: (clicks, builder(model, specs
 CHAIN = {"line": False, "centerline": True}
 EDIT = ("trim", "fillet", "mirror", "convert")
 PANEL_TOOLS = ("relation", "dimension", "pierce") + CONSTRAINTS + DIMS      # the tools of the Add Relation / Dimension panel ("relation" / "dimension": no type chosen yet)
-ALL_TOOLS = ("select", "box_select") + tuple(CHAIN) + tuple(DRAW) + ("spline",) + EDIT + CONSTRAINTS + DIMS
+ALL_TOOLS = ("select", "box_select", "pattern") + tuple(CHAIN) + tuple(DRAW) + ("spline",) + EDIT + CONSTRAINTS + DIMS
 
 
 def wrap_pi(a):
@@ -244,6 +244,7 @@ class SketchEditor:
         self.sel = []                     # selected keys: ("pt", id) ("ln", id) ("ci", id) ("ar", id) ("con", id)
         self.picks = []                   # picks of the relation / dimension tool in progress
         self.panel = None                 # the Add Relation / Dimension side panel while it is open (see open_panel)
+        self.pat = None                   # the Linear / Circular Sketch Pattern side panel while it is open (see open_pattern)
         self.last_error = ""              # why the last apply() made nothing (the panel shows it)
         self.last_note = ""               # a warning about what the last apply() made (conflicting, redundant)
         self.press_px = None
@@ -325,6 +326,7 @@ class SketchEditor:
             pass
         self.choose = None
         self.panel = None
+        self.pat = None
         self.angle_prev = None
         self.sk_id, self.pending, self.cursor, self.sel, self.picks = None, [], None, [], []
         self.box = None
@@ -341,6 +343,8 @@ class SketchEditor:
         self.arc_acc, self.arc_last = 0.0, None
         if self.panel is not None and name not in PANEL_TOOLS:         # any other tool ends the Add Relation / Dimension panel
             self.close_panel()
+        if self.pat is not None and name != "pattern":                 # ... and the Sketch Pattern panel
+            self.close_pattern()
 
     # ------------------------------------------------------------------ camera maths
     def matrix(self):
@@ -616,6 +620,8 @@ class SketchEditor:
             self.reset_tool("select")
             self.app.sync_tool()
             return True
+        if t == "pattern" and self.pat is not None:
+            return self.pattern_press(px, py, shift)
         if self.panel is not None and t in PANEL_TOOLS:
             key = self.pick_any(px, py, kinds=sr.pick_kinds(self.panel["type"]))
             if key is not None:
@@ -740,7 +746,7 @@ class SketchEditor:
             if b["active"]:
                 self.show_band()
             return
-        if self.tool in ("select", "box_select"):
+        if self.tool in ("select", "box_select", "pattern"):
             return
         hit = self.point_at(px, py)
         self.cursor = hit[1] if hit else None
@@ -827,6 +833,9 @@ class SketchEditor:
     def finish_box(self, px, py):
         b, self.box = self.box, None
         self.hide_band()
+        if self.pat is not None and self.tool == "pattern":
+            self.pattern_finish_box(b, px, py)
+            return
         if b["active"]:
             found = self.box_select(b["start"], (px, py), add=b["shift"])
             self.after_select()
@@ -956,6 +965,8 @@ class SketchEditor:
             self.app.say(DRAW[t][2][min(len(self.pending), 1)])
         elif self.panel is not None and t in PANEL_TOOLS:
             self.app.say(sr.prompt(self.panel["type"], self.panel["group"], self.picks)[0] + ".")
+        elif t == "pattern" and self.pat is not None:
+            self.app.say(self.pattern_prompt()[0] + ".")
         elif t == "trim":
             self.app.say("Click the piece of a line, arc or circle to trim away.")
         elif t == "fillet":
@@ -1291,6 +1302,8 @@ class SketchEditor:
         """Esc: drop the shape / relation being made; else go back to the select tool; else leave the sketch."""
         if self.panel is not None:
             self.panel_escape()
+        elif self.pat is not None:
+            self.pattern_escape()
         elif self.tool == "spline" and len(self.pending) >= 2:
             self.finish_spline()                                  # Esc ends a spline that has points (like ending a line chain), it does not throw it away
         elif self.pending or self.picks or self.axis_wait:
@@ -1708,28 +1721,289 @@ class SketchEditor:
         return shown, (mm_text if syms else None)
 
     def command_linear(self):
-        ents = self.entities_selected()
-        if not ents:
-            self.app.say("Select what to copy first.")
-            return
-        r = ask_form(self.app, "Linear sketch pattern", [("Number of extra copies", 2), (unitctl.label("Step X (mm)"), unitctl.to_disp(10.0)),
-                                                         (unitctl.label("Step Y (mm)"), 0.0)], evaluator=self.eval_field, names=self.suggest_names)
-        if r:
-            n, dx, dy = r[0]
-            dx, dy = unitctl.from_disp(dx), unitctl.from_disp(dy)
-            self.commit(lambda m: sk.linear_pattern(m, ents, int(n), dx, dy))
+        self.open_pattern("lin")
 
     def command_circular(self):
-        ents = self.entities_selected()
-        if not ents:
-            self.app.say("Select what to copy first.")
+        self.open_pattern("circ")
+
+    # ------------------------------------------------------------------ the Linear / Circular Sketch Pattern side panel
+    # Pressing the ribbon button opens the panel and nothing else happens until the items are picked (or were selected already): click a line, arc or
+    # circle (a click on a closed outline takes the whole outline, Shift+click just that piece), or drag a box.  A circular pattern then asks for its
+    # centre: a point of the sketch, or the centroid of the items.  The numbers come last, with a live preview of the copies on the sketch.  OK makes
+    # the copies as ONE edit and closes the panel; they are held to their originals (sk_tools.linear_pattern / circular_pattern), so the sketch stays
+    # as defined as it was.  The editor keeps the state (self.pat); pm_app.show_props draws the panel (sketch_pattern_ui.py) from pattern_info().
+    def open_pattern(self, kind):
+        """Linear ("lin") or Circular ("circ") Sketch Pattern from the ribbon.  Items already selected in the sketch go in."""
+        carry = list(self.pat["items"]) if self.pat is not None else [k for k in self.sel if k[0] in ("ln", "ci", "ar")]
+        old = self.pat
+        self.reset_tool("pattern")
+        ext = sketch_ext.ext_keys(self.m) if self.m is not None else set()
+        u = unitctl.to_disp(10.0)
+        self.pat = {"kind": kind, "items": [k for k in carry if k not in ext], "mode": "point", "centre": None, "error": "",
+                    "count": (old or {}).get("count", "2" if kind == "lin" else "3"),
+                    "f1": f"{u:.8g}" if kind == "lin" else "90", "f2": "0", "prev_key": None, "prev": None}
+        if old is not None and old["kind"] == kind:
+            self.pat.update(f1=old["f1"], f2=old["f2"], mode=old["mode"], centre=old["centre"])
+        elif old is not None:
+            self.pat["count"] = "2" if kind == "lin" else "3"
+        self.sel = []
+        self.pattern_lit()
+        self.app.left.setCurrentIndex(1)
+        self.app.sync_tool()
+        self.app.show_props()
+        self.redraw()
+        self.say_prompt()
+
+    def close_pattern(self):
+        """End the panel (nothing is made)."""
+        if self.pat is None:
             return
-        r = ask_form(self.app, "Circular sketch pattern", [("Number of extra copies", 3), ("Angle between copies (deg)", 90.0),
-                                                            (unitctl.label("Centre X (mm)"), 0.0), (unitctl.label("Centre Y (mm)"), 0.0)], evaluator=self.eval_field, names=self.suggest_names)
-        if r:
-            n, a, cx, cy = r[0]
-            cx, cy = unitctl.from_disp(cx), unitctl.from_disp(cy)
-            self.commit(lambda m: sk.circular_pattern(m, ents, int(n), a, cx, cy))
+        self.pat = None
+        self.picks, self.hl = [], set()
+        if self.tool == "pattern":
+            self.tool = "select"
+        self.app.sync_tool()
+        self.app.show_props()
+        self.redraw()
+
+    def pattern_lit(self):
+        p = self.pat
+        self.picks = list(p["items"]) + ([p["centre"]] if p["centre"] is not None and p["mode"] == "point" else [])
+
+    def pattern_refresh(self):
+        self.pattern_lit()
+        self.app.show_props()
+        self.redraw()
+        self.say_prompt()
+
+    def pattern_escape(self):
+        """Esc: drop what was picked; with nothing picked, close the panel."""
+        p = self.pat
+        if p["items"] or p["centre"] is not None:
+            p.update(items=[], centre=None, error="")
+            self.pattern_refresh()
+        else:
+            self.close_pattern()
+            self.app.say("Closed.")
+
+    def pattern_cancel(self):
+        self.close_pattern()
+        self.app.say("Closed. Nothing was copied.")
+
+    def pattern_press(self, px, py, shift):
+        """A click while the panel is open: an item (a closed outline as a whole, Shift: just that piece) is added - or dropped when it is already in -
+        a point becomes the centre; empty space starts a box."""
+        p = self.pat
+        need_centre = p["kind"] == "circ" and p["mode"] == "point" and bool(p["items"])
+        key = self.pick(px, py, ("ln", "ci", "ar") + (("pt",) if need_centre else ()))
+        if key is None:
+            self.box = {"start": (px, py), "end": (px, py), "shift": shift, "active": False}
+            return True
+        p["error"] = ""
+        if key[0] == "pt":
+            p["centre"] = key
+        else:
+            ext = sketch_ext.ext_keys(self.m)
+            group = [k for k in ([key] if shift else sk.outline_of(self.m, key)) if k not in ext]
+            if group and all(k in p["items"] for k in group):
+                p["items"] = [k for k in p["items"] if k not in group]
+            else:
+                p["items"] = p["items"] + [k for k in group if k not in p["items"]]
+        self.pattern_refresh()
+        return True
+
+    def pattern_finish_box(self, b, px, py):
+        """A box dragged on empty space adds what it holds (left to right: completely inside; right to left: everything it touches)."""
+        if not b["active"]:
+            return
+        keep = list(self.sel)
+        found = self.box_select(b["start"], (px, py), add=False)
+        self.sel = keep
+        ext = sketch_ext.ext_keys(self.m)
+        new = [k for k in found if k[0] in ("ln", "ci", "ar") and k not in ext and k not in self.pat["items"]]
+        if not new:
+            self.app.say("Nothing new in the box. Left to right takes what is completely inside; right to left everything the box touches.")
+            self.redraw()
+            return
+        self.pat["items"] = self.pat["items"] + new
+        self.pat["error"] = ""
+        self.pattern_refresh()
+
+    def pattern_drop_items(self):
+        self.pat.update(items=[], error="")
+        self.pattern_refresh()
+
+    def pattern_drop_centre(self):
+        self.pat.update(centre=None, error="")
+        self.pattern_refresh()
+
+    def pattern_set_mode(self, mode):
+        p = self.pat
+        if p is not None and mode in ("point", "centroid") and mode != p["mode"]:
+            p.update(mode=mode, centre=None, error="")
+            self.pattern_refresh()
+
+    def pattern_set(self, key, text):
+        """A box of the panel was typed in: remember it and redraw the preview (the panel itself is not rebuilt, so typing goes on)."""
+        if self.pat is not None and key in ("count", "f1", "f2"):
+            self.pat[key] = text
+            self.pat["error"] = ""                         # a message kept from a refused OK goes as soon as anything is changed
+            self.redraw_dyn()
+
+    def pattern_centre_xy(self):
+        """Where the circular pattern turns: the picked point, or the centroid of the items (None until there is one)."""
+        p = self.pat
+        if p["mode"] == "centroid":
+            return sk.centroid_xy(self.m, p["items"]) if p["items"] else None
+        c = p["centre"]
+        return tuple(self.m.pts[c[1]]) if c is not None and c[1] in self.m.pts else None
+
+    def pattern_ready(self):
+        p = self.pat
+        return bool(p["items"]) and (p["kind"] == "lin" or self.pattern_centre_xy() is not None)
+
+    def pattern_prompt(self):
+        """(what to do next, "n of m")"""
+        p = self.pat
+        circ = p["kind"] == "circ"
+        total = 3 if circ else 2
+        if not p["items"]:
+            return "Pick the items to copy", f"1 of {total}"
+        if circ and self.pattern_centre_xy() is None:
+            return "Pick the centre point", f"2 of {total}"
+        return "Set the copies, then press OK", f"{total} of {total}"
+
+    def pattern_values(self):
+        """The numbers of the panel -> (copies, a, b, a_expr, b_expr) in mm / degrees (linear: the two steps; circular: the angle and b = 0),
+        or the message saying what is wrong with them."""
+        p = self.pat
+        try:
+            n = float(str(p["count"]).strip())
+        except ValueError:
+            return "The number of extra copies must be a whole number."
+        if n != int(n) or n < 1:
+            return "The number of extra copies must be a whole number, at least 1."
+        n = int(n)
+        try:
+            if p["kind"] == "lin":
+                (xa, ea), (xb, eb) = (self.eval_field(p["f1"], unitctl.label("Step X (mm)")), self.eval_field(p["f2"], unitctl.label("Step Y (mm)")))
+                a, b = unitctl.from_disp(xa), unitctl.from_disp(xb)
+                err = sk.pattern_error(n, "lin", a, b)
+            else:
+                a, ea = self.eval_field(p["f1"], "Angle between copies (deg)")
+                b, eb = 0.0, None
+                err = sk.pattern_error(n, "circ", a)
+        except ValueError as ex:
+            return str(ex)
+        if err:
+            return err
+        if p["kind"] == "circ":
+            c = self.pattern_centre_xy()
+            pts = sk.entity_points(self.m, p["items"])
+            if c is not None and pts and max(math.dist(self.m.pts[q], c) for q in pts) < 1e-9:
+                return "Everything picked is at the centre, so there is nothing to turn. Pick another centre or other items."
+        return n, a, b, ea, eb
+
+    def pattern_info(self):
+        """Everything the panel draws, as plain data (None when it is closed)."""
+        p = self.pat
+        if p is None:
+            return None
+        m = self.m
+        items = p["items"]
+        kinds = {"ln": "line", "ci": "circle", "ar": "arc"}
+        if len(items) == 1:
+            txt = self.describe_key(items[0])
+        else:
+            cnt = {}
+            for k, _ in items:
+                cnt[k] = cnt.get(k, 0) + 1
+            txt = ", ".join(f"{n} {kinds[k]}{'s' if n > 1 else ''}" for k, n in cnt.items()) if items else ""
+        circ = p["kind"] == "circ"
+        info = {"kind": p["kind"], "title": "Circular Sketch Pattern" if circ else "Linear Sketch Pattern", "items": txt,
+                "mode": p["mode"], "circ": circ, "count": p["count"], "f1": p["f1"], "f2": p["f2"]}
+        info["prompt"], info["step"] = self.pattern_prompt()
+        cxy = self.pattern_centre_xy()
+        if p["mode"] == "centroid":
+            info["centre"] = f"Centroid of the items ({unitctl.to_disp(cxy[0]):.4g}, {unitctl.to_disp(cxy[1]):.4g})" if cxy is not None else ""
+        else:
+            info["centre"] = self.describe_key(p["centre"]) if p["centre"] is not None and p["centre"][1] in m.pts else ""
+        info["ready"] = self.pattern_ready()
+        v = self.pattern_values() if info["ready"] else None
+        info["error"] = (v if isinstance(v, str) else "") or p["error"]
+        info["labels"] = ([("count", "Number of extra copies"), ("f1", unitctl.label("Step X (mm)")), ("f2", unitctl.label("Step Y (mm)"))] if not circ
+                          else [("count", "Number of extra copies"), ("f1", "Angle between copies (deg)")])
+        return info
+
+    def pattern_ok(self):
+        """OK: make the copies (one undoable edit, held to the originals) and close the panel."""
+        p = self.pat
+        if p is None:
+            return False
+        if not self.pattern_ready():
+            p["error"] = "Pick the items to copy first." if not p["items"] else "Pick the centre point first."
+            self.app.show_props()
+            return False
+        v = self.pattern_values()
+        if isinstance(v, str):
+            p["error"] = v
+            self.app.say(v)
+            self.app.show_props()
+            return False
+        n, a, b, ea, eb = v
+        kind, items, mode, centre, state = p["kind"], list(p["items"]), p["mode"], p["centre"], p
+        taken = list(self.app.doc.params)
+        n0 = len(self.m.pts)
+
+        def build(mm):
+            if kind == "lin":
+                res = sk.linear_pattern(mm, items, n, a, b, ea, eb, taken)
+            else:
+                cen = sk.add_centroid(mm, items) if mode == "centroid" else centre
+                res = sk.circular_pattern(mm, items, n, a, cen, ea, taken)
+            return res if isinstance(res, str) else None
+        self.pat = None
+        self.picks, self.hl, self.sel = [], set(), []
+        if self.tool == "pattern":
+            self.tool = "select"
+        self.commit(build)
+        self.app.sync_tool()
+        if len(self.m.pts) <= n0:                          # nothing was made (commit said why): the panel comes back as it was
+            self.pat = state
+            self.tool = "pattern"
+            self.pattern_refresh()
+            return False
+        what = "Linear" if kind == "lin" else "Circular"
+        rep = self.rep
+        free = f" The sketch still has {rep.dof} degree(s) of freedom (what you copied was not fully defined)." if rep is not None and rep.dof else ""
+        self.app.say(f"{what} pattern made: {n} cop{'y' if n == 1 else 'ies'}, held to the original.{free}")
+        return True
+
+    def draw_pattern_prev(self):
+        """The copies as they will be, drawn light on the sketch while the panel is open (plain geometry on a scratch copy of the sketch)."""
+        p = self.pat
+        if p is None or not p["items"] or self.m is None:
+            return
+        v = self.pattern_values()
+        if isinstance(v, str):
+            return
+        n, a, b, _ea, _eb = v
+        n = min(n, 200)
+        circ = p["kind"] == "circ"
+        cen = self.pattern_centre_xy() if circ else None
+        if circ and cen is None:
+            return
+        key = (tuple(p["items"]), p["kind"], n, round(a, 9), round(b, 9), cen, len(self.m.pts), len(self.m.lns))
+        if p.get("prev_key") != key:
+            try:
+                sm = copy.deepcopy(self.m)
+                new = (sk.circular_pattern(sm, p["items"], n, a, cen, tie=False) if circ else sk.linear_pattern(sm, p["items"], n, a, b, tie=False))
+                p["prev"] = [sk.polyline(sm, k, 48) for k in new if k[0] in ("ln", "ci", "ar")]
+            except Exception:
+                p["prev"] = []
+            p["prev_key"] = key
+        for pl in p["prev"]:
+            self.polyline(pl, COL_PREVIEW, 2.0)
 
     def command_move(self):
         ents = self.sel
@@ -2331,6 +2605,8 @@ class SketchEditor:
 
     def draw_preview(self):
         self.draw_box()
+        if self.pat is not None:
+            self.draw_pattern_prev()
         if self.angle_prev is not None:
             self.draw_angle_prev()
         c, t = self.cursor, self.tool

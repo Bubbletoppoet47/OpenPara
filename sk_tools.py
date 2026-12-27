@@ -772,7 +772,7 @@ def entity_points(m, keys):
     return pts
 
 
-def _copy(m, keys, tf, flip=False, keep_hv=True):
+def _copy(m, keys, tf, flip=False, keep_hv=True, rels=True):
     """Copy entities through the point map tf((x, y)) -> (x, y).  `flip` = the map turns the plane over (mirror): arcs swap ends.
     Constraints whose references are all inside the copied set are repeated on the copies (types that survive a turn / mirror)."""
     keys = [k for k in keys if k[0] != "pt" or k[1] != 0]
@@ -792,7 +792,7 @@ def _copy(m, keys, tf, flip=False, keep_hv=True):
     for p in pts:
         new[("pt", p)] = ("pt", pmap[p])
     keep = ("coincident", "parallel", "perpendicular", "collinear", "equal", "tangent", "concentric", "midpoint")
-    for c in list(m.cons):
+    for c in (list(m.cons) if rels else []):
         if c["type"] in keep and all(tuple(r) in new for r in c["refs"]) and not c.get("origin"):
             con(m, c["type"], [new[tuple(r)] for r in c["refs"]])
         elif keep_hv and c["type"] in ("horizontal", "vertical") and all(tuple(r) in new for r in c["refs"]):
@@ -831,25 +831,179 @@ def mirror(m, keys, axis):
     return list(new.values())
 
 
-def linear_pattern(m, keys, count, dx, dy):
-    """`count` extra copies, each (dx, dy) further along.  (Plain copies: they do not follow the original afterwards.)"""
-    out = []
+def _pat_id(m):
+    return 1 + max([c["pat"] for c in m.cons if c.get("pat") is not None] or [0])
+
+
+def pattern_error(count, kind, a=None, b=None):
+    """Why a pattern cannot be made (None when it can)."""
+    if int(count) < 1:
+        return "A pattern needs at least one extra copy."
+    if kind == "lin" and abs(a) < 1e-12 and abs(b) < 1e-12:
+        return "Step X and Step Y cannot both be zero: every copy would lie on the original."
+    if kind == "circ" and not (1e-9 < abs(a) <= 180.0 + 1e-9):
+        return "The angle between copies must be more than 0 and at most 180 degrees (use more copies for a smaller angle)."
+    return None
+
+
+def _seed_dim(m, typ, refs, value, expr, taken, **kw):
+    """A pattern's own dimension: an ordinary driving dimension (named, drawn, can be a formula)."""
+    name = expr if expr and str(expr).isidentifier() else m.next_dim_name(typ, list(taken))
+    extra = {"expr": expr} if expr else {}
+    return con(m, typ, refs, value=value, name=name, **extra, **kw)
+
+
+def linear_pattern(m, keys, count, dx, dy, dx_expr=None, dy_expr=None, taken=(), tie=True):
+    """`count` extra copies, each (dx, dy) further along.  With tie=True (the default) every copy is held to its original, so the pattern has no
+    freedom of its own: the first copy of the first point is placed by two ordinary dimensions (Step X, Step Y - or a Horizontal / Vertical
+    relation where a step is 0), every other point of every copy by a pat_lin relation, and a circle's radius is held equal to the original's.
+    With tie=False the copies are plain, free geometry (what the preview draws)."""
+    count = int(count)
+    if not tie:
+        out = []
+        for n in range(1, count + 1):
+            new, _ = _copy(m, keys, lambda p, n=n: (p[0] + dx * n, p[1] + dy * n))
+            out += list(new.values())
+        return out
+    err = pattern_error(count, "lin", dx, dy)
+    if err:
+        return err
+    maps, out = [], []
     for n in range(1, count + 1):
-        new, _ = _copy(m, keys, lambda p, n=n: (p[0] + dx * n, p[1] + dy * n))
+        new, pmap = _copy(m, keys, lambda p, n=n: (p[0] + dx * n, p[1] + dy * n), rels=False)
+        maps.append(pmap)
         out += list(new.values())
+    anchor = min(maps[0])
+    a1 = maps[0][anchor]
+    pat = _pat_id(m)
+    for typ, v, ex, k in (("dim_h", dx, dx_expr, 0), ("dim_v", dy, dy_expr, 1)):
+        refs = [("pt", anchor), ("pt", a1)]
+        if abs(v) < 1e-12 and not ex:
+            con(m, "vertical" if k == 0 else "horizontal", refs)
+        elif ex:
+            _seed_dim(m, typ, refs, v, ex, taken, sign=1)
+        else:
+            _seed_dim(m, typ, refs, abs(v), None, taken, sign=1 if v >= 0 else -1)
+    _tie_all(m, maps, anchor, a1, "pat_lin", None, pat)
+    _tie_radii(m, keys, out, pat)
     return out
 
 
-def circular_pattern(m, keys, count, step_deg, cx, cy):
-    out = []
-    for n in range(1, count + 1):
+def outline_of(m, key):
+    """The whole outline a line or arc belongs to: every line / arc joined to it through shared end points - when that is a closed loop (every
+    point of it shared by exactly two pieces).  Anything else (an open chain, a circle, a loose line) -> just [key].  Construction and normal
+    geometry are not mixed."""
+    k0 = key[0]
+    if k0 not in ("ln", "ar"):
+        return [key]
+    flag = key in m.constr
+
+    def ends(e):
+        return set(m.lns[e[1]]) if e[0] == "ln" else {m.ars[e[1]]["s"], m.ars[e[1]]["e"]}
+    ents = [("ln", j) for j in m.lns if (("ln", j) in m.constr) == flag] + [("ar", j) for j in m.ars if (("ar", j) in m.constr) == flag]
+    by_pt = {}
+    for e in ents:
+        for p in ends(e):
+            by_pt.setdefault(p, []).append(e)
+    seen, stack = {key}, [key]
+    while stack:
+        e = stack.pop()
+        for p in ends(e):
+            for f in by_pt.get(p, []):
+                if f not in seen:
+                    seen.add(f)
+                    stack.append(f)
+    closed = all(len(by_pt[p]) == 2 for e in seen for p in ends(e))
+    return sorted(seen) if (closed and len(seen) > 1) else [key]
+
+
+def centroid_xy(m, keys):
+    """Where add_centroid would put its point: the average of the points of `keys` (each point once).  None for nothing."""
+    pts = sorted(entity_points(m, keys))
+    if not pts:
+        return None
+    return (sum(m.pts[p][0] for p in pts) / len(pts), sum(m.pts[p][1] for p in pts) / len(pts))
+
+
+def add_centroid(m, keys):
+    """A point at the average of the points of `keys` (each point once), held there by a centroid relation.  -> the point's key."""
+    pts = sorted(p for p in entity_points(m, keys))
+    if not pts:
+        return None
+    cx = sum(m.pts[p][0] for p in pts) / len(pts)
+    cy = sum(m.pts[p][1] for p in pts) / len(pts)
+    cp = m.add_point(cx, cy)
+    con(m, "centroid", [("pt", cp)] + [("pt", p) for p in pts])
+    return ("pt", cp)
+
+
+def circular_pattern(m, keys, count, step_deg, centre, step_expr=None, taken=(), tie=True):
+    """`count` extra copies, each `step_deg` further round `centre` (a point key, or an (x, y) for plain copies).  With tie=True the first copy of the
+    point farthest from the centre is placed by an ordinary Angle dimension between two construction lines from the centre (held equal in length),
+    every other point of every copy by a pat_rot relation, and a circle's radius is held equal to the original's, so the pattern has no freedom of
+    its own.  tie=False: plain copies (what the preview draws)."""
+    count = int(count)
+    cx, cy = m.pts[centre[1]] if is_ref(centre) else (float(centre[0]), float(centre[1]))
+
+    def turn(n):
         a = math.radians(step_deg * n)
         ca, sa = math.cos(a), math.sin(a)
-        # a turned copy cannot stay horizontal / vertical, so those two relations are not repeated (the others survive a turn)
-        new, _ = _copy(m, keys, lambda p, ca=ca, sa=sa: (cx + (p[0] - cx) * ca - (p[1] - cy) * sa, cy + (p[0] - cx) * sa + (p[1] - cy) * ca),
-                       keep_hv=False)
+        return lambda p: (cx + (p[0] - cx) * ca - (p[1] - cy) * sa, cy + (p[0] - cx) * sa + (p[1] - cy) * ca)
+    if not tie:
+        out = []
+        for n in range(1, count + 1):
+            new, _ = _copy(m, keys, turn(n), keep_hv=False)
+            out += list(new.values())
+        return out
+    err = pattern_error(count, "circ", step_deg)
+    if err:
+        return err
+    if not is_ref(centre):                                 # a centre given as numbers: a point held fixed there
+        centre = ("pt", m.add_point(cx, cy))
+        con(m, "fixed", [centre], xy=(cx, cy))
+    orig = entity_points(m, [k for k in keys if k[0] != "pt" or k[1] != 0])
+    if not orig or max(math.dist(m.pts[p], (cx, cy)) for p in orig) < 1e-9:
+        return "Every point of what you picked is at the centre: there is nothing to turn."
+    maps, out = [], []
+    for n in range(1, count + 1):
+        new, pmap = _copy(m, keys, turn(n), keep_hv=False, rels=False)
+        maps.append(pmap)
         out += list(new.values())
+    anchor = max(maps[0], key=lambda p: (math.dist(m.pts[p], (cx, cy)), -p))
+    a1 = maps[0][anchor]
+    pat = _pat_id(m)
+    cpt = centre[1]
+    la = line(m, ("pt", cpt), ("pt", anchor), construction=True)
+    lb = line(m, ("pt", cpt), ("pt", a1), construction=True)
+    con(m, "equal", [("ln", la), ("ln", lb)])
+    refs = [("ln", la), ("ln", lb)]
+    val, eps = m._sector(refs, 1, 1)
+    _seed_dim(m, "dim_ang", refs, abs(step_deg), step_expr, taken, s1=1, s2=1, eps=eps)
+    _tie_all(m, maps, anchor, a1, "pat_rot", cpt, pat)
+    _tie_radii(m, keys, out, pat)
     return out
+
+
+def _tie_all(m, maps, anchor, a1, typ, centre_pt, pat):
+    """One relation per point of every copy (not the seed point itself, which the seed's dimensions place)."""
+    for n, pmap in enumerate(maps, start=1):
+        for p, q in pmap.items():
+            if n == 1 and p == anchor:
+                continue
+            refs = [("pt", p), ("pt", q)] + ([("pt", centre_pt)] if centre_pt is not None else []) + [("pt", anchor), ("pt", a1)]
+            con(m, typ, refs, n=n, pat=pat)
+
+
+def _tie_radii(m, keys, out, pat):
+    """Circles: all the copies of a circle keep the original's radius."""
+    cis = [k for k in keys if k[0] == "ci"]
+    if not cis:
+        return
+    new_cis = [k for k in out if k[0] == "ci"]
+    n_copies = len(new_cis) // len(cis)
+    for j, (_k, i) in enumerate(cis):
+        group = [("ci", i)] + [new_cis[c * len(cis) + j] for c in range(n_copies)]
+        con(m, "equal", group, pat=pat)
 
 
 def move(m, keys, dx, dy):

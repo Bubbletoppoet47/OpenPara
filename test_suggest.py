@@ -31,16 +31,19 @@ w.sel = sid; w.show_props()
 # Globals table and the sketch table have a delegate
 assert w.gtab.itemDelegateForColumn(1).__class__.__name__ == "SuggestDelegate"
 assert w.cfg_panel.table.itemDelegate().__class__.__name__ == "SuggestDelegate"
-# circular pattern: horizontal / vertical are not repeated, the other relations are
+# sketch patterns (copies are held to their originals by pattern relations, so no relation of the original is repeated on a copy)
 def hv(m): return [c for c in m.cons if c["type"] in ("horizontal", "vertical")]
 m = sk.new_model(); sk.add_rect_corner(m, (0, 0), (40, 20)); sk.solve_model(m)
 n0 = len(hv(m)); assert n0 >= 4
 keys = [("ln", i) for i in m.lns]
-sk.circular_pattern(m, keys, 2, 30, 100, 100); sk.solve_model(m)
+sk.circular_pattern(m, keys, 2, 30, (100, 100)); sk.solve_model(m)
 assert len(hv(m)) == n0, "a circular pattern must not repeat horizontal / vertical"
 rep = sk.solve_model(m); assert rep.ok and not rep.conflicts, rep.messages
 m = sk.new_model(); sk.add_rect_corner(m, (0, 0), (40, 20)); sk.solve_model(m)
-sk.linear_pattern(m, [("ln", i) for i in m.lns], 1, 100, 0); assert len(hv(m)) == 2 * n0      # a translation keeps them
+orig = set(m.lns)
+sk.linear_pattern(m, [("ln", i) for i in m.lns], 1, 100, 0); sk.solve_model(m)
+assert len(hv(m)) == n0 + 1                              # the copies are held by pattern relations: no horizontal / vertical is repeated (+1: the Horizontal relation that holds Step Y = 0) ...
+assert all(abs(m.line_pts(i)[0][0] - m.line_pts(i)[1][0]) < 1e-6 or abs(m.line_pts(i)[0][1] - m.line_pts(i)[1][1]) < 1e-6 for i in m.lns if i not in orig)  # ... and a translation keeps them horizontal / vertical
 # mirror about a tilted line drops them, about a vertical line keeps them
 def mirror_hv(p0, p1):
     m = sk.new_model(); sk.add_rect_corner(m, (0, 0), (40, 20))
