@@ -64,6 +64,15 @@ SPEC = {
     "diag_record": (False, False, True, "Record what the program is doing"), # diag.py: the recording of solvers, navigation, freezes and errors (Settings > Diagnostics)
     "drag_solver": ("current", None, DRAG_SOLVERS, "Assembly drag solver"),          # assembly.py drag_begin: which solver follows the mouse while a component is dragged
     "reopen_tabs": (True, False, True, "Reopen my tabs after an update"),     # session.py: the documents that were open come back after an update / restart
+    # Large Assembly Mode (lam.py): a plainer, faster view for a big assembly.  Whether it is on belongs to the assembly window; these say when it turns on by itself and what it does.
+    "lam_auto": (True, False, True, "Turn Large Assembly Mode on by itself"),
+    "lam_count": (150, 2, 100000, "More components than this turns it on by itself"),
+    "lam_flat": (True, False, True, "No shading and lighting"),
+    "lam_shadow": (True, False, True, "No soft shadow on the floor"),
+    "lam_edges": (True, False, True, "No edge lines in shaded view"),
+    "lam_coarse": (True, False, True, "Coarser surfaces while the view moves"),
+    "lam_hover": (True, False, True, "Do not outline what is under the cursor"),
+    "lam_hide": (True, False, True, "Hide planes, the origin and reference geometry"),
 }
 FINE_EDGE, FINE_SURF = 0.004, 0.02          # below these a big model gets slow: the dialog warns
 _state = {}
@@ -84,6 +93,12 @@ def clamp(key, val):
         except (TypeError, ValueError, OverflowError):
             return d
         return max(0, min(n, os.cpu_count() or 1))
+    if key == "lam_count":                              # a whole number of components
+        try:
+            n = int(round(float(val)))
+        except (TypeError, ValueError, OverflowError):
+            return d
+        return max(lo, min(n, hi))
     if isinstance(d, str):
         if hi == "color":
             return val.lower() if isinstance(val, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", val) else d

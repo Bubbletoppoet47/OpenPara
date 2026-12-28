@@ -436,7 +436,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
                 self.make_menu(b, key, glyph, text, fn)
                 lay.addWidget(b)
                 continue
-            if key in ("panel_rel", "panel_dim"):                # opens the side panel; lit while that panel is open (sync_tool)
+            if key in ("panel_rel", "panel_dim") or (key or "").startswith("toggle_"):                # opens the side panel; lit while that panel is open (sync_tool) / a switch, lit while it is on (toggle_)
                 b.setCheckable(True)
                 b.setStyleSheet(b.styleSheet() + " QToolButton:checked{background:#cfe3fb; border:1px solid #6aa0e0;}")
             if key and key.startswith("tool_"):

@@ -37,6 +37,7 @@ import icons
 import mate_icons
 import mate_slots
 import icon_set
+import lam
 import pm_model as pm
 import settings
 import ui_kit
@@ -211,7 +212,7 @@ class DragHook(QObject):
         return False
 
 
-class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
+class AssemblyWindow(lam.Mixin, view3d.FitWhenSized, QMainWindow):
     embed = False                     # True (the Workbench sets it): a component that is inserted is COPIED into the assembly, and an old file with paths is read as copies
     link_hook = None                  # the place that holds the originals of linked copies (the Workbench sets it; asm_links.py): sources(win, fresh) -> {id: JSON of the original wired
                                       # to this assembly}, edit(win, id) -> the editor of the original, describe(win, id) -> its name, pulled(win) -> the copies were renewed
@@ -256,6 +257,7 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         self.sharp_cache = {}             # id(mesh) -> (mesh, a bool per edge: sharp, not tangent): the colour of the lines shown while the view moves
         self.first_cells = {}             # id(mesh) -> (mesh, a cell of each face): what a pick from the picture hands back as 'the cell that was hit'
         self.outlines, self.lighting = None, None
+        self.lam_init()                   # Large Assembly Mode (lam.py): on / off, the label in the status bar, the coarse twins of the parts
         self.outline_cids = []            # the component of each item the outline layer was given
         self.outline_bases = []           # and the first face number of each (a part's faces are numbered from there in the picture)
         self.embed_edit = {}              # embedded part key -> the temporary file it is being edited in (Edit Component), see sync_embedded
@@ -301,6 +303,8 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
             "|",
             ("menu_cmd", "▱", "Reference\nGeometry", "Planes and axes built from the components (to mate to, mirror about...)", [
                 ("Plane", lambda: asm_refs.start(self, "refplane")), ("Axis", lambda: asm_refs.start(self, "refaxis"))]),
+            "|",
+            ("toggle_lam", "▥", "Large Assembly\nMode", lam.TIP, lambda: self.lam_toggle()),      # lit while the mode is on
         ]), "Assembly Features")
         self.ribbon.addTab(self.ribbon_page([
             ("mass", "⚖", "Mass\nProperties", "Mass, center of mass and moments of inertia of the whole assembly", lambda: self.mass_open()),
@@ -371,6 +375,8 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
             self.outlines = outlines.OutlineLayer(self.plotter)
             outlines.attach_readout(self.outlines, self.plotter, "assembly", lift=30)
             self.lighting = view3d.Lighting(self.plotter)
+            self.lam_coarse = lam.Coarse(self)
+            self.lam_coarse.attach()
             self.hook = viewpick.ClickHook(self.plotter, self.on_click, on_move=self.on_hover)
             self.drag_hook = DragHook(self.plotter, self)
             self.nav = nav.NavHook(self.plotter, self)         # installed last: it sees the mouse events first
@@ -381,6 +387,7 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         vl.addLayout(body, 1)
         self.setCentralWidget(view)
         self.statusBar().showMessage("Insert Components to start the assembly.")
+        self.lam_make_label()
         from PyQt6.QtGui import QKeySequence, QShortcut
         QShortcut(QKeySequence(Qt.Key.Key_F2), self.tree, activated=lambda: self.rename_item(), context=Qt.ShortcutContext.WidgetShortcut)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=lambda: self.set_mode(None))
@@ -469,6 +476,8 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
             c = self.asm.comp(cid)
             try:
                 e["actor"].prop.opacity = self.opacity_of(c)
+                if isinstance(e.get("lod"), dict):
+                    e["lod"]["actor"].prop.opacity = e["actor"].prop.opacity
             except Exception:
                 pass
         if self.plotter is not None:
@@ -844,16 +853,9 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         key = (src["path"], id(solid))
         hit = self.mesh_cache.get(key)
         if hit is None:
-            verts, cells, face_id, off = [], [], [], 0
-            for i, v, t in d.mesh(solid):
-                verts.append(v)
-                cells.append(np.hstack([np.full((len(t), 1), 3), t + off]).ravel())
-                face_id += [i] * len(t)
-                off += len(v)
-            if not verts:
+            m = self.mesh_poly(d, solid)
+            if m is None:
                 return None
-            m = pv.PolyData(np.vstack(verts), np.concatenate(cells))
-            m.cell_data["face"] = np.array(face_id)
             polys = d.edge_lines(solid)
             bb = solid.bounding_box()
             lc = np.array([(bb.min.X + bb.max.X) / 2, (bb.min.Y + bb.max.Y) / 2, (bb.min.Z + bb.max.Z) / 2])
@@ -861,6 +863,39 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
             if len(self.mesh_cache) > 80:
                 self.mesh_cache.clear()
             self.mesh_cache[key] = hit
+        return hit
+
+    @staticmethod
+    def mesh_poly(d, solid, tol=None):
+        """The triangles of a solid as one PolyData with a face number per cell (tol: surface accuracy in mm, default File > Settings), or None."""
+        verts, cells, face_id, off = [], [], [], 0
+        for i, v, t in d.mesh(solid, tol=tol):
+            verts.append(v)
+            cells.append(np.hstack([np.full((len(t), 1), 3), t + off]).ravel())
+            face_id += [i] * len(t)
+            off += len(v)
+        if not verts:
+            return None
+        m = pv.PolyData(np.vstack(verts), np.concatenate(cells))
+        m.cell_data["face"] = np.array(face_id)
+        return m
+
+    def coarse_mesh(self, c):
+        """The coarser mesh of a component's part for the view that moves (Large Assembly Mode, lam.Coarse), kept per part like entry_mesh's."""
+        d = self.part_doc(c if not c.get("derived") else (self.asm.root(c) or c))
+        solid = d.solid if d is not None else None
+        if solid is None:
+            return None
+        src = c if not c.get("derived") else (self.asm.root(c) or c)
+        key = (src["path"], id(solid))
+        hit = self.lod_cache.get(key)
+        if hit is None:
+            hit = self.mesh_poly(d, solid, lam.coarse_gap())
+            if hit is None:
+                return None
+            if len(self.lod_cache) > 80:
+                self.lod_cache.clear()
+            self.lod_cache[key] = hit
         return hit
 
     def scene_diag(self):
@@ -980,6 +1015,13 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
 
     @view3d.one_draw                                     # drawn once at the end: it was drawn after each added piece, so a rebuild took time with the square of the number of components (AUD-2)
     def rebuild_scene(self, fit=False):
+        if self.plotter is None:
+            return
+        self.lam_follow()                                # Large Assembly Mode: on by itself above the number of components in File > Settings (lam.py)
+        with self.lam_view():                            # ... and drawn with its overrides of Shading and lighting and the floor shadow
+            self.draw_scene(fit)
+
+    def draw_scene(self, fit=False):
         pl = self.plotter
         if pl is None:
             return
@@ -995,6 +1037,7 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
             self.shadow.actor = None
         self.entries, self.hi_actors, self.pull_actors, self.hover_pull = {}, [], [], None
         shaded = view3d.shading_on()
+        no_edges = self.lam_flag("lam_edges")             # Large Assembly Mode: no edge lines at all (neither the lines of a moving view nor the picture of a still one)
         ol_items, ol_actors, ol_pairs, ol_cids, ol_bases = [], [], [], [], []
         face_base = 0
         for k, c in enumerate(self.asm.components):
@@ -1021,7 +1064,7 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
                     a.prop.interpolation = "Phong"
                 except Exception:  # noqa: BLE001
                     pass
-            ml = motionlines.build(polys, self.sharp_entry(m, c))
+            ml = None if no_edges else motionlines.build(polys, self.sharp_entry(m, c))
             ea = pl.add_mesh(ml, scalars="rgb", rgb=True, line_width=outlines.WIDTH_PER_LINE_PX * settings.get("line_px"), pickable=False,
                              reset_camera=False) if ml is not None else None
             if ea is not None:          # while the view moves: lines pulled a little towards the viewer, so a joint between two parts shows its line
@@ -1031,7 +1074,7 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
                 except Exception:
                     pass
             self.entries[c["id"]] = {"actor": a, "edges": ea, "mesh": m, "polys": polys, "lc": lc, "k": k, "tint": mt}
-            if opa >= 0.999:            # a see-through part keeps its drawn lines (the picture of the model has no see-through)
+            if opa >= 0.999 and not no_edges:            # a see-through part keeps its drawn lines (the picture of the model has no see-through)
                 keys, sharp, n_faces = self.pairs_entry(m, c)
                 ol_items.append((m, np.asarray(m.cell_data["face"], dtype=np.int64) + face_base, self.asm.T4(c)))
                 ol_cids.append(c["id"])
@@ -1057,6 +1100,8 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         else:
             pl.camera_position = "iso"
             pl.reset_camera()
+        if self.lam_coarse is not None:
+            self.lam_coarse.reset()                      # the camera as it is now is still; the coarse twins of the parts are made (lam.Coarse)
         try:
             pl.render()
         except Exception:
@@ -1088,7 +1133,8 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
                 c = self.asm.comp(cid)
                 if c is not None and e.get("mesh") is not None:
                     ms.append((e["mesh"], self.asm.T4(c)))
-            self.shadow.update(ms)
+            with self.lam_view():                         # (Large Assembly Mode: no shadow)
+                self.shadow.update(ms)
         except Exception:
             pass
 
@@ -1100,12 +1146,14 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
 
     def paint(self, e, col):
         """A part's surface colour (kept per cell, so that a face can be tinted on its own)."""
-        mt = e["tint"]
-        arr = mt.cell_data["rgb"]
-        arr[:] = self.rgb255(col)
-        mt.cell_data["rgb"] = arr
-        mt.GetCellData().Modified()
-        mt.Modified()
+        for mt in (e["tint"], e["lod"]["tint"] if isinstance(e.get("lod"), dict) else None):          # (the coarse twin of Large Assembly Mode has its own copy of the colours)
+            if mt is None:
+                continue
+            arr = mt.cell_data["rgb"]
+            arr[:] = self.rgb255(col)
+            mt.cell_data["rgb"] = arr
+            mt.GetCellData().Modified()
+            mt.Modified()
 
     def setup_fps(self):
         """Dev (Playground) build only: a frame-rate read-out at the bottom right of the 3D view, counted from the renders that really happen."""
@@ -1150,6 +1198,8 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
             M = self.asm.T4(c)
             poses[cid] = M
             e["actor"].user_matrix = M
+            if isinstance(e.get("lod"), dict):
+                e["lod"]["actor"].user_matrix = M            # the coarse twin sits where the part sits (Large Assembly Mode)
             if e["edges"] is not None:
                 e["edges"].user_matrix = getattr(self, "_pull_S", np.eye(4)) @ M
         if self.outlines is not None and self.outlines.items:
@@ -2061,6 +2111,7 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         self._link_declined = None
         self.doc_memo.clear()
         self.mesh_cache.clear()
+        self.lod_cache.clear()
         self.part_cache = {k: v for k, v in self.part_cache.items() if not (isinstance(k, tuple) and k and k[0] == "embedded")}
         replaced = self.close_copy_edits(done)
         self.follow_configs(linked_only=True, snapshot=False)         # a configuration the part gained, renamed or lost
@@ -2134,6 +2185,7 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         note = self.follow_mates() if (manual or renewed) else ""
         self.solve_all()
         self.mesh_cache.clear()
+        self.lod_cache.clear()
         self.update_all()
         if note:
             self.say(((self._link_note + " ") if self._link_note else "Rebuilt. ") + note)
@@ -2422,6 +2474,7 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
             if pos is None or cell < 0:
                 return None
             return np.array(pos), cid, cell
+        self.lam_exact()                                  # a ray pick reads cell numbers of the fine meshes: Large Assembly Mode shows them for it
         r = viewpick.pick_surface(self.plotter, x, y, wide=wide)
         if r is None:
             return None
@@ -2551,6 +2604,7 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
         keys = set(keys)
         if keys & {"edge_gap", "surf_gap"}:
             self.mesh_cache.clear()
+            self.lod_cache.clear()
         if keys & {"edge_gap", "surf_gap", "line_px", "shading"}:
             try:
                 self.rebuild_scene()
@@ -2561,9 +2615,18 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
                 self.rebuild_scene()
             except Exception:
                 pass
+        if keys & {k for k in settings.SPEC if k.startswith("lam_")}:        # Large Assembly Mode: when it turns on by itself, and what it does
+            try:
+                before = self.lam_on
+                self.lam_follow()
+                if before or self.lam_on:                                      # on, or just off again: drawn again (a change of what the mode does, or of whether it is on)
+                    self.rebuild_scene()
+            except Exception:
+                traceback.print_exc()
         if "shadow" in keys and self.shadow is not None:
-            self.shadow.set_enabled(bool(settings.get("shadow")))
-        if "hover" in keys and not settings.get("hover"):
+            with self.lam_view():
+                self.shadow.set_enabled(bool(settings.get("shadow")))
+        if "hover" in keys and (not settings.get("hover") or self.lam_flag("lam_hover")):
             self.clear_hover()
 
     def clear_hover(self, render=True):
@@ -2626,7 +2689,7 @@ class AssemblyWindow(view3d.FitWhenSized, QMainWindow):
 
     def on_hover(self, x, y):
         """The cursor moved over the view while picking: outline the face / edge / point (or tint the body) a click would take."""
-        if not settings.get("hover") or self.plotter is None:
+        if not settings.get("hover") or self.lam_flag("lam_hover") or self.plotter is None:        # (Large Assembly Mode can leave the outline under the cursor out)
             if self.hover_actor is not None:
                 self.clear_hover()
             return

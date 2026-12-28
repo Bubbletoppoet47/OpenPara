@@ -174,6 +174,31 @@ Reported by Ian, Wed 2026-12-16 06:22: in the Part window, a new sketch on an ex
 
 **Not seen on Ian's screen.** Only software OpenGL and a plain box were tried; the same code path runs on his laptop. No other place in the program turns a view flat with a direct VTK call (searched).
 
+## Large Assembly Mode (VW-14)
+
+Asked for by Ian, Sun 2026-12-27 22:06: SolidWorks answers the slowdown of a big assembly with a Large Assembly Mode on the ribbon, which lowers the resolution and keeps the assembly fast. Built after "go" at 22:16 (icon: arrangement C of five cubes, 22:15; `planning/design/icons/large-assembly/`).
+
+**What it is.** A state of one Assembly window (not saved in the file). A button after Reference Geometry on the Assembly Features ribbon turns it on and off; while it is on the button is lit and the status bar shows an amber **Large Assembly Mode** label. It turns on by itself when the assembly has more drawn components than **File > Settings > Assembly > Large Assembly Mode** says (hidden and suppressed components are not counted), until the button is pressed: after that the choice is the person's.
+
+**What it does** (six switches in File > Settings, all ticked; any can be left off):
+
+| Switch | While the mode is on |
+|---|---|
+| No shading and lighting | Parts are drawn with the flat look, whatever File > Settings > 3D View > Shading and lighting says (that setting is left alone). |
+| No soft shadow on the floor | The floor shadow is not drawn or updated. |
+| No edge lines in shaded view | No edge lines and no outline picture. Picks use rays. |
+| Coarser surfaces while the view moves | Every part has a second, coarser surface (surface accuracy times 8, at most 1 mm). It is shown while the camera moves and the fine one comes back 150 ms after the camera stops. A part whose coarse surface is not at least 1.15 times smaller has no second surface (a plate stays as it is). The coarse ones are made one part at a time between events, so the window never waits for them. A pick that needs face numbers puts the fine surfaces back first. |
+| Do not outline what is under the cursor | No outline under the cursor. |
+| Hide planes, the origin and reference geometry | These are not drawn (they can still be picked from the tree). |
+
+**Picture.** [`vw14-ribbon-and-status.png`](vw14-ribbon-and-status.png) (the button off and on, the status bar), [`vw14-view-off-on.png`](vw14-view-off-on.png) (a plate and three pins: mode off, on at rest, on while the view moves) and [`vw14-settings-group.png`](vw14-settings-group.png) (the Settings group). All three are the real window and the real dialog, drawn with software OpenGL on a Linux machine.
+
+**Wording changed from the one shown.** The last switch was shown as "Hide reference planes, axes and sketches". An assembly has no sketches, so it says **Hide planes, the origin and reference geometry**.
+
+**Not measured.** The threshold of 150 components is a placeholder: it has not been timed on the laptop. How much faster the mode makes a large assembly on Ian's graphics card is not known; only the software OpenGL of a Linux machine was used, and only with four components.
+
+**Tests.** `test_large_assembly_mode.py` (86 checks): the eight settings and their limits; the button, label and the three ways the mode is turned on and off; each of the six switches on its own; the coarse surfaces (colour, selection colour, moves, see-through, picks, a camera that moves and then stands still); the icon; the Settings group. The camera swap was also seen in a real window under a virtual display (a move gave the coarse surfaces, standing still gave the fine ones).
+
 ## Where the build is
 
 `outlines.py` (the face-number picture, the detector and the layer a window owns; Phase 1: part window), `pixelpick.py` (picks from that picture: faces, points, visible corners and edges), `viewpick.py` (the old ray picks, kept as the fallback, and `pick_among` for planes), `planetag.py` and `planetag_glyphs.py` (the three origin planes with the F / T / R cut-out letters), `view3d.py` (settings colours, the hover outline, the shadow, the selector bar and the pick rules), `pm_app.py`, `assembly.py`, `asm_refs.py`, `settings.py`, `settings_dialog.py`, `icon_shapes.py` (five icons); the simulation windows in `dev_addons/solid_fea/` (`solid_view.py` picking, hover and marks; `solid_base.py` the bar, selection and marks; `solid_geom.py` edges and the edge chain; `solid_model.py` resolving edge and point conditions; `solid_tab.py` Structural), `dev_addons/thermal3d/` (`thermal3d_model.py`, `thermal3d_fem.py`, `thermal3d_tab.py`) and `dev_addons/cfd3d/` (`cfd3d_tab.py`, `cfd3d_view.py`).

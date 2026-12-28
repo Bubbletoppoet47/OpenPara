@@ -210,6 +210,7 @@ HINTS = {
     "autosave_s": "How often tabs with AutoSave on are saved, if changed. Min:sec, from 0:05.",
     "cores": "Auto, or the cores OpenPara may use; calculations use one less.",
     "drag_solver": "How parts follow the mouse in an assembly. Applies from the next drag.",
+    "lam_count": "Drawn components above which Large Assembly Mode turns on by itself.",
     "edge_gap": "Largest gap between a drawn line and the true curve.",
     "surf_gap": "Largest gap between shaded facets and the true surface.",
     "line_px": "Thickness of outlines.",
@@ -451,7 +452,7 @@ class SettingsDialog(QDialog):
                              "Adding or editing a mate, and the end of every drag, always use the current solver.")
         solver_note.setStyleSheet("color:#506080;")
         solver_note.setWordWrap(True)
-        self.section("Assembly", [("drag_solver", None)], extra=solver_note)
+        self.section("Assembly", [("drag_solver", None)], extra=self.assembly_extra(solver_note))
         self.cores_note = QLabel("")
         self.cores_note.setStyleSheet("color:#506080;")
         self.cores_note.setWordWrap(True)
@@ -571,6 +572,47 @@ class SettingsDialog(QDialog):
         self.diag_note = "Cleared."
         self.update_diag_state()
 
+    def assembly_extra(self, solver_note):
+        """What follows the drag solver on the Assembly page: its note, and the Large Assembly Mode group (lam.py)."""
+        import lam
+        from PyQt6.QtWidgets import QGroupBox, QSpinBox
+        box = QWidget()
+        bv = QVBoxLayout(box)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.addWidget(solver_note)
+        g = QGroupBox("Large Assembly Mode")
+        gl = QVBoxLayout(g)
+        auto = QHBoxLayout()
+        self.lam_auto = QCheckBox("Turn it on by itself when an assembly has more than")
+        self.lam_auto.setChecked(bool(settings.get("lam_auto")))
+        self.lam_auto.setToolTip("Counted: the components that are drawn (not hidden, not suppressed). Pressing the Large Assembly Mode button on the Assembly Features ribbon "
+                                 "decides by hand from then on, for that assembly window.")
+        self.lam_count = QSpinBox()
+        self.lam_count.setRange(int(settings.SPEC["lam_count"][1]), int(settings.SPEC["lam_count"][2]))
+        self.lam_count.setValue(int(settings.get("lam_count")))
+        self.lam_count.setSuffix(" components")
+        self.lam_count.setToolTip(HINTS["lam_count"])
+        self.lam_count.setEnabled(self.lam_auto.isChecked())
+        self.lam_auto.toggled.connect(self.lam_count.setEnabled)
+        auto.addWidget(self.lam_auto)
+        auto.addWidget(self.lam_count)
+        auto.addStretch(1)
+        gl.addLayout(auto)
+        note = QLabel("The Large Assembly Mode button on the Assembly ribbon turns it on or off by hand.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#506080;")
+        gl.addWidget(note)
+        gl.addWidget(QLabel("While the mode is on:"))
+        self.lam_boxes = {}
+        for key, text, tip in lam.SWITCHES:
+            c = QCheckBox(text)
+            c.setChecked(bool(settings.get(key)))
+            c.setToolTip(tip)
+            self.lam_boxes[key] = c
+            gl.addWidget(c)
+        bv.addWidget(g)
+        return box
+
     def section(self, title, rows, top=None, extra=None):
         self.sections.addItem(title.replace("&&", "&"))
         sc = QScrollArea()
@@ -603,7 +645,7 @@ class SettingsDialog(QDialog):
     def update_previews(self):
         v = self.values()
         self.curve.gap, self.surf.gap, self.line.px = v["edge_gap"], v["surf_gap"], v["line_px"]
-        self.dimprev.values = {k: x for k, x in v.items() if k not in ("hover", "hover_general", "shadow", "shading")}
+        self.dimprev.values = {k: x for k, x in v.items() if k not in ("hover", "hover_general", "shadow", "shading") and not k.startswith("lam_")}
         for w in (self.curve, self.surf, self.line, self.dimprev):
             w.update()
         try:
@@ -628,6 +670,10 @@ class SettingsDialog(QDialog):
         out["slow_log"] = self.slow.isChecked()
         out["diag_record"] = self.diag.isChecked()
         out["reopen_tabs"] = self.reopen.isChecked()
+        out["lam_auto"] = self.lam_auto.isChecked()
+        out["lam_count"] = self.lam_count.value()
+        for k, c in self.lam_boxes.items():
+            out[k] = c.isChecked()
         return out
 
     def reset_defaults(self):
@@ -642,6 +688,10 @@ class SettingsDialog(QDialog):
         self.slow.setChecked(bool(d["slow_log"]))
         self.diag.setChecked(bool(d["diag_record"]))
         self.reopen.setChecked(bool(d["reopen_tabs"]))
+        self.lam_auto.setChecked(bool(d["lam_auto"]))
+        self.lam_count.setValue(int(d["lam_count"]))
+        for k, c in self.lam_boxes.items():
+            c.setChecked(bool(d[k]))
 
     def apply(self):
         settings.set_many(self.values())

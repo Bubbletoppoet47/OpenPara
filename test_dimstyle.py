@@ -113,6 +113,7 @@ for pv in (dlg.curve, dlg.surf, dlg.line, dlg.dimprev):
 assert all(len(settings_dialog.HINTS[k]) <= 80 for k in settings_dialog.HINTS), "brief explanations"
 # (a setting that is a tick box has its own words and its tooltip instead of a line under it)
 ticks = {"hover_general": dlg.hover_general, "shadow": dlg.shadow, "shading": dlg.shading, "slow_log": dlg.slow, "diag_record": dlg.diag, "reopen_tabs": dlg.reopen}
+ticks.update({"lam_auto": dlg.lam_auto, **dlg.lam_boxes})                       # (Large Assembly Mode: its tick boxes; its number has its line in HINTS)
 assert set(settings.SPEC) - {"hover"} - set(ticks) <= set(settings_dialog.HINTS), "every setting has its line"
 assert all(b.text() and b.toolTip() for b in ticks.values()), "and every tick box says what it does"
 print("window ok")
