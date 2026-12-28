@@ -1,6 +1,8 @@
-"""The assembly's configuration table follows its parts (asm_cfg_follow.py, assembly.py, wb_parts.py, config_panels.py): a truss or part that is inserted gives one row per configuration of
-its own with the same name, setting its column to it; a new configuration in the part adds a row on Refresh Project (also when the assembly is closed); what is there is never overwritten;
-a configuration the part loses leaves its row, marked; a rename in the part renames the row unless it was renamed by hand; a part from a file gets its rows on insert and from the button.
+"""The assembly's configuration table and its parts (asm_cfg_follow.py, assembly.py, wb_parts.py, config_panels.py), as CFG-20 has it: the rows of an assembly are ITS OWN configurations (a new
+assembly has Default; the person adds the rest).  A truss or part that is inserted gets only the column that picks its configuration, no row; a row that has the same name as one of the part's
+configurations picks it when the column is made (mix and match by name); a new configuration in the part adds no row (it can be picked in the column); a rename in the part renames the cells
+that picked it, never a row; a part from a file is the same.  Rows made from parts before CFG-20 (cfg["follow"], in files that exist) keep their names, their cells follow the part's rename
+and a configuration the part loses marks the row.  (CFG-2 made one row per configuration of the part; its checks were replaced on 28 Dec 2026 by the ones below, on purpose.)
 python test_asm_config_follow.py"""
 import atexit
 import faulthandler
@@ -187,15 +189,18 @@ for i in range(root.childCount()):
         txt = [root.child(i).child(j).text(0) for j in range(root.child(i).childCount())]
 ok(any(t.endswith("(linked)") for t in txt), f"the tree says (linked) ({txt})")
 
-# ------------------------------------------------------------------------------------------------------------------------------------ inserted: one row per configuration of the truss
+# ------------------------------------------------------------------------------------------------------------------------------------ inserted: the column, no row (CFG-20)
 import asm_cfg_follow as acf
 import cfg_ids as ci
 cid_ = sw.asm.components[0]["id"]
 ck = f"c:{cid_}"
 cf = sw.asm.cfg
-ok(cf["names"] == ["Default", "Wide"], f"the truss came in with a row for each of its configurations ({cf['names']})")
-ok(ck in cf["cols"] and cf["cells"]["Default"][ck] == "Default" and cf["cells"]["Wide"][ck] == "Wide", f"each row sets the truss's column to the same name ({cf['cells']})")
+ok(cf["names"] == ["Default"], f"the truss came in with no row for its configurations: the assembly has its own ({cf['names']})")
+ok(ck in cf["cols"] and cf["cells"]["Default"][ck] == "Default" and not cf.get("follow"), f"it got the column that picks its configuration, on the configuration it is in ({cf['cells']})")
 ok(cf["active"] == "Default", "the assembly stays in the configuration it was in")
+sw.asm.cfg_add("Wide")                                          # a row of the assembly's own, made by hand
+sw.asm.cfg_set_cell("Wide", ck, "Wide")
+ok(cf["names"] == ["Default", "Wide"], "the person adds the assembly's own row")
 for name, lo in (("Wide", 4200), ("Default", 3100)):
     sw.asm.cfg_apply(name)
     sw.doc_memo.clear()
@@ -206,9 +211,10 @@ sw.asm.cfg_add("Mine")                                         # a row made by h
 sw.asm.cfg_set_cell("Mine", ck, "Wide")
 mine_before = dict(sw.asm.cfg["cells"]["Mine"])
 Mid = ci.id_of(sw.asm.cfg, "Mine")
-ok(sw.follow_configs() is None, "nothing changes when nothing changed (the table is already complete)")
+names_before = list(sw.asm.cfg["names"])
+ok(sw.follow_configs() is None, "nothing changes when nothing changed")
 
-# ------------------------------------------------------------------------------------------------------------------------------------ a new configuration in the part: Refresh Project adds a row
+# ------------------------------------------------------------------------------------------------------------------------------------ a new configuration in the part: no row, but it can be picked
 pe = W.open_cell(nP.id, "geometry")
 pe.doc.cfg_add("Long")
 pe.doc.cfg_set_cell("Long", "g:Span", "5000")
@@ -218,56 +224,30 @@ W.sync_editors()
 done, failed = W.refresh_project()
 ok(not failed, f"Refresh Project ({failed})")
 cf = sw.asm.cfg
-ok(cf["names"] == ["Default", "Wide", "Mine", "Long"], f"a row for Long was added after the others ({cf['names']})")
-ok(cf["cells"]["Long"][ck] == "Long" and cf["cells"]["Mine"] == mine_before and ci.id_of(cf, "Mine") == Mid, "it sets the column to Long; the row made by hand is as it was")
-sw.asm.cfg_apply("Long")
+ok(cf["names"] == names_before and "Long" not in cf["names"], f"Refresh Project made no row for Long ({cf['names']})")
+ok(cf["cells"]["Mine"] == mine_before and ci.id_of(cf, "Mine") == Mid, "the rows of the assembly are as they were")
+sw.asm.cfg_add("Longer assembly")
+sw.asm.cfg_set_cell("Longer assembly", ck, "Long")
+sw.asm.cfg_apply("Longer assembly")
 sw.doc_memo.clear()
-ok(comp_x(sw, sw.asm.components[0]) > 5100, f"and Long is longer still ({comp_x(sw, sw.asm.components[0]):.0f})")
+ok(comp_x(sw, sw.asm.components[0]) > 5100, f"a row of the assembly's own picks Long: longer still ({comp_x(sw, sw.asm.components[0]):.0f})")
 sw.asm.cfg_apply("Default")
 sw.doc_memo.clear()
 W.sync_editors()
 
-# ------------------------------------------------------------------------------------------------------------------------------------ a row deleted by hand is not made again; one that was edited by hand is not overwritten
-sw.asm.cfg_set_cell("Long", ck, "Default")                     # (made by hand now: the cell says something else)
-sw.asm.cfg_delete("Wide")
-W.sync_editors()
-W.refresh_project()
-ok("Wide" not in sw.asm.cfg["names"], "a row deleted by hand does not come back")
-sw.asm.cfg_set_cell("Long", ck, "Long")
-
-# ------------------------------------------------------------------------------------------------------------------------------------ a rename in the part renames the row, unless the row was renamed by hand
-Lid = ci.id_of(sw.asm.cfg, "Long")
-pe.doc.cfg_rename("Long", "Longer")
+# ------------------------------------------------------------------------------------------------------------------------------------ a rename in the part renames the cells that picked it, never a row
+pe.doc.cfg_rename("Long", "Broad")
 pe.update_all()
 W.sync_editors()
 W.refresh_project()
 cf = sw.asm.cfg
-ok("Longer" in cf["names"] and "Long" not in cf["names"], f"the row follows the part's rename ({cf['names']})")
-ok(cf["cells"]["Longer"][ck] == "Longer", f"and so does its cell ({cf['cells']['Longer']})")
-ok(ci.id_of(cf, "Longer") == Lid, "the row keeps its own id through the rename")
-sw.asm.cfg_rename("Longer", "Broad")                           # by hand now
-pe.doc.cfg_rename("Longer", "Longest")
-pe.update_all()
-W.sync_editors()
-W.refresh_project()
-cf = sw.asm.cfg
-ok("Broad" in cf["names"] and "Longest" not in cf["names"], f"a row that was renamed by hand keeps its name ({cf['names']})")
-ok(cf["cells"]["Broad"][ck] == "Longest", f"but its cell follows the part ({cf['cells']['Broad']})")
-sw.asm.cfg_apply("Broad")
+ok("Longer assembly" in cf["names"] and "Broad" not in cf["names"] and "Long" not in cf["names"], f"the rows keep their names ({cf['names']})")
+ok(cf["cells"]["Longer assembly"][ck] == "Broad", f"the cell that picked it follows the rename ({cf['cells']['Longer assembly']})")
+sw.asm.cfg_apply("Longer assembly")
 sw.doc_memo.clear()
-ok(comp_x(sw, sw.asm.components[0]) > 5100, "it still puts the truss in the configuration that was Long")
+ok(comp_x(sw, sw.asm.components[0]) > 5100, "and the row still puts the truss in the configuration that was Long")
 sw.asm.cfg_apply("Default")
 sw.doc_memo.clear()
-
-# ------------------------------------------------------------------------------------------------------------------------------------ a configuration the part loses: the row stays, marked
-pe.doc.cfg_delete("Longest")
-pe.update_all()
-W.sync_editors()
-W.refresh_project()
-cf = sw.asm.cfg
-ok("Broad" in cf["names"] and acf.gone_rows(cf) == {"Broad": [cid_]}, f"the row stays and is marked ({cf['names']}, {acf.gone_rows(cf)})")
-sw.cfg_panel.refresh()
-ok(any("no longer in the part" in sw.cfg_panel.tree.topLevelItem(0).child(i).text(0) for i in range(sw.cfg_panel.tree.topLevelItem(0).childCount())), "the table says so")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the assembly closed: Refresh Project does the same in its data
 W.sync_editors()
@@ -279,52 +259,90 @@ pe.update_all()
 W.sync_editors()
 done, failed = W.refresh_project()
 data = nA.data["asm"]
-ok(not failed and "Tall" in data["cfg"]["names"] and data["cfg"]["cells"]["Tall"][ck] == "Tall", f"a closed assembly gets the row too ({data['cfg']['names']})")
+ok(not failed and "Tall" not in data["cfg"]["names"], f"a closed assembly gets no row for Tall either ({data['cfg']['names']})")
 ok(data["cfg"]["cells"]["Mine"] == mine_before and data["cfg"]["cells"]["Default"][ck] == "Default", "and keeps what was there")
 sw = W.open_cell(nA.id, "geometry")
 sw.ask_rebuild = lambda names: True
 ok(sw.asm.cfg["names"] == data["cfg"]["names"], "opened, it shows the same rows")
-sw.asm.cfg_apply("Tall")
+sw.asm.cfg_set_cell("Mine", ck, "Tall")
+sw.asm.cfg_apply("Mine")
 sw.doc_memo.clear()
-ok(comp_x(sw, sw.asm.components[0]) > 6100, f"the Tall row puts the truss in Tall ({comp_x(sw, sw.asm.components[0]):.0f})")
+ok(comp_x(sw, sw.asm.components[0]) > 6100, f"a row picks Tall in the column ({comp_x(sw, sw.asm.components[0]):.0f})")
 sw.asm.cfg_apply("Default")
 
-# ------------------------------------------------------------------------------------------------------------------------------------ a part from a file: its rows on insert and from the button, never by itself
+# ------------------------------------------------------------------------------------------------------------------------------------ a part from a file: its column on insert, rows that have its names pick them
 dp = pm.Document()
 dp.cfg_add("Small")
 dp.cfg_add("Big")
 dtext = dp.to_json()
-n0 = len(sw.asm.cfg["names"])
+sw.asm.cfg_add("Small")                                        # a row of the assembly that has the same name as a configuration of the part
+n0 = list(sw.asm.cfg["names"])
 sw.insert_files([{"name": "Plain part", "kind": "part", "text": dtext, "link": None}])
 c2 = sw.asm.components[-1]
 ck2 = f"c:{c2['id']}"
 cf = sw.asm.cfg
-ok(ck2 in cf["cols"] and "Small" in cf["names"] and "Big" in cf["names"], f"a part from a file gets a row for each of its configurations on insert ({cf['names']})")
-ok(cf["cells"]["Small"][ck2] == "Small" and cf["cells"]["Big"][ck2] == "Big" and cf["cells"]["Default"][ck2] == "Default", f"each sets its column ({[cf['cells'][n].get(ck2) for n in cf['names']]})")
-ok(cf["cells"]["Small"][ck] == cf["cells"]["Default"][ck], "the rows it made leave the truss as it is there")
-ok(cf["cells"]["Tall"][ck2] == "Default", "a row that only the truss has leaves the plain part on its own configuration")
-ok(all(sw.asm.cfg["follow"][n][c2["id"]]["name"] == n for n in ("Small", "Big")), "the rows remember which configuration of the part they follow")
+ok(ck2 in cf["cols"] and cf["names"] == n0, f"a part from a file gets its column on insert and no row ({cf['names']})")
+ok(cf["cells"]["Small"][ck2] == "Small" and cf["cells"]["Default"][ck2] == "Default", f"a row with the part's name picks it when the column is made, the others stay on the part as it is ({[cf['cells'][n].get(ck2) for n in cf['names']]})")
+ok(cf["cells"]["Mine"][ck2] == "Default" and cf["cells"]["Wide"][ck2] == "Default", "(a row named like no configuration of the part leaves the part on its own)")
+ok(cf["cells"]["Small"][ck] == cf["cells"]["Default"][ck], "the row that picked the part's Small leaves the truss as it is there")
+ok(not cf.get("follow"), "no row remembers a configuration of a part (nothing is made from a part any more)")
 ent = sw.asm.parts[am.embed_key(c2["path"])]
 ok(not ent.get("link"), "it is not linked")
 dq = pm.Document.from_json(dtext)
-dq.cfg_add("Tiny")                                             # the part changes: nothing follows it (no link)
+dq.cfg_add("Tiny")                                             # the part changes: no link, nothing follows it, and a row is never made
 ent["doc"] = json.loads(dq.to_json())
 sw.doc_memo.clear()
 sw.part_cache = {}
 ok("Tiny" not in sw.asm.cfg["names"], "nothing follows a part that has no link")
-rep = sw.follow_configs()
-ok(rep and rep["added"] == ["Tiny"] and sw.asm.cfg["cells"]["Tiny"][ck2] == "Tiny", f"the button adds its row ({rep and rep['added']})")
-ok(sw.follow_configs() is None, "and a second press changes nothing")
-sw.cfg_panel.follow_parts()
-ok(sw.asm.cfg["names"].count("Tiny") == 1, "(the button of the panel does the same)")
-ok(len(sw.asm.cfg["names"]) > n0, "(all rows are in the table)")
+ok(sw.follow_configs() is None and "Tiny" not in sw.asm.cfg["names"], "pressing follow makes no row for it either")
+ok(not hasattr(sw.cfg_panel, "follow_parts"), "(there is no Add Rows for Parts button any more)")
+
+# ------------------------------------------------------------------------------------------------------------------------------------ a table that has rows made from a part before CFG-20 (files that exist)
+pcfg = {"active": "Default", "names": ["Default", "Old", "Other"], "cols": [], "cells": {"Default": {}, "Old": {}, "Other": {}}}
+for n in pcfg["names"]:
+    ci.add(pcfg, n)
+old = {"active": "Default", "names": ["Default", "Old", "Mine"], "cols": ["c:k1"],
+       "cells": {"Default": {"c:k1": "Default"}, "Old": {"c:k1": "Old"}, "Mine": {"c:k1": "Other"}},
+       "follow": {"Old": {"k1": {"id": ci.id_of(pcfg, "Old"), "name": "Old"}}}}
+ci.add(old, "Default")
+ci.add(old, "Old")
+ci.add(old, "Mine")
+comp_k1 = {"id": "k1", "path": "p", "config": "Default"}
+rep = acf.follow(old, [comp_k1], lambda c: pcfg)
+ok(old["names"] == ["Default", "Old", "Mine"] and rep["gone"] == [] and not rep.get("added"), f"a table of an older file is left alone: no row made, none renamed ({old['names']}, {rep})")
+ci.move(pcfg, "Old", "Older")                                   # the part renames Old (it keeps its id)
+pcfg["names"][1] = "Older"
+pcfg["cells"]["Older"] = pcfg["cells"].pop("Old")
+rep = acf.follow(old, [comp_k1], lambda c: pcfg)
+ok(old["names"] == ["Default", "Old", "Mine"], f"the row of an older file keeps its name when the part renames ({old['names']})")
+ok(old["cells"]["Old"]["c:k1"] == "Older" and old["follow"]["Old"]["k1"]["name"] == "Older", f"but its cell follows the part ({old['cells']['Old']})")
+ok(old["cells"]["Mine"]["c:k1"] == "Other", "a cell the person set to something else is not touched")
+pcfg["names"].remove("Older")                                   # the part loses it
+pcfg["cells"].pop("Older")
+ci.drop(pcfg, "Older")
+rep = acf.follow(old, [comp_k1], lambda c: pcfg)
+ok(rep["gone"] == ["Old"] and acf.gone_rows(old) == {"Old": ["k1"]} and "Old" in old["names"], f"a configuration the part loses marks the row of an older file, which stays ({rep['gone']})")
+old["src"] = {"section": "Variants"}                             # a sheet drives it: nothing is touched
+ok(acf.follow(old, [comp_k1], lambda c: pcfg) == {"added": [], "renamed": [], "gone": [], "filled": 0}, "a table a sheet drives is not touched")
+# the generators' own assembly (Fencing, Chain Generator) still has a row for each configuration of its input
+gen = {"active": "Default", "names": ["Default"], "cols": [], "cells": {"Default": {}}}
+ci.add(gen, "Default")
+pg = {"active": "Default", "names": ["Default", "Tall"], "cols": [], "cells": {"Default": {}, "Tall": {}}}
+ci.add(pg, "Default")
+ci.add(pg, "Tall")
+rep = acf.follow(gen, [{"id": "g1", "path": "p", "config": "Default"}], lambda c: pg, rows=True)
+ok(gen["names"] == ["Default", "Tall"] and gen["cells"]["Tall"]["c:g1"] == "Tall" and rep["added"] == ["Tall"], f"the assembly a generator makes has the configurations of its input ({gen['names']})")
+acf.drop_row(gen, "Tall")
+gen["names"].remove("Tall")
+rep = acf.follow(gen, [{"id": "g1", "path": "p", "config": "Default"}], lambda c: pg, rows=True)
+ok("Tall" not in gen["names"], "(a generator's row deleted by hand is not made again)")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ undo and a file on its own
 sw.snapshot()
 js = sw.asm.to_json()
 a3 = am.Assembly.from_json(js)
-ok(a3.cfg["names"] == sw.asm.cfg["names"] and a3.cfg.get("follow") == sw.asm.cfg.get("follow"), "the rows and what they follow are saved in the assembly's file")
-ok(a3.cfg["cells"]["Tall"][ck] == "Tall", "(a file on its own switches the truss with them)")
+ok(a3.cfg["names"] == sw.asm.cfg["names"] and a3.cfg.get("follow") == sw.asm.cfg.get("follow"), "the rows are saved in the assembly's file")
+ok(a3.cfg["cells"]["Mine"][ck] == "Tall", "(a file on its own switches the truss with them)")
 
 print("FAILED: " + "; ".join(FAILS) if FAILS else "Assembly configuration rows: all passed")
 sys.exit(1 if FAILS else 0)

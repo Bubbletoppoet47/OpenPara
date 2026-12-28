@@ -1,25 +1,33 @@
-"""asm_cfg_follow.py - the configuration table of an assembly follows the configurations of the parts it uses.  No Qt, no file access: it works on the assembly's data (its `cfg`
-dict and its components), whether that is a live Assembly or the JSON of one the Workbench holds.
+"""asm_cfg_follow.py - the choosing column of an assembly follows the configurations of the parts it uses.  No Qt, no file access: it works on the assembly's data (its `cfg` dict and
+its components), whether that is a live Assembly or the JSON of one the Workbench holds.
 
-The assembly gets ONE configuration row per configuration of a part (or of a sub-assembly, or of a truss: the Truss Generator's sub-assembly has the sketch's configurations), with the
-same name.  The row sets that component's configuration column, "c:<component id>", to the same name, so picking the row in the assembly puts every component in the
-configuration of that name.  A configuration is the same configuration when it has the same id (cfg_ids.py), whatever it is called.
+THE ROWS OF AN ASSEMBLY'S TABLE ARE THE ASSEMBLY'S OWN (CFG-20, 28 Dec 2026).  A row is an assembly configuration the person named (Default to start with, then Compact, Heavy duty ...);
+what a part is called inside it is only the CHOICE in a cell, as in a SolidWorks configuration table.  Until CFG-20 a part or truss that was inserted (or whose link was refreshed) gave one
+row per configuration of its own, with the part's name, and the table listed names of parts' configurations that nobody could tell the origin of.  That is gone: nothing here makes a row.
 
-  follow(cfg, components, part_cfg_of, only=None, fresh=())   -> the report {"added": [row names], "renamed": [(old, new)], "gone": [row names], "filled": number of cells}
+What it does:  a component whose part has more than one configuration gets a column "c:<component id>" (every row starts on the component as it is), and a row of the assembly that has the
+same name as a configuration of the part picks that one in a column that was only just added ("mix and match by name", as the Master does) - never a new row.
 
-  cfg            the assembly's own configuration data: {"active", "names", "cols", "cells", "ids"?, "follow"?, "skip"?}
+ONE EXCEPTION, asked for with rows=True: the assembly a GENERATOR makes (the Fencing and the Chain Generator wrap the part they take in one).  That assembly is not one the person builds, it
+is the generator's output and it has the configurations of its input (a panel in every configuration), so it still gets one row per configuration of the part, as before.
+
+  follow(cfg, components, part_cfg_of, only=None, fresh=(), rows=False)   -> the report {"added": [row names], "renamed": [(old, new)], "gone": [row names], "filled": number of cells}
+
+  cfg            the assembly's own configuration data: {"active", "names", "cols", "cells", "ids"?, "follow"?}
   components     its components (dicts); a derived component (a pattern copy) is left alone
   part_cfg_of    function(component) -> the part's configuration data (its "cfg": {"active", "names", ...}), or None when the part cannot be read
   only           the ids of the components to look at (None: every component)
   fresh          ids of the components whose column was only just added: their cells of the rows that exist are filled with the same name too
+  rows           a generator's assembly: make a row for each configuration of the part (see above); never for an assembly the person builds
 
-What it remembers, in cfg["follow"] = {row name: {component id: {"id": the part configuration's id, "name": its name when the row last followed it, "gone": true when the part
-no longer has it}}}:  a row that follows a configuration is renamed with it, unless the row was renamed by hand in the assembly (then only the memory of the name changes); a row of a
-configuration the part no longer has stays, marked gone; nothing is deleted.  A row that was deleted by hand is not made again: cfg["skip"] = [[component id, configuration id]].
+Files made before CFG-20 have cfg["follow"] = {row name: {component id: {"id": the part configuration's id, "name": its name when the row last followed it, "gone": true when the part no
+longer has it}}}.  Those rows stay as they are (nothing is deleted or renamed): the cell of such a row follows the part's rename, and a configuration the part loses marks the row "(no longer
+in the part)".  A row the person adds or renames now is never remembered that way.  (With rows=True a row also follows the part's rename, unless it was renamed by hand, and a row deleted
+by hand is not made again: cfg["skip"] = [[component id, configuration id]].)
 
 While a sheet drives the table (cfg["src"]) nothing is added, renamed or marked: the rows are the sheet's, and cfg_link.apply says which part configurations no row uses.
 
-Never overwritten: a row or a cell that is already there is left as it is.  Only a missing row (a copy of the active row, with this component's cell set) and a missing cell are filled.
+Never overwritten: a cell that is already there is left as it is.  Only a missing cell is filled.
 """
 import copy
 
@@ -55,7 +63,7 @@ def rename_row(cfg, old, new):
 
 
 def drop_row(cfg, name):
-    """A row deleted by hand: what it followed is not made again."""
+    """A row deleted by hand: what it followed is not made again (rows=True) and is forgotten."""
     fol = cfg.get("follow") or {}
     for cid, rec in (fol.pop(name, None) or {}).items():
         cfg.setdefault("skip", []).append([cid, rec["id"]])
@@ -63,7 +71,7 @@ def drop_row(cfg, name):
         cfg.pop("follow", None)
 
 
-def follow(cfg, components, part_cfg_of, only=None, fresh=()):
+def follow(cfg, components, part_cfg_of, only=None, fresh=(), rows=False):
     rep = {"added": [], "renamed": [], "gone": [], "filled": 0}
     if cfg.get("src"):                                                       # a sheet drives the table (cfg_link.py): its rows are the sheet's, no row is made for a part's configuration
         return rep
@@ -89,11 +97,11 @@ def follow(cfg, components, part_cfg_of, only=None, fresh=()):
         skip = {tuple(x) for x in (cfg.get("skip") or [])}
         for name in pc["names"]:
             pid = ids[name]
-            if pid in have:                                                  # a row that follows this configuration already
+            if pid in have:                                                  # a row that follows this configuration (a generator's, or a file from before CFG-20)
                 row, rec = have[pid]
                 rec.pop("gone", None)
                 if rec["name"] != name:                                      # the part renamed it
-                    if row == rec["name"] and name not in cfg["names"]:      # (a row that was renamed by hand keeps its own name)
+                    if rows and row == rec["name"] and name not in cfg["names"]:     # (a generator's row is renamed with it; the other rows keep their names, only their cells follow)
                         rename_row(cfg, row, name)
                         rep["renamed"].append((row, name))
                         row = name
@@ -101,19 +109,20 @@ def follow(cfg, components, part_cfg_of, only=None, fresh=()):
                         cfg["cells"][row][key] = name
                     rec["name"] = name
                 continue
-            if (cid, pid) in skip:
+            if rows and (cid, pid) in skip:
                 continue
-            if name in cfg["names"]:                                         # a row of that name is the row of this configuration (made by hand, or for another component)
-                row = name
+            if name in cfg["names"]:                                         # a row of that name picks this configuration (mix and match by name)
                 if fill:
-                    cfg["cells"].setdefault(row, {})[key] = name
+                    cfg["cells"].setdefault(name, {})[key] = name
                     rep["filled"] += 1
-            else:
+            elif rows:
                 _add_row(cfg, name)
                 cfg["cells"][name][key] = name
                 rep["added"].append(name)
-                row = name
-            cfg.setdefault("follow", {}).setdefault(row, {})[cid] = {"id": pid, "name": name}
+            else:
+                continue
+            if rows:
+                cfg.setdefault("follow", {}).setdefault(name, {})[cid] = {"id": pid, "name": name}
         now = set(ids.values())
         for row, d in (cfg.get("follow") or {}).items():                    # the part no longer has it: the row stays, marked
             rec = d.get(cid)

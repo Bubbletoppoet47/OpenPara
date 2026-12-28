@@ -187,8 +187,9 @@ ok(tasm is not None and tasm["cfg"]["names"] == ["Default", "Wide"], "and gives 
 nC = W.add_block("assembly", 820, 60, title="Frame", data={"asm": asm_with([("Roof truss", "assembly", tasm, nT.id)])})
 ok(W.scene.make_link(nT.id, "document", nC.id, "parts") is not None, "the truss goes into the assembly")
 import wb_parts
-wb_parts.AssemblyAdapter.follow_configs(nC.data["asm"])               # as when the truss was inserted in the assembly's window: its table has a row for each configuration of the truss
-ok(nC.data["asm"]["cfg"]["names"] == ["Default", "Wide"], f"(the assembly has the configurations of its truss, as an assembly made in its window does ({nC.data['asm']['cfg']['names']}))")
+wb_parts.AssemblyAdapter.follow_configs(nC.data["asm"])               # as when the truss was inserted in the assembly's window: its table gets the column that picks the truss's configuration
+# CFG-20 (28 Dec 2026, changed on purpose): this used to expect a row for each configuration of the truss.  The rows of an assembly are its own; the names come from the Master below.
+ok(nC.data["asm"]["cfg"]["names"] == ["Default"] and any(k.startswith("c:") for k in nC.data["asm"]["cfg"]["cols"]), f"(the assembly has one row, its own, and the column that picks its truss's configuration ({nC.data['asm']['cfg']['names']}, {nC.data['asm']['cfg']['cols']}))")
 nK = W.add_block("assembly", 1080, 60, title="Machine", data={"asm": asm_with([("Frame", "assembly", nC.data["asm"], nC.id)])})
 wb_parts.AssemblyAdapter.follow_configs(nK.data["asm"])
 ok(W.scene.make_link(nC.id, "geometry", nK.id, "parts") is not None, "and the assembly into the next one")

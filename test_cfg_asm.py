@@ -213,13 +213,15 @@ A.cfg_set_cell("Large frame", KF, "Compact")
 A.cfg_rename("Large frame", "Large again")
 ok(A.cfg["cells"]["Large again"][KF] == "Compact", "the assembly can edit the values and rows it kept")
 rf = asm_cfg_follow.follow(A.cfg, A.components, lambda c: A.part_cfg_data(c))
-ok(cl.source_of(A) is None, "and the follow of its parts works again (it may add rows)")
+ok(cl.source_of(A) is None and "Compact" not in A.cfg["names"], "and the follow of its parts works again (it makes no rows, CFG-20)")
 
 # ---------------------------------------------------------------------------------------------------------------------------- an assembly nobody drove is as it always was
 C, cf2, cb2, cs2, _a, _b = make_asm()
 rf = asm_cfg_follow.follow(C.cfg, C.components, lambda c: C.part_cfg_data(c))
-ok("src" not in C.cfg and "Large" in C.cfg["names"] and "Compact" in C.cfg["names"], f"without a sheet the rows still follow the parts ({C.cfg['names']})")
-ok(raises(lambda: C.cfg_set_cell("Large", f"c:{cf2['id']}", "Compact")) is None, "and everything can be edited")
+# CFG-20 (28 Dec 2026, changed on purpose): this used to expect a row for each configuration of the part (CFG-2).  The rows of an assembly are its own; the part's names are only what its column picks.
+ok("src" not in C.cfg and C.cfg["names"] == ["Default"] and f"c:{cf2['id']}" in C.cfg["cols"], f"without a sheet the rows are the assembly's own, the parts' configurations are not made into rows ({C.cfg['names']})")
+C.cfg_add("Large")
+ok(raises(lambda: C.cfg_set_cell("Large", f"c:{cf2['id']}", "Compact")) is None and C.cfg["cells"]["Large"][f"c:{cf2['id']}"] == "Compact", "and everything can be edited (a row the person adds picks any configuration of the part)")
 cp = C.copy()
 ok(cp.cfg == C.cfg_snapshot() and cp is not C, "copy() is the same assembly on its own")
 

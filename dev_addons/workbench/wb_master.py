@@ -16,7 +16,8 @@ Sheets block's context menu, the Part / Assembly "Sheets table" cell (wb_partshe
 
     THE MASTER DECIDES THE NAMES (CFG-19).  Where the tabs of the blocks hold a name the Master has not (the person deleted it in the Master), the person is asked ONCE (settle_gone, by
     Update Project and by Analyze network): REMOVE takes the row of each name out of every tab and each block drops that configuration the next time it takes its table (node.data["master"]["drop"],
-    cfg_link.apply(drop=)); RESTORE MASTER puts the names back into the Master.  "Default" is never one of them.  Nobody to ask (a test, a script): nothing is changed and a note names the
+    cfg_link.apply(drop=)); RESTORE MASTER puts the names back into the Master.  "Default" is only the name every block starts with: it is renamed or removed like any other (CFG-20); the Master always keeps at
+    least one name (when every row was deleted it keeps the first one its tabs have).  Nobody to ask (a test, a script): nothing is changed and a note names the
     names.  Analyze network reads the names of a block into the Master only the first time it reads that block; a name that was removed is not carried back from the block (_section_for(skip=)).
     The Sheets window has the same two commands in Data > Master (MasterSource: Analyze network, Add name); the context menu of the block keeps only Analyze network.
 
@@ -46,7 +47,6 @@ SHEET = "Master"
 DEFINED = "Master_Configurations"
 FIRST = 3                                                        # the first row of names (row 1: the title, row 2: what the columns are)
 KINDS = ("part", "assembly")
-KEEP = "Default"                                                 # the configuration every block has: the Master never loses it (CFG-19)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- the Master in a workbook
@@ -279,8 +279,10 @@ def one_owner_problems(prj):
     return out
 
 
-def _role_word(b, role):
+def _role_word(b, role, alone=False):
     if role == "start":
+        if alone and b.kind == "assembly":                          # an assembly with no Part or Assembly before it or after it in the chain (CFG-20)
+            return "Assembly by itself"
         return "Start " + ("part" if b.kind == "part" else "assembly")
     if role == "middle":
         return "Middle assembly"
@@ -295,6 +297,35 @@ def _feeds(prj, blocks):
         after = [j for j in ids if j != b.id and prj.reaches(b.id, j)]
         out[b.id] = [j for j in after if not any(k != j and prj.reaches(k, j) for k in after)]
     return out
+
+
+def _titles(nodes):
+    return ", ".join(n.title for n in nodes)
+
+
+def network_shape(tab, sheets_node, blocks, roles):
+    """What the network after a Sheets block is (CFG-20).  -> (shape, a sentence about it).  The shapes: "part" (a part by itself), "assembly" (an assembly by itself: its rows are the Master's names
+    and the parts linked to it keep their own configurations, picked in its columns), "part-assembly" (a part into an assembly), "parts-assembly" (several parts into an assembly), "chain"
+    (assemblies in assemblies: the names pass through the middle ones)."""
+    prj = tab.project
+    starts = [b for b in blocks if roles.get(b.id) == "start"]
+    ends = [b for b in blocks if roles.get(b.id) == "end"]
+    middles = [b for b in blocks if roles.get(b.id) == "middle"]
+    if len(blocks) == 1:
+        b = blocks[0]
+        if b.kind == "part":
+            return "part", f"A part by itself: {b.title} takes the Master's names as its rows."
+        held = [prj.nodes[k.a] for k in prj.incoming_all(b.id, "parts") if k.a in prj.nodes and prj.nodes[k.a].kind in NET_KINDS]
+        text = f"An assembly by itself: the rows of {b.title} are the Master's names (not the names of its parts)."
+        if held:
+            text += f" {_titles(held)} {'is' if len(held) == 1 else 'are'} linked to it and keep{'s' if len(held) == 1 else ''} their own configurations: each row picks one in the column of the part."
+        return "assembly", text
+    parts = [b for b in starts if b.kind == "part"]
+    if middles or not parts or any(b.kind != "assembly" for b in ends):
+        return "chain", ""
+    if len(parts) == 1:
+        return "part-assembly", (f"A part into an assembly: {parts[0].title} feeds {_titles(ends)}; each row of {_titles(ends)} picks the configuration of {parts[0].title} that has its name.")
+    return "parts-assembly", (f"Several parts into an assembly: {_titles(parts)} feed {_titles(ends)}; each row of {_titles(ends)} picks, in each part's column, the configuration that has its name.")
 
 
 NETWORK_AT = 4                                                    # the column of the Network table on the Master sheet (D): next to the names (A, B) and a blank column
@@ -322,7 +353,7 @@ def write_network(wb, tab, sheets_node, blocks, roles):
     for i, b in enumerate(blocks):
         r = 3 + i
         wb.set_raw(sh, r, NETWORK_AT, b.title)
-        wb.set_raw(sh, r, NETWORK_AT + 1, _role_word(b, roles.get(b.id, "end")))
+        wb.set_raw(sh, r, NETWORK_AT + 1, _role_word(b, roles.get(b.id, "end"), alone=roles.get(b.id) == "start" and not feeds[b.id]))
         wb.set_raw(sh, r, NETWORK_AT + 2, ", ".join(prj.nodes[j].title for j in feeds[b.id]) or "none")
     wb.set_style(sh, (1, NETWORK_AT, 1, NETWORK_AT + 2), bold=True)
     wb.set_style(sh, (2, NETWORK_AT, 2, NETWORK_AT + 2), bold=True, bg=pl.HEAD_FILL)
@@ -480,7 +511,13 @@ def read_chain(tab, sheets_node, take_over=(), ask=None, ask_names=None):
     out = {"tabs": [], "rows": 0, "names": []}
 
     def work(wb):
+        if reg:                                                    # a name typed over in the Master and not sent yet is renamed in the tabs first, or the tabs would get the new name as one more row
+            _send_renames(tab, wb, reg, ids)
         names = [m["name"] for m in read_names(wb) or []]
+        if not names and reg:                                      # a Master is never empty (CFG-20)
+            first = _first_name(wb, reg)
+            if first:
+                names.append(first)
         have = {n.casefold() for n in names}
         for X, _o in use:                                          # the names a block has already are names of the Master the first time it is read; after that the Master decides (CFG-19)
             if X.id in reg:
@@ -543,6 +580,9 @@ def read_chain(tab, sheets_node, take_over=(), ask=None, ask_names=None):
     shown = sorted(((roles[b.id], b.title) for b in blocks), key=lambda rt: order[rt[0]])
     if len(blocks) > 1:
         text += " The chain: " + ", ".join(f"{'final' if r == 'end' else r} {t}" for r, t in shown) + "."
+    _shape, said = network_shape(tab, sheets_node, blocks, roles)
+    if said:
+        text += " " + said
     if gone["text"]:
         notes.insert(0, gone["text"])
     return True, (text + " " + " ".join(notes)).strip()
@@ -640,6 +680,20 @@ def _tab_names(wb, ent):
     return [r["name"] for r in (sec or {}).get("rows") or [] if r["name"]]
 
 
+def _send_renames(tab, wb, reg, ids, names=None):
+    """A name typed over in the Master after it was sent (its "Sent as" still says the old one) is renamed in the row of every tab and in the picks that named it.  -> how many were renamed."""
+    sh = _master_sheet(wb)
+    n = 0
+    for m in (read_names(wb) if names is None else names) or []:
+        if m["sent"] and m["sent"] != m["name"]:
+            for bid, ent in reg.items():
+                n += _rename_row(wb, ent, m["sent"], m["name"])
+                n += _rename_values(tab, wb, tab.project.nodes.get(bid), ent, m["sent"], m["name"], ids)
+            _mark_sent(wb, sh, m["row"], m["name"])
+            n += 1
+    return n
+
+
 def _sync_wb(tab, wb, sheets_node):
     reg = (sheets_node.data.get("master") or {}).get("blocks") or {}
     names = read_names(wb)
@@ -650,22 +704,18 @@ def _sync_wb(tab, wb, sheets_node):
     n = 0
     wb.begin_group("Master: send the names")
     try:
-        if KEEP.casefold() not in {m["name"].casefold() for m in names} and any(KEEP.casefold() in {x.casefold() for x in _tab_names(wb, ent)} for ent in reg.values()):
-            n += len(ensure_master(wb, [KEEP]))                      # "Default" is every block's first configuration: the Master keeps it
-            names = read_names(wb)
+        if not names:                                                # a Master is never empty (CFG-20): every row was deleted, so it keeps the first name its tabs have
+            first = _first_name(wb, reg)
+            if first:
+                n += len(ensure_master(wb, [first]))
+                names = read_names(wb)
         for bid, ent in list(reg.items()):
             node = tab.project.nodes.get(bid)
             if node is None:
                 reg.pop(bid)                                         # the block was deleted: its tab stays where it is
                 continue
             n += _follow_title(tab, wb, node, ent)
-        for m in names:                                              # a name that was changed after it was sent: renamed in every tab
-            if m["sent"] and m["sent"] != m["name"]:
-                for bid, ent in reg.items():
-                    n += _rename_row(wb, ent, m["sent"], m["name"])
-                    n += _rename_values(tab, wb, tab.project.nodes.get(bid), ent, m["sent"], m["name"], ids)
-                _mark_sent(wb, sh, m["row"], m["name"])
-                n += 1
+        n += _send_renames(tab, wb, reg, ids, names)                 # a name that was changed after it was sent: renamed in every tab
         for bid, ent in reg.items():                                 # a name no tab has a row for: added everywhere
             node = tab.project.nodes.get(bid)
             n += _add_rows(tab, wb, node, ent, [m["name"] for m in read_names(wb)], ids)
@@ -679,19 +729,29 @@ def _sync_wb(tab, wb, sheets_node):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- names the Master does not have (CFG-19)
+def _first_name(wb, reg):
+    """The first name any tab of the chain holds (the one the Master keeps when every row of it was deleted), or None."""
+    for ent in reg.values():
+        for n in _tab_names(wb, ent):
+            return n
+    return None
+
+
 def _gone(wb, reg):
-    """[(name, [ids of the blocks whose tab holds it])]: the names that the tabs of the blocks hold and the Master has not, in the order of the tabs.  "Default" is never one of them."""
+    """[(name, [ids of the blocks whose tab holds it])]: the names that the tabs of the blocks hold and the Master has not, in the order of the tabs.  A name that was typed over in the Master
+    (its "Sent as" still says the old one) is a rename, not a deletion, and "Default" is a name like any other (CFG-20); an empty Master keeps the first name of its tabs."""
     _cl, _sb, pl = ps._modules()
     names = read_names(wb)
     if names is None:
         return []
-    have = {m["name"].casefold() for m in names}
+    have = {m["name"].casefold() for m in names} | {m["sent"].casefold() for m in names if m["sent"]}
+    keep = None if names else (_first_name(wb, reg) or "").casefold()
     out = {}
     for bid, ent in reg.items():
         sec = pl.read_section(wb, ent.get("defined") or ent.get("section"))
         for r in (sec or {}).get("rows") or []:
             n = r["name"]
-            if n and n.casefold() not in have and n.casefold() != KEEP.casefold():
+            if n and n.casefold() not in have and n.casefold() != keep:
                 out.setdefault(n.casefold(), (n, []))[1].append(bid)
     return list(out.values())
 

@@ -16,7 +16,7 @@ Pictures for the toolbar block (Part 5) were approved earlier the same day: `moc
 | Push | Issue | What it is |
 |---|---|---|
 | 1 | CFG-1 | Stable configuration ids. A configuration keeps its id when it is renamed, so a rename in the part is followed by the truss, the assembly's table and the components. |
-| 2 | CFG-2 | The assembly's configuration table follows its parts: a row per configuration of each part or truss, added on insert and on Refresh Project, also when the assembly is closed. |
+| 2 | CFG-2 | The assembly's configuration table follows its parts: a row per configuration of each part or truss, added on insert and on Refresh Project, also when the assembly is closed. **Replaced by CFG-20 (2026-12-28): the rows of an assembly are its own.** |
 | 3 | CFG-3 | Save As takes over Export; an unlinked copy from a block; STEP and STL per configuration (current, a ticked list, or all). |
 | 4 | CFG-4 | Visualize chooses the configuration (a Configuration box, "Render every configuration"). |
 | 5 | CFG-5 | Fence and Drawing choose the configuration. |
@@ -33,7 +33,7 @@ Analyses (FEA and the rest) stay out of this update.
 - A component remembers `config_id` next to `config`; if its name is not found, the id finds the configuration.
 - Test: `test_cfg_ids.py`.
 
-## CFG-2: how the rows follow
+## CFG-2: how the rows follow (replaced by CFG-20, below)
 
 - `asm_cfg_follow.py` (pure data): for each component with a `c:<id>` column, one row per configuration of its part, the row's cell is the part's configuration name. `cfg["follow"]` remembers, per row and component, which part configuration (by id) the row follows, so a rename in the part renames the row unless the row was renamed by hand (then only its cell follows).
 - Nothing is ever overwritten: a row made by hand, a cell edited by hand, a row deleted by hand (it is not made again).
@@ -64,3 +64,15 @@ Analyses (FEA and the rest) stay out of this update.
 - **Fence:** the Input step has a **Configuration** box when the input has more than one. `fence_core.Scene(text, cfg)` applies the configuration (by id, then name; one that is gone is shown as the input is) before the input is solved, and the output assembly gets the configuration the panels were made on. The choice is kept in `project["source"]["config"]`, kept by a Workbench refresh, and reported when it is gone.
 - **Drawing:** every model has its own choice (`m["config"]`, by id). The Model View panel has a Configuration box for the model that is picked; changing it is one undo step and projects the views again. The drawing stays as it was when the model cannot be built in that configuration. A Workbench change keeps the choice, follows a rename and reports a configuration that is gone.
 - Test: `test_cfg_pick.py` (Fence and Drawing sections).
+
+## CFG-20: the rows of an assembly are its own (2026-12-28)
+
+Asked for by Ian, 23:50 to 00:22 (the configuration table of an assembly showed many names and nobody could tell which part they came from; he wants SolidWorks' rule: an assembly table lists the assembly's own configurations, and a cell only says which configuration of which component).  Pictures: `20-assembly-sheet-table.png`, `20-assembly-configuration-table.png` (the table alone and the table driven by a sheet), both rendered from the real widgets.
+
+- **Rows.** A new assembly has one row, Default.  The person (or the Master's names) adds the others.  A part or truss that is inserted gets only its column `c:<component>`, whose cell names the part's configuration (the part as it is, in every row).  No row is made for a configuration of a part, not on insert, not on Refresh Project, not when the assembly is closed.  A row named like a configuration of the part picks it when the column is first made (mix and match by name, as the Master does).  `asm_cfg_follow.follow` keeps its place; the **Add Rows for Parts** button is gone.
+- **Older files.** Nothing is cleaned up: rows that CFG-2 made stay.  They keep their names; the cell of such a row still follows a rename in the part; a configuration the part loses marks the row "(no longer in the part)".  The row's name is not renamed with the part any more.
+- **Generators.** The Fencing and the Chain Generator make an assembly that is their output (a panel in every configuration of its input), not one somebody builds.  It still gets one row per configuration (`follow(..., rows=True)`).
+- **Sheets are the configuration table.**  A sheet that is wired to an assembly only is an assembly-level table: its rows are the assembly's configurations, its `c:`/`x:`/`m:` columns say which configuration of which component.  It always propagates (no scope choice, the sheet wins).  Choices are typed (no dropdown cell); the guide strip lists them and refused values are marked red.
+- **Default is a name.**  The Master always keeps at least one name; the first is what was Default.  Renaming it renames it everywhere (Master, every tab, every block); before, the Master put a Default row back before the rename was sent (`KEEP = "Default"`, removed).  Clearing every row of the Master keeps the first name.  Analyze network sends a rename typed in the Master before it reads, or the tabs got the new name as an extra row.
+- **Analyze network knows the shapes** (`wb_master.network_shape`): a part by itself, a part into an assembly, several parts into an assembly, an assembly by itself (with or without a Sheets block; its linked parts keep their own configurations and are picked in its columns).  The result says which it found; the Network table says **Assembly by itself** for an assembly with nothing before or after it.  Longer chains keep the "The chain:" line.
+- Tests: `test_asm_config_follow.py` (rewritten to this rule), `test_wb_master_shapes.py` (new), `test_wb_master_del.py` (Default is a name), `test_cfg_asm.py`, `test_wb_asmsheet.py`, `test_wb_master_truss.py` (changed on purpose, see `planning/ISSUES.md` CFG-20).

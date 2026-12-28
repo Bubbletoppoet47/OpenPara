@@ -70,11 +70,6 @@ class ConfigPanel(QWidget):
         b = QPushButton("Add Configuration")
         b.clicked.connect(self.add_config)
         row.addWidget(b)
-        if noun == "assembly":
-            b = QPushButton("Add Rows for Parts")
-            b.setToolTip("Add a row for each configuration of the parts in this assembly, with the same name, that sets the part's column to it.  Rows and cells that are there stay as they are.")
-            b.clicked.connect(self.follow_parts)
-            row.addWidget(b)
         self.col_btn = QPushButton("Add Column")
         self.col_btn.setToolTip("Put a global, a dimension or a suppress switch in the table")
         self.col_menu = QMenu(self.col_btn)
@@ -353,13 +348,6 @@ class ConfigPanel(QWidget):
             return
         self.owner.config_changed()
         self.owner.say(f"Configuration {name} is active.")
-
-    def follow_parts(self):
-        if self.m.cfg.get("src"):                              # (a sheet drives the table: the window says so)
-            self.owner.follow_configs()
-            return
-        if self.owner.follow_configs() is None:
-            self.owner.say("The table already has a row for every configuration of its parts.")
 
     def add_config(self, copy_of=None):
         name, ok = QInputDialog.getText(self, "Add Configuration", "Name:", text=f"Config{len(self.m.cfg['names']) + 1}")

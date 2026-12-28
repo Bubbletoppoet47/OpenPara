@@ -130,7 +130,7 @@ def wrap_part(text, name):
     path = a.embed_part(name, "part", obj)
     comp = a.add_component(path, name, fixed=True)
     import asm_cfg_follow
-    asm_cfg_follow.follow(a.cfg, [comp], lambda c: obj.get("cfg"))           # a part with several configurations: the assembly has a row for each (CFG-16), as one made in its window has
+    asm_cfg_follow.follow(a.cfg, [comp], lambda c: obj.get("cfg"), rows=True)           # the generator's assembly has the configurations of its input: a row for each (CFG-16; not an assembly the person builds, CFG-20)
     return a.to_json()
 
 

@@ -1,6 +1,7 @@
 """A name the Master does not have any more (CFG-19), in the real program window.  The Master decides the names: when the tabs of the blocks hold a name the Master has not (the person deleted it in
-the Master), the person is asked ONCE what to do: Remove (the row leaves every tab and each block drops that configuration, only those names, "Default" never) or Restore master (the names go
-back into the Master).  Nobody to ask (a test, a script): nothing is changed and a note names the names.  Analyze network never brings a removed name back, and reads the names of a block into the
+the Master), the person is asked ONCE what to do: Remove (the row leaves every tab and each block drops that configuration, only those names) or Restore master (the names go
+back into the Master).  "Default" is only the name every block starts with (CFG-20, 28 Dec 2026): typed over in the Master it is renamed in every tab and block, deleted it is asked about like
+any other name, and the Master always keeps at least one name.  Nobody to ask (a test, a script): nothing is changed and a note names the names.  Analyze network never brings a removed name back, and reads the names of a block into the
 Master only the first time it reads that block.  The tabs' lock tips say who drives what (names: the Master, values: the tab).  The Sheets window has the Master group (Analyze network, Add name).
 python test_wb_master_del.py"""
 import atexit
@@ -225,15 +226,61 @@ ok([x[1] for x in n.master()] == ["Default"] and all(n.tab(b) == ["Default"] for
 src = n.nP.data["doc"]["cfg"].get("src") or {}
 ok(src.get("master") is True and src.get("block") == "Master" and src.get("section") == "Post", f"the part's table remembers that a Master drives it ({src})")
 
-# ---------------------------------------------------------------------------------------------------------------------------- "Default" is never removed
+# ---------------------------------------------------------------------------------------------------------------------------- the Master keeps at least one name (CFG-20)
 n = Net()
 answer("remove")
 ASKED.clear()
-n.clear()                                                         # every row of the Master, Default too
+n.clear()                                                         # every row of the Master
 W.update_project()
-ok(ASKED == [["Large", "M10", "Tall"]], f"Default is not one of the names asked about: {ASKED}")
-ok(all(v == ["Default"] for v in n.names_everywhere().values()) and all(n.tab(b) == ["Default"] for b in n.blocks), "every block and every tab keeps Default")
+ok(ASKED == [["Large", "M10", "Tall"]], f"the Master keeps the first name its tabs have, so that one is not asked about: {ASKED}")
+ok(all(v == ["Default"] for v in n.names_everywhere().values()) and all(n.tab(b) == ["Default"] for b in n.blocks), "every block and every tab keeps that name")
 ok([x[1] for x in n.master()] == ["Default"], f"and the Master has it again ({n.master()})")
+
+# ---------------------------------------------------------------------------------------------------------------------------- "Default" is a name like any other (CFG-20)
+n = Net()
+answer("remove")
+ASKED.clear()
+n.clear("Default")                                                # the person deletes Default in the Master (the other names are still there)
+W.update_project()
+ok(ASKED == [["Default"]], f"Default is asked about like any other name: {ASKED}")
+ok(all(v == ["Large", "M10", "Tall"] for v in n.names_everywhere().values()), f"Remove takes it out of every block: {n.names_everywhere()}")
+ok(all(n.tab(b) == ["Large", "M10", "Tall"] for b in n.blocks) and [x[1] for x in n.master()] == ["Large", "M10", "Tall"], f"and out of every tab and the Master ({n.master()})")
+ok(n.nP.data["doc"]["cfg"]["active"] in n.nP.data["doc"]["cfg"]["names"] and asm_of(n.gB).cfg["active"] in asm_of(n.gB).cfg["names"], "the blocks that had it active moved to a configuration they still have")
+n = Net()
+answer("restore")
+ASKED.clear()
+n.clear("Default")
+W.update_project()
+ok(ASKED == [["Default"]] and all(v == ["Default", "Large", "M10", "Tall"] for v in n.names_everywhere().values()) and "Default" in [x[1] for x in n.master()], "Restore master brings it back everywhere")
+
+# ---------------------------------------------------------------------------------------------------------------------------- Default typed over in the Master is renamed everywhere (Ian, 28 Dec 2026)
+n = Net()
+answer(None)
+ASKED.clear()
+kP, kB = f"c:{comp_id(n.gB, 'Post')}", f"c:{comp_id(n.gB, 'Bolt')}"
+with ps._book(W, n.M, make=True) as bk:
+    sh = wm._master_sheet(bk.wb)
+    row = next(m["row"] for m in wm.read_names(bk.wb) if m["name"] == "Default")
+    bk.wb.set_input(sh, row, 1, "Standard")                       # typed over the name; the grey "Sent as" still says Default
+    ps._store(W, n.M, bk)
+ok(ASKED == [] and [x[1] for x in n.master()][0] == "Standard", f"typed over in the Master ({n.master()})")
+good, text = wm.read_chain(W, n.M, ask=lambda X, s: True)
+ok(good and ASKED == [] and "does not have" not in text, f"Analyze network before the names were sent asks nothing and does not call the rename a deletion: {text}")
+done, failed = W.update_project()
+ok(not failed, f"Update Project ({failed})")
+want = ["Standard", "Large", "M10", "Tall"]
+ok([x[1] for x in n.master()] == want, f"the Master holds the new name once, no Default is brought back ({n.master()})")
+ok(all(n.tab(b) == want for b in n.blocks), f"every tab has the new name in the place of Default ({[n.tab(b) for b in n.blocks]})")
+ok(all(v == sorted(want) for v in n.names_everywhere().values()), f"every block has it, and no Default: {n.names_everywhere()}")
+ok(n.nP.data["doc"]["cfg"]["active"] == "Standard" and asm_of(n.gB).cfg["active"] == "Standard", "the one that was active is the renamed configuration")
+ok(asm_of(n.gB).cfg["cells"]["Standard"][kP] == "Standard" and asm_of(n.gB).cfg["cells"]["Large"][kP] == "Large", f"Gate B picks the Post's renamed configuration in its row ({asm_of(n.gB).cfg['cells']['Standard']})")
+d = pm.Document.from_json(json.dumps(n.nP.data["doc"]))
+d.cfg_apply("Standard")
+d.rebuild()
+ok(d.solid is not None and abs(d.solid.bounding_box().max.Z - d.solid.bounding_box().min.Z - 10) < 1e-6, "and it is the configuration the part had (the same height: 10), not a new one")
+done, failed = W.update_project()
+good, text = wm.read_chain(W, n.M, ask=lambda X, s: True)
+ok(not done and ASKED == [] and [x[1] for x in n.master()] == want and all(v == sorted(want) for v in n.names_everywhere().values()), f"a second Update Project and Analyze network change nothing ({done} done, {n.master()})")
 
 # ---------------------------------------------------------------------------------------------------------------------------- a block is read into the Master only the first time
 n = Net()

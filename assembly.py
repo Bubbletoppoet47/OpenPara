@@ -1716,7 +1716,7 @@ class AssemblyWindow(lam.Mixin, view3d.FitWhenSized, QMainWindow):
                         self.say(f"{os.path.basename(f)} could not be opened.")
                         continue
                 c = self.asm.add_component(f, fixed=not self.asm.components)
-            try:                                    # a part / assembly with several configurations gets its choosing column at once, and a row for each of its configurations
+            try:                                    # a part / assembly with several configurations gets its choosing column at once (no row is made for its configurations: the rows are the assembly's own)
                 if len(self.asm.part_cfgs_fn(c) or []) > 1:
                     self.asm.cfg_add_col("c:" + c["id"])
                     self.follow_configs(only={c["id"]}, fresh={c["id"]}, snapshot=False)
@@ -2044,9 +2044,10 @@ class AssemblyWindow(lam.Mixin, view3d.FitWhenSized, QMainWindow):
         return box.clickedButton() is yes
 
     def follow_configs(self, only=None, fresh=(), linked_only=False, snapshot=True):
-        """The rows of the configuration table follow the configurations of the parts (asm_cfg_follow.py): one row per configuration of a part, with the same name, setting that
-        component's column to it.  linked_only: only the components that follow a part in the Workbench.  snapshot: one undo step when something changes (False when the caller made
-        one).  -> the report of asm_cfg_follow.follow, or None when nothing changed."""
+        """The choosing columns of the configuration table follow the parts (asm_cfg_follow.py): a component whose part has several configurations gets its column "c:<component>"; a row that
+        was made from a part before CFG-20 follows the part's rename in its cell and says when the part lost its configuration.  No row is made for a configuration of a part: the rows are
+        the assembly's own.  linked_only: only the components that follow a part in the Workbench.  snapshot: one undo step when something changes (False when the caller made one).
+        -> the report of asm_cfg_follow.follow, or None when nothing changed."""
         a = self.asm
         a.cfg_capture()
         if a.cfg.get("src"):                                 # a sheet drives the table: its rows are the sheet's
@@ -2076,15 +2077,8 @@ class AssemblyWindow(lam.Mixin, view3d.FitWhenSized, QMainWindow):
             self.cfg_panel.refresh()
         except Exception:                                    # noqa: BLE001
             pass
-        bits = []
-        if rep["added"]:
-            bits.append("configurations added: " + ", ".join(rep["added"]))
-        if rep["renamed"]:
-            bits.append("renamed with the part: " + ", ".join(f"{o} to {n}" for o, n in rep["renamed"]))
         if rep["gone"]:
-            bits.append("no longer in the part: " + ", ".join(rep["gone"]))
-        if bits:
-            self.say("The configuration table follows its parts - " + "; ".join(bits) + ".")
+            self.say("The configuration table: no longer in the part - " + ", ".join(rep["gone"]) + ".")
         return rep
 
     def link_rebuild(self, ask=True):
