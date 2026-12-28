@@ -195,6 +195,8 @@ Asked for by Ian, Sun 2026-12-27 22:06: SolidWorks answers the slowdown of a big
 
 **Wording changed from the one shown.** The last switch was shown as "Hide reference planes, axes and sketches". An assembly has no sketches, so it says **Hide planes, the origin and reference geometry**.
 
+**Run on the laptop.** `lam-3f0e8f1`, Sun 2026-12-27 23:39: 532 of 536 pass; the 4 that fail are the known ones (`test_palette.py`, `test_pdf_editor_aicheck.py`, `test_sheets_media.py`, `test_trainer_distance.py`).
+
 **Not measured.** The threshold of 150 components is a placeholder: it has not been timed on the laptop. How much faster the mode makes a large assembly on Ian's graphics card is not known; only the software OpenGL of a Linux machine was used, and only with four components.
 
 **Tests.** `test_large_assembly_mode.py` (86 checks): the eight settings and their limits; the button, label and the three ways the mode is turned on and off; each of the six switches on its own; the coarse surfaces (colour, selection colour, moves, see-through, picks, a camera that moves and then stands still); the icon; the Settings group. The camera swap was also seen in a real window under a virtual display (a move gave the coarse surfaces, standing still gave the fine ones).
