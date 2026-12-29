@@ -2,6 +2,8 @@
 icons.py - the ribbon icons: a button label -> the drawing of the icon kit (icon_kit.py, the program's one icon look).
 
 icon(name) -> QIcon, name is the lower-case button label ("line", "extruded boss/base", ...); unknown names give None.
+ribbon_icon(name) -> QIcon, the same for a button of the Part and Assembly ribbons: the chosen ribbon drawings (icon_ribbon.py, rb_*) first, so the feature tree
+and every other window that asks icon() keep their pictures.
 """
 
 # exact label -> drawing
@@ -47,3 +49,14 @@ def icon(name, size=40):
         ic = icon_kit.qicon(k, size) if k else None
     _cache[key] = ic
     return ic
+
+
+def ribbon_icon(name, size=40):
+    """The icon of a button of the Part or Assembly ribbon: its own drawing (icon_ribbon.LABELS) when it has one, else what icon() gives."""
+    import icon_kit
+    import icon_ribbon
+    icon_ribbon.register()                          # (the kit draws icons made of layers; the consumer registers them: the same drawings again are fine)
+    k = icon_ribbon.LABELS.get(name.lower().replace("\n", " ").strip())
+    if k is not None:
+        return icon_kit.qicon(k, size)
+    return icon(name, size)

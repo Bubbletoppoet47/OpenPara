@@ -33,7 +33,8 @@ LOOK = {
     "line": 1.0,             # line width, in grid units (never under one device pixel)
     "crisp": True,           # hard edges, like the old toolbars
 }
-HUES = {"feat": "#2f6fed", "cut": "#d6453d", "ref": "#c27a00", "asm": "#0e9488", "ana": "#7c4dcc", "cfg": "#5f6b7a", "ai": "#b83280", "dat": "#2e8b57"}
+HUES = {"feat": "#2f6fed", "cut": "#d6453d", "ref": "#c27a00", "asm": "#0e9488", "ana": "#7c4dcc", "cfg": "#5f6b7a", "ai": "#b83280", "dat": "#2e8b57",
+        "cutb": "#e8392e"}                                  # cutb: the red of the ribbon's cut icons, toned like the blue (LOOK mute_blue), so a cut is as strong as its boss
 
 _ELEM = re.compile(r'<(path|circle|ellipse|rect) class="(\w+)"([^>]*?)\s*/>')
 _ATTR = re.compile(r'([\w:-]+)="([^"]*)"')
@@ -105,7 +106,7 @@ def _mix(a, b, t):
 
 def _tone(hue_key):
     h = HUES.get(hue_key, HUES["cfg"])
-    k = LOOK["mute_blue"] if hue_key == "feat" else LOOK["mute"]
+    k = LOOK["mute_blue"] if hue_key in ("feat", "cutb") else LOOK["mute"]
     base = _mix(h, LOOK["grey"], k)
     return {"acc": _mix(base, "#000000", .08), "line": _mix(_mix(h, LOOK["grey"], k * .75), "#000000", .15),
             "dot": _mix(_mix(h, LOOK["grey"], k * .75), "#000000", .05), "tube": _mix(base, "#ffffff", .5)}

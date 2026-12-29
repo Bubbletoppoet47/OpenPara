@@ -420,7 +420,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
                 continue
             key, glyph, text, tip, fn = it
             b = QToolButton()
-            ic = icons.icon(text)
+            ic = icons.ribbon_icon(text)
             b.setText(text if ic is not None else f"{glyph}\n{text}")
             if ic is not None:
                 b.setIcon(ic)
@@ -464,7 +464,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
         menu = QMenu(b)
         names = []
         state = {"last": None}
-        ic = icons.icon(text)
+        ic = icons.ribbon_icon(text)
         if ic is not None:
             b.setText(text)
             b.setIcon(ic)

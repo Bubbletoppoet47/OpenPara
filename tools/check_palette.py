@@ -40,7 +40,7 @@ BASELINE = os.path.join(HERE, "palette_baseline.json")
 
 SCAN_EXT = (".py", ".qss", ".svg")
 SCAN_TOP = ("shared/", "dev_addons/", "addons_src/", "updater_tool/")        # and the .py files in the root
-EXEMPT = ("icon_kit.py", "icon_blocks.py", "tools/check_palette.py")                # icon_kit.py is where the palette is defined; icon_blocks.py holds the finished drawings Ian chose icon by icon (gradients, fixed colours), written from planning/design/icons/block-icons/
+EXEMPT = ("icon_kit.py", "icon_blocks.py", "icon_ribbon.py", "tools/check_palette.py")                # icon_kit.py is where the palette is defined; icon_blocks.py holds the finished drawings Ian chose icon by icon (gradients, fixed colours), written from planning/design/icons/block-icons/; icon_ribbon.py is the same for the Part and Assembly ribbon buttons, written from planning/design/icons/ribbon-icons/
 
 HEX6 = re.compile(r"(?<![0-9A-Za-z_&])#([0-9a-fA-F]{6})(?![0-9A-Za-z_])")
 HEX3 = re.compile(r"(?:[\"'(]|:\s*)#([0-9a-fA-F]{3})(?![0-9A-Za-z_])")
@@ -101,7 +101,7 @@ def kit_colours(path=KIT):
 
 def kit_tones(look, hue_key, hue):
     """The four colours icon_kit._tone works out from a hue: the accent shape, the accent line, the dot and the tube."""
-    k = look["mute_blue"] if hue_key == "feat" else look["mute"]
+    k = look["mute_blue"] if hue_key in ("feat", "cutb") else look["mute"]
     base = mix(hue, look["grey"], k)
     return {"accent": mix(base, "#000000", .08), "line": mix(mix(hue, look["grey"], k * .75), "#000000", .15),
             "dot": mix(mix(hue, look["grey"], k * .75), "#000000", .05), "tube": mix(base, "#ffffff", .5)}

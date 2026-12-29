@@ -39,9 +39,9 @@ def write(name, text):
 kit = cp.kit_colours()
 ok(cp.norm("#10204D") in pal and kit[cp.norm("#10204d")] == "kit ink", "the navy ink is in the palette")
 ok(cp.norm("#cbd3e0") in pal and cp.norm("#ffffff") in pal, "the body grey and the paper are in the palette")
-for h in ("#2f6fed", "#d6453d", "#c27a00", "#0e9488", "#7c4dcc", "#5f6b7a", "#b83280", "#2e8b57"):
+for h in ("#2f6fed", "#d6453d", "#c27a00", "#0e9488", "#7c4dcc", "#5f6b7a", "#b83280", "#2e8b57", "#e8392e"):
     ok(h in pal, f"the hue {h} is in the palette")
-ok(sum(1 for n in kit.values() if "as drawn" in n) == 32, "four tones of each of the eight hues, as the kit draws them (32)")
+ok(sum(1 for n in kit.values() if "as drawn" in n) == 36, "four tones of each of the nine hues (the eight and the ribbon's cut red), as the kit draws them (36)")
 ok("#8793ad" in pal and "#1f3a6e" in pal and "#cfe3fb" in pal, "the Workbench and ribbon colours of palette.json are in the palette")
 ok(cp.norm("#FFF") == "#ffffff" and cp.norm("#AbC") == "#aabbcc", "#rgb is read as #rrggbb")
 
