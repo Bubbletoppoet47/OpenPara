@@ -17,7 +17,8 @@ def ok(c, m):
 
 
 w = pm_app.MainWindow(); w.new_doc(); d = w.doc
-ok("Part Generator" in [b.text().replace("\n", " ") for b in w.ribbon.findChildren(QToolButton)], "ribbon button exists")
+tools = next((b for b in w.ribbon.findChildren(QToolButton) if b.text().strip() == "Tools"), None)
+ok(tools is not None and tools.menu() is not None and "Part Generator" in [a.text() for a in tools.menu().actions()], "Part Generator is an entry of the Tools drop-down of the ribbon")
 
 
 def forms():
