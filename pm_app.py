@@ -41,6 +41,7 @@ import nav
 import navpivot
 import mini_tree
 import part_refgeo
+import part_flatten
 import part_preview
 import part_repeat
 import part_section
@@ -68,8 +69,9 @@ add_face_highlight = part_refgeo.add_face_highlight
 PLANE_COL = {"Front": (0.35, 0.60, 0.95), "Top": (0.45, 0.80, 0.45), "Right": (0.90, 0.55, 0.40)}
 LIVE_MS = 220                                           # a number typed in a feature's panel is applied (and previewed) this long after the last key
 
+ICON_MENUS = ("Tools",)                                 # the drop-down buttons whose entries carry a small icon
 ICON = {"sketch": "✎", "extrude": "▣", "cut": "▢", "fillet": "◜", "chamfer": "◿",
-        "revolve": "◔", "revolve_cut": "◒", "partgen": "⚙", "imported": "⇩", "sweep": "⥁", "sweep_cut": "⥀", "loft": "⏢", "loft_cut": "⏥", "pattern": "☷", "mirror": "⧓", "refplane": "▱", "refaxis": "⁞", "refpoint": "·"}
+        "revolve": "◔", "revolve_cut": "◒", "partgen": "⚙", "imported": "⇩", "sweep": "⥁", "sweep_cut": "⥀", "loft": "⏢", "loft_cut": "⏥", "pattern": "☷", "mirror": "⧓", "refplane": "▱", "refaxis": "⁞", "refpoint": "·", "flatten": "▭"}
 
 
 class MainWindow(view3d.FitWhenSized, QMainWindow):
@@ -165,7 +167,8 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             ("menu_cmd", "▱", "Reference\nGeometry", "Planes, axes and points to sketch on, mirror about or mate to", [
                 ("Plane", lambda: self.command("refplane")), ("Axis", lambda: self.command("refaxis")), ("Point", lambda: self.command("refpoint"))]),
             "|",
-            ("partgen", "⚙", "Part\nGenerator", "Make gears (spur, helical, herringbone) and other parts from a few parameters", lambda: self.command("partgen")),
+            ("menu_cmd", "🛠", "Tools", "Part Generator (gears and other parts from a few parameters) and Flat Pattern (lay a sheet-metal part flat)", [
+                ("Part Generator", lambda: self.command("partgen")), ("Flat Pattern", lambda: self.command("flatten"))]),
         ]), "Part Features")
         T = lambda name: (lambda: self.set_tool(name))
         self.menu_btns = {}
@@ -480,7 +483,12 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             if b.icon().isNull():
                 b.setText(f"{glyph}\n{label.replace(' ', chr(10), 1) if len(label) > 11 else label}")
         for label, what in entries:
-            menu.addAction(label).triggered.connect(lambda _c=False, l=label, w=what: run(l, w))
+            act = menu.addAction(label)
+            if text in ICON_MENUS:                                  # (the Tools menu shows the ribbon drawing of each entry)
+                ic_ = icons.ribbon_icon(label, 20)
+                if ic_ is not None:
+                    act.setIcon(ic_)
+            act.triggered.connect(lambda _c=False, l=label, w=what: run(l, w))
             if kind != "menu_cmd":
                 names.append(what)
         b.setMenu(menu)
@@ -740,6 +748,9 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             return
         if key == "partgen":
             self.partgen_open(None)
+            return
+        if key == "flatten":
+            self.start_flatten()
             return
         if key == "sketch":
             plane = None
@@ -1623,7 +1634,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             return
         self.props_title.setText(f"{f['name']}  ({f['kind']})")
         st = d.status.get(f["id"], "")
-        waiting = (f["kind"] in ("fillet", "chamfer") and not f.get("edges")) or "pick the face to extrude up to" in st
+        waiting = (f["kind"] in ("fillet", "chamfer") and not f.get("edges")) or "pick the face to extrude up to" in st or part_flatten.waiting(st)
         if st.startswith("error") and not waiting:
             lab = QLabel(st)
             lab.setStyleSheet("color:#c00000;")
@@ -1642,6 +1653,8 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             self.revolve_panel(form, f)
         elif k == "partgen":
             self.partgen_panel(form, f)
+        elif k == "flatten":
+            self.flatten_panel(form, f)
         elif k in ext.KIND_ADDON:                                  # a kind another add-on brought (the Fencing Generator add-on's wire mesh panel)
             self.addon_feature_panel(form, f)
         elif k == "imported":
@@ -2371,6 +2384,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
         self.draw_refgeo(pl, pv, solid, size)
         self.draw_preview(pl, pv)
         self.draw_partgen(pl, pv)
+        self.draw_flatten(pl, pv)
         self.draw_section(pl, pv)
         if self.vis["origin"] and self.show_origin_item:
             L = 0.45 * size
@@ -2924,6 +2938,9 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
         if not sketching and self.face_pick_active():
             self.pick_to_face(x, y)
             return
+        if not sketching and self.flat_pick_active():
+            self.pick_flat_face(x, y)
+            return
         if not sketching and self.rp_pick_active():
             self.rp_pick_click(x, y)
             return
@@ -3080,6 +3097,7 @@ part_refgeo.install(MainWindow)
 part_preview.install(MainWindow)
 part_repeat.install(MainWindow)
 part_section.install(MainWindow)
+part_flatten.install(MainWindow)
 
 
 def main():

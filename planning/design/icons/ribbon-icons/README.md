@@ -26,6 +26,8 @@ To change one: edit its file in `drawings/`, run `python planning/design/icons/r
 | Mirror (Part), Mirror Components (Assembly) | `rb_mirror` | a solid cube, a solid teal plane line, a faded dashed copy |
 | Reference Geometry (both) | `rb_reference_geometry` | two grey crossing planes, a teal axis along the crossing and one teal point at its far end |
 | Part Generator (Part) | `rb_part_generator` | a spur gear, 8 teeth, blue bore, crisp mitred outlines |
+| Flat Pattern (Part, entry of Tools) | `rb_flat_pattern` | the folded hat channel in isometric view, drawn from Ian's pick A of 2026-12-30 (also the tree icon, as `feat_flat_pattern` in `icon_set.LAYERED`) |
+| Tools (Part) | `rb_tools` | a hammer and a screwdriver crossed, solid navy `#10204d`, traced from Ian's ChatGPT reference (option C1, 2026-12-30) |
 | Insert Components (Assembly) | `rb_insert_components` | a faded dashed cube with a teal disc and a white plus |
 | Move Component (Assembly) | `rb_move_component` | a solid cube with a teal four-way arrow cross at its top right |
 | Mate (Assembly) | `rb_mate` | two 3D puzzle pieces about to fit, grey and teal (#12b5b0, the Assembly block's teal), 0.8 lines like the Part cube |
@@ -51,3 +53,5 @@ Kept as they were (Ian's word): Large Assembly Mode, Line, Rectangle, Circle, Sp
 ![Part Features, before and after](before-after-part-features.png)
 ![Assembly Features and Evaluate, before and after](before-after-assembly-evaluate.png)
 ![Sketch page, before and after](before-after-sketch.png)
+
+Added 2026-12-30 with the Flat Pattern feature (PRT-8, record `planning/design/handoff/27_Flat_Pattern_And_Tools_Menu.docx`): `rb_flat_pattern` and `rb_tools`, 34 drawings and 36 labels in all. The entries of the Tools menu show their ribbon drawing at 20 px (`pm_app.ICON_MENUS`).

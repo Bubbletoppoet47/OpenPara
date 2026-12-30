@@ -39,7 +39,7 @@ def px(ic, n=36):
 
 # ---- the data
 L, LB = icon_ribbon.LAYERS, icon_ribbon.LABELS
-ok(len(L) == 32 and all(k.startswith("rb_") for k in L), "32 drawings, every key rb_<button>")
+ok(len(L) == 34 and all(k.startswith("rb_") for k in L), "34 drawings, every key rb_<button>")
 ok(all(a in ("frag", "svg") and isinstance(t, str) and len(t) > 100 for ls in L.values() for a, t, _h in ls), "every layer is a drawing")
 ok(all(h in icon_kit.HUES for ls in L.values() for a, _t, h in ls if a == "frag") and all(h is None for ls in L.values() for a, _t, h in ls if a == "svg"),
    "a frag layer names a hue of the kit, an svg layer none")
@@ -70,11 +70,11 @@ ok(icon_kit._tone("cut") != icon_kit._tone("cutb"), "the tree's cut red keeps it
 # ---- the lookup: the new drawings for the redrawn buttons, the old ones for everything else
 REDRAWN = ["Insert\nComponents", "Move\nComponent", "Mate", "Linear Component\nPattern", "Mirror\nComponents", "Edit\nComponent", "Reference\nGeometry",
            "Extruded\nBoss/Base", "Revolved\nBoss/Base", "Swept\nBoss/Base", "Lofted\nBoss/Base", "Extruded\nCut", "Revolved\nCut", "Swept\nCut", "Lofted\nCut",
-           "Fillet", "Chamfer", "Linear\nPattern", "Mirror", "Part\nGenerator", "Mass\nProperties", "Section\nProperties", "Measure",
+           "Fillet", "Chamfer", "Linear\nPattern", "Mirror", "Part\nGenerator", "Flat\nPattern", "Tools", "Mass\nProperties", "Section\nProperties", "Measure",
            "Sketch", "Normal To", "Select", "Arc", "Slot", "Trim\nEntities", "Offset\nEntities", "Mirror\nEntities", "Move\nEntities", "Convert\nEntities", "Dimension"]
 KEPT = ["Large Assembly\nMode", "Exit\nSketch", "Line", "Rectangle", "Circle", "Spline", "Polygon", "Point", "Sketch\nFillet", "Sketch\nPattern", "Construction", "Add\nRelation",
         "Preview / Render"]
-ok(len(REDRAWN) == 34 and {lab.lower().replace("\n", " ") for lab in REDRAWN} == set(LB), "the 34 redrawn buttons are the labels of icon_ribbon.py")
+ok(len(REDRAWN) == 36 and {lab.lower().replace("\n", " ") for lab in REDRAWN} == set(LB), "the 36 redrawn buttons are the labels of icon_ribbon.py")
 bad = [lab for lab in REDRAWN if icons.ribbon_icon(lab) is None or icons.ribbon_icon(lab).isNull()]
 ok(not bad, f"every redrawn button has a picture {bad}")
 same_as_tree = [lab for lab in REDRAWN if icons.icon(lab) is not None and px(icons.icon(lab)) == px(icons.ribbon_icon(lab))]
@@ -131,7 +131,7 @@ def buttons(win):
 
 PB, AB = buttons(pw), buttons(aw)
 part_labels = ["Extruded Boss/Base", "Revolved Boss/Base", "Swept Boss/Base", "Lofted Boss/Base", "Extruded Cut", "Revolved Cut", "Swept Cut", "Lofted Cut", "Fillet", "Chamfer",
-               "Linear Pattern", "Mirror", "Reference Geometry", "Part Generator", "Sketch", "Normal To", "Select", "Arc", "Slot", "Trim Entities", "Offset Entities", "Mirror Entities",
+               "Linear Pattern", "Mirror", "Reference Geometry", "Tools", "Sketch", "Normal To", "Select", "Arc", "Slot", "Trim Entities", "Offset Entities", "Mirror Entities",
                "Move Entities", "Convert Entities", "Dimension", "Mass Properties", "Section Properties", "Measure"]
 asm_labels = ["Insert Components", "Move Component", "Mate", "Linear Component Pattern", "Mirror Components", "Edit Component", "Reference Geometry", "Mass Properties", "Measure"]
 missing = [t for t in part_labels if t not in PB] + [t for t in asm_labels if t not in AB]

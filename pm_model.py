@@ -52,7 +52,10 @@ def new_feature(kind, **kw):
 NAMING = {"sketch": "none", "refplane": "none", "refaxis": "none", "refpoint": "none",
           "extrude": "tool", "cut": "tool", "revolve": "tool", "revolve_cut": "tool", "sweep": "tool", "sweep_cut": "tool", "loft": "tool", "loft_cut": "tool",
           "fillet": "round", "chamfer": "round", "pattern": "copies", "mirror": "copies", "imported": "order",
-          "partgen": "weak", "fencemesh": "weak"}
+          "partgen": "weak", "fencemesh": "weak", "flatten": "weak"}
+
+
+FLAT_WAITING = "pick the face that stays in place: click the biggest flat face of the sheet"       # (the panel shows this as a hint, not as an error)
 
 
 class _Both:
@@ -98,7 +101,7 @@ class Document:
         title = {"sketch": "Sketch", "extrude": "Boss-Extrude", "cut": "Cut-Extrude", "fillet": "Fillet", "chamfer": "Chamfer",
                  "revolve": "Boss-Revolve", "revolve_cut": "Cut-Revolve", "sweep": "Boss-Sweep", "sweep_cut": "Cut-Sweep",
                  "loft": "Boss-Loft", "loft_cut": "Cut-Loft", "pattern": "Pattern", "mirror": "Mirror",
-                 "refplane": "Plane", "refaxis": "Axis", "refpoint": "Point", "partgen": "Part", "imported": "Imported"}[k]
+                 "refplane": "Plane", "refaxis": "Axis", "refpoint": "Point", "partgen": "Part", "imported": "Imported", "flatten": "Flat-Pattern"}[k]
         if k == "partgen":
             title = (feat.get("gen") or "Part").replace(" ", "-")
         if k == "pattern":
@@ -288,6 +291,8 @@ class Document:
             return self.run_revolve(f, solid)
         if k == "partgen":
             return self.run_partgen(f, solid)
+        if k == "flatten":
+            return self.run_flatten(f, solid)
         if k == "imported":
             return self.run_imported(f, solid)
         if k in ("sweep", "sweep_cut"):
@@ -510,6 +515,10 @@ class Document:
         cols = self.cfg.get("cols", [])
         keep = []
         for k in cols:
+            if k[:2] in ("s:", "f:") and self.feature(k.split(":")[1]) is None:      # a suppress / value column of a feature that was deleted
+                for row in self.cfg.get("cells", {}).values():
+                    row.pop(k, None)
+                continue
             if k.startswith("d:"):
                 _, fid, cid = k.split(":", 2)
                 f = self.feature(fid)
@@ -1007,6 +1016,25 @@ class Document:
         out = solid + tool
         nmg.after_op(out, [solid, tool], f["id"])
         return self.clean(out)
+
+    def run_flatten(self, f, solid):
+        """Flat Pattern: lay the sheet-metal part flat, the face f["face"] staying in place (flatten.py).  What the panel shows (thickness, bends, size, bend lines,
+        the faces that stopped it) is left in ext_out[f["id"]]."""
+        import flatten
+        out = self.ext_out[f["id"]] = {}
+        if solid is None:
+            raise ModelError("there is nothing to flatten yet: make the sheet-metal part first")
+        if not f.get("face"):
+            raise ModelError(FLAT_WAITING)
+        face = self.resolve_face(f["face"], solid)
+        try:
+            k = float(self.num(f.get("kfactor", "0.44")))
+            res = flatten.unfold(solid, face, k)
+        except flatten.FlattenError as ex:
+            out["marks"] = [self.face_ref(m, solid) for m in ex.marks]
+            raise ModelError(str(ex))
+        out.update(thickness=res.thickness, k=res.k, size=res.size, area=res.area, bends=[{"angle": b.angle, "r_in": b.r_in, "length": b.length, "width": b.width, "line": b.line} for b in res.bends])
+        return self.clean(res.solid)
 
     def run_partgen(self, f, solid):
         """A part made by the Part Generator add-on: the add-on builds it; without the add-on the feature keeps its data and reports it."""
@@ -1748,6 +1776,8 @@ class Document:
                     out += [("count2", "Copies2", "number"), ("spacing2", "Spacing2", "length")]
             else:
                 out += [("count", "Copies", "number"), ("angle", "Angle", "angle")]
+        elif k == "flatten":
+            out.append(("kfactor", "K-factor", "number"))
         elif k == "refplane":
             if f.get("ptype") == "offset" and "d" in f:
                 out.append(("d", "Distance", "length"))

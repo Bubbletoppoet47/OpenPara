@@ -102,7 +102,8 @@ LABELS = {
 # part features (the "kind" of a feature) -> icon key
 FEATURE = {"sketch": "sketch", "extrude": "boss_extrude", "cut": "cut_extrude", "fillet": "fillet", "chamfer": "chamfer", "revolve": "boss_revolve",
            "revolve_cut": "cut_revolve", "partgen": "partgen", "imported": "imported", "sweep": "boss_sweep", "sweep_cut": "cut_sweep", "loft": "boss_loft",
-           "loft_cut": "cut_loft", "pattern": "pattern", "mirror": "mirror", "refplane": "refplane", "refaxis": "refaxis", "refpoint": "refpoint"}
+           "loft_cut": "cut_loft", "pattern": "pattern", "mirror": "mirror", "refplane": "refplane", "refaxis": "refaxis", "refpoint": "refpoint",
+           "flatten": "feat_flat_pattern"}
 # the glyph a tree row used to start with -> icon key
 GLYPH = {"▯": "plane", "⊹": "origin", "∿": "simulation", "◉": "render", "▣": "component", "▱": "refplane", "⁞": "refaxis", "·": "refpoint", "☷": "pattern", "⚯": "mate", "∑": "equations", "◈": "material"}
 
@@ -123,8 +124,17 @@ def by_label(name, size=40):
     return qicon(key, size) if key else None
 
 
+# tree icons drawn in layers: key -> the ribbon drawing it repeats (a tree key is never an rb_ one; the layers are handed to the kit when the first row needs them)
+LAYERED = {"feat_flat_pattern": "rb_flat_pattern"}
+
+
 def for_feature(kind):
-    return qicon(FEATURE.get(kind, ""), 16)
+    key = FEATURE.get(kind, "")
+    if key in LAYERED:
+        import icon_kit
+        import icon_ribbon
+        icon_kit.register_layered({key: icon_ribbon.LAYERS[LAYERED[key]]})
+    return qicon(key, 16)
 
 
 def decorate_tree(tree, root_key="assembly"):

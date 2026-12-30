@@ -21,7 +21,8 @@ DIFF_KINDS = ("fillet", "chamfer", "pattern", "mirror")        # shown as (befor
 # Features that change no shape, or whose own dialog is the preview, and so draw nothing over the part.  EVERY feature kind is in KINDS or here
 # (tests/test_preview.py checks it): a new kind must get a preview or be listed here with the reason.
 NO_PREVIEW = {"sketch": "a sketch is drawn in its own editor", "refplane": "reference geometry is drawn in the view", "refaxis": "reference geometry is drawn in the view",
-              "refpoint": "reference geometry is drawn in the view", "imported": "the whole imported body is the result"}
+              "refpoint": "reference geometry is drawn in the view", "imported": "the whole imported body is the result",
+              "flatten": "the flat part is the result, with its bend lines drawn in the view"}
 REVOLVES = ("revolve", "revolve_cut")
 AXIS_COL = (0.85, 0.10, 0.55)
 
