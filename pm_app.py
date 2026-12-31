@@ -210,9 +210,6 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             ("section", "◫", "Section\nProperties", "Area, centroid and area moments of inertia of a cut through the part: the Front, Top or Right plane, a reference plane, or a flat face you click", lambda: self.section_open()),
             ("measure", "↔", "Measure", "Measure points, edges and faces: click one or two items in the view", lambda: self.measure_toggle()),
         ]), "Evaluate")
-        import addons
-        if addons.offered("render"):                        # where this copy offers Visualize: without the add-on the button offers to install it
-            self.ribbon.addTab(self.ribbon_page([("render_new", "◉", "Preview / Render", "Visualize this part: Previs, a live lit Preview, and ray-traced pictures and videos", lambda: self.add_render())]), "Visualize")
         self.quick_block = ui_kit.QuickBlock(self)
         self.ribbon.set_block(self.quick_block)
         self.ribbon.setCurrentIndex(0)

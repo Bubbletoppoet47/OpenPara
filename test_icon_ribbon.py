@@ -72,8 +72,7 @@ REDRAWN = ["Insert\nComponents", "Move\nComponent", "Mate", "Linear Component\nP
            "Extruded\nBoss/Base", "Revolved\nBoss/Base", "Swept\nBoss/Base", "Lofted\nBoss/Base", "Extruded\nCut", "Revolved\nCut", "Swept\nCut", "Lofted\nCut",
            "Fillet", "Chamfer", "Linear\nPattern", "Mirror", "Part\nGenerator", "Flat\nPattern", "Tools", "Mass\nProperties", "Section\nProperties", "Measure",
            "Sketch", "Normal To", "Select", "Arc", "Slot", "Trim\nEntities", "Offset\nEntities", "Mirror\nEntities", "Move\nEntities", "Convert\nEntities", "Dimension"]
-KEPT = ["Large Assembly\nMode", "Exit\nSketch", "Line", "Rectangle", "Circle", "Spline", "Polygon", "Point", "Sketch\nFillet", "Sketch\nPattern", "Construction", "Add\nRelation",
-        "Preview / Render"]
+KEPT = ["Large Assembly\nMode", "Exit\nSketch", "Line", "Rectangle", "Circle", "Spline", "Polygon", "Point", "Sketch\nFillet", "Sketch\nPattern", "Construction", "Add\nRelation"]
 ok(len(REDRAWN) == 36 and {lab.lower().replace("\n", " ") for lab in REDRAWN} == set(LB), "the 36 redrawn buttons are the labels of icon_ribbon.py")
 bad = [lab for lab in REDRAWN if icons.ribbon_icon(lab) is None or icons.ribbon_icon(lab).isNull()]
 ok(not bad, f"every redrawn button has a picture {bad}")

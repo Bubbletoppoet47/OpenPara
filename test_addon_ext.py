@@ -48,8 +48,8 @@ assert "Simulation" not in t and "Visualize" not in t and "Part Features" in t, 
 a2 = assembly.AssemblyWindow()
 t = tabs(a2)
 assert "Simulation" not in t and "Visualize" not in t, t
-addons.NOT_RELEASED = ()                                 # where Visualize is offered (the Playground in Full dev mode) its ribbon tab is always there:
-assert "Visualize" in tabs(pm_app.MainWindow()) and "Visualize" in tabs(assembly.AssemblyWindow())      # without the add-on its button offers to install it
+addons.NOT_RELEASED = ()                                 # where Visualize is offered (the Playground in Full dev mode) it is still not in the ribbon of the Part and the Assembly window:
+assert "Visualize" not in tabs(pm_app.MainWindow()) and "Visualize" not in tabs(assembly.AssemblyWindow())      # (Visualize is a window of its own: Add menu, File > New Visualize, a Workbench block)
 addons.NOT_RELEASED = ("render", "motor")
 d2 = pm.Document.from_json(saved)
 d2.rebuild()

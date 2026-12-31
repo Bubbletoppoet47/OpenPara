@@ -7,7 +7,7 @@ the original.</p>
 
 <h3>1. Bring in a model</h3>
 <ul>
-<li><b>From a part or an assembly that is on screen:</b> its <b>Visualize</b> ribbon tab &gt; <b>Preview / Render</b>, or <b>Add &gt; Visualize</b>.
+<li><b>From a part or an assembly that is on screen:</b> <b>Add &gt; Visualize: Preview / Render</b>.
 It does not have to be saved first.</li>
 <li><b>From an empty Visualize tab</b> (File &gt; New Visualize): <b>Import part or assembly...</b> lists what is open and lets you browse for
 a .gpd or .gpa file. You can also drop a file on the page.</li>

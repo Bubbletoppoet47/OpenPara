@@ -1,4 +1,4 @@
-"""Visualize inside the program: ribbon tab, project FOLDER (.gpv) with its own copy of the model, default output folder, reopening."""
+"""Visualize inside the program: reached from the Add menu (no ribbon tab in the Part and Assembly windows), project FOLDER (.gpv) with its own copy of the model, default output folder, reopening."""
 import os, tempfile
 _ud = os.environ["OPARA_USER_DIR"] = tempfile.mkdtemp()     # a fresh copy of the add-on from addons_src (the others are left out: no downloads)
 open(os.path.join(_ud, "addons.json"), "w").write('{"removed": ["partgen", "truss", "annotator", "annotator_gimble", "trainer", "simulation"]}')
@@ -32,9 +32,15 @@ def walk(o):
             except Exception: pass
         walk(c)
 walk(wp)
-assert any("Preview / Render" in l for l in labels), "ribbon button missing"
+assert not any("Preview / Render" in l for l in labels), "the ribbon has no Preview / Render button: Visualize is a window of its own (Add menu, File > New Visualize, a Workbench block)"
 tabs = [wp.ribbon.tabText(i) for i in range(wp.ribbon.count())]
-assert "Visualize" in tabs and "Render" not in tabs, tabs
+assert "Visualize" not in tabs and "Render" not in tabs, tabs
+wa = sh.new_assembly()
+tabs_a = [wa.ribbon.tabText(i) for i in range(wa.ribbon.count())]
+assert "Visualize" not in tabs_a and "Render" not in tabs_a, tabs_a
+sh.tabs.setCurrentWidget(wp)                                    # (the checks below are about the part: the new assembly is not the tab on screen any more)
+add_menu = next((a.menu() for a in sh.menuBar().actions() if a.text().replace("&", "") == "Add"), None)
+assert add_menu is not None and any("Visualize" in a.text() for a in add_menu.actions()), "the Add menu still has Visualize: Preview / Render"
 # a new part with nothing in it yet -> the Visualize tab opens on its guidance page (it used to refuse with a message)
 sh2 = gpd_app.AppShell([]); sh2.new_part(); r0 = sh2.add_render()
 assert isinstance(r0, render_studio.RenderStudio) and r0.proj is None and r0.stack.currentWidget() is r0.empty and not MSGS, MSGS

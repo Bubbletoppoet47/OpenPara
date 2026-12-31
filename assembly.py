@@ -310,9 +310,6 @@ class AssemblyWindow(lam.Mixin, view3d.FitWhenSized, QMainWindow):
             ("mass", "⚖", "Mass\nProperties", "Mass, center of mass and moments of inertia of the whole assembly", lambda: self.mass_open()),
             ("measure", "↔", "Measure", "Minimum, center and maximum distance between two points, edges, faces or pipes: click two items in the view", lambda: self.measure_toggle()),
         ]), "Evaluate")
-        import addons
-        if addons.offered("render"):                        # where this copy offers Visualize: without the add-on the button offers to install it
-            self.ribbon.addTab(self.ribbon_page([("render_new", "◉", "Preview / Render", "Visualize this assembly: Previs, a live lit Preview, and ray-traced pictures and videos", lambda: self.add_render())]), "Visualize")
         self.quick_block = ui_kit.QuickBlock(self)
         self.ribbon.set_block(self.quick_block)
         self.left = QTabWidget()
