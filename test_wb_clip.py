@@ -182,7 +182,7 @@ W.scene.remove_nodes([c4.id])
 nA = W.add_block("assembly", 400, 60, title="Hall")
 k = W.scene.make_link(nP.id, "geometry", nA.id, "parts")
 ok(k is not None, "(two blocks wired: the part into the assembly's Parts cell)")
-select(W, nP, nA)
+select(W, nA, nP)                                              # (picked in the opposite order to the one they were made in)
 press(W, Qt.Key.Key_C)
 ok(clip.count() == 2, "two selected blocks are copied")
 b5 = set(P.nodes)
@@ -197,6 +197,8 @@ pa, aa = (next(n for n in ms if n.kind == "part"), next(n for n in ms if n.kind 
 ok(abs((aa.pos[0] - pa.pos[0]) - (nA.pos[0] - nP.pos[0])) <= 2 * cv.GRID, f"they keep their places to each other ({aa.pos[0] - pa.pos[0]} against {nA.pos[0] - nP.pos[0]})")
 ok(set(W.scene.selected_ids()) == {n.id for n in ms}, "both pasted blocks are selected")
 ok(pa.title == "Frame copy" and aa.title == "Hall copy", f"the names say they are copies ({pa.title}, {aa.title})")
+order = list(P.nodes)
+ok(order.index(pa.id) < order.index(aa.id), f"they are pasted in the order of the originals, so the letters follow it ({pa.label}, {aa.label})")
 W.scene.remove_nodes([n.id for n in ms])
 
 # ------------------------------------------------------------------------------------------------------------------------------------ copy takes what an open editor holds now

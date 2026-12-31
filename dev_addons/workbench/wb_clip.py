@@ -85,6 +85,8 @@ def copy_blocks(tab):
     if not ns:
         tab.say("That block is of a kind this program does not know, so it cannot be copied.")
         return 0
+    made_order = {nid: i for i, nid in enumerate(tab.project.nodes)}
+    ns.sort(key=lambda n: made_order.get(n.id, 0))           # (in the order the blocks were made, not the order they were picked: the letters of the copies follow it)
     tab.sync_editors()                                      # (what is open in an editor goes back into the block first: the copy has the latest edit)
     _CLIP["blocks"] = [{"kind": n.kind, "title": n.title, "pos": list(n.pos), "notes": n.notes, "data": copy.deepcopy(n.data)} for n in ns]
     _CLIP["from"] = getattr(tab.project, "name", "")
