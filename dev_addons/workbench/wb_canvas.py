@@ -12,7 +12,7 @@ tells the window above it through signals (cell double-clicked, menu asked, mess
 import math
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPainterPathStroker, QPen
+from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPainterPathStroker, QPen
 from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView
 
 import wb_icons as ic
@@ -824,6 +824,8 @@ class SchematicView(QGraphicsView):
     filesDropped = pyqtSignal(list, QPointF)   # files or folders were dropped from a file manager: their paths, scene point
     deleteAsked = pyqtSignal()                 # Delete was pressed
     renameAsked = pyqtSignal()                 # F2 was pressed
+    copyAsked = pyqtSignal()                   # Ctrl+C was pressed
+    pasteAsked = pyqtSignal()                  # Ctrl+V was pressed
 
     def __init__(self, scene):
         super().__init__(scene)
@@ -895,6 +897,12 @@ class SchematicView(QGraphicsView):
             return
         if e.key() == Qt.Key.Key_F2:
             self.renameAsked.emit()
+            return
+        if e.matches(QKeySequence.StandardKey.Copy):
+            self.copyAsked.emit()
+            return
+        if e.matches(QKeySequence.StandardKey.Paste):
+            self.pasteAsked.emit()
             return
         if e.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down) and self.scene().selectedItems():
             dx = {Qt.Key.Key_Left: -GRID, Qt.Key.Key_Right: GRID}.get(e.key(), 0.0)

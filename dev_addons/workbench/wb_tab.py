@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QI
 import diag
 import ui_kit
 import wb_canvas as cv
+import wb_clip as clip
 import wb_icons as ic
 import wb_linked as wl
 import wb_nodes as nodes
@@ -186,6 +187,8 @@ class WorkbenchTab(QWidget):
             app.applicationStateChanged.connect(self.on_app_state)
         self.view.deleteAsked.connect(self.delete_selected)
         self.view.renameAsked.connect(self.rename_selected)
+        self.view.copyAsked.connect(lambda: clip.copy_blocks(self))
+        self.view.pasteAsked.connect(lambda: clip.paste_blocks(self))
         self.scene.selectionChanged.connect(self.on_selection)
         self.say("Drag a system from the Toolbox onto the schematic, or double-click it. Double-click a cell to open its editor.")
 
@@ -935,6 +938,8 @@ class WorkbenchTab(QWidget):
             if sp is not None:
                 m.addAction("Update this system", lambda: self.update_project(only={nid}))
             m.addAction("Rename...", lambda: self.rename(nid))
+            if sp is not None:
+                m.addAction("Copy" if len(self.selected_nodes()) < 2 else f"Copy {len(self.selected_nodes())} systems", lambda: clip.copy_blocks(self))
             a = nodes.adapter_for(n.kind)
             if a is not None and sp is not None and sp.standalone:
                 m.addAction("Save this system on its own...", lambda: self.export_node(nid))
@@ -955,6 +960,8 @@ class WorkbenchTab(QWidget):
                         gm = sub.addMenu(grp)
                     pos = info.get("scene") or QPointF(0, 0)
                     gm.addAction(ic.kind_icon(sp.kind), sp.label, lambda k=sp.kind, p=pos: self.add_block(k, p.x(), p.y()))
+            pa = m.addAction("Paste" if clip.count() < 2 else f"Paste {clip.count()} systems", lambda *_, p=info.get("scene"): clip.paste_blocks(self, p))
+            pa.setEnabled(clip.has_clip())
             m.addAction("Fit to window", self.view.fit_all)
         return m
 
