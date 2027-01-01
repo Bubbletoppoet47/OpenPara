@@ -189,17 +189,18 @@ class VoxelTab(QMainWindow, JobMixin):
         self.update_marks()
 
     def step_marks(self):
-        """{step key: "check" | "bolt" | "ask" | None}: a check when the step is done, a bolt when it can be done now, a question mark when something it needs is not there yet."""
+        """{step key: "check" | "bolt" | None}: a check when the step is done, a bolt when it can be done now (worked out, not drawn), nothing for a step that has nothing in it yet: no step of this window is ever red,
+        because nothing put into it can be half wrong."""
         have_src = self.src["kind"] is not None
         have_vox = self.vox is not None
         have_nodes = self.nodes is not None
         have_cond = bool(self.groups)
-        return {"geometry": "check" if have_src else "ask",
-                "voxels": "check" if have_vox else ("bolt" if have_src else "ask"),
+        return {"geometry": "check" if have_src else None,
+                "voxels": "check" if have_vox else ("bolt" if have_src else None),
                 "material": "check" if have_vox else None,
-                "supports and loads": "check" if have_cond else ("bolt" if have_nodes else "ask"),
-                "solve": "check" if self.result is not None else ("bolt" if (have_nodes and have_cond) else "ask"),
-                "results": "check" if self.result is not None else "ask"}
+                "supports and loads": "check" if have_cond else ("bolt" if have_nodes else None),
+                "solve": "check" if self.result is not None else ("bolt" if (have_nodes and have_cond) else None),
+                "results": "check" if self.result is not None else None}
 
     def update_marks(self):
         try:

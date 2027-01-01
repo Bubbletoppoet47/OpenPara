@@ -1,11 +1,12 @@
 """chain_tab.py - the Chain Generator window: an input assembly in the 3D view and a chain of links that is simulated live, so that it can be moved about until it looks right, and then locked.
 
-A ribbon across the top has the steps - Input, Chain, Output - and the step that is lit has its panel on the left.  The Chain step holds all that makes the chain: the link, the path with the
+A ribbon across the top has the steps - Scene, Chain, Output - and the step that is lit has its panel on the left.  The Scene step has the floor, the friction, what the chain touches and what it hangs from (the last two when an input is wired in).  The Chain step holds all that makes the chain: the link, the path with the
 number of links (where the chain starts), the Simulation (Float keeps its shape so that it can be moved, Run lets gravity pull it down; Settle now, Lock this position, Unlock) and the held
 links (pins and locks).  Right: the 3D view (chain_view.py) with the input faded, the path, and the links moving as the physics (chain_sim.py over chain_physics.py) moves them.  A link is
 moved and turned in the view as a component is in the assembly: left-drag moves, right-drag turns, X, Y or Z held keeps to that axis.  Lock keeps the position the chain is in at that moment,
-settled or not; it is out of date when the path, the link, the pins, the contacts, gravity or the input change afterwards.  The Output step saves an assembly of the input and the locked
-links, which is also what the Workbench block gives to the next block.
+settled or not; it is out of date when the path, the link, the pins, the contacts, gravity or the input change afterwards.  The Output step exports the locked links alone as an assembly file;
+the Workbench block gives the input and the locked links to the next block by itself.  The ribbon marks: nothing while a step holds nothing, yellow when it is started or has a warning (its tooltip
+says which), green when it is done, red only for a real error.
 
 The window has a synchronous sim_step(frames) / lock_now() the tests use; nothing else is needed to run the simulation without a person."""
 import json
@@ -32,9 +33,9 @@ SEG_CSS = (f"QPushButton {{ padding:4px 10px; border:1px solid {K.LINE}; backgro
            f"QPushButton:checked {{ background:{K.TEAL}; color:white; border-color:{K.TEAL}; font-weight:600; }}"
            f"QPushButton:hover:!checked {{ background:{K.BG}; }}")
 # the steps of the ribbon: key, name, what it is for
-STEPS = [("input", "Input", "The assembly the chain hangs in (optional), what it may touch, and the floor."),
+STEPS = [("scene", "Scene", "The floor, the friction, and (with an input wired in) the parts the chain touches and the part it hangs from."),
          ("chain", "Chain", "The link, the path it starts along, the simulation, and the links that are held: pins and locks.  Lock the position when it looks right."),
-         ("output", "Output", "The assembly of the input and the locked chain: saved as a file, or given on to the next block.")]
+         ("output", "Output", "Export the locked chain on its own as an assembly file.  The block itself gives the input and the chain to the next block.")]
 TICK_MS = 16                                              # the simulation is stepped about 60 times a second while the Chain is on screen
 
 
@@ -49,8 +50,9 @@ def read_len(text):
 
 
 def seg(options, current, on_pick):
-    """A row of buttons of which one is on: options [(value, text)]."""
+    """A row of buttons of which one is on: options [(value, text)].  As wide as its texts (the row that holds it puts what it wants beside it or a stretch after it)."""
     w = QWidget()
+    w.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
     h = QHBoxLayout(w)
     h.setContentsMargins(0, 0, 0, 0)
     h.setSpacing(0)
@@ -65,7 +67,7 @@ def seg(options, current, on_pick):
         b.setProperty("value", v)
         b.clicked.connect(lambda _c=False, v=v: on_pick(v))
         grp.addButton(b)
-        h.addWidget(b, 1)
+        h.addWidget(b)
     w.group = grp
     return w
 
@@ -94,49 +96,6 @@ class LoadJob(QThread):
             self.done.emit(self.gen, None, "other", f"{type(ex).__name__}: {ex}")
 
 
-class LinkPreview(QWidget):
-    """Three links of the chain side by side, drawn to scale: the first and the last seen flat, the one between them edge-on, as they sit in a chain.  Taut: the links are one opening apart."""
-
-    def __init__(self):
-        super().__init__()
-        self.lk = None
-        self.setFixedHeight(88)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-    def set_link(self, lk):
-        self.lk = lk
-        self.update()
-
-    def paintEvent(self, _ev):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.rect(), QColor("white"))
-        p.setPen(QPen(QColor(K.LINE), 1))
-        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
-        lk = self.lk
-        if not lk:
-            return
-        d, ln, wd, li = float(lk["d"]), float(lk["len"]), float(lk["wid"]), float(lk["li"])
-        total, high = 2 * li + ln + d, wd + d
-        s = min((self.width() - 20) / total, (self.height() - 16) / high)
-        cx, cy = self.width() / 2.0, self.height() / 2.0
-
-        def mm(v):
-            return v * s
-        pen = QPen(QColor(K.TEAL), max(mm(d), 1.5))
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        p.setPen(pen)
-        p.drawLine(QPointF(cx - mm(ln / 2), cy), QPointF(cx + mm(ln / 2), cy))                      # the link between, edge-on
-        pen = QPen(QColor(K.INK), max(mm(d), 1.5))
-        p.setPen(pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        for x in (-li, li):                                                                       # the two beside it, flat: the line through the middle of the wire, a stadium
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(cx + mm(x - ln / 2), cy - mm(wd / 2), mm(ln), mm(wd)), mm(wd / 2), mm(wd / 2))
-            p.drawPath(path)
-        p.end()
-
-
 class ChainTab(QWidget):
     KIND = "chain"
     IDLE_HINT = "Drag to move, right-drag to turn; hold X, Y or Z to lock to an axis."          # (the assembly's words)
@@ -159,6 +118,7 @@ class ChainTab(QWidget):
         self.host = host
         self.path = None
         self.p = cc.new_project("Chain")
+        self.tidy()
         self.ghost = None                                       # the path before the last change of a link (dashed in the view)
         self.drag0 = None                                       # what a drag of a link in the view works on (link_drag_begin)
         self.sel_link = None                                    # the picked link (0-based), or None
@@ -167,7 +127,7 @@ class ChainTab(QWidget):
         self.loader = None                                       # the LoadJob of the input that is being loaded (None when nothing is loading)
         self.gen = 0                                             # counts the loads: an answer of an older load is not used
         self.old_loaders = []                                    # loads that are not wanted any more but still running (the window waits for them when it closes)
-        self.step = "input"
+        self.step = "scene"
         self.pick = None                                         # None / "path": what a click in the view takes
         self.busy_box = False
         self.dirty = False
@@ -199,16 +159,11 @@ class ChainTab(QWidget):
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.setContentsMargins(6, 6, 6, 6)
-        self.lbl_input = QLabel("No input assembly (optional)")
-        self.lbl_input.setWordWrap(True)
-        self.lbl_input.setStyleSheet(f"color:{K.MUTED};")
-        ll.addWidget(self.lbl_input)
-        self.lbl_lock = QLabel("")
-        self.lbl_lock.setWordWrap(True)
-        ll.addWidget(self.lbl_lock)
-        self.msg = QLabel("")
+        self.msg = QLabel("")                                   # red: what could not be done (everything else goes to the status bar)
         self.msg.setWordWrap(True)
-        self.msg.setStyleSheet(f"color:{K.WARN};")
+        self.msg.setStyleSheet(f"color:{K.BAD};")
+        self.msg.hide()
+        self.said = ""
         ll.addWidget(self.msg)
         # ---- the panels of the steps
         self.pages = {}
@@ -217,7 +172,7 @@ class ChainTab(QWidget):
             pg = K.StepPage(name, i, tip)
             self.pages[key] = pg
             self.stack.add_page(key, pg)
-        self.build_input()
+        self.build_scene()
         self.build_chain()
         self.build_output()
         self.scroll = QScrollArea()
@@ -248,9 +203,17 @@ class ChainTab(QWidget):
         return self.dirty
 
     def say(self, text, bad=False):
-        """A line under the input label: what just happened; red (bad) for what could not be done."""
-        self.msg.setStyleSheet(f"color:{K.BAD if bad else K.WARN};")
-        self.msg.setText(text)
+        """What just happened.  What could not be done (bad) is a red line above the steps; the rest goes to the status bar of the program (and is kept in self.said)."""
+        self.said = text
+        self.msg.setText(text if bad else "")
+        self.msg.setVisible(bool(bad and text))
+        if not bad:
+            host_say = getattr(self.host, "say", None)
+            if callable(host_say):
+                try:
+                    host_say(text)
+                except Exception:                                                # noqa: BLE001
+                    pass
 
     def touch(self):
         self.dirty = True
@@ -280,33 +243,24 @@ class ChainTab(QWidget):
         t.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         t.verticalHeader().setDefaultSectionSize(22)
         t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        t.setMinimumHeight(height)
-        t.setMaximumHeight(height + 60)
+        t.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        t.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.fit_table(t)
         return t
 
+    TABLE_ROWS = 8                                                  # a table grows with its rows up to this many, then it scrolls
+
+    def fit_table(self, t):
+        """A table one row high when it is empty, a row taller for each row in it, up to TABLE_ROWS rows."""
+        rows = min(max(t.rowCount(), 1), self.TABLE_ROWS)
+        head = max(t.horizontalHeader().height(), t.horizontalHeader().sizeHint().height(), 24)
+        h = head + rows * t.verticalHeader().defaultSectionSize() + 2 * t.frameWidth() + 8
+        t.setFixedHeight(h)
+
     # ------------------------------------------------------------------ building the steps
-    def build_input(self):
-        pg = self.pages["input"]
-        self.btn_input = self.button("Input...", self.input_menu, "The assembly the chain hangs in: a part or assembly that is open in a tab, or a part / assembly file.  A copy is kept in the project's folder.")
-        self.btn_new = self.button("New project...", self.new_project, "Make the chain's own .chain folder first.")
-        self.btn_example = self.button("Load example", lambda: self.load_example(), "Two posts, a bar between them and a chain hung from the tops of the posts over the bar: to see what each step does.")
-        row = QHBoxLayout()
-        row.addWidget(self.btn_input)
-        row.addWidget(self.btn_new)
-        row.addWidget(self.btn_example)
-        row.addStretch(1)
-        pg.lay.insertLayout(3, row)
+    def build_scene(self):
+        pg = self.pages["scene"]
         f = pg.form
-        self.chk_contact = QCheckBox("The chain touches the assembly")
-        self.chk_contact.setToolTip("Off: the chain ignores the input completely (it is only drawn).")
-        self.chk_contact.toggled.connect(self.contact_toggled)
-        f.addRow(self.chk_contact)
-        self.lst_bodies = QListWidget()
-        self.lst_bodies.setToolTip("Tick the parts the chain can rest on or hang over; the others are ignored.")
-        self.lst_bodies.setMinimumHeight(70)
-        self.lst_bodies.setMaximumHeight(140)
-        self.lst_bodies.itemChanged.connect(self.body_toggled)
-        f.addRow("Parts it touches", self.lst_bodies)
         self.chk_floor = QCheckBox("A floor")
         self.chk_floor.setToolTip("A flat plane the chain can rest on.")
         self.chk_floor.toggled.connect(self.floor_changed)
@@ -323,9 +277,30 @@ class ChainTab(QWidget):
         self.ed_fric = self.edit("friction", width=70, tip="0 = ice, 0.5 = ordinary, 1 = very rough")
         self.ed_fric.editingFinished.connect(self.friction_changed)
         f.addRow("Friction", self.ed_fric)
-
-
-
+        # what the chain touches and hangs from: there only when an assembly is wired in
+        self.box_touch = QWidget()
+        tf = QFormLayout(self.box_touch)
+        tf.setContentsMargins(0, 0, 0, 0)
+        self.chk_contact = QCheckBox("The chain touches the assembly")
+        self.chk_contact.setToolTip("Off: the chain ignores the input completely (it is only drawn).")
+        self.chk_contact.toggled.connect(self.contact_toggled)
+        tf.addRow(self.chk_contact)
+        self.lst_bodies = QListWidget()
+        self.lst_bodies.setToolTip("Tick the parts the chain can rest on or hang over; the others are ignored.")
+        self.lst_bodies.setMinimumHeight(70)
+        self.lst_bodies.setMaximumHeight(140)
+        self.lst_bodies.itemChanged.connect(self.body_toggled)
+        tf.addRow("Parts it touches", self.lst_bodies)
+        self.cmb_ref = QComboBox()
+        self.cmb_ref.setToolTip("Nothing: the links are components of the output, where they were solved.\n"
+                                "A part of the input: the links are ONE rigid piece locked to that part (one Lock mate), so when a configuration of the input moves the part, "
+                                "the chain moves with it - it is not solved again.  Where the part is switched off, so is the chain.")
+        self.cmb_ref.activated.connect(self.ref_picked)
+        tf.addRow("Hangs from", self.cmb_ref)
+        self.lbl_scene = QLabel("")                              # the parts being loaded, or the ones that could not be built (red)
+        self.lbl_scene.setWordWrap(True)
+        tf.addRow(self.lbl_scene)
+        f.addRow(self.box_touch)
 
     def build_chain(self):
         """The one page of the chain: the link (what it is made of), the path (where it runs and how many links), and the held links (pins and locks)."""
@@ -367,21 +342,14 @@ class ChainTab(QWidget):
         self.ed_wid.editingFinished.connect(lambda: self.link_edited("wid"))
         row, self.lbl_wid_unit = with_unit(self.ed_wid)
         lf.addRow("Width", row)
-        self.preview = LinkPreview()
-        lf.addRow(self.preview)
-        self.lbl_link = QLabel("")
-        self.lbl_link.setWordWrap(True)
-        self.lbl_link.setStyleSheet(f"color:{K.MUTED};")
-        lf.addRow(self.lbl_link)
         self.err_link = QLabel("")
         self.err_link.setWordWrap(True)
         self.err_link.setStyleSheet(f"color:{K.BAD};")
         lf.addRow(self.err_link)
         # ---- the path
         pf = self.fold_path.form
-        self.seg_mode = seg([("spline", "Smooth curve"), ("line", "Straight pieces")], "spline", self.mode_picked)
-        pf.addRow(self.seg_mode)
-        self.seg_count = seg([("fit", "As many as fit"), ("fixed", "A number")], "fit", self.count_mode_picked)
+        self.seg_count = seg([("fit", "Fit"), ("fixed", "Number")], "fit", self.count_mode_picked)
+        self.seg_count.setToolTip("Fit: as many links as fit the path.  Number: the number of links is the one typed.")
         self.ed_n = self.edit("n", "30", width=64, tip="The number of links")
         self.ed_n.editingFinished.connect(self.count_edited)
         cr = QHBoxLayout()
@@ -393,10 +361,6 @@ class ChainTab(QWidget):
         self.lbl_spacing.setWordWrap(True)
         self.lbl_spacing.setStyleSheet(f"color:{K.MUTED};")
         pf.addRow(self.lbl_spacing)
-        self.lbl_reach = QLabel("")
-        self.lbl_reach.setWordWrap(True)
-        self.lbl_reach.setStyleSheet(f"color:{K.WARN}; font-weight:600;")
-        pf.addRow(self.lbl_reach)
         self.tbl_path = self.table(["Point", "X", "Y", "Z"], 150)
         self.tbl_path.verticalHeader().hide()
         self.tbl_path.itemChanged.connect(self.point_edited)
@@ -413,7 +377,7 @@ class ChainTab(QWidget):
         pf.addRow(r2)
         self.lbl_path = QLabel("")
         self.lbl_path.setWordWrap(True)
-        self.lbl_path.setStyleSheet(f"color:{K.WARN};")
+        self.lbl_path.setStyleSheet(f"color:{K.BAD};")
         pf.addRow(self.lbl_path)
         # ---- the simulation
         sf_ = self.fold_sim.form
@@ -422,8 +386,10 @@ class ChainTab(QWidget):
         self.lbl_sim_status = QLabel("")
         self.lbl_sim_status.setStyleSheet(f"color:{K.MUTED};")
         row = QHBoxLayout()
-        row.addWidget(self.seg_sim, 1)
-        row.addWidget(self.lbl_sim_status, 1)
+        row.setSpacing(12)
+        row.addWidget(self.seg_sim)
+        row.addWidget(self.lbl_sim_status)
+        row.addStretch(1)
         sf_.addRow("Mode", row)
         self.ed_g = self.edit("g", "1", width=70, tip="Gravity in g (1 = Earth), pulling down (-Z) while the mode is Run")
         self.ed_g.editingFinished.connect(self.sim_edited)
@@ -443,6 +409,7 @@ class ChainTab(QWidget):
         self.lbl_result.setWordWrap(True)
         self.lbl_result.setTextFormat(Qt.TextFormat.RichText)
         sf_.addRow(self.lbl_result)
+        self.fold_sim.form.setRowVisible(self.lbl_result, False)
         # ---- the held links
         hf = self.fold_held.form
         self.tbl_pins = self.table(["Link", "Hold", "X", "Y", "Z"], 80)
@@ -459,7 +426,10 @@ class ChainTab(QWidget):
         self.box_form = sf
         self.seg_hold = seg([("free", "Free"), ("pin", "Pin"), ("lock", "Lock")], "free", self.hold_picked)
         self.seg_hold.setToolTip("Free: the link moves with the chain.  Pin: one end of the link is held at a point and the link swings about it.  Lock: the link is held where it is, with its direction and its flat side.")
-        sf.addRow("Hold", self.seg_hold)
+        hr = QHBoxLayout()
+        hr.addWidget(self.seg_hold)
+        hr.addStretch(1)
+        sf.addRow("Hold", hr)
         self.ed_pl = []
         w = QWidget()
         h = QHBoxLayout(w)
@@ -487,38 +457,17 @@ class ChainTab(QWidget):
         h.addStretch(1)
         sf.addRow("Turn", w)
         self.row_turn = w
-        self.lbl_end = QLabel("")
-        self.lbl_end.setWordWrap(True)
-        self.lbl_end.setStyleSheet(f"color:{K.MUTED};")
-        sf.addRow(self.lbl_end)
         hf.addRow(self.box_sel)
 
     def build_output(self):
         pg = self.pages["output"]
         f = pg.form
-        self.chk_only = QCheckBox("The chain alone (leave the input out)")
-        self.chk_only.toggled.connect(self.only_toggled)
-        f.addRow(self.chk_only)
-        self.cmb_ref = QComboBox()
-        self.cmb_ref.setToolTip("Nothing: the links are components of the output, where they were solved.\n"
-                                "A part of the input: the links are ONE rigid piece locked to that part (one Lock mate), so when a configuration of the input moves the part, "
-                                "the chain moves with it - it is not solved again.")
-        self.cmb_ref.activated.connect(self.ref_picked)
-        f.addRow("Locked to", self.cmb_ref)
-        note = QLabel("Pick the part the chain hangs from (a post, a bar): in each configuration of the input the chain keeps its place relative to that part.  "
-                      "Where the part is switched off, so is the chain.")
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color:{K.MUTED};")
-        f.addRow(note)
-        self.btn_save_asm = self.button("Save assembly...", lambda: self.save_assembly(), "Write the output - the input and the locked links - as an assembly file, with its parts inside it")
+        self.btn_export = self.button("Export standalone chain...", lambda: self.export_chain(),
+                                      "Write the locked links alone, with nothing of the input, as an assembly file.  The block itself gives the input and the locked chain to the next block.")
         row = QHBoxLayout()
-        row.addWidget(self.btn_save_asm)
+        row.addWidget(self.btn_export)
         row.addStretch(1)
         f.addRow(row)
-        self.lbl_output = QLabel("")
-        self.lbl_output.setWordWrap(True)
-        self.lbl_output.setStyleSheet(f"color:{K.MUTED};")
-        f.addRow(self.lbl_output)
 
     # ------------------------------------------------------------------ the project file
     def need_folder(self, why):
@@ -527,34 +476,11 @@ class ChainTab(QWidget):
         QMessageBox.information(self, "Save the chain first", f"{why}\n\nA chain is kept in its own .chain folder.  Choose where to save it.")
         return bool(self.save())
 
-    def new_project(self):
-        if self.dirty and (self.p["path"]["points"] or self.p.get("source") or self.p.get("lock")):
-            ans = QMessageBox.question(self, "New project", "The current chain has changes that are not saved.  Save them first?",
-                                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel)
-            if ans == QMessageBox.StandardButton.Cancel:
-                return
-            if ans == QMessageBox.StandardButton.Yes and not self.save():
-                return
-        start = os.path.join(os.path.dirname(self.path) if self.path else "", "Chain.chain")
-        path, _ = QFileDialog.getSaveFileName(self, "New chain project (a folder)", start, "Chain project (*.chain)")
-        if not path:
-            return
-        if not path.lower().endswith(".chain"):
-            path += ".chain"
-        if os.path.isfile(os.path.join(path, "project.json")):
-            self.open_path(path)
-            self.refresh_all(fit=True)
-            self.say("That folder already holds a chain: it is open.")
-            return
-        self.p = cc.new_project(os.path.splitext(os.path.basename(path.rstrip("/\\")))[0] or "Chain")
-        self.ghost = None                                       # the path before the last change of a link or a point (dashed in the view)
-        self.reset_state()
-        cc.save(self.p, path)
-        self.path = path
-        self.dirty = False
-        self.step = "input"
-        self.refresh_all(fit=True)
-        self.say("New chain.  Lay the path in the Chain step, or load the example.")
+    def tidy(self):
+        """What the window no longer lets a person choose is put to its one value in a project that comes in: the path is a smooth curve (an old project with straight pieces opens as a smooth one)
+        and the block's own output is the input and the chain (the chain alone is what Export standalone chain... writes)."""
+        self.p["path"]["mode"] = "spline"
+        self.p["output"]["chain_only"] = False
 
     def reset_state(self):
         self.drop_loader()
@@ -598,6 +524,7 @@ class ChainTab(QWidget):
             QMessageBox.warning(self, "Open chain", f"The chain could not be opened: {ex}")
             return
         self.path = folder
+        self.tidy()
         self.reset_state()
         self.load_scene()
         self.step = "chain"
@@ -613,6 +540,7 @@ class ChainTab(QWidget):
         self.ghost = None                                       # the path before the last change of a link or a point (dashed in the view)
         if keep:
             self.p["name"] = keep
+        self.tidy()
         self.reset_state()
         self.touch()
         self.load_scene()
@@ -626,25 +554,8 @@ class ChainTab(QWidget):
         """The tab of a Chain Generator block in a Workbench project.  `hook` answers source() -> (assembly JSON text, name, origin) of what is wired into the block's Source cell (or None) and
         export_file(start) -> the file the person chose for Save assembly (or "")."""
         self.wb = hook
-        self.btn_input.setText("Import")
-        self.btn_input.setToolTip("Take the assembly wired into this block's Source cell (a part, an assembly, a truss, a fence or another chain), or read it again.")
         self.refresh_from_wired()
         self.fill_all()
-
-    def import_linked(self):
-        try:
-            got = self.wb.source()
-        except Exception as ex:                                              # noqa: BLE001
-            self.say(f"The wired input could not be read: {ex}", True)
-            return False
-        if not got:
-            self.say("Nothing to import: wire a Part, an Assembly, a Truss, a Fence or another Chain Generator block into this block's Source cell, then press Import.")
-            return False
-        if self.refresh_from_wired():
-            self.say(f"{got[1]} imported as the input.")
-            return True
-        self.say(f"{got[1]} is already the input: nothing changed.")
-        return False
 
     def refresh_from_wired(self):
         """Read the input again from what is wired into the block.  True when it changed."""
@@ -668,59 +579,6 @@ class ChainTab(QWidget):
         return True
 
     # ------------------------------------------------------------------ the input
-    def open_inputs(self):
-        """[(label, text, name, origin)] of the parts and assemblies open in the program's tabs."""
-        out = []
-        tabs = getattr(self.host, "tabs", None)
-        if tabs is None:
-            return out
-        for i in range(tabs.count()):
-            w = tabs.widget(i)
-            t = tabs.tabText(i)
-            t = t[:-2] if t.endswith(" *") else t
-            try:
-                if hasattr(w, "asm") and hasattr(w.asm, "components"):
-                    import asm_embed
-                    import asm_model as am
-                    a = am.Assembly.from_json(w.asm.to_json())
-                    base = os.path.dirname(os.path.abspath(getattr(w, "path", None) or ".")) if getattr(w, "path", None) else os.getcwd()
-                    asm_embed.embed_references(a, base)
-                    out.append((f"Assembly: {t}", a.to_json(), t, "assembly"))
-                elif getattr(getattr(w, "doc", None), "features", None) and callable(getattr(w.doc, "to_json", None)):
-                    out.append((f"Part: {t}", w.doc.to_json(), t, "part"))
-            except Exception:                                                # noqa: BLE001
-                continue
-        return out
-
-    def input_menu(self):
-        if self.wb is not None:
-            self.import_linked()
-            return
-        m = QMenu(self)
-        opened = self.open_inputs()
-        for label, text, name, origin in opened:
-            m.addAction(label, lambda _c=False, text=text, name=name, origin=origin: self.set_source_text(text, name, origin))
-        if opened:
-            m.addSeparator()
-        m.addAction("A part or assembly file...", self.input_file)
-        if self.p.get("source"):
-            m.addSeparator()
-            m.addAction("Remove the input", self.remove_source)
-        m.exec(self.btn_input.mapToGlobal(self.btn_input.rect().bottomLeft()))
-
-    def input_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Input of the chain", "", "Part or assembly (*.gpd *.gpa)")
-        if path:
-            self.set_source_file(path)
-
-    def set_source_file(self, path):
-        try:
-            src = cc.source_from_file(path)
-        except cc.ChainError as ex:
-            QMessageBox.warning(self, "Input", str(ex))
-            return False
-        return self.set_source(src)
-
     def set_source_text(self, text, name, origin):
         try:
             src = cc.source_from_text(text, name, origin)
@@ -891,9 +749,8 @@ class ChainTab(QWidget):
         self.last_key = self.state_key()
         self.busy = True
         try:
-            self.fill_input()
+            self.fill_scene()
             self.fill_chain()
-            self.fill_output()
         finally:
             self.busy = False
         self.update_readouts()
@@ -901,8 +758,10 @@ class ChainTab(QWidget):
             pg.body.layout().invalidate()
         self.stack.updateGeometry()
 
-    def fill_input(self):
+    def fill_scene(self):
         C = self.p["contacts"]
+        has_input = bool(self.p.get("source"))
+        self.box_touch.setVisible(has_input)
         self.chk_contact.setChecked(bool(C.get("assembly", True)))
         self.lst_bodies.clear()
         if self.scene is not None:
@@ -920,20 +779,8 @@ class ChainTab(QWidget):
         self.ed_floor.setEnabled(bool(fl.get("on")))
         self.lbl_unit_floor.setText(unitctl.length_unit())
         self.ed_fric.setText(unitctl.num(C.get("friction", 0.5), 3))
-        self.btn_new.setVisible(self.wb is None)
-        self.btn_example.setVisible(True)
-
-
-
-
-
-
-
-
-
-
-
-
+        self.fill_reference()
+        self.update_scene_line()
 
     def sim_settings(self):
         """(mode, gravity in g, damping) of the simulation, from the project."""
@@ -946,9 +793,8 @@ class ChainTab(QWidget):
         self.ed_g.setText(unitctl.num(g, 4))
         self.ed_damp.setText(unitctl.num(damp, 4))
 
-    def fill_output(self):
-        self.chk_only.setChecked(bool(self.p["output"].get("chain_only")))
-        self.chk_only.setEnabled(bool(self.p.get("source")))
+    def fill_reference(self):
+        """The part the chain hangs from: the parts of the input to pick from."""
         cur = cc.reference_of(self.p)
         self.cmb_ref.blockSignals(True)
         self.cmb_ref.clear()
@@ -961,7 +807,7 @@ class ChainTab(QWidget):
         if cur and cur not in ids:
             self.cmb_ref.addItem(f"{(self.p.get('ref') or {}).get('name', cur)} (no longer in the input)", cur)
         self.cmb_ref.setCurrentIndex(max(self.cmb_ref.findData(cur), 0))
-        self.cmb_ref.setEnabled(bool(self.p.get("source")) and not self.p["output"].get("chain_only"))
+        self.cmb_ref.setEnabled(bool(self.p.get("source")))
         self.cmb_ref.blockSignals(False)
 
     def ref_picked(self, _i=0):
@@ -972,30 +818,29 @@ class ChainTab(QWidget):
             return
         self.p["ref"] = {"c": cid, "name": self.cmb_ref.currentText()} if cid else None
         self.touch()
-        self.say(f"The output locks the chain to {self.cmb_ref.currentText()}." if cid else "The output places the links where they were solved.")
+        self.say(f"The chain hangs from {self.cmb_ref.currentText()}." if cid else "The chain stays where it was solved.")
 
-    def refresh_input(self):
+    def update_scene_line(self):
+        """Under the parts of the input: the parts being loaded, or how many could not be built (red); nothing when all is well."""
         src = self.p.get("source")
-        if not src and self.wb is not None:
-            self.lbl_input.setText("No input assembly (optional).  Wire a Part, Assembly, Truss or Fence block into this block's Source cell and press Import in the Input step.")
-        elif not src:
-            self.lbl_input.setText("No input assembly (optional).  The chain can also hang free: lay a path and press Run.")
+        lab = self.lbl_scene
+        if not src:
+            text, col, tip = "", K.MUTED, ""
+        elif self.loader is not None:
+            text, col, tip = "Loading the parts...", K.MUTED, ""
+        elif self.scene is not None and self.scene.errors:
+            k = len(self.scene.errors)
+            text, col, tip = f"{k} part{'s' if k != 1 else ''} could not be built", K.BAD, "\n".join(self.scene.errors)
         else:
-            n = len(self.scene.bodies) if self.scene is not None else 0
-            bad = f"  ({len(self.scene.errors)} could not be built)" if self.scene is not None and self.scene.errors else ""
-            if self.loader is not None:
-                self.lbl_input.setText(f"Input: {src['name']} ({src.get('origin', 'assembly')}) - loading the parts...")
-            else:
-                self.lbl_input.setText(f"Input: {src['name']} ({src.get('origin', 'assembly')}, {n} part{'s' if n != 1 else ''}){bad}")
-            self.lbl_input.setToolTip("\n".join(self.scene.errors) if self.scene is not None else "")
+            text, col, tip = "", K.MUTED, ""
+        lab.setStyleSheet(f"color:{col};")
+        lab.setText(text)
+        lab.setToolTip(tip)
+        lab.setVisible(bool(text))
 
     def update_readouts(self):
         """The things that follow from the data: the labels, the enabled buttons."""
-        self.refresh_input()
-        st, text = cc.status(self.p)
-        col = {"none": K.MUTED, "locked": K.GOOD, "stale": K.WARN}[st]
-        self.lbl_lock.setStyleSheet(f"color:{col}; font-weight:600;")
-        self.lbl_lock.setText(text)
+        self.update_scene_line()
         locked = bool(self.p.get("lock"))
         live = self.sim is not None
         self.btn_unlock.setEnabled(locked)
@@ -1006,13 +851,66 @@ class ChainTab(QWidget):
         self.btn_del_pt.setEnabled(self.tbl_path.currentRow() >= 0)
         self.update_chain_readouts()
         self.update_sim_status()
-        self.lbl_result.setText(self.result_html())
+        self.show_result()
         lk = self.p.get("lock")
-        n = len(lk["links"]) if lk else 0
-        alone = self.p["output"].get("chain_only") or not self.p.get("source")
-        self.lbl_output.setText(f"The output is {'the chain alone' if alone else 'the input assembly and the chain'}: {n} links, all of one link part." if n
-                                else "Nothing to give on yet: lock the chain in the Chain step.")
-        self.btn_save_asm.setEnabled(n > 0)
+        self.btn_export.setEnabled(bool(lk and lk.get("links")))
+        self.update_marks()
+
+    def chain_checks(self):
+        """The checks of the chain as it is (the locked position, or the live chain once it is at rest): {"ok", "problems", "warnings", ...}, or {}."""
+        lk = self.p.get("lock")
+        if lk:
+            return lk.get("check") or {}
+        if self.sim is not None and self.sim.settled:
+            return self.sim.check() or {}
+        return {}
+
+    def chain_mark(self):
+        """(mark, why) of the Chain step on the ribbon.  Nothing while nothing is laid; yellow while it is started but not complete, or has something to look at (a link that starts bent too far, checks
+        that found problems or warnings); green once the path is laid with nothing to look at; red only for a real error (a link that cannot be made, a path that cannot be laid)."""
+        try:
+            cc.link_params(self.p)
+        except cc.ChainError as ex:
+            return "ask", str(ex)
+        pts = self.p["path"]["points"]
+        got = self.layout()
+        if got is None:
+            if not pts:
+                return None, ""
+            try:
+                cc.path_layout(self.p)
+            except cc.ChainError as ex:
+                return ("warn" if len(pts) < 2 else "ask"), str(ex)
+            return "ask", "the chain cannot be laid along this path"
+        said = []
+        try:
+            bent = int((cc.joint_bends(got[1]["x0"]) > cc.bend_limits(got[0])[1] + 1e-6).sum())
+        except Exception:                                                              # noqa: BLE001
+            bent = 0
+        if bent:
+            said.append(f"{bent} link{'s' if bent != 1 else ''} start{'' if bent != 1 else 's'} bent more than two links can bend; the simulation straightens {'them' if bent != 1 else 'it'}.")
+        v = self.chain_checks()
+        if v and not v.get("ok", True):
+            said += [f"The checks found a problem: {x}" for x in v.get("problems", [])]
+        if v:
+            said += list(v.get("warnings", []))
+        if said:
+            return "warn", "\n".join(said)[:600]
+        return "check", "done: the path is laid"
+
+    def update_marks(self):
+        """The outline of each step on the ribbon and what its tooltip says about it (see chain_mark)."""
+        lk = self.p.get("lock")
+        if lk and lk.get("links"):
+            st, text = cc.status(self.p)
+            out = ("warn", text) if st == "stale" else ("check", "done: " + text)
+        else:
+            out = (None, "")
+        marks = {"scene": (None, ""), "chain": self.chain_mark(), "output": out}
+        for key, _name, tip in STEPS:
+            mark, why = marks[key]
+            self.ribbon.set_mark(key, mark)
+            self.ribbon.button(key).setToolTip(tip + (f"\n{why}" if why else ""))
 
     def update_chain_readouts(self):
         """The lines of the Chain page that follow from the data: the link's numbers, the spacing of the links, what is wrong with the path, and the one-line summaries of the folds."""
@@ -1020,13 +918,10 @@ class ChainTab(QWidget):
         lk = None
         try:
             lk = cc.link_params(self.p)
+            cc.bend_limits(lk)                                    # (the table of how far two links of this shape bend is made here, as it has always been: the first one of a shape takes a moment)
             self.line(self.fold_link, self.err_link, "")
-            hi = cc.bend_limits(lk)[1]
-            self.lbl_link.setText(f"Taut spacing {lt(lk['li'], 4)}.  Two links bend up to {hi:.0f} degrees.")
         except cc.ChainError as ex:
             self.line(self.fold_link, self.err_link, str(ex))
-            self.lbl_link.setText("")
-        self.preview.set_link(lk)
         got = self.layout()
         n = 0
         if got is not None:
@@ -1034,21 +929,14 @@ class ChainTab(QWidget):
             n = st["n"]
             self.lbl_spacing.setText(f"{n} links, {lt(st['mean'], 4)} apart (taut: {lt(st['taut'], 4)})")
             self.lbl_spacing.setStyleSheet(f"color:{K.MUTED};")
-            msg = ""
-            try:
-                bent = int((cc.joint_bends(got[1]["x0"]) > cc.bend_limits(got[0])[1] + 1e-6).sum())
-            except Exception:                                                              # noqa: BLE001
-                bent = 0
-            if bent:
-                msg = f"{bent} link{'s' if bent != 1 else ''} start{'' if bent != 1 else 's'} bent more than two links can bend; the simulation straightens {'them' if bent != 1 else 'it'}."
-            self.line(self.fold_path, self.lbl_path, msg)
+            self.line(self.fold_path, self.lbl_path, "")
         else:
             self.lbl_spacing.setText("")
             try:
                 cc.path_layout(self.p)
                 self.line(self.fold_path, self.lbl_path, "")
             except cc.ChainError as ex:
-                self.line(self.fold_path, self.lbl_path, str(ex))
+                self.line(self.fold_path, self.lbl_path, "" if not self.p["path"]["points"] else str(ex))
         pins = self.p.get("pins") or []
         style = ""
         if lk is not None:
@@ -1251,7 +1139,6 @@ class ChainTab(QWidget):
 
     def fill_path(self):
         N, pts = self.p["count"], self.p["path"]["points"]
-        seg_set(self.seg_mode, self.p["path"].get("mode", "spline"))
         seg_set(self.seg_count, N.get("mode", "fit"))
         fixed = N.get("mode") == "fixed"
         try:
@@ -1278,6 +1165,7 @@ class ChainTab(QWidget):
                     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 t.setItem(r, c, it)
         t.blockSignals(False)
+        self.fit_table(t)
         if 0 <= sel < len(pts):
             t.selectRow(sel)
 
@@ -1305,6 +1193,7 @@ class ChainTab(QWidget):
                 t.setItem(r, c, QTableWidgetItem(text))
         t.clearSelection()
         t.blockSignals(False)
+        self.fit_table(t)
         if self.sel_link is not None:
             r = self.pin_at(self.sel_link, n)
             if r >= 0:
@@ -1352,23 +1241,15 @@ class ChainTab(QWidget):
                     e.setText(unitctl.num(v, 4))
             if pin is not None and not lock:
                 side = cc.pin_side(pin)
-                self.lbl_end.setText(f"Pinned end: toward the {'start' if side < 0 else 'end'}.  Click the loop at the other end in the view to pin that end instead.")
+                self.box_sel.setToolTip(f"Pinned end: toward the {'start' if side < 0 else 'end'}.  Click the loop at the other end in the view to pin that end instead.")
             elif lock:
-                self.lbl_end.setText("The link is held where it is.  Drag it in the view to move it, right-drag to turn it; hold X, Y or Z to keep to an axis.")
+                self.box_sel.setToolTip("The link is held where it is.  Drag it in the view to move it, right-drag to turn it; hold X, Y or Z to keep to an axis.")
             else:
-                self.lbl_end.setText("Drag the link in the view to pull the chain, or make it a Pin or a Lock to hold it.")
+                self.box_sel.setToolTip("Drag the link in the view to pull the chain, or make it a Pin or a Lock to hold it.")
         finally:
             self.busy = was
 
     # ------------------------------------------------------------------ the path
-    def mode_picked(self, v):
-        if self.busy:
-            return
-        self.p["path"]["mode"] = v
-        self.fit_count()
-        self.refill()
-        self.changed()
-
     def fit_count(self):
         """A fixed number of links stays within what fits the path (fewer would leave gaps, more would crowd the links): it moves into range, and the window says so.  True when it moved."""
         N = self.p["count"]
@@ -1970,17 +1851,18 @@ class ChainTab(QWidget):
             self.was_settled = s.settled
             self.update_sim_status()
             if flip or force:
-                self.lbl_result.setText(self.result_html())
+                self.show_result()
+                self.update_marks()
                 if flip and s.settled:
                     self.view.refresh_shadow()
-            if flip and s.settled and s.fast_left == 0 and self.msg.text() == "Settling...":
+            if flip and s.settled and s.fast_left == 0 and self.said == "Settling...":
                 self.say("")
 
     def update_sim_status(self):
         if self.p.get("lock"):
             text = "Locked"
         elif self.sim is not None:
-            text = self.sim.status_text()
+            text = self.speed_text(self.sim.speed)
         elif self.sim_error:
             text = "Not running"
         elif self.loader is not None:
@@ -1989,6 +1871,16 @@ class ChainTab(QWidget):
             text = "Add points to the path to start"
         self.lbl_sim_status.setText(text)
 
+    def speed_text(self, mm_per_s):
+        """The speed of the links as the units of the program say it: a length in a second (mm/s, in/s, ...)."""
+        u = unitctl.length_unit()
+        return f"{unitctl.to_disp(float(mm_per_s)):.{1 if u == 'mm' else 3}f} {u}/s"
+
+    def show_result(self):
+        text = self.result_html()
+        self.lbl_result.setText(text)
+        self.fold_sim.form.setRowVisible(self.lbl_result, bool(text))
+
     def result_html(self):
         """The checks of the chain as it is: of the locked position, or of the live chain once it is at rest."""
         lk = self.p.get("lock")
@@ -1996,7 +1888,7 @@ class ChainTab(QWidget):
             v, what = lk.get("check") or {}, "locked"
         elif self.sim is not None:
             if not self.sim.settled:
-                return f"<span style='color:{K.MUTED}'>The checks are made when the chain is at rest, or when you lock it.</span>"
+                return ""
             v, what = self.sim.check(), "live"
         elif self.sim_error:
             return f"<span style='color:{K.WARN}'>{self.sim_error}</span>"
@@ -2068,20 +1960,13 @@ class ChainTab(QWidget):
         self.say("Unlocked: the chain moves again from the position it was locked in.")
 
     # ------------------------------------------------------------------ the output
-    def only_toggled(self, on):
-        if self.busy:
-            return
-        self.p["output"]["chain_only"] = bool(on)
-        self.touch()
-        self.fill_output()
-        self.update_readouts()
-
     def output_assembly(self):
         """The output assembly (dict) and {what: why it is not in it}."""
         return cc.make_output(self.p, self.scene)
 
-    def save_assembly(self, path=None):
-        out, errs = self.output_assembly()
+    def export_chain(self, path=None):
+        """Write the locked links alone (nothing of the input) as an assembly file: the file is asked for (or given).  The output of the block for the next block is made by the block itself."""
+        out, errs = cc.make_output({**self.p, "output": {**self.p["output"], "chain_only": True}}, self.scene)
         if out is None:
             self.say("Nothing to save yet: " + "; ".join(f"{k}: {v}" for k, v in errs.items()), True)
             return False
@@ -2090,7 +1975,7 @@ class ChainTab(QWidget):
             if self.wb is not None:
                 path = self.wb.export_file(start)
             else:
-                path, _ = QFileDialog.getSaveFileName(self, "Save the output assembly", start, "Assembly (*.gpa)")
+                path, _ = QFileDialog.getSaveFileName(self, "Export the chain", start, "Assembly (*.gpa)")
             if not path:
                 return False
         if not path.lower().endswith(".gpa"):
@@ -2098,7 +1983,7 @@ class ChainTab(QWidget):
         import fileio
         fileio.write_text(path, json.dumps(out, indent=1))
         self.last_output = path
-        self.say(f"Saved {os.path.basename(path)}: {len(out['components'])} components, everything inside it.")
+        self.say(f"Exported {os.path.basename(path)}: the {len(out['components'])} links of the chain, everything inside it.")
         return True
 
 

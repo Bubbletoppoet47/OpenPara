@@ -129,7 +129,7 @@ settle()
 ok(t.armed is None and t.banner.isHidden() and t.p["members"][0]["ends"]["start"] == {"kind": "auto"}, "choosing another step stops waiting and leaves the joint as it was")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the marks follow the truss
-ok(t.step_marks()["members"] == "ask", "(the Members step is waiting for profiles)")
+ok(t.step_marks()["members"] == "warn", "(the Members step is yellow: it is waiting for profiles)")
 for m in t.p["members"]:
     t.line_picked(m["line"])
 settle()
@@ -137,7 +137,7 @@ ok(t.step_marks() == {"profiles": "check", "members": "check", "joints": "check"
 ok(ui_kit.SHOW_BOLT is False, "the lightning bolt is computed but not drawn (SHOW_BOLT is off)")
 t.p["members"][0]["profile"] = None
 t.refresh_all()
-ok(t.step_marks()["members"] == "ask" and "1 of 4 members have no profile" in t.ribbon.button("members").toolTip(), "a member that loses its profile puts the Members step back to asking")
+ok(t.step_marks()["members"] == "warn" and "1 of 4 members have no profile" in t.ribbon.button("members").toolTip(), "a member that loses its profile puts the Members step back to yellow")
 
 print("OK truss layout")
 os._exit(0)

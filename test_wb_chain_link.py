@@ -131,7 +131,7 @@ ok(wb_tools.VisualizeAdapter.model_item(wb_nodes.adapter_for("visualize"), W, nV
 cw = W.open_cell(nC.id, "document")
 cw.wait_input()                                                          # (the input is loaded on a thread of its own)
 ok(cw is not None and cw.wb is not None and cw.scene is not None and len(cw.scene.bodies) == 1, "the chain window of the block has the Workbench hook and the input")
-ok("Plate" in cw.lbl_input.text() and cw.btn_input.text() == "Import" and cw.btn_new.isHidden(), f"it says what the input is ('{cw.lbl_input.text()}') and Input... is Import")
+ok("Plate" in cw.p["source"]["name"] and not hasattr(cw, "btn_input") and not hasattr(cw, "btn_new") and not cw.box_touch.isHidden(), f"the input is the wired plate ('{cw.p['source']['name']}'), the Scene lists its parts, and there is no Input.../Import or New project button")
 cw.p["path"] = {"mode": "line", "points": [[-120, 0, 60], [120, 0, 60]]}
 cw.p["link"]["wire"] = 5.0
 cw.p["sim"]["mode"] = "run"
@@ -189,7 +189,7 @@ done, failed = W.refresh_project()
 ok(not failed and P.status(nC.id, "source") == wp.OK, f"Refresh Project ({done} steps, {failed})")
 cw.wait_input()
 ok(cw.p["path"]["points"] and cw.p["lock"] is not None and len(cw.scene.bodies) == 1, "the path, the pins and the lock stayed")
-ok("out of date" in cw.lbl_lock.text() and "input assembly" in cw.lbl_lock.text(), f"and the lock says it is out of date ('{cw.lbl_lock.text()}')")
+ok("out of date" in cc.status(cw.p)[1] and "input assembly" in cc.status(cw.p)[1] and cw.ribbon.button("output").mark == "warn", f"and the lock says it is out of date, in the yellow Output step ('{cc.status(cw.p)[1]}')")
 ok(wb_tools.chain_assembly(W, nC) is not None and len(wb_tools.chain_assembly(W, nC)["components"]) == 1 + n, "(the locked position is still what the block gives until it is solved again)")
 cw.unlock_clicked()
 cw.settle_clicked(sync=True)
@@ -224,13 +224,13 @@ CHOSEN = {"path": os.path.join(dest, "rig_chained.gpa")}
 QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (CHOSEN["path"], ""))
 n_nodes = len(P.nodes)
 ws_before = sorted(os.listdir(W.workspace))
-ok(cw.save_assembly() is True and os.path.isfile(CHOSEN["path"]), "Save assembly writes the file that was chosen")
+ok(cw.export_chain() is True and os.path.isfile(CHOSEN["path"]), "Export standalone chain writes the file that was chosen")
 oa = am.Assembly.from_json(open(CHOSEN["path"]).read())
-ok(len(oa.components) == 1 + n and all(am.is_embedded(c_["path"]) for c_ in oa.components), "with the plate and the links inside it")
+ok(len(oa.components) == n and all(am.is_embedded(c_["path"]) for c_ in oa.components), "with the links alone, inside it (the block gives the plate and the links to the next block by itself)")
 ok(len(P.nodes) == n_nodes and sorted(os.listdir(W.workspace)) == ws_before, "and nothing was added to the project: no new block, nothing in its folder")
 CHOSEN["path"] = ""
 os.remove(os.path.join(dest, "rig_chained.gpa"))
-ok(cw.save_assembly() is False and not os.listdir(dest), "Cancel saves nothing")
+ok(cw.export_chain() is False and not os.listdir(dest), "Cancel saves nothing")
 
 # a chain window of its own (no Workbench) has no hook
 cw2 = shell.new_addon_tab("chain", None)

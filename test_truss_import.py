@@ -88,7 +88,7 @@ ok(all(m["profile"] is None for m in t.p["members"]) and t.sel_member == t.p["me
 ok(t.cfg.count() == 2 and t.cfg.isVisibleTo(t) and t.lbl_cfg.isVisibleTo(t), "two configurations: the chooser shows")
 ok(os.path.isfile(os.path.join(folder, tc.SKETCH_FILE)) and not t.dirty and len(tc.load(folder)["members"]) == 3, "and the block's folder holds the sketch and the members already")
 ok("taken from the wired part" in t.msg.text(), f"the status line says where it came from ({t.msg.text()})")
-ok(t.step_marks() == {"profiles": "ask", "members": "ask", "joints": None}, f"the Profiles and Members steps ask for attention: there is no profile yet ({t.step_marks()})")
+ok(t.step_marks() == {"profiles": "warn", "members": "warn", "joints": None}, f"the Profiles and Members steps are yellow, started and not finished: there is no profile yet ({t.step_marks()})")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ nothing is read again silently; Update Project reads it
 t.new_profile()

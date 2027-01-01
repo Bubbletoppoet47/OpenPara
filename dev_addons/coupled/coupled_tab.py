@@ -671,8 +671,8 @@ class CoupledWindow(QWidget):
         self.steps_lbl.setText(f"<p>{coupled_steps.header_text(self.result)}</p><table width='100%' cellspacing='0' cellpadding='3'>{body}</table>")
 
     def update_marks(self):
-        """The marks of the strip: Setup ready (tick) / not ready (question mark) for an analysis; solved and current (tick), not solved or changed since (bolt), not enough wired (question mark) for Coupled;
-        a current result (tick) or none (bolt) for Viz."""
+        """The marks of the strip: Setup ready (tick) / not ready (question mark) for an analysis; solved and current (tick), not solved or changed since (bolt), a problem (question mark) for Coupled, no mark while not enough is wired in;
+        a current result (tick), an old one (bolt) or none (no mark) for Viz."""
         src = getattr(self, "src", None) or {}
         labels = src.get("labels", {})
         self.refresh_handover()                                                          # (the walls of a fluid are known once it is meshed: the rows follow)
@@ -689,14 +689,17 @@ class CoupledWindow(QWidget):
             h = self.hosted.get(role)
             kind = given.get(role) or (h.setup_mark() if h is not None else "ok")
             self.strip.set_mark(role, kind, {"ok": "Setup is ready.", "incomplete": "Setup is not ready: see its Outline for what is missing.", "update": "Setup has changed."}.get(kind, ""))
-        if src.get("problem") or not self.wired(labels):
-            self.strip.set_mark("coupled", "incomplete", str(src.get("problem") or "Not enough analyses are wired in."))
+        if src.get("problem"):
+            self.strip.set_mark("coupled", "incomplete", str(src["problem"]))
+        elif not self.wired(labels):
+            self.strip.set_mark("coupled", "", "Not enough analyses are wired in.")              # (nothing there yet: no mark)
         elif self.is_current():
             self.strip.set_mark("coupled", "ok", "The last solve is the answer to what is set up now.")
         else:
             self.strip.set_mark("coupled", "update", "Not solved yet, or something changed since the last solve: press Solve.")
-        self.strip.set_mark("viz", "ok" if (self.result is not None and self.is_current()) else "update",
-                            "The picture shows the last solve." if (self.result is not None and self.is_current()) else "No current result to show: solve in the Coupled tab.")
+        cur = self.result is not None and self.is_current()
+        self.strip.set_mark("viz", "ok" if cur else ("update" if self.result is not None else ""),
+                            "The picture shows the last solve." if cur else ("The result is not current: solve again in the Coupled tab." if self.result is not None else "No result to show yet: solve in the Coupled tab."))
 
     def showEvent(self, ev):
         super().showEvent(ev)

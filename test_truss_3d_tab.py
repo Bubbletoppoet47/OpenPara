@@ -181,7 +181,7 @@ t.ribbon.select("joints")
 t.select_member(A6)
 settle()
 se = t.end_ed["start"]
-ok(t.step_marks()["joints"] == "ask" and "line up" in t.ribbon.button("joints").toolTip(), "the Joints step is marked and its tooltip says why")
+ok(t.step_marks()["joints"] == "warn" and "line up" in t.ribbon.button("joints").toolTip(), "the Joints step is yellow (a warning, not an error) and its tooltip says why")
 ok(t.built.warnings.get(A6) and "line up" in t.built.warnings[A6] and "line up" in se.result.text(), f"the joint warns that the faces do not line up ({t.built.warnings.get(A6, '')[:60]}...)")
 ok(se.btn_fix.isVisibleTo(se), "and offers Square the sections to the corner")
 se.btn_fix.click()

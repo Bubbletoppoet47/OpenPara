@@ -1,7 +1,7 @@
-"""The Chain Generator window (addons_src/chain/chain_tab.py, chain_view.py): the ribbon (Input, Chain, Output) and the panel of each step; the Chain step as one page - the link and what it
+"""The Chain Generator window (addons_src/chain/chain_tab.py, chain_view.py): the ribbon (Scene, Chain, Output) and the panel of each step; the Chain step as one page - the link and what it
 says about the chain, the path as a table of points (and clicks in the view) with the number of links, the Simulation (Float or Run, gravity, damping, Settle now, Lock this position,
 Unlock) and the held links (pins and locks) - and the links picked, moved and turned in the view as components are in the assembly; the live chain (the physics of chain_sim.py steps it:
-the test steps it by hand), locking at any moment, settled or not, and the lock going out of date; the input and what the chain touches; the output assembly saved as a file; the project
+the test steps it by hand), locking at any moment, settled or not, and the lock going out of date; the scene (the floor, the friction, what the chain touches and hangs from); the chain exported on its own as a file; the project
 folder saved and opened again; the units; and the hook of a Workbench block.
 Where there is no OpenGL (a plain offscreen window) the 3D view is a stand-in: a widget with the mouse hook on it that draws with an offscreen pyvista plotter, so the same events, the same
 drawing code and the same pictures are tried; with OpenGL the real view is used.  Set OPARA_SHOTS=<folder> to have a picture of every step written there.
@@ -9,6 +9,7 @@ python test_chain_tab.py"""
 import faulthandler
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -24,6 +25,7 @@ os.environ["OPARA_CHAIN_NO_TIMER"] = "1"                 # the simulation is ste
 
 import numpy as np
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QApplication, QFileDialog, QLineEdit, QMessageBox, QPushButton, QTableWidgetItem, QWidget
 
 app = QApplication([])
@@ -144,6 +146,15 @@ def shot(tab, name):
             pl.picture(os.path.join(SHOTS, name + "_view.png"))
 
 
+def lock_text(t):
+    """What the lock says about itself (the window shows it as the tooltip of the Output step and its outline)."""
+    return cc.status(t.p)[1]
+
+
+def mark_of(t, key):
+    return t.ribbon.button(key).mark
+
+
 def small_chain(tab, sag=False):
     """A free chain: a straight path of 180 mm with a 4 mm wire, pinned at both ends (14 links).  sag: the path dips 45 mm in the middle, so the chain is longer than the span (slack)."""
     tab.p = cc.new_project("Small")
@@ -172,10 +183,23 @@ tab.show()
 settle()
 fake = stand_in_view(tab)
 ok(tab.view.plotter is not None, f"the 3D view is there ({'a stand-in without OpenGL' if fake else 'the real one'})")
-ok(tab.ribbon.keys() == ["input", "chain", "output"], f"the ribbon has the three steps in order ({tab.ribbon.keys()}): no Solve step")
-ok(tab.step == "input" and tab.stack.current_key() == "input" and tab.ribbon.current() == "input", "it opens on Input")
-ok("No input assembly" in tab.lbl_input.text() and "Not locked" in tab.lbl_lock.text() and "lock it when it looks right" in tab.lbl_lock.text(), f"it says there is no input and no lock ('{tab.lbl_input.text()[:40]}', '{tab.lbl_lock.text()}')")
-ok(not tab.btn_lock.isEnabled() and not tab.btn_unlock.isEnabled() and not tab.btn_save_asm.isEnabled() and not tab.btn_settle.isEnabled(), "Lock, Unlock, Settle now and Save assembly wait for a chain")
+ok(tab.ribbon.keys() == ["scene", "chain", "output"] and [tab.ribbon.button(k).text() for k in tab.ribbon.keys()] == ["Scene", "Chain", "Output"], f"the ribbon has the three steps in order ({tab.ribbon.keys()}): Scene, Chain, Output, no Solve step")
+ok(tab.step == "scene" and tab.stack.current_key() == "scene" and tab.ribbon.current() == "scene", "it opens on Scene")
+import chain_icons as ci
+import icon_kit
+ok(ci.KEYS == {"scene": "cn_scene", "chain": "tab_chain", "output": "c_save"}, f"the pictures of the steps: the view's compass for Scene, the Chain Generator's own icon for Chain, the save icon (the floppy disk) for Output ({ci.KEYS})")
+ok(all(ci.icon(k) is not None and not ci.icon(k).isNull() for k in ci.KEYS) and all(not tab.ribbon.button(k).icon().isNull() for k in tab.ribbon.keys()), "every step has a picture, in its button")
+def _img(ic):
+    return ic.pixmap(36, 36).toImage()
+ok(_img(ci.icon("chain")) == _img(icon_kit.qicon("tab_chain", 36)) and _img(ci.icon("output")) == _img(icon_kit.qicon("c_save", 36)), "Chain is the same picture as the Workbench chain block, and Output the same as the save icon used elsewhere")
+cimg = _img(ci.icon("scene"))
+cols = {QColor(cimg.pixel(x, y)).name() for x in range(0, 36) for y in range(0, 36) if QColor(cimg.pixel(x, y)).alpha() > 200}
+ok(len(cols) >= 3 and _img(ci.icon("scene")) != _img(ci.icon("chain")), f"the Scene picture is drawn: the compass has its own colours for the three axes ({len(cols)} colours)")
+ok(tab.p.get("source") is None and tab.box_touch.isHidden() and cc.status(tab.p)[0] == "none" and all(mark_of(tab, k) is None for k in tab.ribbon.keys()),
+   "no input and no lock: the part lists of the Scene are not there, and no step has an outline (nothing is laid)")
+ok(not any(hasattr(tab, a) for a in ("lbl_input", "lbl_lock", "btn_input", "btn_new", "btn_example", "chk_only", "btn_save_asm", "lbl_output", "lbl_link", "preview", "lbl_end", "seg_mode")),
+   "and none of the old lines and buttons: no Input.../New project.../Load example, no input or lock line, no picture of the link, no Smooth/Straight, no 'chain alone' box, no Save assembly")
+ok(not tab.btn_lock.isEnabled() and not tab.btn_unlock.isEnabled() and not tab.btn_export.isEnabled() and not tab.btn_settle.isEnabled(), "Lock, Unlock, Settle now and Export standalone chain wait for a chain")
 ok(tab.title() == "Chain" and not tab.is_dirty(), "a new window is titled Chain and is not dirty")
 ok(tab.sim is None and "Add points" in tab.lbl_sim_status.text(), f"no path: no live chain, and the status says what to do ('{tab.lbl_sim_status.text()}')")
 for k in tab.ribbon.keys():
@@ -183,7 +207,7 @@ for k in tab.ribbon.keys():
     settle()
     ok(tab.stack.current_key() == k and tab.pages[k].isVisible(), f"the {k} step shows its panel")
     shot(tab, "00_" + k)
-tab.set_step("input")
+tab.set_step("scene")
 ok(not any(b.text() in ("Iso", "Top", "Front", "Side", "Fit") for b in tab.view.findChildren(QPushButton)), "the view has no row of Iso, Top, Front, Side and Fit buttons: the view cube and F do that")
 ok(tab.plotter is tab.view.plotter and callable(tab.zoom_fit), "the window has a plotter and zoom_fit(): the main window's Zoom to Fit (F) works on it")
 
@@ -194,10 +218,11 @@ ok([f.btn.text() for f in (tab.fold_link, tab.fold_path, tab.fold_sim, tab.fold_
 ok(not any(hasattr(tab, a) for a in ("btn_tool_move", "btn_tool_rotate", "btn_key_auto", "btn_pick_key", "btn_pick_pin", "btn_pick_dir", "seg_khold", "ed_k", "box_key", "btn_clear_pt",
                                       "btn_solve", "btn_cancel", "seg_orient", "ed_alpha", "chk_polish", "ed_seconds", "ed_steps", "cmb_gravity", "bar")),
    "and none of the old controls: nothing of Solve (Solve, Cancel, orientation, smoothing, polish, limits, gravity direction, progress bar), no Drag to move or rotate, no pull of a path point")
-ok(tab.tbl_path.rowCount() == 0 and "at least two" in tab.lbl_path.text(), f"an empty path says what it needs ('{tab.lbl_path.text()}')")
+ok(tab.tbl_path.rowCount() == 0 and tab.lbl_path.text() == "" and tab.lbl_path.isHidden(), "an empty path says nothing: nothing is laid, so there is nothing wrong")
 ok([tab.tbl_path.horizontalHeaderItem(c).text() for c in range(4)] == ["Point", "X (mm)", "Y (mm)", "Z (mm)"], "the path is a table of points: Point, X, Y, Z")
 ok(tab.box_sel.isHidden() and "Click a link" in tab.lbl_sel.text(), f"no link is picked ('{tab.lbl_sel.text()}')")
 tab.add_point()
+ok("at least two" in tab.lbl_path.text() and mark_of(tab, "chain") == "warn", f"one point: the path says it needs two, and the Chain step is yellow (started, not complete) ('{tab.lbl_path.text()}')")
 tab.add_point()
 ok(tab.tbl_path.rowCount() == 2 and tab.p["path"]["points"][0] == [0.0, 0.0, 0.0] and tab.p["path"]["points"][1][0] > 0, f"Add twice: two points ({tab.p['path']['points']})")
 ok(tab.is_dirty() and "keys" not in tab.p["path"], "and the window is dirty, with no key of its own")
@@ -212,10 +237,7 @@ ok(len(tab.p["path"]["points"]) == 3 and tab.p["path"]["points"][2] == [100.0, 3
 tab.tbl_path.selectRow(2)
 tab.remove_point()
 ok(len(tab.p["path"]["points"]) == 2, "Remove takes the picked point away")
-seg_click(tab.seg_mode, "line")
-ok(tab.p["path"]["mode"] == "line", "Straight pieces")
-seg_click(tab.seg_mode, "spline")
-ok(tab.p["path"]["mode"] == "spline", "Smooth curve")
+ok(tab.p["path"]["mode"] == "spline", "there is no choice of Smooth curve or Straight pieces: the path is a smooth curve")
 tab.fold_path.set_open(False)
 settle()
 ok(tab.fold_path.btn.text().startswith("Path") and "2 points" in tab.fold_path.btn.text(), f"a part that is closed says in one line what is in it ('{tab.fold_path.btn.text()}')")
@@ -270,27 +292,24 @@ tab.p["pins"] = [{"link": "start", "point": None, "axis": None}, {"link": "end",
 tab.p["count"] = {"mode": "fit", "n": 30}
 tab.fill_all()
 tab.set_step("chain")
-ok("Taut spacing 17.5 mm" in tab.lbl_link.text() and "bend up to 27 degrees" in tab.lbl_link.text(), f"the link says its taut spacing and how far two links bend ('{tab.lbl_link.text()}')")
+lk_ = cc.link_params(tab.p)
+ok(abs(lk_["li"] - 17.5) < 1e-9 and round(cc.bend_limits(lk_)[1]) == 27 and "taut: 17.5 mm" in tab.lbl_spacing.text(), f"the link's taut spacing is 17.5 mm and two links bend up to 27 degrees; the Path says the taut spacing ('{tab.lbl_spacing.text()}')")
 ok(tab.ed_len.text() == "" and tab.ed_wid.text() == "" and tab.ed_len.placeholderText() == "22.5 mm" and tab.ed_wid.placeholderText() == "12.5 mm", f"Length and Width wait empty with the style's own numbers shown ({tab.ed_len.placeholderText()}, {tab.ed_wid.placeholderText()})")
 ok(not any(e.property("key") in ("inner_len", "inner_wid", "radius", "bend") for e in tab.findChildren(QLineEdit)) and "bend" not in tab.p["link"], "no field for the opening, the radius or a bend limit: they come from the shape of the link")
-ok(tab.preview.lk is not None and abs(tab.preview.lk["li"] - 17.5) < 1e-9, "the picture of the link has this link")
-img = tab.preview.grab().toImage()
-inked = sum(1 for x in range(0, img.width(), 3) for y in range(0, img.height(), 3) if img.pixelColor(x, y).red() < 200)
-ok(inked > 60, f"and it draws three links ({inked} marked points)")
 n0 = cc.link_count(tab.p)
 tab.cmb_style.setCurrentIndex(tab.cmb_style.findData("long"))
 ok(tab.p["link"]["style"] == "long" and cc.link_count(tab.p) < n0, f"a long link: fewer links along the same path ({n0} -> {cc.link_count(tab.p)})")
 tab.cmb_style.setCurrentIndex(tab.cmb_style.findData("standard"))
 edit(tab, "wire", "4")
-ok(tab.p["link"]["wire"] == 4.0 and "Taut spacing 14 mm" in tab.lbl_link.text() and tab.ed_len.placeholderText() == "18 mm", f"the wire is 4 mm: taut spacing 14, Length 18 ({tab.lbl_link.text()})")
+ok(tab.p["link"]["wire"] == 4.0 and abs(cc.link_params(tab.p)["li"] - 14) < 1e-9 and "taut: 14 mm" in tab.lbl_spacing.text() and tab.ed_len.placeholderText() == "18 mm", f"the wire is 4 mm: taut spacing 14, Length 18 ({tab.lbl_spacing.text()})")
 edit(tab, "wire", "-3")
 ok(tab.p["link"]["wire"] == 4.0 and "usable" in tab.msg.text() and field(tab, "wire").text() == "4", "a negative wire is refused and the field goes back")
 ok(tab.cmb_style.currentText() == "Standard link", "no number of its own: the style is just the style")
 edit(tab, "len", "24")
-ok(tab.p["link"]["len"] == 24.0 and "Taut spacing 20 mm" in tab.lbl_link.text(), f"a Length of its own: the spacing follows ({tab.lbl_link.text()})")
+ok(tab.p["link"]["len"] == 24.0 and abs(cc.link_params(tab.p)["li"] - 20) < 1e-9 and "taut: 20 mm" in tab.lbl_spacing.text(), f"a Length of its own: the spacing follows ({tab.lbl_spacing.text()})")
 ok(tab.cmb_style.currentText() == "Custom (from Standard link)", f"and the style says Custom ('{tab.cmb_style.currentText()}')")
 edit(tab, "wire", "5")
-ok(tab.p["link"]["len"] == 24.0 and "Taut spacing 19 mm" in tab.lbl_link.text(), f"a new wire keeps the Length of the centre wire ({tab.lbl_link.text()})")
+ok(tab.p["link"]["len"] == 24.0 and abs(cc.link_params(tab.p)["li"] - 19) < 1e-9 and "taut: 19 mm" in tab.lbl_spacing.text(), f"a new wire keeps the Length of the centre wire ({tab.lbl_spacing.text()})")
 edit(tab, "wire", "4")
 edit(tab, "len", "")
 ok(tab.p["link"]["len"] == "" and tab.cmb_style.currentText() == "Standard link", "empty: the style's own again")
@@ -314,23 +333,24 @@ tab.fold_link.set_open(True)
 n_fit = cc.link_count(tab.p)
 lo, hi = cc.count_bounds(tab.p)
 ok(tab.p["count"]["mode"] == "fit" and (lo, hi) == (14, 23) and lo <= n_fit <= hi, f"as many as fit: {n_fit} links, and from {lo} to {hi} could be had on this path")
+ok([b.text() for b in tab.seg_count.group.buttons()] == ["Fit", "Number"], "the count control is Fit | Number")
 seg_click(tab.seg_count, "fixed")
 ok(tab.p["count"] == {"mode": "fixed", "n": n_fit} and field(tab, "n").isEnabled(), "A number: it starts at the number of links the chain has, so nothing changes")
 edit(tab, "n", "21")
 ok(tab.p["count"]["n"] == 21 and tab.n_links() == 21 and tab.lbl_spacing.text().startswith("21 links,"), f"21 links ({tab.lbl_spacing.text()})")
 edit(tab, "n", "5")
-ok(tab.p["count"]["n"] == lo and "fewest" in tab.msg.text() and field(tab, "n").text() == str(lo), f"fewer than reach would leave gaps: it goes to the fewest, {lo} ('{tab.msg.text()}')")
+ok(tab.p["count"]["n"] == lo and "fewest" in tab.said and field(tab, "n").text() == str(lo), f"fewer than reach would leave gaps: it goes to the fewest, {lo} ('{tab.said}')")
 edit(tab, "n", "100")
-ok(tab.p["count"]["n"] == hi and "most" in tab.msg.text(), f"more than fit would crowd the links: it goes to the most, {hi} ('{tab.msg.text()}')")
+ok(tab.p["count"]["n"] == hi and "most" in tab.said, f"more than fit would crowd the links: it goes to the most, {hi} ('{tab.said}')")
 edit(tab, "n", "2")
 ok(tab.p["count"]["n"] == hi and "whole number" in tab.msg.text(), "2 is not a number of links")
 edit(tab, "n", "14")
 tab.tbl_path.item(1, 1).setText("130")
 lo2, hi2 = cc.count_bounds(tab.p)
-ok(lo2 > 14 and tab.p["count"]["n"] == lo2 and "fewest" in tab.msg.text(), f"a longer path: the number goes up to the fewest that reach ({lo2})")
+ok(lo2 > 14 and tab.p["count"]["n"] == lo2 and "fewest" in tab.said, f"a longer path: the number goes up to the fewest that reach ({lo2})")
 tab.tbl_path.item(1, 1).setText("90")
 seg_click(tab.seg_count, "fit")
-ok(tab.p["count"]["mode"] == "fit" and not field(tab, "n").isEnabled(), "As many as fit again")
+ok(tab.p["count"]["mode"] == "fit" and not field(tab, "n").isEnabled(), "Fit again")
 shot(tab, "01_chain")
 
 
@@ -355,10 +375,10 @@ q = tab.p["pins"][r]
 hs = tab.half_straight()
 ok(q["link"] == 10 and q.get("hold") is None and q["side"] == "start" and np.allclose(q["centre"], c10, atol=1e-2) and abs(np.linalg.norm(np.array(q["point"]) - c10) - hs) < 0.05, f"Pin: link 11 is held by the end toward the start, half a straight part from its centre ({q})")
 ok(t.rowCount() == 3 and [t.item(i, 0).text() for i in range(3)] == ["1", "11", "29"] and t.item(1, 1).text() == "Pin" and t.currentRow() == 1, "it is in the table, in order, and picked there")
-ok(tab.lbl_end.text().startswith("Pinned end: toward the start.") and "other end" in tab.lbl_end.text() and tab.row_turn.isHidden(), f"the box says which end ('{tab.lbl_end.text()[:60]}')")
+ok(tab.box_sel.toolTip().startswith("Pinned end: toward the start.") and "other end" in tab.box_sel.toolTip() and tab.row_turn.isHidden(), f"the box's tooltip says which end ('{tab.box_sel.toolTip()[:60]}')")
 tab.set_pin_side(r, 1)
 q = tab.p["pins"][r]
-ok(q["side"] == "end" and abs(np.linalg.norm(np.array(q["point"]) - c10) - hs) < 0.05 and np.dot(np.array(q["point"]) - c10, tab.frame_of(10)[1]) > 0 and "toward the end" in tab.lbl_end.text(), "the other end: the pin goes to the loop on the other side of the link")
+ok(q["side"] == "end" and abs(np.linalg.norm(np.array(q["point"]) - c10) - hs) < 0.05 and np.dot(np.array(q["point"]) - c10, tab.frame_of(10)[1]) > 0 and "toward the end" in tab.box_sel.toolTip(), "the other end: the pin goes to the loop on the other side of the link")
 seg_click(tab.seg_hold, "lock")
 q = tab.p["pins"][tab.pin_at(10)]
 ok(q["hold"] == "lock" and np.allclose(q["point"], q["centre"]) and np.allclose(q["point"], c10, atol=1e-2) and abs(np.linalg.norm(q["dir"]) - 1) < 1e-4 and abs(float(np.dot(q["dir"], q["axis"]))) < 1e-4,
@@ -467,22 +487,22 @@ tab.set_step("chain")
 n = tab.n_links()
 ok(tab.sim is not None and tab.sim.n == n and tab.sim_error == "" and n >= 12, f"a path makes a live chain ({n} links)")
 ok(tab.seg_sim.group.checkedButton().property("value") == "float" and tab.ed_g.text() == "1" and tab.ed_damp.text() == "1.5", "it opens in Float, with a gravity of 1 g and a damping of 1.5")
-ok(tab.lbl_sim_status.text().startswith("Still moving") and tab.btn_lock.isEnabled() and tab.btn_settle.isEnabled() and not tab.btn_unlock.isEnabled(), f"the status says it is moving, and Lock and Settle now are on ('{tab.lbl_sim_status.text()}')")
+ok(re.fullmatch(r"[\d.]+ mm/s", tab.lbl_sim_status.text()) and tab.btn_lock.isEnabled() and tab.btn_settle.isEnabled() and not tab.btn_unlock.isEnabled(), f"the status is the speed, and Lock and Settle now are on ('{tab.lbl_sim_status.text()}')")
 z_start = float(tab.sim.poses()[0][:, 2].min())
 steps(tab, 240)
 z_float = float(tab.sim.poses()[0][:, 2].min())
-ok(tab.sim.settled and tab.lbl_sim_status.text() == "Settled" and abs(z_float - z_start) < 3.0, f"Float: no gravity and heavy damping, so the chain keeps its shape and comes to rest ({z_start:.1f} -> {z_float:.1f} mm)")
+ok(tab.sim.settled and re.fullmatch(r"[\d.]+ mm/s", tab.lbl_sim_status.text()) and float(tab.lbl_sim_status.text().split()[0]) < 2.0 and abs(z_float - z_start) < 3.0, f"Float: no gravity and heavy damping, so the chain keeps its shape and comes to rest ({z_start:.1f} -> {z_float:.1f} mm, status '{tab.lbl_sim_status.text()}')")
 ok("checks pass" in tab.lbl_result.text(), f"at rest the checks are made and pass ('{tab.lbl_result.text()[:50]}')")
 seg_click(tab.seg_sim, "run")
 ok(tab.p["sim"]["mode"] == "run" and tab.sim.mode == "run" and not tab.sim.settled and tab.is_dirty(), "Run: gravity is on, the chain wakes up, and the project keeps the mode")
 steps(tab, 60)
-ok("Still moving" in tab.lbl_sim_status.text() and tab.sim.speed > 2.0 and "·" in tab.lbl_sim_status.text() and "mm/s" in tab.lbl_sim_status.text(), f"the status says how fast it is still moving ('{tab.lbl_sim_status.text()}')")
-ok("made when the chain is at rest" in tab.lbl_result.text(), "and the checks wait until it is at rest")
+ok(tab.sim.speed > 2.0 and re.fullmatch(r"[\d.]+ mm/s", tab.lbl_sim_status.text()) and float(tab.lbl_sim_status.text().split()[0]) > 2.0, f"the status is how fast it is still moving ('{tab.lbl_sim_status.text()}')")
+ok(tab.lbl_result.text() == "" and tab.lbl_result.isHidden(), "and the checks wait until it is at rest: no line about them, no grey line saying they wait")
 sim_before = tab.sim
 t0 = time.time()
 ok(tab.settle_clicked(sync=True) and tab.sim.settled and tab.sim is sim_before, f"Settle now runs it at full speed until it stops ({tab.sim.frames_run} steps, {time.time() - t0:.1f} s)")
 z_run = float(tab.sim.poses()[0][:, 2].min())
-ok(z_run < z_float - 4.0 and tab.lbl_sim_status.text() == "Settled", f"hanging under gravity it is lower than in Float ({z_float:.1f} -> {z_run:.1f} mm)")
+ok(z_run < z_float - 4.0 and tab.sim.settled, f"hanging under gravity it is lower than in Float ({z_float:.1f} -> {z_run:.1f} mm)")
 ok(tab.sim.check()["ok"], "and every joint is still hooked, with the checks passing")
 shot(tab, "03_live_run")
 # gravity and damping
@@ -513,11 +533,11 @@ tab.changed(view=False)
 seg_click(tab.seg_sim, "float")
 
 # the contacts reach the live chain at once
-tab.set_step("input")
+tab.set_step("scene")
 tab.set_step("chain")
 seg_click(tab.seg_sim, "run")
 sim_same = tab.sim
-tab.set_step("input")
+tab.set_step("scene")
 tab.chk_floor.setChecked(True)
 edit(tab, "floor_z", "-20")
 ok(tab.sim is sim_same, "a floor is given to the chain that is there (it does not start again)")
@@ -525,7 +545,7 @@ tab.set_step("chain")
 tab.settle_clicked(sync=True)
 zmin = float(tab.sim.poses()[0][:, 2].min())
 ok(zmin >= -20.0 - 3.0 and zmin < -15.0, f"it rests on the floor at z = -20 (lowest link at {zmin:.1f} mm, the wire is 4 mm)")
-tab.set_step("input")
+tab.set_step("scene")
 tab.chk_floor.setChecked(False)
 tab.set_step("chain")
 # a path edit starts the chain again, from the path
@@ -547,23 +567,23 @@ lk = tab.p["lock"]
 ok(lk is not None and lk["settled"] is False and abs(lk["speed"] - speed_at) < 0.1 and len(lk["links"]) == n, "Lock this position locks the chain while it is still moving: it takes the position it is in")
 ok(ASK["asked"] == (0 if v_ok else 1), f"and it does not ask about the chain not being settled (asked {ASK['asked']} times; the checks were {'fine' if v_ok else 'not fine'})")
 ok(np.allclose([k["pos"] for k in lk["links"]], X_at, atol=1e-3), "the links are where they were the moment the button was pressed")
-ok(tab.lbl_lock.text().startswith("Locked while still moving (") and f"{lk['speed']:.1f} mm/s" in tab.lbl_lock.text(), f"the top line says so ('{tab.lbl_lock.text()}')")
+ok(lock_text(tab).startswith("Locked while still moving (") and f"{lk['speed']:.1f} mm/s" in lock_text(tab) and mark_of(tab, "output") == "check" and "Locked while still moving" in tab.ribbon.button("output").toolTip(), f"the lock says so, in the tooltip of the green Output step ('{lock_text(tab)}')")
 ok(tab.sim is None and tab.shown_locked() and tab.poses()[2] == "locked" and tab.lbl_sim_status.text() == "Locked" and not tab.drag_ok(), "the simulation stops: the locked links are shown, and cannot be dragged")
 ok(not any(w.isEnabled() for w in (tab.seg_sim, tab.ed_g, tab.ed_damp, tab.btn_settle, tab.btn_lock)) and tab.btn_unlock.isEnabled(), "Mode, Gravity, Damping, Settle now and Lock go grey; Unlock is on")
 ok(tab.lock_now() is False and "Unlock" in tab.msg.text(), "Lock again says to Unlock first")
 # the lock goes out of date
 tab.tbl_path.item(0, 1).setText("-95")
-ok("out of date" in tab.lbl_lock.text() and "path" in tab.lbl_lock.text() and "since it was locked" in tab.lbl_lock.text(), f"a change of the path: '{tab.lbl_lock.text()}'")
+ok("out of date" in lock_text(tab) and "path" in lock_text(tab) and "since it was locked" in lock_text(tab) and mark_of(tab, "output") == "warn" and "out of date" in tab.ribbon.button("output").toolTip(), f"a change of the path: the Output step is yellow and says '{lock_text(tab)}'")
 ok(tab.shown_locked() and tab.output_assembly()[0] is not None, "the old position is still shown, and the output still has it")
 tab.tbl_path.item(0, 1).setText("-90")
-ok("out of date" not in tab.lbl_lock.text(), "the change undone: up to date again")
+ok("out of date" not in lock_text(tab) and mark_of(tab, "output") == "check", "the change undone: up to date again, green")
 tab.unlock_clicked()
-ok(tab.p["lock"] is None and tab.lbl_lock.text() == "Not locked: lock it when it looks right." and tab.sim is not None and all(w.isEnabled() for w in (tab.seg_sim, tab.ed_g, tab.ed_damp, tab.btn_settle, tab.btn_lock)) and not tab.btn_unlock.isEnabled(),
+ok(tab.p["lock"] is None and lock_text(tab) == "Not locked: lock it when it looks right." and mark_of(tab, "output") is None and tab.sim is not None and all(w.isEnabled() for w in (tab.seg_sim, tab.ed_g, tab.ed_damp, tab.btn_settle, tab.btn_lock)) and not tab.btn_unlock.isEnabled(),
    "Unlock: the chain moves again and the controls come back")
 ok(float(np.abs(tab.sim.poses()[0] - X_at).max()) < 1.5, f"from the position it was locked in ({float(np.abs(tab.sim.poses()[0] - X_at).max()):.2f} mm off)")
 # at rest: a plain lock
 tab.settle_clicked(sync=True)
-ok(tab.lock_now() and tab.p["lock"]["settled"] is True and tab.lbl_lock.text() == f"Locked: {n} links in place.", f"locked at rest: '{tab.lbl_lock.text()}'")
+ok(tab.lock_now() and tab.p["lock"]["settled"] is True and lock_text(tab) == f"Locked: {n} links in place.", f"locked at rest: '{lock_text(tab)}'")
 tab.unlock_clicked()
 # a chain with problems asks before it is locked
 tab.p["pins"][1]["point"] = [400.0, 0.0, 0.0]
@@ -617,7 +637,7 @@ P1 = np.array(cc.pins_mm(tab.p, n)[0]["P"], float)
 ok(np.allclose(P1 - P0, d, atol=1e-2), f"the point the pin holds moves by what the mouse moved ({np.round(P1 - P0, 3)})")
 tab.link_drag_end(commit=False)
 ok(tab.p["pins"] == pins0 and np.allclose(cc.pins_mm(tab.p, n)[0]["P"], P0), "Esc: the pin is back where it was")
-ok("cancelled" in tab.msg.text(), f"and it says so ('{tab.msg.text()}')")
+ok("cancelled" in tab.said, f"and it says so ('{tab.said}')")
 got = tab.link_drag_begin(0, "move")
 tab.link_drag_apply(got[0] + d, got[1], None)
 tab.link_drag_end(commit=True)
@@ -719,7 +739,7 @@ ok(view.link_at(scr[mid][0] + 400, scr[mid][1] + 400) is None, "and none far fro
 view.mode = "path"
 ok(not view.can_drag(), "a drag waits while a click is being waited for")
 view.mode = None
-tab.set_step("input")
+tab.set_step("scene")
 ok(not view.can_drag(), "and outside the Chain step")
 tab.set_step("chain")
 ok(view.can_drag(), "on the Chain step with nothing armed it drags")
@@ -749,13 +769,13 @@ hook.eventFilter(pw, mouse(PR, wx, wy, L, L))
 hook.eventFilter(pw, mouse(MV, wx + 2, wy, 0, L))
 ok(view.drag is None, "a press that has not moved far is not a drag yet")
 took = hook.eventFilter(pw, mouse(MV, wx + 30, wy - 20, 0, L))
-ok(view.drag is not None and view.drag.kind == "move" and took is True and "Move freely" in tab.msg.text() and "hold X, Y or Z to lock to an axis" in tab.msg.text(), f"a left-drag on a link starts a move and takes the mouse ('{tab.msg.text()}')")
+ok(view.drag is not None and view.drag.kind == "move" and took is True and "Move freely" in tab.said and "hold X, Y or Z to lock to an axis" in tab.said, f"a left-drag on a link starts a move and takes the mouse ('{tab.said}')")
 ok(tab.sel_link == mid and tab.drag0 is not None and tab.drag0["grab"], "the link is the picked one and the world holds it")
 hook.eventFilter(pw, mouse(MV, wx + 60, wy - 40, 0, L))
 steps(tab, 30)
 hook.eventFilter(pw, mouse(RL, wx + 60, wy - 40, L, NO))
 ok(view.drag is None and tab.drag0 is None and not tab.sim.dragging and tab.p["pins"] == pins_free, "let go: the drag is over, the link is free again")
-ok(tab.msg.text() == tab.IDLE_HINT, f"and the status text is the idle hint ('{tab.msg.text()}')")
+ok(tab.said == tab.IDLE_HINT, f"and the status text is the idle hint ('{tab.said}')")
 # with X held
 j = mid
 kx1, ky1 = ed.to_screen(tab.link_centres()[j])[0]
@@ -763,20 +783,20 @@ wx, wy = to_widget(pw, kx1, ky1)
 hook.eventFilter(pw, key(QEvent.Type.KeyPress, Qt.Key.Key_X))
 hook.eventFilter(pw, mouse(PR, wx, wy, L, L))
 hook.eventFilter(pw, mouse(MV, wx + 20, wy, 0, L))
-ok(view.drag is not None and view.drag.lock == 0 and "Move along X" in tab.msg.text(), f"with X held before the drag the move keeps to X ('{tab.msg.text()}')")
+ok(view.drag is not None and view.drag.lock == 0 and "Move along X" in tab.said, f"with X held before the drag the move keeps to X ('{tab.said}')")
 hook.eventFilter(pw, mouse(MV, wx + 60, wy - 15, 0, L))
 hook.eventFilter(pw, key(QEvent.Type.KeyRelease, Qt.Key.Key_X))
-ok(hook.held == [] and ("Move freely" in tab.msg.text()), "the lock goes when the key does, and the text goes back")
+ok(hook.held == [] and ("Move freely" in tab.said), "the lock goes when the key does, and the text goes back")
 hook.eventFilter(pw, key(QEvent.Type.KeyPress, Qt.Key.Key_Escape))
 hook.eventFilter(pw, mouse(RL, wx + 60, wy - 15, L, NO))
-ok(view.drag is None and tab.drag0 is None and "cancelled" in tab.msg.text(), "Esc during a drag stops it")
+ok(view.drag is None and tab.drag0 is None and "cancelled" in tab.said, "Esc during a drag stops it")
 # right-drag on a free link
 scr = ed.to_screen(tab.link_centres())
 wx, wy = to_widget(pw, *scr[mid])
 hook.eventFilter(pw, mouse(PR, wx, wy, R, R))
 hook.eventFilter(pw, mouse(MV, wx + 30, wy, 0, R))
 hook.eventFilter(pw, mouse(MV, wx + 60, wy + 20, 0, R))
-ok(view.drag is not None and view.drag.kind == "rotate" and "Rotate freely" in tab.msg.text() and "now a lock" in tab.msg.text() and tab.pin_at(mid) >= 0, f"a right-drag on a free link turns it and says it is now a lock ('{tab.msg.text()}')")
+ok(view.drag is not None and view.drag.kind == "rotate" and "Rotate freely" in tab.said and "now a lock" in tab.said and tab.pin_at(mid) >= 0, f"a right-drag on a free link turns it and says it is now a lock ('{tab.said}')")
 hook.eventFilter(pw, key(QEvent.Type.KeyPress, Qt.Key.Key_Escape))
 hook.eventFilter(pw, mouse(RL, wx + 60, wy + 20, R, NO))
 ok(view.drag is None and tab.p["pins"] == pins_free and tab.pin_at(mid) == -1, "Esc: it is free again")
@@ -786,7 +806,7 @@ hook.eventFilter(pw, key(QEvent.Type.KeyPress, Qt.Key.Key_Y))
 hook.eventFilter(pw, mouse(PR, wx, wy, R, R))
 hook.eventFilter(pw, mouse(MV, wx + 30, wy, 0, R))
 hook.eventFilter(pw, mouse(MV, wx + 60, wy + 25, 0, R))
-ok(view.drag is not None and "Rotate about Y" in tab.msg.text(), f"holding Y: the turn is about Y ('{tab.msg.text()}')")
+ok(view.drag is not None and "Rotate about Y" in tab.said, f"holding Y: the turn is about Y ('{tab.said}')")
 hook.eventFilter(pw, mouse(RL, wx + 60, wy + 25, R, NO))
 hook.eventFilter(pw, key(QEvent.Type.KeyRelease, Qt.Key.Key_Y))
 r = tab.pin_at(mid)
@@ -800,7 +820,7 @@ wx, wy = to_widget(pw, *scr[mid])
 hook.eventFilter(pw, mouse(PR, wx, wy, R, R))
 hook.eventFilter(pw, mouse(MV, wx + 30, wy, 0, R))
 hook.eventFilter(pw, mouse(MV, wx + 70, wy + 25, 0, R))
-ok(view.drag is not None and view.drag.kind == "rotate" and "Rotate freely" in tab.msg.text() and "now a lock" not in tab.msg.text(), "a right-drag on a locked link rotates it")
+ok(view.drag is not None and view.drag.kind == "rotate" and "Rotate freely" in tab.said and "now a lock" not in tab.said, "a right-drag on a locked link rotates it")
 hook.eventFilter(pw, mouse(RL, wx + 70, wy + 25, R, NO))
 ok(view.drag is None and not np.allclose(tab.p["pins"][tab.pin_at(mid)]["dir"], d_before, atol=1e-3), "and the lock gets a direction of its own")
 # Esc after a left-drag of the lock
@@ -883,7 +903,7 @@ seg_click(tab.seg_sim, "float")
 tab.load_example(confirm=False)
 tab.wait_input()                                                         # (the input is loaded on a thread of its own)
 settle()
-ok(tab.scene is not None and len(tab.scene.bodies) == 3 and "Posts and bar" in tab.lbl_input.text(), f"the example has its input ('{tab.lbl_input.text()}')")
+ok(tab.scene is not None and len(tab.scene.bodies) == 3 and tab.p["source"]["name"] == "Posts and bar" and not tab.box_touch.isHidden(), f"the example has its input ('{tab.p['source']['name']}'), and the Scene lists what it touches and hangs from")
 ok(tab.step == "chain" and tab.sim is not None and tab.sim.n == 31 and tab.n_links() == 31, f"and a live chain of 31 links, on the Chain step ({tab.step})")
 ok(tab.lst_bodies.count() == 3 and all(tab.lst_bodies.item(i).checkState() == Qt.CheckState.Checked for i in range(3)), "the three parts are listed, all ticked")
 # the input is drawn as the assembly window draws it: the part's colour at full opacity, with its edge lines; the "Fade the input" option is off until it is ticked
@@ -914,7 +934,7 @@ bodies[0].color, bodies[1].opacity = None, 1.0
 tab.refresh_view()
 settle()
 ok(not dict((k, d) for k, _l, d, _t in cv.SETTINGS_KEYS)["fade"] == "1", "the fade option is off by default")
-tab.set_step("input")
+tab.set_step("scene")
 sim_ex = tab.sim
 tab.lst_bodies.item(2).setCheckState(Qt.CheckState.Unchecked)
 ok(tab.p["contacts"]["ignore"] == [tab.scene.bodies[2].id] and tab.sim is sim_ex, "unticking the bar puts it on the ignore list (the live chain goes on: it only stops feeling the bar)")
@@ -933,7 +953,7 @@ edit(tab, "friction", "0.3")
 ok(abs(tab.p["contacts"]["friction"] - 0.3) < 1e-9, "friction 0.3")
 edit(tab, "friction", "0.5")
 tab.chk_floor.setChecked(False)
-shot(tab, "04_input")
+shot(tab, "04_scene")
 tab.set_step("chain")
 seg_click(tab.seg_sim, "run")
 t = time.time()
@@ -944,39 +964,33 @@ ok(float(tab.sim.poses()[0][:, 2].min()) < -150.0, f"it hangs between the posts,
 shot(tab, "05_example_settled")
 ok(tab.lock_now(), "locked")
 tab.set_step("output")
-ok(tab.btn_save_asm.isEnabled() and "input assembly and the chain" in tab.lbl_output.text() and "31 links" in tab.lbl_output.text(), f"the Output step says what it gives ('{tab.lbl_output.text()}')")
+ok(tab.btn_export.isEnabled() and tab.btn_export.text() == "Export standalone chain..." and mark_of(tab, "output") == "check", "the Output step has one button, Export standalone chain..., on and green once the chain is locked")
 dest = os.path.join(T, "ex.gpa")
 QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (dest, ""))
-ok(tab.save_assembly() is True and os.path.isfile(dest), "Save assembly writes the file that was chosen")
+ok(tab.export_chain() is True and os.path.isfile(dest), "Export writes the file that was chosen")
 a = am.Assembly.from_json(open(dest).read())
-ok(len(a.components) == 34 and len([c for c in a.components if c["name"].startswith("Link")]) == 31, f"with the 3 parts of the input and the 31 links ({len(a.components)} components)")
+ok(len(a.components) == 31 and all(c["name"].startswith("Link") for c in a.components), f"with the 31 links alone, nothing of the input ({len(a.components)} components)")
 Xl = np.array([k["pos"] for k in tab.p["lock"]["links"]])
-lc = [c for c in a.components if c["name"].startswith("Link")]
-ok(np.allclose([c["pos"] for c in lc], Xl, atol=1e-3), "the links are where the lock has them")
-tab.chk_only.setChecked(True)
-ok("chain alone" in tab.lbl_output.text(), "'the chain alone' changes what it says")
-os.remove(dest)
-ok(tab.save_assembly() is True and len(am.Assembly.from_json(open(dest).read()).components) == 31, "and what it writes: the 31 links only")
-tab.chk_only.setChecked(False)
-# ---- the reference part (CFG-16): the Locked to box lists the parts of the input and the output holds the links as one chain locked to the one picked
-ok(tab.cmb_ref.isEnabled() and tab.cmb_ref.count() == 4 and tab.cmb_ref.currentData() is None, f"the Output step has a Locked to box: nothing, then the 3 parts of the input ({[tab.cmb_ref.itemText(i) for i in range(tab.cmb_ref.count())]})")
+ok(np.allclose([c["pos"] for c in a.components], Xl, atol=1e-3), "the links are where the lock has them")
+# the output the block gives on is made by itself: the input and the locked links
+full = am.Assembly.from_json(json.dumps(tab.output_assembly()[0]))
+ok(len(full.components) == 34 and len([c for c in full.components if c["name"].startswith("Link")]) == 31 and np.allclose([c["pos"] for c in full.components if c["name"].startswith("Link")], Xl, atol=1e-3),
+   f"and the output of the block is the 3 parts of the input and the 31 links ({len(full.components)} components)")
+# ---- the reference part (CFG-16): the Hangs from box on the Scene lists the parts of the input and the output holds the links as one chain locked to the one picked
+ok(tab.cmb_ref.isEnabled() and tab.cmb_ref.count() == 4 and tab.cmb_ref.currentData() is None and not tab.box_touch.isHidden(), f"the Scene has a Hangs from box: nothing, then the 3 parts of the input ({[tab.cmb_ref.itemText(i) for i in range(tab.cmb_ref.count())]})")
 post_i = next(i for i in range(tab.cmb_ref.count()) if tab.cmb_ref.itemText(i) == "Post 1")
 tab.cmb_ref.setCurrentIndex(post_i)
 tab.cmb_ref.activated.emit(post_i)
 ok(tab.p["ref"] and tab.p["ref"]["name"] == "Post 1" and tab.p["ref"]["c"] == tab.cmb_ref.currentData() and tab.is_dirty(), f"picking Post 1 sets the reference in the project: {tab.p['ref']}")
+ar = am.Assembly.from_json(json.dumps(tab.output_assembly()[0]))
+ok([c["name"] for c in ar.components] == ["Post 1", "Post 2", "Bar", "Chain"] and len([m for m in ar.mates if m["type"] == "lock"]) == 1, f"the block's output has the 31 links as one Chain component with one Lock mate: {[c['name'] for c in ar.components]}")
 os.remove(dest)
-ok(tab.save_assembly() is True, "the output with a reference is written")
-ar = am.Assembly.from_json(open(dest).read())
-ok([c["name"] for c in ar.components] == ["Post 1", "Post 2", "Bar", "Chain"] and len([m for m in ar.mates if m["type"] == "lock"]) == 1, f"the 31 links are one Chain component with one Lock mate: {[c['name'] for c in ar.components]}")
-tab.chk_only.setChecked(True)
-ok(not tab.cmb_ref.isEnabled(), "the chain alone has nothing to lock to: the box is off")
-tab.chk_only.setChecked(False)
-ok(tab.cmb_ref.isEnabled() and tab.cmb_ref.currentData() == tab.p["ref"]["c"], "and back on with the pick still there")
+ok(tab.export_chain() is True and len(am.Assembly.from_json(open(dest).read()).components) == 31, "the standalone export has the 31 links alone whatever the part it hangs from")
 tab.cmb_ref.setCurrentIndex(0)
 tab.cmb_ref.activated.emit(0)
 ok(tab.p["ref"] is None, "Nothing takes the reference away")
 QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: ("", ""))
-ok(tab.save_assembly() is False, "Cancel saves nothing")
+ok(tab.export_chain() is False, "Cancel saves nothing")
 shot(tab, "06_output")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the project folder: saved and opened again
@@ -989,7 +1003,7 @@ ok(saved["sim"] == {"mode": "run", "g": 1.0, "damping": 1.5} and saved["lock"]["
 tab2 = ct.make_tab(None, folder)
 tab2.wait_input()
 settle()
-ok(tab2.p["lock"] is not None and "Locked" in tab2.lbl_lock.text() and tab2.scene is not None and len(tab2.scene.bodies) == 3, "opened again it is locked, with its input")
+ok(tab2.p["lock"] is not None and cc.status(tab2.p)[0] == "locked" and tab2.scene is not None and len(tab2.scene.bodies) == 3, "opened again it is locked, with its input")
 ok(tab2.poses()[2] == "locked" and np.allclose(tab2.poses()[0], tab.poses()[0], atol=1e-6) and tab2.shown_locked(), "with the same links")
 ok(tab2.step == "chain" and tab2.p["sim"]["mode"] == "run", f"and opens on the Chain step, in the mode it was in ({tab2.step})")
 ok(tab2.output_assembly()[0] == tab.output_assembly()[0], "and gives the same output")
@@ -1001,12 +1015,15 @@ old = dict(saved)
 for k in ("sim",):
     old.pop(k)
 old["lock"] = {kk: vv for kk, vv in saved["lock"].items() if kk not in ("settled", "speed")}
+old["path"] = {**old["path"], "mode": "line"}
+old["output"] = {"chain_only": True}
 older = os.path.join(T, "Older.chain")
 shutil.copytree(folder, older)
 json.dump(old, open(os.path.join(older, "project.json"), "w"))
 tab4 = ct.make_tab(None, older)
 tab4.wait_input()
-ok(tab4.p["sim"] == {"mode": "float", "g": 1.0, "damping": 1.5} and "Locked" in tab4.lbl_lock.text() and "still moving" not in tab4.lbl_lock.text(), f"an older project gets Float, 1 g and a damping of 1.5, and its lock is a plain lock ('{tab4.lbl_lock.text()}')")
+ok(tab4.p["sim"] == {"mode": "float", "g": 1.0, "damping": 1.5} and cc.status(tab4.p)[1].startswith("Locked") and "still moving" not in cc.status(tab4.p)[1], f"an older project gets Float, 1 g and a damping of 1.5, and its lock is a plain lock ('{cc.status(tab4.p)[1]}')")
+ok(tab4.p["path"]["mode"] == "spline" and tab4.p["output"]["chain_only"] is False, "an older project with straight pieces opens as a smooth curve, and its block output is the input and the chain")
 tab4.shutdown()
 
 # ------------------------------------------------------------------------------------------------------------------------------------ units
@@ -1054,25 +1071,47 @@ tab3.p["path"] = {"mode": "line", "points": [[-90, 0, 0], [90, 0, 0]]}
 tab3.p["link"]["wire"] = 4.0
 hk = Hook()
 tab3.attach_workbench(hk)
-ok(tab3.wb is hk and tab3.btn_input.text() == "Import" and tab3.btn_new.isHidden(), "attached to a block: Input... is Import and New project is gone")
+ok(tab3.wb is hk and not hasattr(tab3, "btn_input") and not hasattr(tab3, "btn_new"), "attached to a block: there is no Input... or New project button: the input is what is wired in")
 ok(tab3.p["source"] is None and not tab3.refresh_from_wired(), "nothing wired: nothing to read")
-tab3.input_menu()
-ok("Nothing to import" in tab3.msg.text(), f"Import with nothing wired says what to wire ('{tab3.msg.text()[:50]}')")
 hk.got = (cc.example_assembly(), "Posts and bar", "assembly")
 got3 = tab3.refresh_from_wired()
 tab3.wait_input()
 ok(got3 and tab3.scene is not None and len(tab3.scene.bodies) == 3, "a wired assembly is read: the scene has its three bodies")
 ok(not tab3.refresh_from_wired(), "read again it is the same: nothing changes")
-tab3.input_menu()
-ok("already the input" in tab3.msg.text(), "Import again says it is already the input")
 tab3.sync_sim()
 ok(tab3.sim is not None and tab3.settle_clicked(sync=True), "a chain over the wired input settles")
 tab3.lock_now(force=True)
 hk.got = (cc.example_assembly().replace('"Post 1"', '"Post one"'), "Posts and bar", "assembly")
-ok(tab3.refresh_from_wired() and "input assembly" in tab3.lbl_lock.text() and "out of date" in tab3.lbl_lock.text(), f"the wired assembly changed: the lock is out of date ('{tab3.lbl_lock.text()}')")
-ok(tab3.save_assembly() is True and hk.exports and os.path.isfile(hk.dest), "Save assembly asks the block for the file and writes there")
+ok(tab3.refresh_from_wired() and "input assembly" in lock_text(tab3) and "out of date" in lock_text(tab3) and mark_of(tab3, "output") == "warn", f"the wired assembly changed: the lock is out of date, and the Output step is yellow ('{lock_text(tab3)}')")
+ok(tab3.export_chain() is True and hk.exports and os.path.isfile(hk.dest), "Export asks the block for the file and writes there")
 QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: ("", ""))
 ok(tab3.save(True) is False and tab3.path is None, "Save As in a block asks where to put a copy (cancelled here): the block's own chain is untouched")
+# ------------------------------------------------------------------------------------------------------------------------------------ the outlines of the steps
+small_chain(tab)
+tab.set_step("chain")
+ok(mark_of(tab, "chain") == "check" and mark_of(tab, "scene") is None, f"a path that is laid with nothing to look at: the Chain step is green, and Scene never has an outline ({mark_of(tab, 'chain')})")
+ok(tab.ribbon.button("chain").toolTip().endswith("done: the path is laid"), "and its tooltip says why")
+tab.p["path"] = {"mode": "spline", "points": [[0, 0, 0], [30, 0, 0], [30, 30, 0], [0, 30, 0]]}
+tab.refresh_all(fit=True)
+ok(mark_of(tab, "chain") == "warn" and "start bent" in tab.ribbon.button("chain").toolTip() and "start bent" not in tab.lbl_path.text(), f"links that start bent too far: the Chain step is yellow and its tooltip says so, no orange line in the page ({mark_of(tab, 'chain')})")
+small_chain(tab)
+tab.p["count"] = {"mode": "fixed", "n": 5}
+tab.refresh_all(fit=True)
+tab.sync_sim()
+tab.settle_clicked(sync=True)
+ok(mark_of(tab, "chain") == "warn" and "The checks found a problem" in tab.ribbon.button("chain").toolTip(), f"the checks of the chain found a problem (too few links to reach the pin): yellow, and the tooltip says which ({mark_of(tab, 'chain')})")
+small_chain(tab)
+ok(mark_of(tab, "chain") == "check", "a chain that is right is green again")
+edit(tab, "wid", "16")
+ok(mark_of(tab, "chain") == "ask" and "Width" in tab.ribbon.button("chain").toolTip(), f"a link that cannot be made is a real error: red, and the tooltip says why ({mark_of(tab, 'chain')})")
+edit(tab, "wid", "")
+ok(mark_of(tab, "chain") == "check", "and green when it is right again")
+tab.p["path"] = {"mode": "spline", "points": [[0, 0, 0], [12, 0, 0], [12, 6, 0], [0, 6, 0], [0, 0, 0]]}
+ok(tab.chain_mark()[0] == "ask" and "key links" in tab.chain_mark()[1], f"a path that cannot be laid with this chain (more points than links) is red, too ({tab.chain_mark()[1][:60]})")
+tab.p["path"]["points"] = []
+tab.refresh_all()
+ok(mark_of(tab, "chain") is None and mark_of(tab, "scene") is None and mark_of(tab, "output") is None, "nothing laid: no outline on any step, and none red")
+
 for t_ in (tab, tab2, tab3):
     t_.shutdown()
     t_.deleteLater()

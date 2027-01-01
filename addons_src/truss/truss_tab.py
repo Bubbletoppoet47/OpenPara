@@ -1574,17 +1574,17 @@ class TrussTab(QWidget):
         self.pages.show_key(key)
 
     def step_marks(self):
-        """{step: "check" (done) | "ask" (something is missing or wrong) | None} from the truss as it is now."""
+        """{step: "check" (done) | "warn" (started, not finished, or it carries a warning) | "ask" (an error: a member that cannot be built) | None (nothing in it yet)} from the truss as it is now."""
         out = {"profiles": None, "members": None, "joints": None}
         if self.src is None:
             return out
         mems = self.p["members"]
         b = self.built
-        out["profiles"] = "check" if self.p["profiles"] else ("ask" if mems else None)
+        out["profiles"] = "check" if self.p["profiles"] else ("warn" if mems else None)
         if mems:
-            out["members"] = "ask" if any(tc.member_profile(self.p, m) is None for m in mems) else "check"
+            out["members"] = "warn" if any(tc.member_profile(self.p, m) is None for m in mems) else "check"
         if b is not None and b.members:
-            out["joints"] = "ask" if (b.errors or b.warnings) else ("check" if not b.unprofiled else None)
+            out["joints"] = "ask" if b.errors else ("warn" if b.warnings else ("check" if not b.unprofiled else None))
         elif b is not None and b.errors:
             out["joints"] = "ask"
         return out
@@ -1594,10 +1594,10 @@ class TrussTab(QWidget):
         mems = self.p["members"]
         k = sum(1 for m in mems if tc.member_profile(self.p, m) is not None)
         b = self.built
-        why = {"profiles": {"check": "done: the truss has profiles", "ask": "no profile has been made yet"},
-               "members": {"check": "done: every member has a profile", "ask": f"{len(mems) - k} of {len(mems)} members have no profile"},
-               "joints": {"check": "done: every member is built and its joints fit",
-                          "ask": "; ".join(dict.fromkeys(list((b.errors or {}).values()) + list((b.warnings or {}).values())))[:300] if b is not None else ""}}
+        said = "; ".join(dict.fromkeys(list((b.errors or {}).values()) + list((b.warnings or {}).values())))[:300] if b is not None else ""
+        why = {"profiles": {"check": "done: the truss has profiles", "warn": "no profile has been made yet"},
+               "members": {"check": "done: every member has a profile", "warn": f"{len(mems) - k} of {len(mems)} members have no profile"},
+               "joints": {"check": "done: every member is built and its joints fit", "ask": said, "warn": said}}
         for key, _name, tip in STEPS:
             self.ribbon.set_mark(key, marks[key])
             txt = why[key].get(marks[key], "") if marks[key] else ""

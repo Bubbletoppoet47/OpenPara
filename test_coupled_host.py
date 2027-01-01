@@ -98,7 +98,7 @@ cw.show_role("coupled")
 app.processEvents()
 ok(cw.strip.roles() == ORDER, f"the three analyses are wired in: the strip has all five buttons ({cw.strip.roles()})")
 m = cw.strip.marks()
-ok(m["fluid"] == m["thermal"] == m["structural"] == "ok" and m["coupled"] == "update" and m["viz"] == "update", f"before a solve: ticks on the three analyses, bolts on Coupled and Viz ({m})")
+ok(m["fluid"] == m["thermal"] == m["structural"] == "ok" and m["coupled"] == "update" and m["viz"] == "", f"before a solve: ticks on the three analyses, a bolt on Coupled, nothing on Viz: it has no result to be out of date ({m})")
 
 # the panels
 for role in ("fluid", "thermal", "structural", "coupled", "viz"):
@@ -201,7 +201,7 @@ app.processEvents()
 cw3 = W3.editor_of(b3["Air, heat and bending"].id)
 ok(cw3.options["fsi_max"] == 7 and cw3.options["conj_tol_pct"] == 0.5, f"the options came back with the project ({cw3.options['fsi_max']}, {cw3.options['conj_tol_pct']})")
 ok(cw3.e_fsi_max.value() == 7 and abs(cw3.e_conj_tol.value() - 0.5) < 1e-9, "and are in the boxes")
-ok(cw3.strip.marks()["coupled"] == "update" and cw3.strip.marks()["viz"] == "update", "nothing was computed on opening: Coupled and Viz are bolts again")
+ok(cw3.strip.marks()["coupled"] == "update" and cw3.strip.marks()["viz"] == "", "nothing was computed on opening: Coupled is a bolt again and Viz has no mark")
 cw3.shutdown()
 
 print()

@@ -71,7 +71,15 @@ def settle(w=None):
         app.processEvents()
 
 
-MARKS = {"ok": "check", "update": "bolt", "incomplete": "ask", "": None}
+MARKS = {"ok": "check", "update": "bolt", "": None}
+
+
+def ribbon_mark_of(ol, k):
+    """What a step's button shows for the window's mark of it: a step that is done is green; one that has something in it but is not finished is yellow; one with nothing in it has no line (never red)."""
+    m = ol.marks.get(k, "")
+    if m == "incomplete":
+        return "warn" if ol.items.get(k) else None
+    return MARKS[m]
 
 # =========================================================================================================== the names, the pictures
 ok(sim_outline.short_name("Material and analysis") == "Material" and sim_outline.short_name("Test and diagnostics") == "Tests" and sim_outline.short_name("Something else") == "Something else",
@@ -108,7 +116,8 @@ for name, w in WINS.items():
         ok(ol.current == (k, None) and [x.title for x in w.sections if x.isVisibleTo(w)] == [k] and rb.current() == k, f"{name}: a click on '{k}' opens its page, and only its page")
     # the marks of the window are the marks on the buttons
     settle(w)
-    ok(all(rb.button(k).mark == MARKS[ol.marks.get(k, "")] for k in keys), f"{name}: the marks on the buttons are the marks of the window ({[(k, rb.button(k).mark) for k in keys][:3]} ...)")
+    ok(all(rb.button(k).mark == ribbon_mark_of(ol, k) for k in keys), f"{name}: the marks on the buttons are the marks of the window ({[(k, rb.button(k).mark) for k in keys][:3]} ...)")
+    ok(all(rb.button(k).mark != "ask" for k in keys), f"{name}: and none of them is red: the steps know no error of a row, only what is missing")
     ok(all(rb.button(k).toolTip().startswith(k) for k in keys), f"{name}: the tool tip says the whole name of the step and how it stands")
     # the column holds the name of the step, the rows, the page; no tree
     from PyQt6.QtWidgets import QTreeWidget
@@ -184,8 +193,8 @@ ok(ol.rows.isVisibleTo(fea) and ol.scroll.height() > 150, "the page below it kee
 fea.supports, fea.loads = [], []
 fea.after_conditions()
 settle(fea)
-ok(rb.button("Supports").mark == "ask" and rb.button("Loads").mark == "ask" and rb.button("Geometry").mark == "check" and rb.button("Mesh").mark == "bolt",
-   f"no support, no load: question marks; a part: a check; it can be meshed: a bolt ({[rb.button(k).mark for k in ol.keys()]})")
+ok(rb.button("Supports").mark is None and rb.button("Loads").mark is None and rb.button("Geometry").mark == "check" and rb.button("Mesh").mark == "bolt",
+   f"no support, no load: no line at all (nothing in them yet, and never red); a part: a check; it can be meshed: a bolt ({[rb.button(k).mark for k in ol.keys()]})")
 fea.supports = [{"mode": "fixed", "targets": [("ln", ls[3])]}]
 fea.loads = [{"kind": "force", "fx": 0.0, "fy": -500.0, "targets": [("pt", p[1])]}]
 fea.after_conditions()
@@ -243,7 +252,7 @@ for k in rb.keys():
     settle()
     ok(vt.steps.current_key() == k and vt.steps.currentWidget().isVisibleTo(vt), f"Voxel FEA: a click on '{k}' opens its page")
 ok(all(vt.steps.pages[k].head.text().endswith(vt.steps.pages[k].title) for k in vt.steps.pages), "Voxel FEA: the page says the whole name of its step")
-ok(rb.button("geometry").mark == "ask" and rb.button("voxels").mark == "ask" and rb.button("results").mark == "ask", "Voxel FEA with nothing loaded: question marks")
+ok(rb.button("geometry").mark is None and rb.button("voxels").mark is None and rb.button("results").mark is None, "Voxel FEA with nothing loaded: no line on any of them, none red")
 vt.set_source_voxels(np.ones((4, 4, 4), bool), 1.0, (0, 0, 0), "a block")
 vt.update_marks()
 ok(rb.button("geometry").mark == "check" and rb.button("voxels").mark == "bolt", f"Voxel FEA with a shape: its geometry is done, the voxels can be made now ({rb.button('geometry').mark}, {rb.button('voxels').mark})")

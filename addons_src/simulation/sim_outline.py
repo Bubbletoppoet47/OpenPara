@@ -251,7 +251,7 @@ SHORT = {"geometry": "Geometry", "material and analysis": "Material", "fluid and
          "inputs to vary": "Inputs", "outputs to record": "Outputs", "stop early when": "Stop early",
          "coupling": "Coupling", "options": "Options", "solve": "Solve", "self-check": "Self-check", "diagnostics report": "Diagnostics",
          "layers": "Layers", "tracers": "Tracers", "animation and export": "Animation"}
-MARK_STEP = {"ok": "check", "update": "bolt", "incomplete": "ask"}                       # the marks of a window -> the marks of ui_kit.StepRibbon
+MARK_STEP = {"ok": "check", "update": "bolt"}                                            # the marks of a window -> the marks of ui_kit.StepRibbon ("incomplete": see StepColumn.ribbon_mark)
 MARK_TIP = {"ok": "as it should be", "update": "can be done now", "incomplete": "needs something that is not there yet"}
 ROWS_MAX = 6                                                                             # the rows of a step that show before the list scrolls
 
@@ -554,14 +554,26 @@ class StepColumn(QWidget):
         if getattr(self, "_pushed", None) != (f, id(item), tuple((t["letter"], t.get("anchor")) for t in tags)):
             self._push_view()
 
+    def ribbon_mark(self, key):
+        """The line round a step's button: green when the step is done; yellow when it has something in it but is not finished; nothing when it has nothing in it yet (a fresh window shows no
+        line at all, and none is red: the outline knows no error of a row, only what is missing); the held-back bolt for a step that can be done now."""
+        m = self.marks.get(key, "")
+        if m == "incomplete":
+            return "warn" if self.items.get(key) else None
+        return MARK_STEP.get(m)
+
+    def paint_marks(self):
+        for k, n in self.nodes.items():
+            m = self.marks.get(k, "")
+            rm = self.ribbon_mark(k)
+            self.ribbon.set_mark(k, rm)
+            n["button"].setToolTip(k + (f" ({MARK_TIP[m]})" if m in MARK_TIP and not (m == "incomplete" and rm is None) else ""))
+
     def set_marks(self, marks):
         if marks == self.marks:
             return
         self.marks = dict(marks)
-        for k, n in self.nodes.items():
-            m = self.marks.get(k, "")
-            self.ribbon.set_mark(k, MARK_STEP.get(m))
-            n["button"].setToolTip(k + (f" ({MARK_TIP[m]})" if m in MARK_TIP else ""))
+        self.paint_marks()
 
     def set_items(self, items):
         """The rows of the steps: {step key: [(text, tag)]}.  Only a change of the rows remakes the list, and the chosen row is kept."""
@@ -573,6 +585,7 @@ class StepColumn(QWidget):
         self.tags = new_tags
         keep = self.current
         self.items = {k: list(v) for k, v in items.items() if k in self.nodes}       # (the callables and the items may have changed even when the texts did not)
+        self.paint_marks()                                                           # (a step with rows that is not finished is yellow, one without rows is plain)
         if keep is not None and keep[1] is not None:
             now = next((tg for _t, tg in self.items.get(keep[0], []) if tg.get("item") is keep[1].get("item")), None)
             if now is not None:

@@ -167,7 +167,7 @@ ok(not any(b.text() in ("New project...", "Import source...", "Update from origi
 ok(len(t.p["members"]) == 3 and t.sel_member == "m1", "opening a truss: all the members are loaded and the first is selected")
 ok(t.mtable.rowCount() == 3 and [t.mtable.item(i, 0).text() for i in range(3)] == ["m1", "m2", "m3"], "the members list has a row for each")
 ok(t.lbl_count.text() == "0 of 3 have a profile", f"it says how many have a profile ({t.lbl_count.text()})")
-ok(t.built.members == {} and t.msg.text() == "" and t.step_marks() == {"profiles": "ask", "members": "ask", "joints": None}, f"the 3D view is blank until a member has a profile; the steps say what is missing, the status line stays empty ({t.msg.text()!r})")
+ok(t.built.members == {} and t.msg.text() == "" and t.step_marks() == {"profiles": "warn", "members": "warn", "joints": None}, f"the 3D view is blank until a member has a profile; the steps are yellow and say what is missing, the status line stays empty ({t.msg.text()!r})")
 ok("3 of 3 members have no profile" in t.ribbon.button("members").toolTip(), "the Members step says how many members have none")
 ok(t.btn_newprof.text() == "+ New profile" and t.prof_list.isHidden() and t.prof_box.isHidden(), "no profile yet: no list, only the new-profile button, no profile editor")
 ok(t.no_member.isHidden() and t.mname.isEnabled() and t.mem_head.text().count("m1") == 1, "the member's settings show m1")

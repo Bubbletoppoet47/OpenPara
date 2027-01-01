@@ -408,10 +408,13 @@ RIBBON_QSS = ("QToolButton { font-size:11px; padding:2px; border:1px solid trans
               "QToolButton:checked { background:#e8eef8; border:1px solid transparent; }")      # the step you are on: a faint tint
 MODE_QSS = (f"QToolButton:checked {{ background:{TEAL}; color:white; border:1px solid {TEAL}; }}"
             "QToolButton:hover:!checked { background:#d8eef0; }")                      # a mode button lit: teal like the big action buttons
-# The mark of a step is a thin line round its whole button: green = done ("check"), red = something it needs is not there yet ("ask").
+# The mark of a step is a thin line round its whole button.  A step with nothing in it has no mark at all (no line, never red):
+#   "check" green  = done                "warn" yellow (AMBER) = started but not finished, or it carries a warning: take a look
+#   "ask"   red    = a real error: something that was put in is wrong and cannot be built
 # "bolt" (the step can be done now) is still worked out by the windows and kept on the button, but it is not drawn while SHOW_BOLT is False;
-# switching it on draws it as a yellow line (WARN), with nothing else to change.
-MARKS = {"check": GOOD, "ask": BAD, "bolt": WARN}
+# switching it on draws it as an orange line (WARN), with nothing else to change.
+AMBER = "#c27a00"                                           # the yellow of a step that asks for a look: the palette's amber hue (orange, WARN, is too near the red)
+MARKS = {"check": GOOD, "ask": BAD, "warn": AMBER, "bolt": WARN}
 SHOW_BOLT = False
 
 
@@ -423,7 +426,7 @@ def mark_colour(mark):
 
 
 class StepButton(QToolButton):
-    """One step of a ribbon: an icon over its name and, when it has a mark, a thin green or red line round the button (mark_colour).  The step you are on has a faint tint.  (`number` is kept for old callers; steps are not numbered on the ribbon.)"""
+    """One step of a ribbon: an icon over its name and, when it has a mark, a thin green, yellow or red line round the button (mark_colour).  The step you are on has a faint tint.  (`number` is kept for old callers; steps are not numbered on the ribbon.)"""
 
     def __init__(self, key, text, number=None, icon=None, tip=""):
         super().__init__()
@@ -456,7 +459,7 @@ class StepRibbon(QFrame):
     window's ribbon).  Exactly one is lit; `picked(key)` is sent when the user chooses one.  No arrows and no numbers between or on the steps
     (the order is the order left to right); StepRibbon(arrows=True) brings the small "then" arrows back.
 
-        add(key, text, icon=None, tip="", number=None)      set_mark(key, "check" | "bolt" | "ask" | None)   (a green line, a yellow one that is held back, a red one)
+        add(key, text, icon=None, tip="", number=None)      set_mark(key, "check" | "warn" | "ask" | "bolt" | None)   (a green line, a yellow one, a red one, an orange one that is held back)
         select(key)   current()   keys()   button(key)      set_step_visible(key, on)   set_step_enabled(key, on)   clear()
         add_gap()                                            a thin divider between groups of buttons
         add_mode(key, text, icon=None, tip="")               a button that is not a step but a way of looking (Previs / Preview): teal when lit,
