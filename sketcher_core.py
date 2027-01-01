@@ -168,6 +168,11 @@ class Model:
         self.lock_pts = {}   # point id -> [x, y]  frozen position (locked geometry)
         self.lock_cis = {}   # circle id -> radius frozen
         self.ext = []        # references to geometry of earlier sketches (see sketch_ext.py): [{"kind","sketch","ent","pt"|"pts","ln"}]
+        self.conv = []       # Convert Entities: one record per converted edge of the part, so it follows the part (see sketch_conv.py): [{"kind","ref","ent",...}]
+        self.texts = {}      # text objects of the sketch (see sketch_text.py): id -> {"text","font","h",...}; their letter outlines are made from these
+        self.tl = {}         # the letter outlines made from self.texts (not saved, never solver variables): id*1000+k -> closed polygon (N, 2)
+        self.tmsg = []       # what went wrong making them ("font not installed", "no room on the curve"): shown, not saved
+        self.tinfo = {}      # per text: where its frame is / which curve it follows (for the editor; not saved)
         self.p3 = {}         # 3D placed parts seen in this assembly sketch: id -> {"sig", "keys": {"pt12": "v3"}, "ents": {"pt": [], "ln": []}}
         self.ctx3d = None    # assembly sketch: {"view": plane name, "k": mm per unit, "poses": {part id: pose}} (not saved)
         self.insts = {}      # placed parts: id -> {"src", "view", "flip", "B", "A", "A_loc", "loc", "rad", "keys", "ents"}  (see INSTANCES)
@@ -265,6 +270,12 @@ class Model:
         for c in self.cons:
             if c.get("xy") is not None and not c.get("origin"):
                 c["xy"] = (c["xy"][0] * k, c["xy"][1] * k)
+            if c["type"] == "fixed" and c.get("r") is not None:                # a circle held at its size
+                c["r"] = c["r"] * k
+        for t in self.texts.values():
+            for key in ("h", "x", "y", "pos"):
+                if t.get(key) is not None:
+                    t[key] = t[key] * k
         self.shapes = {}
 
     def con_by_id(self, cid):
@@ -699,7 +710,7 @@ class Model:
                            "configs": self.configs, "active": self.active,
                            "constr": sorted(self.constr),
                            "lock_pts": self.lock_pts, "lock_cis": self.lock_cis, "unit": self.unit_system, "insts": self.insts,
-                           "p3": self.p3, "ext": self.ext})
+                           "p3": self.p3, "ext": self.ext, "conv": self.conv, "texts": self.texts})
 
     def from_json(self, text):
         d = json.loads(text)
@@ -722,6 +733,9 @@ class Model:
         self.insts = {k: fix_inst(v) for k, v in (d.get("insts") or {}).items()}
         self.p3 = {k: fix_p3(v) for k, v in (d.get("p3") or {}).items()}
         self.ext = [dict(e) for e in (d.get("ext") or [])]
+        self.conv = [dict(e) for e in (d.get("conv") or [])]
+        self.texts = {int(k): v for k, v in (d.get("texts") or {}).items()}
+        self.tl, self.tmsg = {}, []
         self.report = Report()
         self.ensure_origin()
 
@@ -862,11 +876,17 @@ class Model:
                 ins["A_loc"] = (ins["A_loc"][0] * k, ins["A_loc"][1] * k)
             for cid in list(self.lock_cis):
                 self.lock_cis[cid] *= k
+            for t in self.texts.values():
+                for key in ("h", "x", "y", "pos"):
+                    if t.get(key) is not None:
+                        t[key] = t[key] * k
             for c in self.cons:
                 if c.get("origin"):
                     continue
                 if c["type"] == "fixed" and "xy" in c:
                     c["xy"] = (c["xy"][0] * k, c["xy"][1] * k)
+                if c["type"] == "fixed" and c.get("r") is not None:
+                    c["r"] = c["r"] * k
                 if c["type"] in DIMENSIONS and c["type"] != "dim_ang":
                     c["value"] = c["value"] * k
                 if "offw" in c:
@@ -1501,6 +1521,9 @@ class Model:
         rep = Solver(self).run(pin)
         self.refresh_driven()
         self.flag_circular(rep)
+        if self.texts:                                              # the letters follow the curves they sit on (sketch_text.py)
+            from sketch_text import regen
+            regen(self)
         return rep
 
     def flag_circular(self, rep):
@@ -1825,6 +1848,8 @@ class Solver:
             ci_ref = refs[1] if refs[0][0] == "ln" else refs[0]
             cx = self.cen(x, *ci_ref)
             return [abs(self.dist_to_line(x, cx, ln_ref[1])) - self.rad(x, *ci_ref)]
+        if t == "fixed" and refs[0][0] == "ci":                                  # a circle held at its size (Convert Entities: a hole of the part)
+            return [self.rad(x, "ci", refs[0][1]) - c["r"]]
         if t == "fixed":
             p = self.pt(x, refs[0][1])
             return [p[0] - c["xy"][0], p[1] - c["xy"][1]]

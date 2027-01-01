@@ -39,7 +39,7 @@ def px(ic, n=36):
 
 # ---- the data
 L, LB = icon_ribbon.LAYERS, icon_ribbon.LABELS
-ok(len(L) == 34 and all(k.startswith("rb_") for k in L), "34 drawings, every key rb_<button>")
+ok(len(L) == 35 and all(k.startswith("rb_") for k in L), "35 drawings, every key rb_<button>")
 ok(all(a in ("frag", "svg") and isinstance(t, str) and len(t) > 100 for ls in L.values() for a, t, _h in ls), "every layer is a drawing")
 ok(all(h in icon_kit.HUES for ls in L.values() for a, _t, h in ls if a == "frag") and all(h is None for ls in L.values() for a, _t, h in ls if a == "svg"),
    "a frag layer names a hue of the kit, an svg layer none")
@@ -71,9 +71,9 @@ ok(icon_kit._tone("cut") != icon_kit._tone("cutb"), "the tree's cut red keeps it
 REDRAWN = ["Insert\nComponents", "Move\nComponent", "Mate", "Linear Component\nPattern", "Mirror\nComponents", "Edit\nComponent", "Reference\nGeometry",
            "Extruded\nBoss/Base", "Revolved\nBoss/Base", "Swept\nBoss/Base", "Lofted\nBoss/Base", "Extruded\nCut", "Revolved\nCut", "Swept\nCut", "Lofted\nCut",
            "Fillet", "Chamfer", "Linear\nPattern", "Mirror", "Part\nGenerator", "Flat\nPattern", "Tools", "Mass\nProperties", "Section\nProperties", "Measure",
-           "Sketch", "Normal To", "Select", "Arc", "Slot", "Trim\nEntities", "Offset\nEntities", "Mirror\nEntities", "Move\nEntities", "Convert\nEntities", "Dimension"]
+           "Sketch", "Normal To", "Select", "Arc", "Slot", "Trim\nEntities", "Offset\nEntities", "Mirror\nEntities", "Move\nEntities", "Convert\nEntities", "Dimension", "Text"]
 KEPT = ["Large Assembly\nMode", "Exit\nSketch", "Line", "Rectangle", "Circle", "Spline", "Polygon", "Point", "Sketch\nFillet", "Sketch\nPattern", "Construction", "Add\nRelation"]
-ok(len(REDRAWN) == 36 and {lab.lower().replace("\n", " ") for lab in REDRAWN} == set(LB), "the 36 redrawn buttons are the labels of icon_ribbon.py")
+ok(len(REDRAWN) == 37 and {lab.lower().replace("\n", " ") for lab in REDRAWN} == set(LB), "the 37 redrawn buttons are the labels of icon_ribbon.py")
 bad = [lab for lab in REDRAWN if icons.ribbon_icon(lab) is None or icons.ribbon_icon(lab).isNull()]
 ok(not bad, f"every redrawn button has a picture {bad}")
 same_as_tree = [lab for lab in REDRAWN if icons.icon(lab) is not None and px(icons.icon(lab)) == px(icons.ribbon_icon(lab))]

@@ -470,6 +470,9 @@ def polyline(m, key, n=48):
         return np.column_stack([c[0] + r * np.cos(t), c[1] + r * np.sin(t)])
     if k == "sp":
         return sc.spline_curve([m.pts[p] for p in m.sps[i]["pts"]], max(4, n // 4))
+    if k == "tx":                                                  # the outline of one letter of a text (sketch_text.py): a closed polygon
+        q = m.tl[i]
+        return np.vstack([q, q[:1]])
     return np.array([m.pts[i]], float)
 
 
@@ -550,6 +553,8 @@ def regions(m):
     for i in m.cis:
         if ("ci", i) not in m.constr:
             loops.append([("ci", i)])
+    for i in m.tl:                                                 # the outlines of the letters of the texts: closed loops like circles
+        loops.append([("tx", i)])
 
     def sample(loop):
         pts = []
@@ -567,17 +572,29 @@ def regions(m):
     polys = [sample(l) for l in loops]
     order = sorted(range(len(loops)), key=lambda i: -abs(area(polys[i])))
 
-    def inside(pt, poly):
+    bounds = [(float(p[:, 0].min()), float(p[:, 0].max()), float(p[:, 1].min()), float(p[:, 1].max())) for p in polys]
+
+    def inside(pt, poly, bb):
         x, y = pt
-        n, c = len(poly), False
-        for i in range(n):
-            x1, y1, x2, y2 = poly[i][0], poly[i][1], poly[(i + 1) % n][0], poly[(i + 1) % n][1]
-            if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
-                c = not c
-        return c
+        if x < bb[0] or x > bb[1] or y < bb[2] or y > bb[3]:          # (most loops, the letters of a text for one, are nowhere near each other)
+            return False
+        xs, ys = poly[:, 0], poly[:, 1]
+        x2, y2 = np.roll(xs, -1), np.roll(ys, -1)
+        cross = ((ys > y) != (y2 > y)) & (x < (x2 - xs) * (y - ys) / np.where(y2 != ys, y2 - ys, 1.0) + xs)
+        return bool(np.count_nonzero(cross) % 2)
+    def nested(i, j):
+        """Loop i lies in loop j.  Loops may touch (letters stand on the curve they follow), so a single point of i can sit on j's outline: the box of i must lie in the
+        box of j (a little to spare) and most of i's points must be inside j."""
+        a, b = bounds[i], bounds[j]
+        eps = 0.01 * max(b[1] - b[0], b[3] - b[2], 1e-9)
+        if a[0] < b[0] - eps or a[1] > b[1] + eps or a[2] < b[2] - eps or a[3] > b[3] + eps:
+            return False
+        pts = polys[i][::max(1, len(polys[i]) // 12)]
+        return 2 * sum(1 for q in pts if inside(q, polys[j], b)) > len(pts)
+
     depth, parent_of = {}, {}
     for pos, i in enumerate(order):
-        cont = [j for j in order[:pos] if inside(polys[i][len(polys[i]) // 3], polys[j])]
+        cont = [j for j in order[:pos] if nested(i, j)]
         depth[i] = len(cont)
         parent_of[i] = max(cont, key=lambda j: depth[j]) if cont else None
     out = []

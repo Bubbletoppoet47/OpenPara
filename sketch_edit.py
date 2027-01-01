@@ -27,6 +27,9 @@ import settings
 import unitctl
 import sketcher_core as sc
 import sketcher_offset as skoff
+import sketch_conv
+import sketch_offset_panel
+import sketch_text_panel
 
 try:
     import pyvista as pv
@@ -225,14 +228,14 @@ DRAW = {                                   # name: (clicks, builder(model, specs
 CHAIN = {"line": False, "centerline": True}
 EDIT = ("trim", "fillet", "mirror", "convert")
 PANEL_TOOLS = ("relation", "dimension", "pierce") + CONSTRAINTS + DIMS      # the tools of the Add Relation / Dimension panel ("relation" / "dimension": no type chosen yet)
-ALL_TOOLS = ("select", "box_select", "pattern") + tuple(CHAIN) + tuple(DRAW) + ("spline",) + EDIT + CONSTRAINTS + DIMS
+ALL_TOOLS = ("select", "box_select", "pattern", "offset", "text") + tuple(CHAIN) + tuple(DRAW) + ("spline",) + EDIT + CONSTRAINTS + DIMS
 
 
 def wrap_pi(a):
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
-class SketchEditor:
+class SketchEditor(sketch_offset_panel.OffsetPanel, sketch_text_panel.TextPanel):
     def __init__(self, app):
         self.app = app
         self.pl = app.plotter
@@ -245,6 +248,12 @@ class SketchEditor:
         self.picks = []                   # picks of the relation / dimension tool in progress
         self.panel = None                 # the Add Relation / Dimension side panel while it is open (see open_panel)
         self.pat = None                   # the Linear / Circular Sketch Pattern side panel while it is open (see open_pattern)
+        self.off = None                   # the Offset Entities side panel while it is open (sketch_offset_panel.py)
+        self.tx = None                    # the Text side panel while it is open (sketch_text_panel.py)
+        self.txd = None                   # a drag of a text (its letters or its round handle) that is going on
+        self.tx_mem = {}                  # what the next new text starts from (font, size ...)
+        self.tx_ui = None                 # the widgets of the Text panel
+        self.off_mem = {}                 # what the Offset panel was last set to (distance, ticks): the next one starts from it
         self.last_error = ""              # why the last apply() made nothing (the panel shows it)
         self.last_note = ""               # a warning about what the last apply() made (conflicting, redundant)
         self.press_px = None
@@ -327,6 +336,8 @@ class SketchEditor:
         self.choose = None
         self.panel = None
         self.pat = None
+        self.off = None
+        self.tx, self.txd, self.tx_ui = None, None, None
         self.angle_prev = None
         self.sk_id, self.pending, self.cursor, self.sel, self.picks = None, [], None, [], []
         self.box = None
@@ -345,6 +356,10 @@ class SketchEditor:
             self.close_panel()
         if self.pat is not None and name != "pattern":                 # ... and the Sketch Pattern panel
             self.close_pattern()
+        if self.off is not None and name != "offset":                  # ... and the Offset Entities panel
+            self.close_offset()
+        if self.tx is not None and name != "text":                     # ... and the Text panel (the text is as it was)
+            self.close_text()
 
     # ------------------------------------------------------------------ camera maths
     def matrix(self):
@@ -573,7 +588,7 @@ class SketchEditor:
             return True
         if t == "select":
             tag = self.pick_tag(px, py)
-            key = ("con", tag) if tag is not None else self.pick_any(px, py)
+            key = ("con", tag) if tag is not None else self.pick_any_or_text(px, py)
             if tag is not None:
                 self.select_click(px, py, shift, key)
                 c = self.m.con_by_id(tag)
@@ -622,6 +637,10 @@ class SketchEditor:
             return True
         if t == "pattern" and self.pat is not None:
             return self.pattern_press(px, py, shift)
+        if t == "offset" and self.off is not None:
+            return self.offset_press(px, py, shift)
+        if t == "text" and self.tx is not None:
+            return self.text_press(px, py, shift)
         if self.panel is not None and t in PANEL_TOOLS:
             key = self.pick_any(px, py, kinds=sr.pick_kinds(self.panel["type"]))
             if key is not None:
@@ -655,6 +674,8 @@ class SketchEditor:
             self.sel = [key]
             if key[0] == "pt" and key[1] != 0 and self.tool == "select":
                 self.drag = [key[1], False]
+            if key[0] == "tx" and self.tool == "select":                # a letter: dragging moves the text
+                self.text_start_drag(px, py, key[1], True)
         self.after_select()
         self.redraw()
         return True
@@ -686,6 +707,8 @@ class SketchEditor:
                 elif k == "con":
                     c = m.con_by_id(i)
                     bits.append(f"{c['type']} {c.get('name', '')}")
+                elif k == "tx":
+                    bits.append(f"text \"{str(m.texts[i]['text'])[:20]}\"")
             except Exception:
                 pass
         return "Selected: " + "; ".join(bits) + (f" (+{len(self.sel) - 4} more)" if len(self.sel) > 4 else "")
@@ -694,6 +717,10 @@ class SketchEditor:
         """Press-drag-release: the release point is the second point of the shape (for the first click only)."""
         if not self.active:
             return False
+        if self.txd is not None:
+            self.text_release()
+            self.press_px = None
+            return True
         if self.drag is not None:
             moved = self.drag[1]
             self.drag = None
@@ -725,6 +752,9 @@ class SketchEditor:
     def move(self, px, py):
         if not self.active or self.m is None or self.edge_on():
             return
+        if self.txd is not None:
+            self.text_drag(px, py)
+            return
         if self.drag is not None:
             uv = self.to_plane(px, py)
             if uv is None:
@@ -746,7 +776,7 @@ class SketchEditor:
             if b["active"]:
                 self.show_band()
             return
-        if self.tool in ("select", "box_select", "pattern"):
+        if self.tool in ("select", "box_select", "pattern", "offset", "text"):
             return
         hit = self.point_at(px, py)
         self.cursor = hit[1] if hit else None
@@ -836,6 +866,9 @@ class SketchEditor:
         if self.pat is not None and self.tool == "pattern":
             self.pattern_finish_box(b, px, py)
             return
+        if self.off is not None and self.tool == "offset":
+            self.offset_finish_box(b, px, py)
+            return
         if b["active"]:
             found = self.box_select(b["start"], (px, py), add=b["shift"])
             self.after_select()
@@ -876,6 +909,9 @@ class SketchEditor:
             for k in self.sel:
                 if k[0] == "con":
                     self.edit_dimension(k[1])
+                    return
+                if k[0] == "tx" and k[1] in self.m.texts:                # a text: open the panel to change it
+                    self.open_text(k[1])
                     return
 
     def arc_cw(self):
@@ -967,6 +1003,10 @@ class SketchEditor:
             self.app.say(sr.prompt(self.panel["type"], self.panel["group"], self.picks)[0] + ".")
         elif t == "pattern" and self.pat is not None:
             self.app.say(self.pattern_prompt()[0] + ".")
+        elif t == "offset" and self.off is not None:
+            self.app.say(self.offset_prompt()[0] + ".")
+        elif t == "text" and self.tx is not None:
+            self.app.say(self.text_prompt()[0] + ".")
         elif t == "trim":
             self.app.say("Click the piece of a line, arc or circle to trim away.")
         elif t == "fillet":
@@ -1217,7 +1257,7 @@ class SketchEditor:
             d.scale_set = True
             return
         d.scale_set = True
-        if m.ctx3d is not None or m.insts or m.ext or not val or not cur or cur <= 1e-9 or val <= 0:
+        if m.ctx3d is not None or m.insts or m.ext or m.conv or not val or not cur or cur <= 1e-9 or val <= 0:
             return
         k = float(val) / float(cur)
         if abs(k - 1.0) < 1e-9:
@@ -1304,6 +1344,10 @@ class SketchEditor:
             self.panel_escape()
         elif self.pat is not None:
             self.pattern_escape()
+        elif self.off is not None:
+            self.offset_escape()
+        elif self.tx is not None:
+            self.text_escape()
         elif self.tool == "spline" and len(self.pending) >= 2:
             self.finish_spline()                                  # Esc ends a spline that has points (like ending a line chain), it does not throw it away
         elif self.pending or self.picks or self.axis_wait:
@@ -1654,7 +1698,15 @@ class SketchEditor:
         if not self.confirm_delete(items):
             return
         gone = [i for k, i in items if k == "con"]
-        self.commit(lambda m: m.delete(items, orphans=True))
+        texts = [i for k, i in items if k == "tx"]
+        items = [it for it in items if it[0] != "tx"]
+
+        def remove(m):
+            for i in texts:
+                m.texts.pop(i, None)
+            if items:
+                m.delete(items, orphans=True)
+        self.commit(remove)
         self.sel = []
         self.hl = set()
         self.prune_ext()
@@ -2015,43 +2067,6 @@ class SketchEditor:
             dx, dy = (unitctl.from_disp(x) for x in r[0])
             self.commit(lambda m: sk.move(m, [k for k in ents if k[0] != "con"], dx, dy))
 
-    def command_offset(self):
-        m = self.m
-        sel = self.entities_selected()
-        if not sel:
-            self.app.say("Select the lines, arcs and circles to offset first, then press Offset.")
-            return
-        LAST_EXPRS[:] = []
-        r = ask_form(self.app, "Offset entities", [(unitctl.label("Distance (mm; + = outward / left)"), round(unitctl.to_disp(0.05 * max(m.extent(), 1.0)), 4) or 1.0)],
-                     [("Both sides", False), ("Keep linked to the originals (an offset dimension)", True), ("Select the whole closed loop", True)],
-                     evaluator=self.eval_field, names=self.suggest_names)
-        if not r:
-            return
-        dist = unitctl.from_disp(r[0][0])
-        dist_expr = LAST_EXPRS[0] if LAST_EXPRS else None          # a formula / global typed in the distance box
-        both, link, chain = r[1]
-        if abs(dist) < 1e-12:
-            return
-
-        def build(mm):
-            edges = [k for k in sel if k[0] in ("ln", "ar")]
-            circles = [i for k, i in sel if k == "ci"]
-            if chain and edges:
-                edges = edges + skoff.loop_rest(mm, edges)
-            chains = skoff.find_chains(mm, edges)
-            tol = 1e-7 * max(1.0, mm.extent())
-            plans = [skoff.plan_offset(mm, chains, circles, dist, tol)]
-            if both:
-                plans.append(skoff.plan_offset(mm, chains, circles, -dist, tol))
-            if not any(pl["edges"] or pl["circles"] for pl in plans):
-                return "Nothing was added: every piece collapses at that distance."
-            used = set(self.app.doc.params) | set(mm.params)
-            name = mm.next_dim_name("dim_off", used)
-            skoff.apply_plan(mm, plans, link, name if link else None)
-            if link and dist_expr and name in mm.params:
-                mm.params[name]["expr"] = dist_expr                 # the offset follows the global / formula
-        self.commit(build)
-
     # ------------------------------------------------------------------ references to other sketches
     def earlier_sketches(self, with_later=False):
         """Sketches of the part that are built before this one: [(feature, model, frame)].  With_later also lists the ones after it that this
@@ -2227,17 +2242,19 @@ class SketchEditor:
 
     def command_convert(self):
         """Convert Entities: copy picked edges (or the outline of a picked face) of the part into the sketch, projected onto its plane.
-        With nothing picked: every edge of the part that lies in the sketch plane.  The copies are fixed where they are."""
+        With nothing picked: every edge of the part that lies in the sketch plane.  The copies are fixed where they are AND follow the part: each keeps
+        a reference to its edge (sketch_conv.py), so when the part changes the copy moves with it (and everything tied to it, an offset for one)."""
         solid = self.app.shown_solid()
         pl = self.plane()
         if solid is None or pl is None:
             self.app.say("There is no part to convert edges from.")
             return
+        doc = self.app.doc
         o, xd, yd, zd = pl
         edges = []
         for ref in self.app.sel_edges:
             try:
-                edges.append(self.app.doc.resolve_edge(ref, solid))
+                edges.append(doc.resolve_edge(ref, solid))
             except Exception:
                 pass
         if not edges and self.app.sel_face is not None:
@@ -2253,15 +2270,43 @@ class SketchEditor:
         if not edges:
             self.app.say("Pick edges or a face of the part first (click them in the view), then press Convert Entities.")
             return
+        before = doc.solid_before(self.sk_id)                    # the copies follow the edge as it is in the part BEFORE this sketch
+
+        def follow_ref(e):
+            """A reference to the same edge in the part before this sketch (None when that part does not have it: a later feature made it)."""
+            if before is None:
+                return None
+            try:
+                ref = doc.edge_ref(e, solid)
+                if before is not solid:
+                    ref = doc.edge_ref(doc.resolve_edge(copy.deepcopy(ref), before), before)
+                doc.resolve_edge(copy.deepcopy(ref), before)
+                return ref
+            except Exception:
+                return None
+        def runs_back(ref, uv):
+            """True when the edge that the reference finds in the part before this sketch runs the other way round than the copy made from the edge `e` picked
+            (the same edge can be met either way round, and the copy's start must stay its start when the reference is resolved again)."""
+            if ref is None or before is None:
+                return False
+            try:
+                edge = doc.resolve_edge(copy.deepcopy(ref), before)
+                q = sketch_conv.to_plane((o, xd, yd, zd), sketch_conv.sample(edge, [0.0, 1.0]))
+                same = float(np.linalg.norm(q[0] - uv[0]) + np.linalg.norm(q[1] - uv[-1]))
+                back = float(np.linalg.norm(q[0] - uv[-1]) + np.linalg.norm(q[1] - uv[0]))
+                return back < same - 1e-9
+            except Exception:
+                return False
         items = []
         for e in edges:
             pts = np.array([tuple(e.position_at(t)) for t in np.linspace(0, 1, 25)])
             uv = np.column_stack([(pts - o) @ xd, (pts - o) @ yd])
-            items.append((str(e.geom_type).split(".")[-1].upper(), uv))
-        approx = []
+            ref_e = follow_ref(e)
+            items.append((str(e.geom_type).split(".")[-1].upper(), uv, ref_e, runs_back(ref_e, uv)))
+        approx, loose = [], []
 
         def build(m):
-            made = 0
+            made, n_conv0 = 0, len(m.conv)
 
             def spec(p):
                 for i, q in m.pts.items():
@@ -2274,44 +2319,60 @@ class SketchEditor:
                     return False
                 return any({x, y} == {a[1], b[1]} for x, y in m.lns.values())
 
-            def fix(ref):
-                if ref[1] != 0 and not any(c["type"] == "fixed" and c["refs"] == [("pt", ref[1])] for c in m.cons):
-                    sk.con(m, "fixed", [("pt", ref[1])], xy=tuple(m.pts[ref[1]]))
-            for gt, uv in items:
+            def new_line(a, b, ref, t0, t1, back=False):
+                lid = sk.add_line(m, spec(a), spec(b), auto=False)
+                sketch_conv.hold(m, "ln", lid)
+                if ref is not None:
+                    if back:                                         # the reference is resolved running the other way: its end is this line's start
+                        t0, t1 = 1.0 - t0, 1.0 - t1
+                    sketch_conv.add_record(m, "seg", ref, lid, t0=float(t0), t1=float(t1))
+                else:
+                    loose.append(lid)
+            for gt, uv, ref, back in items:
                 if np.linalg.norm(uv[0] - uv[-1]) < 1e-9 and gt != "CIRCLE" and np.ptp(uv, axis=0).max() < 1e-9:
                     continue                                         # an edge seen end-on
                 if gt == "LINE":
                     if np.linalg.norm(uv[0] - uv[-1]) < 1e-9:
                         continue
                     if not have_line(spec(uv[0]), spec(uv[-1])):
-                        lid = sk.add_line(m, spec(uv[0]), spec(uv[-1]), auto=False)
-                        for p in m.lns[lid]:
-                            fix(("pt", p))
+                        new_line(uv[0], uv[-1], ref, 0.0, 1.0, back)
                     made += 1
                     continue
                 cc = sk.circumcircle(tuple(uv[3]), tuple(uv[10]), tuple(uv[19])) if gt == "CIRCLE" else None
                 if cc is not None and np.max(np.abs(np.hypot(uv[:, 0] - cc[0][0], uv[:, 1] - cc[0][1]) - cc[1])) < 1e-5 * max(1.0, cc[1]):
                     if np.linalg.norm(uv[0] - uv[-1]) < 1e-6:
                         cid = sk.add_circle(m, spec(cc[0]), (cc[0][0] + cc[1], cc[0][1]))
-                        fix(("pt", m.cis[cid]["c"]))
+                        sketch_conv.hold(m, "ci", cid)
+                        if ref is not None:
+                            sketch_conv.add_record(m, "ci", ref, cid)
+                        else:
+                            loose.append(cid)
                     else:
                         aid = sk.add_arc_3pt(m, spec(uv[0]), spec(uv[-1]), tuple(uv[12]))
                         if aid is not None:
-                            ar = m.ars[aid]
-                            for p in (ar["c"], ar["s"], ar["e"]):
-                                fix(("pt", p))
+                            sketch_conv.hold(m, "ar", aid)
+                            if ref is not None:
+                                sketch_conv.add_record(m, "ar", ref, aid)
+                            else:
+                                loose.append(aid)
                     made += 1
                     continue
-                approx.append(gt)                                    # a curve that does not stay a circle / line in this plane
-                for a_, b_ in zip(uv[:-1], uv[1:]):
+                approx.append(gt)                                    # a curve that does not stay a circle / line in this plane: short pieces
+                ts = np.linspace(0.0, 1.0, len(uv))
+                for i, (a_, b_) in enumerate(zip(uv[:-1], uv[1:])):
                     if np.linalg.norm(a_ - b_) > 1e-9 and not have_line(spec(a_), spec(b_)):
-                        lid = sk.add_line(m, spec(a_), spec(b_), auto=False)
-                        for p in m.lns[lid]:
-                            fix(("pt", p))
+                        new_line(a_, b_, ref, ts[i], ts[i + 1], back)
                 made += 1
             if not made:
                 return "Nothing could be converted."
-            self.app.say(f"Converted {made} edge(s)." + (" (A curved edge seen at an angle became short line segments.)" if approx else ""))
+            msg = f"Converted {made} edge(s)."
+            if len(m.conv) > n_conv0:
+                msg += " They follow the part."
+            if approx:
+                msg += " (A curved edge seen at an angle became short line segments.)"
+            if loose:
+                msg += f" {len(loose)} piece(s) belong to features after this sketch, so they stay where they are."
+            self.app.say(msg)
         r = self.commit(build)
         if r is None:
             self.app.sel_edges, self.app.sel_face = [], None
@@ -2605,8 +2666,11 @@ class SketchEditor:
 
     def draw_preview(self):
         self.draw_box()
+        self.draw_texts()
         if self.pat is not None:
             self.draw_pattern_prev()
+        if self.off is not None:
+            self.draw_offset_prev()
         if self.angle_prev is not None:
             self.draw_angle_prev()
         c, t = self.cursor, self.tool

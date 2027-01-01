@@ -33,6 +33,8 @@ import evaluate
 import config_panels
 import material_look
 import sketch_edit
+import sketch_offset_ui
+import sketch_text_ui
 import sketch_pattern_ui
 import sketch_rel_ui
 import icons
@@ -167,8 +169,8 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             ("menu_cmd", "▱", "Reference\nGeometry", "Planes, axes and points to sketch on, mirror about or mate to", [
                 ("Plane", lambda: self.command("refplane")), ("Axis", lambda: self.command("refaxis")), ("Point", lambda: self.command("refpoint"))]),
             "|",
-            ("menu_cmd", "🛠", "Tools", "Part Generator (gears and other parts from a few parameters) and Flat Pattern (lay a sheet-metal part flat)", [
-                ("Part Generator", lambda: self.command("partgen")), ("Flat Pattern", lambda: self.command("flatten"))]),
+            ("menu_cmd", "🛠", "Tools", "Part Generator (gears and other parts from a few parameters), Flat Pattern (lay a sheet-metal part flat) and Text (letters in the open sketch)", [
+                ("Part Generator", lambda: self.command("partgen")), ("Flat Pattern", lambda: self.command("flatten")), ("Text", lambda: self.command("text"))]),
         ]), "Part Features")
         T = lambda name: (lambda: self.set_tool(name))
         self.menu_btns = {}
@@ -194,7 +196,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             "|",
             ("tool_fillet", "◜", "Sketch\nFillet", "Round a corner where two lines meet: click the corner", T("fillet")),
             ("tool_trim", "✂", "Trim\nEntities", "Click the piece of a line, arc or circle to cut away", T("trim")),
-            (None, "⧉", "Offset\nEntities", "Select entities first, then press (distance, both sides, linked)", lambda: self.ed.command_offset()),
+            ("tool_offset", "⧉", "Offset\nEntities", "Open the Offset Entities panel: click the lines, arcs or circles (or select them first), set the distance, press OK. The offset stays held to the originals.", lambda: self.ed.command_offset()),
             (None, "⧓", "Mirror\nEntities", "Select entities, press, then click the line to mirror about", lambda: self.ed.command_mirror() and self.sync_tool()),
             ("menu_cmd", "⁝⁝", "Sketch\nPattern", "Copy the selection", [
                 ("Linear Sketch Pattern", lambda: self.ed.command_linear()), ("Circular Sketch Pattern", lambda: self.ed.command_circular())]),
@@ -753,6 +755,12 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             return
         if key == "flatten":
             self.start_flatten()
+            return
+        if key == "text":
+            if not self.ed.active:
+                self.say("Open a sketch first: Text puts letters into the sketch you are editing.")
+                return
+            self.ed.command_text()
             return
         if key == "sketch":
             plane = None
@@ -1613,13 +1621,21 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
         self.clear_props()
         panel = self.ed is not None and self.ed.active and self.ed.panel is not None
         pat = self.ed is not None and self.ed.active and self.ed.pat is not None
-        self.b_ok.setVisible(not (panel or pat))                   # the Add Relation / Dimension and Sketch Pattern panels have their own OK and Cancel
-        self.b_cancel.setVisible(not (panel or pat))
+        off = self.ed is not None and self.ed.active and self.ed.off is not None
+        txp = self.ed is not None and self.ed.active and self.ed.tx is not None
+        self.b_ok.setVisible(not (panel or pat or off or txp))     # the Add Relation / Dimension, Sketch Pattern, Offset Entities and Text panels have their own OK and Cancel
+        self.b_cancel.setVisible(not (panel or pat or off or txp))
         if panel:
             self.panel_widgets = sketch_rel_ui.fill(self, self.ed)
             return
         if pat:
             self.panel_widgets = sketch_pattern_ui.fill(self, self.ed)
+            return
+        if off:
+            self.panel_widgets = sketch_offset_ui.fill(self, self.ed)
+            return
+        if txp:
+            self.panel_widgets = self.ed.tx_ui = sketch_text_ui.fill(self, self.ed)
             return
         d = self.doc
         f = d.feature(self.sel) if self.sel else None

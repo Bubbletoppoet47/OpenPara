@@ -26,6 +26,7 @@ import naming as nmg
 import naming_tool as nmt
 import refgeo
 import settings
+import sketch_conv
 import sketch_ext
 import sk_tools as sk
 import sketcher_core as sc
@@ -365,8 +366,10 @@ class Document:
             if k not in m.params:
                 m.params[k] = {"vals": [float(v)] * len(m.configs), "input": False, "expr": repr(float(v)), "doc": True}
         problems, moved = sketch_ext.apply(self, f["id"], m)    # points that follow geometry of earlier sketches
+        p2, moved2 = sketch_conv.apply(self, f["id"], m)        # converted edges that follow the part
+        problems, moved = problems + p2, moved or moved2
         self.reports[f["id"]] = sk.solve_model(m)
-        self.reports[f["id"]].messages.extend(problems)
+        self.reports[f["id"]].messages.extend(problems + list(m.tmsg))
         self.models[f["id"]] = m
         if moved:                                               # keep where they are now (a missing source then leaves them where they were)
             self.store_sketch(f["id"])
@@ -374,6 +377,13 @@ class Document:
             if c["type"] in sc.DIMENSIONS and c.get("user_name") and c.get("name"):
                 self.dimvals[c["name"]] = float(c["value"])
         return m
+
+    def solid_before(self, fid):
+        """The part as it was just before feature `fid` was built (None for the first feature, or when that was not built)."""
+        for i, f in enumerate(self.features):
+            if f["id"] == fid:
+                return self.after.get(self.features[i - 1]["id"]) if i > 0 else None
+        return None
 
     def rebuild_sketch(self, sid):
         """Rebuild only one sketch (its model and solve), leaving the other features as the last full rebuild made them.  Used while that
@@ -738,6 +748,9 @@ class Document:
             r = m.cis[i]["r"]
             ang = 2.356                                         # 135 degrees: away from where the circle starts, so the point is never on the seam
             return o + c[0] * xd + c[1] * yd + r * (math.cos(ang) * xd + math.sin(ang) * yd)
+        if kind == "tx":                                        # a letter outline: one of its corners (the face has an edge through it)
+            q = m.tl[i][len(m.tl[i]) // 3]
+            return o + q[0] * xd + q[1] * yd
         p = self.piece_edge(m, plane, kind, i).position_at(0.5)
         return np.array([p.X, p.Y, p.Z])
 
@@ -778,6 +791,16 @@ class Document:
             c = m.pts[m.cis[i]["c"]]
             v = mid - (o + c[0] * xd + c[1] * yd)
             return v / max(np.linalg.norm(v), 1e-300)
+        if kind == "tx":                                        # at the corner piece_mid gave: across the outline, away from the region
+            q = m.tl[i]
+            k = len(q) // 3
+            t2 = q[(k + 1) % len(q)] - q[k - 1]
+            n2 = np.array([t2[1], -t2[0]], float)
+            n2 = n2 / max(float(np.linalg.norm(n2)), 1e-300)
+            uv = (q[k][0] + n2[0] * 1e-3, q[k][1] + n2[1] * 1e-3)
+            if _inside(uv, poly[0], poly[1]):
+                n2 = -n2
+            return n2[0] * xd + n2[1] * yd
         t = self.piece_edge(m, plane, kind, i).tangent_at(0.5)
         n = np.cross(zd, np.array([t.X, t.Y, t.Z]))
         n = n / max(np.linalg.norm(n), 1e-300)
@@ -1352,11 +1375,31 @@ class Document:
             try:
                 outer = wire(reg["outer"])
                 inner = [wire(h) for h in reg["holes"]]
-                faces.append(Face(outer, inner) if inner else Face(outer))
+                faces.extend(self.region_faces(outer, inner))
             except Exception as ex:
                 raise ModelError(f"{sketch['name']}: cannot make a face ({ex})")
         if not faces:
             raise ModelError(f"{sketch['name']} has no closed profile")
+        return faces
+
+    @staticmethod
+    def region_faces(outer, inner):
+        """The face of a region: its outline with its holes.  Letters set on a curve touch the outline they follow (text inside a circle stands on it), and a hole that
+        touches the outline cannot be a hole of one face: then the letters are cut out of the face instead, and what is left are the faces of the region."""
+        if not inner:
+            return [Face(outer)]
+        try:
+            f = Face(outer, inner)
+            if f.is_valid:
+                return [f]
+        except Exception:
+            pass
+        g = Face(outer)
+        for w in inner:
+            g = g - Face(w)
+        faces = list(g.faces())
+        if not faces:
+            raise ModelError("the holes leave nothing of the region")
         return faces
 
     # ------------------------------------------------------------------ wires of sketch loops and chains (profiles, sweep paths, loft sections)
@@ -1397,6 +1440,11 @@ class Document:
             r = m.cis[loop[0][1]]["r"]
             pl = Plane(origin=Vector(*(o + c[0] * xd + c[1] * yd)), x_dir=plane.x_dir, z_dir=(-plane.z_dir if reverse else plane.z_dir))
             return Wire([Edge.make_circle(r, plane=pl)])
+        if len(loop) == 1 and loop[0][0] == "tx":                                  # the outline of a letter: straight edges between its corners
+            q = m.tl[loop[0][1]]
+            q = q[::-1] if reverse else q
+            p3 = [Vector(*(o + p[0] * xd + p[1] * yd)) for p in q]
+            return Wire([Edge.make_line(p3[k], p3[(k + 1) % len(p3)]) for k in range(len(p3))])
         pieces = [(k_, i_, not fw) for k_, i_, fw in reversed(loop)] if reverse else loop
         return Wire([Document.piece_edge(m, plane, kind, i, fwd) for kind, i, fwd in pieces])
 
@@ -1624,6 +1672,9 @@ class Document:
             if key in m.constr:
                 continue
             p = sk.polyline(m, key, n)
+            out.append(o + p[:, :1] * xd + p[:, 1:2] * yd)
+        for lid in sorted(m.tl):                                  # the letters of the texts
+            p = sk.polyline(m, ("tx", lid))
             out.append(o + p[:, :1] * xd + p[:, 1:2] * yd)
         return out
 

@@ -21,10 +21,10 @@ def px(u, v): return tuple(ed.to_screen(ed.to_world((u, v)))[0])
 w.set_tool("rect_corner")
 for uv in [(-20, -10), (20, 10)]: ed.press(*px(*uv)); ed.release(*px(*uv))
 ed.reset_tool("select"); ed.sel = [k for k in ed.keys() if k[0] == "ln"]
-def form(parent, title, fields, checks=(), evaluator=None, names=None):
-    v, e = evaluator("Half", fields[0][0]); se.LAST_EXPRS[:] = [e]; return [v], [False, True, True]
-se.ask_form = form
-ed.command_offset()
+ed.command_offset()                       # the Offset Entities side panel (no pop-up form any more): the selected outline goes straight in
+assert ed.off is not None and len(ed.off["items"]) == 4, ed.off
+ed.offset_set("Half")                     # the distance is a global: the offset stays linked to it
+ed.offset_ok()
 names = [n for n, p in ed.m.params.items() if p.get("expr") == "Half"]
 assert names, ed.m.params
 w.doc.params["Gap"] = "20"; w.doc.rebuild()
