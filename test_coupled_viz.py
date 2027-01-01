@@ -183,7 +183,7 @@ cw = W.editor_of(nC.id)
 cw.refresh()
 cw.show_role("viz")
 app.processEvents()
-ok(cw.viz.message() == CV.EMPTY and cw.strip.marks().get("viz") == "update", f"the example before its first solve: the empty picture and a bolt on the Viz button ({cw.strip.marks().get('viz')})")
+ok(cw.viz.message() == CV.EMPTY and not cw.strip.marks().get("viz"), f"the example before its first solve: the empty picture and no mark on the Viz button ({cw.strip.marks().get('viz')!r})")
 done, failed = W.update_project(only={byt["Air flow"].id, byt["Square heat"].id, byt["Square bending"].id, nC.id})
 ok(not failed and cw.result is not None and cw.result["ok"], f"the example solves ({failed})")
 res = cw.result
