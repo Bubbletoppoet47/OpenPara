@@ -6,7 +6,7 @@ mesh (where its plane is, the area it covers, the pattern) kept in the file, fro
 So the fence can be put in a bigger assembly like any other part, and it moves with the frame it was made for.
 
   project dict      {"format": "openpara-fence", "version": 1, "name", "source": {"name", "origin", "asm": the input assembly's JSON text} or None,
-                     "panels": [{"id", "name", "params": {...}, "pick": {"plane": spec or None, "bnd": [spec, ...]}}], "counter", "output": {"fence_only"}}
+                     "panels": [{"id", "name", "params": {...}, "pick": {"plane": spec or None, "bnd": [spec, ...]}}], "counter"}   (an "output" key of an older project - {"fence_only"} - is ignored: the output is always the input and the panels)
   a pick spec       {"k": "base", "n": "Front"|"Top"|"Right"}  a plane of the assembly's own frame
                     {"k": "aref", "id": reference plane id}  a reference plane the input assembly was given
                     {"k": "face"|"edge", "c": component id, "r": ref}  a face / an edge of a component, as asm_model.face_ref / edge_ref (or, for a round face, {"c": [x, y, z], "g": "CYLINDER"})
@@ -108,7 +108,7 @@ def opening(v):
 
 # ------------------------------------------------------------------------------------------------------- the project
 def new_project(name="Fence"):
-    return {"format": FORMAT, "version": 1, "name": name, "source": None, "panels": [], "counter": 0, "output": {"fence_only": False}}
+    return {"format": FORMAT, "version": 1, "name": name, "source": None, "panels": [], "counter": 0}
 
 
 def to_json(p):
@@ -121,7 +121,6 @@ def from_json(text):
         raise FenceError("this is not a fence project")
     base = new_project(p.get("name", "Fence"))
     base.update(p)
-    base["output"] = {**new_project()["output"], **(p.get("output") or {})}
     for pn in base["panels"]:
         pn["params"] = {**defaults(), **(pn.get("params") or {})}
         pk = pn.setdefault("pick", {})
@@ -961,7 +960,7 @@ def build_each(project, scene=None):
 
 def make_output(project, scene=None):
     """The output assembly (a JSON-able dict) and {panel name: why it is not in it} (a panel that could not be made in some configurations only is in it and, for each such
-    configuration, "<panel> (<configuration>)": why).  The input as it is (unless the project asks for the fence only) plus one component for each panel that is ready.
+    configuration, "<panel> (<configuration>)": why).  The input as it is plus one component for each panel that is ready.
     For an input with several configurations each panel is a part with a configuration of the same name for each, made on the input in that configuration, and the output's table
     picks it: choosing a configuration of the output puts the input and the panels in it.  Returns (None, errors) when there is nothing to give."""
     import asm_cfg_follow
@@ -972,18 +971,11 @@ def make_output(project, scene=None):
     names, shown, res = build_each(project, scene)
     several = len(names) > 1
     errors = {}
-    fence_only = bool(project["output"].get("fence_only"))
-    asm = am.Assembly() if fence_only else am.Assembly.from_json(src["asm"])
-    if not fence_only:
-        import cfg_model
-        name = cfg_model.resolve(asm, src.get("config"))                     # the input in the configuration the panels were made on
-        if name and name != asm.cfg["active"]:
-            asm.cfg_apply(name)
-    elif several:                                                            # the panels alone still have one row for each configuration of the input
-        asm.cfg_rename(asm.cfg["active"], names[0])
-        for n in names[1:]:
-            asm.cfg_add(n)
-        asm.cfg_apply(shown)
+    asm = am.Assembly.from_json(src["asm"])
+    import cfg_model
+    name = cfg_model.resolve(asm, src.get("config"))                         # the input in the configuration the panels were made on
+    if name and name != asm.cfg["active"]:
+        asm.cfg_apply(name)
     n = 0
     for panel in project["panels"]:
         per = res[panel["name"]]
@@ -1014,8 +1006,6 @@ def make_output(project, scene=None):
                 errors[f"{panel['name']} ({k})"] = why
             if shown in missing:
                 comp["suppressed"] = True
-    if not n and fence_only:
-        return None, errors
     return json.loads(asm.to_json()), errors
 
 

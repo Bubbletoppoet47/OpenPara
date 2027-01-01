@@ -1,9 +1,13 @@
-"""fence_tab.py - the Fencing Generator window: an input assembly in the 3D view, the wire mesh panels laid over it, and the output assembly.
+"""fence_tab.py - the Fencing Generator window: an input assembly in the 3D view and the wire mesh panels laid over it.
 
-A ribbon across the top has the steps in the order they are done - Input, Plane, Boundary, Offset, Pattern, Output - and the step that is lit has its panel on the left.  Above
-the steps is the list of panels (one piece of mesh each; a fence can have several).  Right: the 3D view of the input as the Part and Assembly windows show it (fence_view.py),
-with a Show menu (planes, fade the input), the hover outline of what a click would take and the selector.  The Plane and Boundary steps pick in the view the way a mate does:
-a prompt line, a labelled box for each pick, and a red line when a click cannot be used.  The engine is fence_core.py; the wire mesh geometry is wiremesh.py."""
+A ribbon across the top has the three steps in the order they are done - Plane, Boundary, Pattern (the offset of the mesh from the boundary is a fold-out of the Pattern step) - and the
+step that is lit has its panel on the left.  Above it is the list of panels (one piece of mesh each; a fence can have several).  Right: the 3D view of the input as the Part and Assembly
+windows show it (fence_view.py), with a Show menu (planes, fade the input), the hover outline of what a click would take, the selector, the view cube and the axes; F fits the view.
+The Plane and Boundary steps pick in the view the way a mate does: a labelled box for each pick, and a red line when a click cannot be used.
+
+The input is not chosen here: the window is the tab of a Fencing Generator block in a Workbench project and takes the assembly wired into the block's Source cell (attach_workbench,
+refresh_from_wired).  The output is the block's too: the input as it is plus the panels, one assembly (fence_core.make_output).  The engine is fence_core.py; the wire mesh geometry
+is wiremesh.py."""
 import copy
 import math
 import os
@@ -11,8 +15,8 @@ import os
 import numpy as np
 from PyQt6.QtCore import QObject, Qt, QTimer
 from PyQt6.QtGui import QKeySequence, QShortcut
-from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QRadioButton,
-                             QScrollArea, QSplitter, QToolButton, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
+                             QRadioButton, QScrollArea, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 import fence_core as fc
 import fence_icons
@@ -20,7 +24,7 @@ import fence_view as fv
 import refgeo
 import ui_kit as K
 import unitctl
-from mate_slots import PromptBar, SlotBox
+from mate_slots import SlotBox
 
 BODY_COL = (0.80, 0.82, 0.86)
 MESH_COL, MESH_SEL, PICK_COL, PLANE_COL, REGION_COL = fv.MESH_COL, fv.MESH_SEL, fv.PICK_COL, fv.PLANE_PICK_COL, fv.REGION_COL
@@ -28,13 +32,10 @@ to_poly, seg_dist = fv.to_poly, fv.seg_dist
 SEG_CSS = (f"QPushButton {{ padding:4px 10px; border:1px solid {K.LINE}; background:white; color:{K.INK}; }}"
            f"QPushButton:checked {{ background:{K.TEAL}; color:white; border-color:{K.TEAL}; font-weight:600; }}"
            f"QPushButton:hover:!checked {{ background:{K.BG}; }}")
-# the steps of the ribbon: key, name, what it is for
-STEPS = [("input", "Input", "The part, assembly or truss the fence goes on."),
-         ("plane", "Plane", "The plane the mesh lies in, made the way the assembly makes a reference plane."),
+# the steps of the ribbon: key, name, what it is for (the tooltip of the button; the step's own page has no text of it)
+STEPS = [("plane", "Plane", "The plane the mesh lies in, made the way the assembly makes a reference plane."),
          ("bnd", "Boundary", "The edges, flat faces or tubes that mark the edge of the mesh."),
-         ("offset", "Offset", "How far the mesh stops short of the boundary - for all of it, or for each edge."),
-         ("pattern", "Pattern", "Chicken wire, welded mesh or chain link: the size of an opening and the wire."),
-         ("output", "Output", "What the fence is saved as: an assembly of the input and the panels, or the panels alone.")]
+         ("pattern", "Pattern", "Chicken wire, welded mesh or chain link: the size of an opening and the wire; and how far the mesh stops short of the boundary (Offset).")]
 
 
 def disp(text):
@@ -102,6 +103,15 @@ class FenceTab(QWidget):
         return getattr(getattr(self, "view", None), "nav", None)
 
     @property
+    def plotter(self):
+        """The 3D view (the main window's Zoom to Fit, F, is enabled by it)."""
+        return getattr(getattr(self, "view", None), "plotter", None)
+
+    def zoom_fit(self):
+        """Zoom to Fit (F): the input fills the 3D view."""
+        self.view.zoom_fit()
+
+    @property
     def form(self):
         """The form of the panel that is showing."""
         return self.pages[self.step].form
@@ -120,7 +130,7 @@ class FenceTab(QWidget):
         self.built = {}                                          # panel id -> what fc.build_panel gave (None while it waits)
         self.errors = {}                                         # panel id -> why it could not be built
         self.sel = None                                          # the selected panel's id
-        self.step = "input"                                      # the step of the ribbon that is showing
+        self.step = "plane"                                      # the step of the ribbon that is showing
         self.slot = None                                         # "plane" / "bnd": the box that waits for a click in the view
         self.plane_orig = None                                   # (panel id, the plane pick as it was when the Plane step was opened): what Cancel brings back
         self.dirty = False
@@ -130,16 +140,33 @@ class FenceTab(QWidget):
         self.calc = None
         self.last_view_error = None
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        root.setContentsMargins(6, 6, 6, 4)
+        root.setSpacing(4)
+        # ---- the top bar: what this is, and the configuration of the input the fence is made on (shown when the input has more than one)
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        self.lbl_cfg = QLabel("Configuration")
+        self.cfg = QComboBox()
+        self.cfg.setToolTip("Which configuration of the input assembly the fence is made on.  It is kept by the configuration's id, so a rename in the input is followed;\n"
+                            "the output assembly has this configuration active.")
+        self.cfg.setMinimumWidth(110)
+        self.cfg.activated.connect(lambda i: self.pick_config(self.cfg.itemText(i)))
+        for w_ in (K.kind_chip("Fence", "#2f6fed"), self.lbl_cfg, self.cfg):
+            bar.addWidget(w_)
+        bar.addStretch(1)
+        root.addLayout(bar)
         # ---- the ribbon
         self.ribbon = K.StepRibbon()
         for i, (key, name, tip) in enumerate(STEPS, 1):
             self.ribbon.add(key, name, fence_icons.icon(key), tip, i)
         self.ribbon.picked.connect(self.step_clicked)
         root.addWidget(self.ribbon)
-        sp = QSplitter(Qt.Orientation.Horizontal)
-        root.addWidget(sp, 1)
+        self.empty = K.EmptyState("No input yet", "")
+        self.outer = QStackedWidget()                            # the guidance while there is no input, the working view once there is one
+        self.outer.addWidget(self.empty)
+        root.addWidget(self.outer, 1)
+        sp = self.split = QSplitter(Qt.Orientation.Horizontal)
+        self.outer.addWidget(sp)
         left = QWidget()
         ll = QVBoxLayout(left)
         ll.setContentsMargins(6, 6, 6, 6)
@@ -160,13 +187,10 @@ class FenceTab(QWidget):
         self.lst.currentRowChanged.connect(self.row_changed)
         self.lst.itemChanged.connect(self.item_renamed)
         ll.addWidget(self.lst)
-        self.lbl_input = QLabel("No input yet")
-        self.lbl_input.setWordWrap(True)
-        self.lbl_input.setStyleSheet(f"color:{K.MUTED};")
-        ll.addWidget(self.lbl_input)
-        self.msg = QLabel("")
+        self.msg = QLabel("")                                    # a click that could not be used, or an input that could not be read: red, and only while there is something to say
         self.msg.setWordWrap(True)
-        self.msg.setStyleSheet(f"color:{K.WARN};")
+        self.msg.setStyleSheet(f"color:{K.BAD};")
+        self.msg.setVisible(False)
         ll.addWidget(self.msg)
         self.err = QLabel("")
         self.err.setWordWrap(True)
@@ -176,10 +200,9 @@ class FenceTab(QWidget):
         self.pages = {}
         self.stack = K.StepStack()
         for i, (key, name, tip) in enumerate(STEPS, 1):
-            pg = K.StepPage(name, i, tip)
+            pg = K.StepPage(name, i)                            # the step's name only: what it is for is the ribbon button's tooltip
             self.pages[key] = pg
             self.stack.add_page(key, pg)
-        self.build_static()
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setWidget(self.stack)
@@ -195,27 +218,6 @@ class FenceTab(QWidget):
             self.open_path(path)
         self.refresh_all()
 
-    def build_static(self):
-        """The buttons that stay (the Input step's and the Output step's); the rest of a panel is made again when it changes (show_panel)."""
-        self.btn_new = QPushButton("New project...")
-        self.btn_new.setToolTip("Make the fence's own .fence folder first; then choose its input.")
-        self.btn_new.clicked.connect(self.new_project)
-        self.btn_input = QPushButton("Input...")
-        self.btn_input.setToolTip("The assembly the fence goes on: a part, an assembly or a truss that is open in a tab, or a part / assembly file.  A copy is kept in the fence's folder.")
-        self.btn_input.clicked.connect(self.input_menu)
-        self.btn_save = QPushButton("Save assembly...")
-        self.btn_save.setToolTip("Write the output - the input and the fence together (or the fence alone) - as an assembly file, with its parts inside it")
-        self.btn_save.clicked.connect(lambda _=False: self.save_assembly())
-        row = QHBoxLayout()
-        row.addWidget(self.btn_input)
-        row.addWidget(self.btn_new)
-        row.addStretch(1)
-        self.pages["input"].lay.insertLayout(3, row)
-        row2 = QHBoxLayout()
-        row2.addWidget(self.btn_save)
-        row2.addStretch(1)
-        self.pages["output"].lay.insertLayout(3, row2)
-
     # ------------------------------------------------------------------ the file
     def title(self):
         if self.path:
@@ -225,48 +227,13 @@ class FenceTab(QWidget):
     def is_dirty(self):
         return self.dirty
 
-    def say(self, text, bad=False):
-        """A line under the panel list: what just happened; red (bad) for a click that could not be used."""
-        self.msg.setStyleSheet(f"color:{K.BAD if bad else K.WARN};")
+    def say(self, text):
+        """The red line under the panel list: a click that could not be used, an input that could not be read.  Nothing else is said there (say("") takes it away)."""
         self.msg.setText(text)
+        self.msg.setVisible(bool(text))
 
     def touch(self):
         self.dirty = True
-
-    def need_folder(self, why):
-        if self.path:
-            return True
-        QMessageBox.information(self, "Save the fence first", f"{why}\n\nA fence is kept in its own .fence folder.  Choose where to save it.")
-        return bool(self.save())
-
-    def new_project(self):
-        if self.dirty and (self.p["panels"] or self.p.get("source")):
-            ans = QMessageBox.question(self, "New project", "The current fence has changes that are not saved.  Save them first?",
-                                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel)
-            if ans == QMessageBox.StandardButton.Cancel:
-                return
-            if ans == QMessageBox.StandardButton.Yes and not self.save():
-                return
-        start = os.path.join(os.path.dirname(self.path) if self.path else "", "Fence.fence")
-        path, _ = QFileDialog.getSaveFileName(self, "New fence project (a folder)", start, "Fence project (*.fence)")
-        if not path:
-            return
-        if not path.lower().endswith(".fence"):
-            path += ".fence"
-        if os.path.isfile(os.path.join(path, "project.json")):
-            self.open_path(path)
-            self.refresh_all()
-            self.say("That folder already holds a fence: it is open.")
-            return
-        self.p = fc.new_project(os.path.splitext(os.path.basename(path.rstrip("/\\")))[0] or "Fence")
-        self.scene, self.built, self.errors, self.sel, self.slot = None, {}, {}, None, None
-        self.view.set_scene(None)
-        fc.save(self.p, path)
-        self.path = path
-        self.dirty = False
-        self.step = "input"
-        self.refresh_all()
-        self.say("New fence.  Press Input... to choose the part or assembly it goes on.")
 
     def save_copy(self):
         """Save As in a Workbench block: a copy of the fence goes into a .fence folder the person picks; the block keeps its own fence and this tab stays on it."""
@@ -276,7 +243,6 @@ class FenceTab(QWidget):
         if not path.lower().endswith(".fence"):
             path += ".fence"
         fc.save(self.p, path)
-        self.say(f"A copy of the fence was saved to {path}.  The project keeps its own fence.")
         return True
 
     def save(self, as_new=False):
@@ -310,34 +276,14 @@ class FenceTab(QWidget):
         self.dirty = False
 
     def attach_workbench(self, hook):
-        """The tab of a Fencing Generator block in a Workbench project.  `hook` answers source() -> (assembly JSON text, name, origin) of what is wired into the block (or None) and
-        export_file(start) -> the file the person chose for Save assembly (or "")."""
+        """The tab of a Fencing Generator block in a Workbench project.  `hook` answers source() -> (assembly JSON text, name, origin) of what is wired into the block's Source cell (or None).
+        The input is taken from there by itself, here, with nothing to press; the first panel is made with it."""
         self.wb = hook
-        self.btn_input.setText("Import")
-        self.btn_input.setToolTip("Take the assembly wired into this block's Source cell (a part, an assembly, a truss or another fence), or read it again: the panels and the picks that still find their faces stay.")
         self.refresh_from_wired()
         self.refresh_input()
 
-    def import_linked(self):
-        """Import in a Workbench block: the source is what is wired into the block's Source cell, so nothing is asked about where it comes from."""
-        try:
-            got = self.wb.source()
-        except Exception as ex:                                              # noqa: BLE001
-            self.say(f"The wired input could not be read: {ex}")
-            return False
-        if not got:
-            self.say("Nothing to import yet: wire a Part, an Assembly, a Truss Generator or another Fencing Generator block into this block's Source cell, then press Import.")
-            return False
-        name = got[1]
-        if self.refresh_from_wired():
-            self.after_input()
-            self.say(f"{name} imported as the input.")
-            return True
-        self.say(f"{name} is already the input: nothing changed.")
-        return False
-
     def refresh_from_wired(self):
-        """Read the input again from what is wired into the block (picks that still find their faces are kept)."""
+        """Read the input again from what is wired into the block (picks that still find their faces are kept); a fence with no panel yet gets its first one.  -> True when the input changed."""
         if self.wb is None:
             return False
         try:
@@ -351,66 +297,16 @@ class FenceTab(QWidget):
         try:
             src = fc.source_from_text(text, name, origin)
             if self.p.get("source") and self.p["source"].get("asm") == src["asm"]:
+                self.after_input()                                           # (the same input: a window with no panel still gets its first)
                 return False
             self.set_source(src, keep_picks=True)
         except fc.FenceError as ex:
             self.say(str(ex))
             return False
+        self.after_input()
         return True
 
     # ------------------------------------------------------------------ the input
-    def open_inputs(self):
-        """[(label, text, name, origin)] of the parts and assemblies open in the program's tabs."""
-        out = []
-        tabs = getattr(self.host, "tabs", None)
-        if tabs is None:
-            return out
-        for i in range(tabs.count()):
-            w = tabs.widget(i)
-            t = tabs.tabText(i)
-            t = t[:-2] if t.endswith(" *") else t
-            try:
-                if hasattr(w, "asm") and hasattr(w.asm, "components"):
-                    import asm_embed
-                    import asm_model as am
-                    a = am.Assembly.from_json(w.asm.to_json())
-                    base = os.path.dirname(os.path.abspath(getattr(w, "path", None) or ".")) if getattr(w, "path", None) else os.getcwd()
-                    asm_embed.embed_references(a, base)
-                    out.append((f"Assembly: {t}", a.to_json(), t, "assembly"))
-                elif getattr(getattr(w, "doc", None), "features", None) and callable(getattr(w.doc, "to_json", None)):
-                    out.append((f"Part: {t}", w.doc.to_json(), t, "part"))
-            except Exception:                                                # noqa: BLE001
-                continue
-        return out
-
-    def input_menu(self):
-        if self.wb is not None:
-            self.import_linked()
-            return
-        if not self.need_folder("The fence keeps a copy of its input."):
-            return
-        m = QMenu(self)
-        opened = self.open_inputs()
-        for label, text, name, origin in opened:
-            m.addAction(label, lambda _c=False, text=text, name=name, origin=origin: self.after_input(self.set_source_text(text, name, origin)))
-        if opened:
-            m.addSeparator()
-        m.addAction("A part or assembly file...", self.input_file)
-        m.exec(self.btn_input.mapToGlobal(self.btn_input.rect().bottomLeft()))
-
-    def input_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Input of the fence", "", "Part or assembly (*.gpd *.gpa)")
-        if path:
-            self.after_input(self.set_source_file(path))
-
-    def set_source_file(self, path):
-        try:
-            src = fc.source_from_file(path)
-        except fc.FenceError as ex:
-            QMessageBox.warning(self, "Input", str(ex))
-            return False
-        return self.set_source(src)
-
     def set_source_text(self, text, name, origin, keep_picks=False):
         return self.set_source(fc.source_from_text(text, name, origin), keep_picks)
 
@@ -433,12 +329,9 @@ class FenceTab(QWidget):
         return True
 
     def after_input(self, ok=True):
-        """The person chose the input in the window: with no panel yet, a first one is made and waits for its plane (Input is done, so on to the Plane step)."""
-        if not ok or self.scene is None:
-            return ok
-        if not self.p["panels"]:
+        """The input is in: with no panel yet, a first one is made and waits for its plane (so on to the Plane step)."""
+        if ok and self.scene is not None and not self.p["panels"]:
             self.add_panel()
-            self.say("Input is in.  Pick the plane the mesh lies in.")
         return ok
 
     def load_scene(self):
@@ -468,7 +361,7 @@ class FenceTab(QWidget):
         pn = fc.add_panel(self.p)
         self.sel = pn["id"]
         self.touch()
-        self.set_step("plane" if self.scene is not None else "input", refresh=False)
+        self.set_step("plane", refresh=False)
         self.refresh_all()
         return pn
 
@@ -499,7 +392,7 @@ class FenceTab(QWidget):
         if self.busy:
             return
         pn = fc.panel_by_id(self.p, it.data(Qt.ItemDataRole.UserRole))
-        t = it.text().strip().split("  ")[0].strip()
+        t = it.text().strip()
         if pn is not None and t and t != pn["name"]:
             pn["name"] = t
             self.touch()
@@ -513,7 +406,7 @@ class FenceTab(QWidget):
     def first_step(self):
         """The step a fence opens on: what is still missing, else the pattern."""
         if self.scene is None:
-            return "input"
+            return "plane"
         return self.first_missing() or "pattern"
 
     def rebuild(self, pn):
@@ -574,18 +467,29 @@ class FenceTab(QWidget):
         """Esc: stop picking (the box can be clicked again to pick more)."""
         if self.slot:
             self.slot = None
-            self.say("Picking stopped.  Click a box to pick again.")
             self.show_panel()
             self.arm()
 
+    def marks(self):
+        """{step: (mark, why)} of the ribbon: a thin green line round a step that is done (Plane and Boundary picked, the Pattern laid as a panel) and a red one round the Pattern when the
+        panel cannot be made (why is its reason, for the tooltip)."""
+        pn = self.panel()
+        if pn is None or self.scene is None:
+            return {k: (None, "") for k, _n, _t in STEPS}
+        bad = self.errors.get(pn["id"], "")
+        laid = self.built.get(pn["id"]) is not None
+        return {"plane": ("check" if fc.plane_picked(pn["pick"]["plane"]) else None, ""),
+                "bnd": ("check" if pn["pick"]["bnd"] else None, ""),
+                "pattern": ("check" if laid else "ask" if bad else None, bad)}
+
     def refresh_marks(self):
         pn = self.panel()
-        rb = self.ribbon
-        rb.set_mark("input", "check" if self.p.get("source") else "ask")
-        rb.set_mark("plane", "check" if pn is not None and fc.plane_picked(pn["pick"]["plane"]) else None)
-        rb.set_mark("bnd", "check" if pn is not None and pn["pick"]["bnd"] else None)
+        for key, (mark, why) in self.marks().items():
+            self.ribbon.set_mark(key, mark)
+            tip = dict((k, t) for k, _n, t in STEPS)[key]
+            self.ribbon.button(key).setToolTip(tip + (f"\n{why}" if why else ""))
         for key in ("plane", "bnd"):
-            rb.set_step_enabled(key, self.scene is not None and pn is not None)
+            self.ribbon.set_step_enabled(key, self.scene is not None and pn is not None)
 
     # ------------------------------------------------------------------ picking in the view
     def describe_item(self, it):
@@ -623,37 +527,35 @@ class FenceTab(QWidget):
         if self.slot == "plane":
             ref = self.ref_of_item(it)
             if ref is None:
-                self.say("That cannot be used for the plane.", bad=True)
+                self.say("That cannot be used for the plane.")
                 return True
-            self.toggle_plane_ref(ref, self.describe_item(it))
+            self.toggle_plane_ref(ref)
             return True
         if it["kind"] in ("vertex", "origin", "axis"):
-            self.say("A point or an axis is not part of the boundary: click an edge or a flat face of the input.", bad=True)
+            self.say("A point or an axis is not part of the boundary: click an edge or a flat face of the input.")
             return True
         if it["kind"] == "plane":
-            self.say("A plane is not part of the boundary: click an edge or a flat face of the input.", bad=True)
+            self.say("A plane is not part of the boundary: click an edge or a flat face of the input.")
             return True
         if it["kind"] == "edge":
             if src != "outline":
-                self.say("Tubes are picked by a face of each, not by an edge.  Click a flat face of a tube, its round face, or the top of a frame.", bad=True)
+                self.say("Tubes are picked by a face of each, not by an edge.  Click a flat face of a tube, its round face, or the top of a frame.")
                 return True
             spec = fc.edge_pick(it["body"], it["edge"])
         else:
             gt = it["face"].geom_type.name
             if src == "outline" and gt != "PLANE":
-                self.say("An outline is taken from a flat face or from edges: click a flat face or an edge.", bad=True)
+                self.say("An outline is taken from a flat face or from edges: click a flat face or an edge.")
                 return True
             if src == "centre" and gt not in ("PLANE", "CYLINDER"):
-                self.say("Pick a tube by a flat face of it, by its round face, or pick the top of a frame.", bad=True)
+                self.say("Pick a tube by a flat face of it, by its round face, or pick the top of a frame.")
                 return True
             spec = fc.face_pick(it["body"], it["face"])
         here = next((q for q in pk["bnd"] if same_pick(q, spec)), None)
         if here is not None:
             pk["bnd"] = [q for q in pk["bnd"] if q is not here]
-            self.say(f"Dropped.  {len(pk['bnd'])} picked.")
         else:
             pk["bnd"] = pk["bnd"] + [spec]
-            self.say(f"{len(pk['bnd'])} picked.  Click one again to drop it; press Esc when you are done.")
         self.changed(structural=True)
         QTimer.singleShot(0, self.arm)
         return True
@@ -662,7 +564,7 @@ class FenceTab(QWidget):
         """The Front / Top / Right plane of the assembly picked for the plane (a test calls this; a click on its square does the same)."""
         if self.panel() is None:
             return
-        self.toggle_plane_ref({"c": "@", "k": "plane", "r": {"n": name}}, f"The {name} plane of the assembly")
+        self.toggle_plane_ref({"c": "@", "k": "plane", "r": {"n": name}})
 
     def ref_of_item(self, it):
         """The assembly-style reference (asm_refs.py) of what was clicked in the Plane step, or None."""
@@ -691,7 +593,7 @@ class FenceTab(QWidget):
             pk["plane"] = fc.as_ref_plane(pk["plane"])
         return pk["plane"]
 
-    def toggle_plane_ref(self, ref, what):
+    def toggle_plane_ref(self, ref):
         """A click in the Plane step: the thing becomes one of the references of the plane (up to three, the newest kept); clicked again it is taken away - as in the assembly."""
         pn = self.panel()
         if pn is None:
@@ -700,11 +602,9 @@ class FenceTab(QWidget):
         refs = spec["refs"]
         if ref in refs:
             refs.remove(ref)
-            self.say(f"Dropped.  {len(refs)} picked.")
         else:
             refs.append(ref)
             spec["refs"] = refs[-3:]
-            self.say(f"{what} picked.  Pick more if the type needs them, click one again to drop it; OK when the plane is right.")
         if not spec["refs"]:
             pn["pick"]["plane"] = None
         self.changed(structural=True)
@@ -722,32 +622,33 @@ class FenceTab(QWidget):
         self.arm()
 
     def refresh_input(self):
+        """What depends on the input: the guidance page while there is none (the ribbon and the working view while there is), the configuration box, the panel buttons."""
         src = self.p.get("source")
-        if not src and self.wb is not None:
-            self.lbl_input.setText("No input yet.  Wire a Part, Assembly or Truss Generator into this block's Source cell, then press Import.")
-        elif not src:
-            self.lbl_input.setText("No input yet.  In the Input step, press Input... to choose the part, assembly or truss the fence goes on.")
+        have = src is not None and self.scene is not None
+        self.outer.setCurrentWidget(self.split if have else self.empty)
+        self.ribbon.setVisible(have)
+        if self.wb is not None:
+            self.empty.set_text("No input yet", "The input comes from the block wired into this block's Source cell: a Part, an Assembly or a Truss Generator.  Wire one in, then open this block again (or update the project).")
         else:
-            n = len(self.scene.bodies) if self.scene is not None else 0
-            bad = f"  ({len(self.scene.errors)} could not be built)" if self.scene is not None and self.scene.errors else ""
-            self.lbl_input.setText(f"Input: {src['name']} ({src.get('origin', 'assembly')}, {n} part{'s' if n != 1 else ''}){bad}")
-            self.lbl_input.setToolTip("\n".join(self.scene.errors) if self.scene is not None else "")
-        self.btn_new.setVisible(self.wb is None)
-        self.btn_add.setEnabled(src is not None)
+            self.empty.set_text("No input yet", "A fence takes its input from the block wired into the Source cell of a Fencing Generator block in the Workbench.")
+        names = [n for _i, n in self.scene.configs] if self.scene is not None else []
+        self.cfg.blockSignals(True)
+        self.cfg.clear()
+        self.cfg.addItems(names)
+        if self.scene is not None and self.scene.shown in names:
+            self.cfg.setCurrentText(self.scene.shown)
+        self.cfg.blockSignals(False)
+        for w_ in (self.lbl_cfg, self.cfg):
+            w_.setVisible(len(names) > 1)                        # one configuration: nothing to choose, so it is not shown
+        self.btn_add.setEnabled(have)
         self.btn_del.setEnabled(self.panel() is not None)
 
     def refresh_list(self):
+        """One row for each panel, its name and nothing else (how it stands is on the ribbon's marks and the Pattern step)."""
         self.busy = True
         self.lst.clear()
         for pn in self.p["panels"]:
-            built = self.built.get(pn["id"])
-            if pn["id"] in self.errors:
-                tag = "  - " + self.errors[pn["id"]][:40]
-            elif built is None:
-                tag = "  - waiting for picks"
-            else:
-                tag = f"  - {built['mesh']['stats']['pieces']:,} wires"
-            it = QListWidgetItem(pn["name"] + tag)
+            it = QListWidgetItem(pn["name"])
             it.setData(Qt.ItemDataRole.UserRole, pn["id"])
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable)
             self.lst.addItem(it)
@@ -834,16 +735,14 @@ class FenceTab(QWidget):
         return self.plane_summary(spec)
 
     def show_panel(self):
-        """Make the panel of the step that is showing again from the data (the buttons of the Input and Output steps stay)."""
+        """Make the panel of the step that is showing again from the data."""
         self.busy = True
         self.clear_form()
         self.calc = None
         pn = self.panel()
         form = self.form
-        if self.step == "input":
-            self.build_input(form)
-        elif pn is None:
-            form.addRow(QLabel("Add a panel to start." if self.p.get("source") else "Choose the input first."))
+        if pn is None:
+            form.addRow(QLabel("Add a panel to start."))
         else:
             getattr(self, "build_" + self.step)(form, pn)
         self.busy = False
@@ -861,19 +760,6 @@ class FenceTab(QWidget):
         pg.layout().invalidate()
         pg.layout().activate()
         self.stack.updateGeometry()
-
-    def prompt(self, pn):
-        """The line on top of the Plane and Boundary steps: what to do next, or what is done."""
-        pk = pn["pick"]
-        src = pn["params"].get("src", "outline")
-        if self.step == "plane":
-            return self.plane_prompt(pn)
-        if self.slot != "bnd":
-            return PromptBar("Mesh laid.  Click the Boundary box to add to the boundary" if pk["bnd"] else "Click the Boundary box, then click in the view", "", tone="done" if pk["bnd"] else "prompt")
-        what = "click edges or flat faces" if src == "outline" else "click a flat face of each tube, its round face, or the top of a frame"
-        if not pk["bnd"]:
-            return PromptBar(f"Pick the boundary: {what}", "Boundary")
-        return PromptBar(f"{len(pk['bnd'])} picked.  Click more to add, one again to drop it; Esc when done", "Boundary", tone="done")
 
     def slot_boxes(self, form, pn):
         """The Plane and Boundary boxes, as a mate has its boxes: the one waiting for a click is lit."""
@@ -897,8 +783,6 @@ class FenceTab(QWidget):
 
         def activate(i):
             self.set_step("plane" if i == 0 else "bnd")
-            self.say("Click a plane, a flat face, an edge or a point in the view." if i == 0 else "Click an edge or a flat face." if src == "outline"
-                     else "Click a flat face of a tube, its round face, or the top of a frame.")
 
         def clear(i):
             if i == 0:
@@ -917,7 +801,7 @@ class FenceTab(QWidget):
 
     # ---- the steps' panels
     def pick_config(self, name):
-        """The Configuration box of the Input step: the fence is made on the input in this configuration (kept in the project by its id; the picks stay)."""
+        """The Configuration box at the top: the fence is made on the input in this configuration (kept in the project by its id; the picks stay)."""
         src = self.p.get("source")
         if src is None or self.scene is None:
             return
@@ -930,42 +814,6 @@ class FenceTab(QWidget):
             fc.save(self.p, self.path)
             self.dirty = False
         self.load_scene()
-        self.say(f"The fence is made on the input in the configuration {self.scene.shown if self.scene is not None else name}.")
-
-    def build_input(self, form):
-        src = self.p.get("source")
-        if self.scene is not None and len(getattr(self.scene, "configs", [])) > 1:
-            self.cfg_box = QComboBox()
-            self.cfg_box.addItems([n for _i, n in self.scene.configs])
-            self.cfg_box.setCurrentText(self.scene.shown)
-            self.cfg_box.setToolTip("Which configuration of the input assembly the fence is made on. It is kept by the configuration's id, so a rename in the input is followed;\n"
-                                    "the output assembly has this configuration active.")
-            self.cfg_box.activated.connect(lambda i: self.pick_config(self.cfg_box.itemText(i)))
-            form.addRow("Configuration", self.cfg_box)
-        if self.scene is not None and src:
-            for b in self.scene.bodies[:12]:
-                form.addRow(QLabel(f"  {b.name}"))
-            if len(self.scene.bodies) > 12:
-                form.addRow(QLabel(f"  ... and {len(self.scene.bodies) - 12} more"))
-            for e in self.scene.errors[:6]:
-                lab = QLabel(e)
-                lab.setWordWrap(True)
-                lab.setStyleSheet(f"color:{K.BAD};")
-                form.addRow(lab)
-
-    def plane_prompt(self, pn):
-        """The line on top of the Plane step: what to pick next, or what the plane is."""
-        pl = pn["pick"]["plane"]
-        refs = fc.as_ref_plane(pl)["refs"] if pl else []
-        if not refs:
-            return PromptBar("Pick the plane: click a plane, a flat face, an edge or a point in the view", "Plane") if self.slot == "plane" else PromptBar("Click a box, then click in the view", "")
-        done, ent, _err = self.plane_state(pl)
-        if done and ent is not None:
-            return PromptBar(self.plane_summary(pl), "Plane - done" if self.slot == "plane" else "", tone="done")
-        slots = refgeo.SLOTS[fc.ref_type(self.scene, fc.as_ref_plane(pl))]
-        if len(refs) < len(slots):
-            return PromptBar(f"Pick {slots[len(refs)][0].lower()}: click a plane, a flat face, an edge or a point in the view", "Plane")
-        return PromptBar("Change the picks or the type: the plane cannot be made from these", "Plane")
 
     @staticmethod
     def slot_hint(label):
@@ -988,7 +836,6 @@ class FenceTab(QWidget):
         t = fc.ref_type(self.scene, spec)
         slots = refgeo.SLOTS[t]
         picking = self.slot == "plane"
-        form.addRow(self.plane_prompt(pn))
         if picking:
             row = QWidget()
             h = QHBoxLayout(row)
@@ -1033,8 +880,6 @@ class FenceTab(QWidget):
             grp.addButton(rb)
             tl.addWidget(rb)
         form.addRow(tbox)
-        if not spec.get("t"):
-            form.addRow(K.note("The type follows what you pick; choose one to fix it."))
 
         def field(label, key, length):
             shown = disp(spec[key]) if length else str(spec[key])
@@ -1058,12 +903,10 @@ class FenceTab(QWidget):
                 msg.setWordWrap(True)
                 msg.setStyleSheet(f"color:{K.BAD};")
                 form.addRow(msg)
-        form.addRow(K.note("The plane is drawn in the view, as the assembly draws a reference plane; the boundary is taken square onto it."))
 
     def plane_box_clicked(self, _i):
         """A box of the Plane step was clicked: the view takes the next pick."""
         self.set_step("plane")
-        self.say("Click a plane, a flat face, an edge or a point in the view.")
 
     def drop_plane_ref(self, i):
         pn = self.panel()
@@ -1074,7 +917,6 @@ class FenceTab(QWidget):
             del spec["refs"][i]
         if not spec["refs"]:
             pn["pick"]["plane"] = None
-        self.say(f"Dropped.  {len(spec['refs'])} picked.")
         self.changed(structural=True)
         self.arm()
 
@@ -1118,19 +960,17 @@ class FenceTab(QWidget):
             return
         pl = pn["pick"]["plane"]
         if not fc.plane_picked(pl):
-            self.say("Pick the references first.", bad=True)
+            self.say("Pick the references first.")
             return
         done, ent, err = self.plane_state(pl)
         if ent is None:
-            self.say(err or "The plane is not complete yet: pick what the type needs.", bad=True)
+            self.say(err or "The plane is not complete yet: pick what the type needs.")
             return
         self.slot = None
         self.plane_orig = None                                   # what Cancel brings back from here on is this plane
         if not pn["pick"]["bnd"]:
-            self.say("The plane is made.  Now pick the boundary.")
             self.set_step("bnd")
         else:
-            self.say("The plane is made.")
             self.show_panel()
             self.arm()
 
@@ -1142,22 +982,17 @@ class FenceTab(QWidget):
         if self.plane_orig is not None and self.plane_orig[0] == pn["id"]:
             pn["pick"]["plane"] = copy.deepcopy(self.plane_orig[1])
         self.slot = None
-        self.say("Cancelled: the plane is as it was.")
         self.changed(structural=True)
         self.arm()
 
     def build_bnd(self, form, pn):
         pk = pn["pick"]
         src = pn["params"].get("src", "outline")
-        form.addRow(self.prompt(pn))
         self.slot_boxes(form, pn)
         w = seg([("outline", fc.CHOICE_TEXT["outline"]), ("centre", fc.CHOICE_TEXT["centre"])], src, self.change_src)
         w.setToolTip(dict((k, tip) for k, _l, _d, _t, tip in fc.PARAMS)["src"])
         form.addRow("Boundary from", w)
         if pk["bnd"]:
-            lab = QLabel("Picked (click one again in the view to drop it)")
-            lab.setStyleSheet(f"color:{K.MUTED};")
-            form.addRow(lab)
             for i, spec in enumerate(pk["bnd"]):
                 row = QWidget()
                 h = QHBoxLayout(row)
@@ -1171,17 +1006,16 @@ class FenceTab(QWidget):
                 x.clicked.connect(lambda _c=False, i=i: self.drop_pick(i))
                 h.addWidget(x)
                 form.addRow(row)
-        form.addRow(K.note("Esc stops picking.  An edge or face near the cursor is outlined before you click."))
 
     def drop_pick(self, i):
         pn = self.panel()
         if pn is None or i >= len(pn["pick"]["bnd"]):
             return
         pn["pick"]["bnd"].pop(i)
-        self.say(f"Dropped.  {len(pn['pick']['bnd'])} picked.")
         self.changed(structural=True)
 
     def build_offset(self, form, pn):
+        """The Offset fold-out of the Pattern step: how far the edge of the mesh is from the boundary, as a whole and (when edges are picked) for each edge."""
         byk = {k: (k, label, dd, t, tip) for k, label, dd, t, tip in fc.PARAMS + fc.ADVANCED}
         self.param_rows(form, pn, [byk["offset"], byk["side"]])
         pk = pn["pick"]
@@ -1262,9 +1096,18 @@ class FenceTab(QWidget):
             self.opening_row(form, pn, "mesh_w", "Opening width", dw, tipw)
             self.opening_row(form, pn, "mesh_h", "Opening height", dh, tiph)
         self.param_rows(form, pn, [byk["wire"], byk["angle"]])
+        used = (str(pn["params"].get("offset", "0")).strip() not in ("", "0") or str(pn["params"].get("side", "in")) != "in"
+                or any(fc.own_offset(q) is not None for q in pn["pick"]["bnd"]))
+        s3 = K.Section("fence", None, "Offset", open_=used)                  # closed until an offset is in use
+        inner3 = QWidget()
+        f3 = QFormLayout(inner3)
+        f3.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)          # a long label sits over its field: the panel never needs a sideways scroll bar
+        f3.setContentsMargins(0, 0, 0, 0)
+        s3.body.addWidget(inner3)
+        self.build_offset(f3, pn)
+        form.addRow(s3)
         s4 = K.Section("fence", None, "Advanced", open_=str(pn["params"].get("detail", "no")) != "no" or str(pn["params"].get("twists", "1.5")) != "1.5")
         inner = QWidget()
-        from PyQt6.QtWidgets import QFormLayout
         f4 = QFormLayout(inner)
         f4.setContentsMargins(0, 0, 0, 0)
         s4.body.addWidget(inner)
@@ -1276,6 +1119,7 @@ class FenceTab(QWidget):
         self.calc.setContentsMargins(0, 0, 0, 0)
         s5.body.addWidget(inner5)
         form.addRow(s5)
+        self.config_status(form)
 
     @staticmethod
     def _numbers_ok(pn):
@@ -1301,43 +1145,47 @@ class FenceTab(QWidget):
         e.editingFinished.connect(done)
         form.addRow(f"{label} ({unitctl.length_unit()})", e)
 
-    def build_output(self, form, pn):
-        ow = seg([("with", "Frame and fence"), ("only", "Fence only")], "only" if self.p["output"].get("fence_only") else "with", self.change_output)
-        ow.setToolTip("The output is an assembly.  Frame and fence: the input as it is, plus the panels, all in the input's own coordinates.  Fence only: just the panels.")
-        form.addRow("Output", ow)
-        n_ok = sum(1 for q in self.p["panels"] if self.built.get(q["id"]) is not None)
-        form.addRow(QLabel(f"{n_ok} of {len(self.p['panels'])} panel{'s' if len(self.p['panels']) != 1 else ''} laid"))
-        self.config_status(form)
-
     def config_status(self, form):
-        """An input with several configurations: for each panel, the configurations it could be made in and, for those it could not, why."""
-        if self.scene is None or not self.p.get("source") or not self.p["panels"]:
+        """An input with several configurations: a fold-out under the Pattern step that says, for each panel, the configurations it could be made in and, for those it could not, why.
+        It is worked out when the fold-out is opened (each panel is made in each configuration)."""
+        if self.scene is None or not self.p.get("source") or not self.p["panels"] or len(self.scene.configs) < 2:
             return
-        try:
-            names, shown, res = fc.build_each(self.p, self.scene)
-        except Exception:                                                    # noqa: BLE001 - a status line is not worth an error box
-            return
-        if len(names) < 2:
-            return
-        head = QLabel(f"The input has {len(names)} configurations")
-        head.setStyleSheet(f"color:{K.INK}; font-weight:700;")
-        form.addRow(head)
-        form.addRow(K.note("Each panel is made on the input in each configuration with the same picks.  The output's table picks the panel's configuration of the same name, "
-                           "and a panel that could not be made in one is switched off there."))
-        for q in self.p["panels"]:
-            per = res.get(q["name"], {})
-            bad = [(n, v) for n, v in per.items() if isinstance(v, str)]
-            waiting = [n for n, v in per.items() if v is None]
-            if waiting and len(waiting) == len(per):
-                txt, tone = f"{q['name']}: waiting for its plane and boundary", K.MUTED
-            elif bad:
-                txt, tone = f"{q['name']}: not in " + "; ".join(f"{n} ({v})" for n, v in bad), K.BAD
-            else:
-                txt, tone = f"{q['name']}: in all {len(names)}", K.INK
-            lab = QLabel(txt)
-            lab.setWordWrap(True)
-            lab.setStyleSheet(f"color:{tone};")
-            form.addRow(lab)
+        sec = K.Section("fence", None, "Configurations", open_=False)
+        inner = QWidget()
+        lay = QFormLayout(inner)
+        lay.setContentsMargins(0, 0, 0, 0)
+        sec.body.addWidget(inner)
+        form.addRow(sec)
+        done = []
+
+        def fill(on=True):
+            if not on or done:
+                return
+            done.append(1)
+            try:
+                names, _shown, res = fc.build_each(self.p, self.scene)
+            except Exception:                                                # noqa: BLE001 - a status is not worth an error box
+                return
+            lay.addRow(K.note(f"The input has {len(names)} configurations.  Each panel is made on the input in each with the same picks.  The output's table picks the panel's configuration "
+                              "of the same name, and a panel that could not be made in one is switched off there."))
+            for q in self.p["panels"]:
+                per = res.get(q["name"], {})
+                bad = [(n, v) for n, v in per.items() if isinstance(v, str)]
+                waiting = [n for n, v in per.items() if v is None]
+                if waiting and len(waiting) == len(per):
+                    txt, tone = f"{q['name']}: waiting for its plane and boundary", K.MUTED
+                elif bad:
+                    txt, tone = f"{q['name']}: not in " + "; ".join(f"{n} ({v})" for n, v in bad), K.BAD
+                else:
+                    txt, tone = f"{q['name']}: in all {len(names)}", K.INK
+                lab = QLabel(txt)
+                lab.setWordWrap(True)
+                lab.setStyleSheet(f"color:{tone};")
+                lay.addRow(lab)
+        sec.toggle.toggled.connect(fill)
+        self.config_fill = fill
+        if sec.is_open():
+            fill()
 
     def change_src(self, v):
         pn = self.panel()
@@ -1348,10 +1196,6 @@ class FenceTab(QWidget):
         self.slot = "bnd" if self.scene is not None else None
         self.changed(structural=True)
         self.arm()
-
-    def change_output(self, v):
-        self.p["output"]["fence_only"] = (v == "only")
-        self.touch()
 
     def set_param(self, pn, k, v):
         if str(pn["params"].get(k)) == str(v):
@@ -1374,10 +1218,16 @@ class FenceTab(QWidget):
                 form.addRow(label + (f" ({unitctl.length_unit()})" if length else ""), e)
                 e.setProperty("key", k)
 
+    def scene_errors(self):
+        """The parts of the input that could not be built, in a few lines (the fence goes on what could)."""
+        errs = list(self.scene.errors) if self.scene is not None else []
+        return "\n".join(errs[:3] + ([f"... and {len(errs) - 3} more"] if len(errs) > 3 else []))
+
     def update_readouts(self):
         pn = self.panel()
         if pn is None:
-            self.err.setText("")
+            self.err.setStyleSheet(f"color:{K.BAD};")
+            self.err.setText(self.scene_errors())
             return
         built = self.built.get(pn["id"])
         if self.calc is not None:
@@ -1396,7 +1246,7 @@ class FenceTab(QWidget):
             self.err.setText(f"{built['mesh']['stats']['pieces']:,} wires: shown here, but the output cannot hold more than {fc.MAX_SOLIDS:,} wires as solids.  Use a larger mesh size.")
             return
         self.err.setStyleSheet(f"color:{K.BAD};")
-        self.err.setText(self.errors.get(pn["id"], ""))
+        self.err.setText("\n".join(t for t in (self.scene_errors(), self.errors.get(pn["id"], "")) if t))
 
     # ------------------------------------------------------------------ the 3D view
     def units_changed(self, *a):
@@ -1412,38 +1262,6 @@ class FenceTab(QWidget):
     @staticmethod
     def merged_lines(polys):
         return fv.lines_poly(polys)
-
-    # ------------------------------------------------------------------ the output
-    def output_assembly(self):
-        """The output assembly (dict) and {panel: why it is not in it}."""
-        if not self.p.get("source"):
-            return None, {"input": "no input assembly yet"}
-        return fc.make_output(self.p, self.scene)
-
-    def save_assembly(self, path=None):
-        out, errs = self.output_assembly()
-        if out is None:
-            self.say("Nothing to save yet: " + "; ".join(f"{k}: {v}" for k, v in errs.items()))
-            return False
-        if not path:
-            start = os.path.join(os.path.dirname(self.path) if self.path else "", fc.output_name(self.p) + ".gpa")
-            if self.wb is not None:
-                path = self.wb.export_file(start)
-            else:
-                path, _ = QFileDialog.getSaveFileName(self, "Save the output assembly", start, "Assembly (*.gpa)")
-            if not path:
-                return False
-        if not path.lower().endswith(".gpa"):
-            path += ".gpa"
-        import json
-
-        import fileio
-        fileio.write_text(path, json.dumps(out, indent=1))
-        self.last_output = path
-        self.say(f"Saved {os.path.basename(path)}: {len(out['components'])} part{'s' if len(out['components']) != 1 else ''}, everything inside it." + (
-            "  Left out: " + "; ".join(f"{k}: {v}" for k, v in errs.items()) if errs else ""))
-        return True
-
 
 def make_tab(host=None, path=None):
     p = path if path and (path.lower().endswith(".fence") or path.lower().endswith("project.json") or os.path.isfile(os.path.join(path, "project.json"))) else None

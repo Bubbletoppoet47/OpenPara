@@ -128,8 +128,9 @@ ok(wb_tools.fence_assembly(W, nF) is None and "no panel" in W.node_state[nF.id][
 # ------------------------------------------------------------------------------------------------------------------------------------ the window: the input is the wired part; a panel is made
 fw = W.open_cell(nF.id, "document")
 ok(fw is not None and fw.wb is not None and fw.scene is not None and len(fw.scene.bodies) == 1, "the fence window of the block has the Workbench hook and the input")
-ok("Plate" in fw.lbl_input.text(), f"it says what the input is ('{fw.lbl_input.text()}')")
-pn = fw.add_panel()
+ok([b.name for b in fw.scene.bodies] == ["Plate"] and fw.outer.currentWidget() is fw.split and not hasattr(fw, "lbl_input"), f"the input is the wired plate, and the window shows it (no Input line, no Input button): {[b.name for b in fw.scene.bodies]}")
+ok([fw.lst.item(i).text() for i in range(fw.lst.count())] == ["Panel 1"], "the first panel is made as soon as the input is in")
+pn = fw.panel()
 fw.pick_at((0, 0, 20))
 fw.plane_ok()
 fw.pick_at((0, 0, 20))
@@ -197,20 +198,13 @@ r = sw.edit_component()
 ok(r is not None and r is W.editor_of(nF.id) and len(sw.embed_edit) == nm, "Edit Component on the linked fence opens the Fencing Generator block's own window")
 fw = r
 
-# ------------------------------------------------------------------------------------------------------------------------------------ exporting: ask for a file, write there, add nothing to the project
-dest = os.path.join(T, "out")
-os.makedirs(dest)
-CHOSEN = {"path": os.path.join(dest, "hall_fenced.gpa")}
-QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (CHOSEN["path"], ""))
+# ------------------------------------------------------------------------------------------------------------------------------------ no Save assembly in the window: the output is the block's (the input and the panels)
 n_nodes = len(P.nodes)
 ws_before = sorted(os.listdir(W.workspace))
-ok(fw.save_assembly() is True and os.path.isfile(CHOSEN["path"]), "Save assembly writes the file that was chosen")
-oa = am.Assembly.from_json(open(CHOSEN["path"]).read())
-ok(len(oa.components) == 2 and all(am.is_embedded(c_["path"]) for c_ in oa.components), "with the plate and the panel inside it")
+ok(not hasattr(fw, "save_assembly") and not hasattr(fw, "import_linked") and not hasattr(fw, "btn_save"), "the window has no Save assembly, Input or Import button")
+oa = am.Assembly.from_json(json.dumps(wb_tools.fence_assembly(W, nF)))
+ok(len(oa.components) == 2 and all(am.is_embedded(c_["path"]) for c_ in oa.components), "what the block gives is the plate and the panel, inside one assembly")
 ok(len(P.nodes) == n_nodes and sorted(os.listdir(W.workspace)) == ws_before, "and nothing was added to the project: no new block, nothing in its folder")
-CHOSEN["path"] = ""
-os.remove(os.path.join(dest, "hall_fenced.gpa"))
-ok(fw.save_assembly() is False and not os.listdir(dest), "Cancel saves nothing")
 
 # a fence window of its own (no Workbench) has no hook
 fw2 = shell.new_addon_tab("fence", None)

@@ -124,10 +124,11 @@ ok(not errs and len(oa.components) == 2 and oa.components[0]["name"] == "plate" 
 ok(len(oa.parts) == 2 and all(am.is_embedded(c["path"]) for c in oa.components), "everything is inside the assembly (no files)")
 so = fc.Scene(json.dumps(out))
 ok(len(so.bodies) == 2 and so.bodies[1].solid is not None and len(so.bodies[1].solid.solids()) == st["pieces"], "the output builds again, wires and all")
-pj["output"]["fence_only"] = True
+ok("output" not in pj, "a new project has no output choice (the output is always the input and the panels)")
+pj["output"] = {"fence_only": True}                                   # a project saved before ICN-5 says "fence only": it is ignored
 out2, _e = fc.make_output(pj, sc)
-ok(len(out2["components"]) == 1 and out2["components"][0]["name"] == "Panel 1", "fence only: just the panel")
-pj["output"]["fence_only"] = False
+ok([c["name"] for c in out2["components"]] == ["plate", "Panel 1"], "an old 'fence only' choice is ignored: the plate and the panel")
+del pj["output"]
 p2 = fc.add_panel(pj)
 out3, errs = fc.make_output(pj, sc)
 ok(len(out3["components"]) == 2 and "Panel 2" in errs and "picked" in errs["Panel 2"], f"a panel that is not ready is left out and named: {errs}")

@@ -150,17 +150,18 @@ ok(tw is not None and len(tw.lines()) == 3, "a Truss block with a wired part rea
 ok(tw.p["name"] == nT.title == tw.wb.title(), "and the truss is named after its block")
 ok(tw.ribbon.isVisibleTo(tw) and not any(t in ("Import", "New project...", "Import source...") for t, _v in texts(tw)), "its bar is the three steps, no Import / New project / Import source")
 
-# ------------------------------------------------------------------------------------------------------------------------------------ Import in a Fencing Generator block
-fw0 = W.open_cell(nF0.id, "document")
-ok(fw0 is not None and visible(fw0, "Import") and not visible(fw0, "New project..."), f"an empty Fencing Generator block shows Import, no New project ({texts(fw0) if fw0 else None})")
+# ------------------------------------------------------------------------------------------------------------------------------------ the input of a Fencing Generator block
+# (changed with the rebuilt Fencing Generator: like the Truss, there is no Import / New project / Save assembly button; the block takes the assembly wired into its Source cell by itself)
 DIALOGS.clear()
-fw0.import_linked()
-ok(not DIALOGS, "Import with nothing wired opens no file picker")
+ASKED.clear()
+fw0 = W.open_cell(nF0.id, "document")
+ok(fw0 is not None and fw0.wb is not None and fw0.outer.currentWidget() is fw0.empty and "Source" in fw0.empty.text.text() and not fw0.ribbon.isVisibleTo(fw0),
+   f"an empty Fencing Generator block says which cell to wire first (the Source cell), and has no steps yet ('{fw0.empty.text.text() if fw0 else None}')")
+ok(not any(t in ("Import", "New project...", "Import source...", "Save assembly") for t, _v in texts(fw0)), f"and no Import / New project / Save assembly button exists ({texts(fw0)})")
+ok(not DIALOGS and not ASKED, "opening it opens no file picker and asks nothing")
 fw = W.open_cell(nF.id, "document")
 ok(fw is not None and fw.scene is not None and len(fw.scene.bodies) == 1, "a Fencing Generator block with a wired part has it as its input at once")
-ok(visible(fw, "Import") and not visible(fw, "New project..."), "and has Import, no New project")
-fw.import_linked()
-ok(fw.scene is not None and len(fw.scene.bodies) == 1, "Import again with nothing changed keeps the input")
+ok(fw.ribbon.isVisibleTo(fw) and not any(t in ("Import", "New project...", "Import source...", "Save assembly") for t, _v in texts(fw)), "its bar is the three steps (Plane, Boundary, Pattern), no Import / New project / Save assembly")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the project is saved once to a file
 proj = os.path.join(T, "demo.opara")

@@ -121,12 +121,14 @@ for n, want in (("Tiny", 10), ("Default", 20)):
     bb = d2.solid.bounding_box()
     ok(abs(bb.max.Z - want) < 2.0, f"the part in {n}: the wires are at z = {want} ({bb.max.Z:.1f})")
 
-# the same output when only the fence is asked for
+# a project saved before ICN-5 may say "fence only": the output is the input and the panels all the same (there is no such choice any more)
 pj2 = json.loads(json.dumps(pj))
-pj2["output"]["fence_only"] = True
+pj2["output"] = {"fence_only": True}
 fo, ferr = fc.make_output(pj2, scH)
 fa = am.Assembly.from_json(json.dumps(fo))
-ok(not ferr and fa.cfg["names"] == ["Default", "Tiny", "Huge"] and len(fa.components) == 1, f"fence only: one component, the same three rows {fa.cfg['names']}")
+fb = am.Assembly.from_json(json.dumps(fc.make_output(pj, scH)[0]))
+ok(not ferr and fa.cfg["names"] == ["Default", "Tiny", "Huge"] and [c["name"] for c in fa.components] == [c["name"] for c in fb.components] and len(fa.components) == len(A.components) + 1,
+   f"the old fence-only choice is ignored: the input and the panel, the same three rows {fa.cfg['names']}")
 fz = {n: z_range(json.dumps(fo), n, "Panel 1") for n in fa.cfg["names"]}
 ok([round((fz[n][0] + fz[n][1]) / 2) for n in fa.cfg["names"]] == [20, 10, 40], f"and the panel follows the row: {[fz[n][:2] for n in fa.cfg['names']]}")
 

@@ -296,7 +296,7 @@ pj["source"] = {"name": "frame", "origin": "assembly", "asm": FTEXT}
 out, errs = fc.make_output(pj)
 ok(am.Assembly.from_json(json.dumps(out)).cfg["active"] == "Default", "Fence output: with no choice it is the input as it is")
 
-# the window: a Configuration box on the Input step
+# the window: a Configuration box in the top bar, beside the "Fence" chip (shown when the input has more than one)
 from PyQt6.QtWidgets import QComboBox
 ftab = ft.FenceTab()
 ftab.resize(1300, 800)
@@ -304,12 +304,9 @@ ftab.show()
 settle()
 ftab.set_source_text(FTEXT, "frame", "assembly")
 settle()
-ftab.set_step("input")
-settle()
-boxes = ftab.box.findChildren(QComboBox)
-cb = next((b for b in boxes if b is getattr(ftab, "cfg_box", None)), None)
-ok(cb is not None and [cb.itemText(i) for i in range(cb.count())][:1] == ["Default"] and cb.currentText() == "Default" and {"Tiny", "Huge"} <= {cb.itemText(i) for i in range(cb.count())},
-   "Fence window: the Input step has a Configuration box showing the input's configurations")
+cb = getattr(ftab, "cfg", None)
+ok(isinstance(cb, QComboBox) and not cb.isHidden() and [cb.itemText(i) for i in range(cb.count())][:1] == ["Default"] and cb.currentText() == "Default" and {"Tiny", "Huge"} <= {cb.itemText(i) for i in range(cb.count())},
+   "Fence window: the top bar has a Configuration box showing the input's configurations")
 ftab.p["panels"] or ftab.add_panel()
 ftab.pick_config("Huge")
 settle()

@@ -11,7 +11,7 @@ What a click would take is found here (item_at): the face under the cursor (a ra
 assembly does), or a plane.  The window (fence_tab.py) decides what to do with it.  Nothing in this file knows about panels or picks beyond drawing them."""
 import numpy as np
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton, QVBoxLayout, QWidget, QWidgetAction
+from PyQt6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QMenu, QToolButton, QVBoxLayout, QWidget, QWidgetAction
 
 import paths
 import fence_core as fc
@@ -214,18 +214,10 @@ class FenceView(QWidget):
             self.hook = viewpick.ClickHook(self.plotter, self.on_click, on_move=self.on_move)
             if navview is not None:
                 try:
-                    self.navview = navview.attach(self.plotter)               # installed last: it sees the mouse first
+                    self.navview = navview.attach(self.plotter, cube=True)       # installed last: it sees the mouse first; the view cube (top right, Home = isometric) is the Part window's
                     self.nav = self.navview.hook
                 except Exception:                                            # noqa: BLE001
                     self.navview = self.nav = None
-            row = QHBoxLayout()
-            row.setContentsMargins(4, 2, 4, 2)
-            for text, which in (("Iso", "iso"), ("Top", "xy"), ("Front", "xz"), ("Side", "yz"), ("Fit", "fit")):
-                b = QPushButton(text)
-                b.clicked.connect(lambda _c=False, w=which: self.set_view(w))
-                row.addWidget(b)
-            row.addStretch(1)
-            lay.addLayout(row)
         except Exception as ex:                                              # noqa: BLE001
             lay.addWidget(QLabel(f"The 3D view could not start: {ex}"))
 
@@ -293,11 +285,12 @@ class FenceView(QWidget):
         self.selector.set_enabled(mode is not None)
         self.clear_hover(render=False)
 
-    def set_view(self, which):
+    def zoom_fit(self):
+        """Zoom to Fit (F): the input fills the view, seen from where it is seen now."""
         if self.plotter is None:
             return
         try:
-            {"iso": self.plotter.view_isometric, "xy": self.plotter.view_xy, "xz": self.plotter.view_xz, "yz": self.plotter.view_yz, "fit": self.fit_view}[which]()
+            self.fit_view()
             self.plotter.render()
         except Exception:                                                    # noqa: BLE001
             pass
@@ -441,7 +434,7 @@ class FenceView(QWidget):
             self.lighting.apply(diag)
             self.shadow.update(shadow_meshes)
             if fit or cam is None:
-                self.set_view("iso")
+                pl.view_isometric()
                 self.fit_view()
             else:
                 pl.camera_position = cam

@@ -204,7 +204,7 @@ ok(W.scene.make_link(N.id, "document", nP.id, "table") is not None and W.scene.m
 done, failed = W.refresh_project()
 ok(not failed, f"the fence takes the part ({failed})")
 fw = W.open_cell(nF.id, "document")
-pn = fw.add_panel()
+pn = fw.panel()                                            # (the first panel is made as soon as the input is in)
 fw.pick_at((5, 5, 10))
 fw.plane_ok()
 fw.pick_at((5, 5, 10))

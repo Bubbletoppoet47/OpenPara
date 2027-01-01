@@ -1,7 +1,8 @@
-"""The Fencing Generator window: the ribbon (Input, Plane, Boundary, Offset, Pattern, Output) and the panel of each step, the input in the 3D view as the Part / Assembly
-windows show it, clicks (by pixel, as a mouse would) that pick the plane and the boundary (a face, edges, the tubes of a frame, a plane square of the assembly or one of its
-reference planes) with the prompt line, the boxes and the red line for a click that cannot be used, the hover, an offset of its own for each edge, the width and the height of
-one opening, several panels, the output assembly saved as a file, the project folder saved and opened again (old projects too)."""
+"""The Fencing Generator window (ICN-5: three steps): the ribbon (Plane, Boundary, Pattern; the offset is a fold-out of Pattern) and the panel of each step, the empty page while there is
+no input, the input in the 3D view as the Part / Assembly windows show it (view cube, F fits, no view buttons), clicks (by pixel, as a mouse would) that pick the plane and the boundary
+(a face, edges, the tubes of a frame, a plane square of the assembly or one of its reference planes) with the boxes and the red line for a click that cannot be used, the hover, an offset
+of its own for each edge, the width and the height of one opening, several panels (listed by name), the marks on the ribbon, the output (always the input and the panels), the project
+folder saved and opened again (old projects too)."""
 import os as _o, sys as _s
 _s.path.insert(0, _o.path.join(_o.path.dirname(_o.path.abspath(__file__)), "addons_src", "fence"))
 import faulthandler; faulthandler.dump_traceback_later(170, exit=True)
@@ -11,13 +12,16 @@ os.environ.setdefault("OPARA_NO_UPDATE", "1")
 import json, tempfile
 import numpy as np
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton
+from PyQt6.QtWidgets import QApplication, QFormLayout, QLabel, QLineEdit, QPushButton, QToolButton
 app = QApplication([])
-import ext, fence_ext, fence_core as fc, fence_tab as ft, viewpick, addons
+import ext, fence_ext, fence_core as fc, fence_icons, fence_tab as ft, viewpick, addons
+from mate_slots import PromptBar
 import asm_model as am
 import exchange
 import pm_model as pm
 import ui_kit as K
+K._panel_state = {}                                                  # the folds are remembered in this run only (not in the user's panels.json)
+K._remember_panel = lambda key, value: K._panels().__setitem__(key, bool(value))
 fence_ext.register(ext)
 HERE = _o.path.dirname(_o.path.abspath(__file__))
 
@@ -90,7 +94,9 @@ def show(t, w=1300, h=800):
 
 
 def px(t, pt):
-    q = viewpick.project_display(t.view.plotter, [pt])[0]
+    pl = t.view.plotter
+    pl.render_window.SetSize(pl.width(), pl.height())              # (the view has its size once the input is in and the page of the view shows)
+    q = viewpick.project_display(pl, [pt])[0]
     return float(q[0]), float(q[1])
 
 
@@ -125,19 +131,26 @@ ok(aj["name"] == "Fencing Generator" and aj["tabs"][0]["label"] == "Fencing Gene
    "its tab is called Fencing Generator; the id, the kind and .fence folders are as before (old projects open)")
 t = ft.FenceTab()
 show(t)
-ok(t.ribbon.keys() == ["input", "plane", "bnd", "offset", "pattern", "output"], f"the ribbon has the steps in the order they are done: {t.ribbon.keys()}")
-ok(t.step == "input" and t.ribbon.current() == "input", "a new window starts on the Input step")
-ok(t.scene is None and not t.btn_add.isEnabled() and "No input" in t.lbl_input.text(), "a new window asks for the input first")
+ok(t.ribbon.keys() == ["plane", "bnd", "pattern"], f"the ribbon has the three steps in the order they are done: {t.ribbon.keys()}")       # was: Input, Plane, Boundary, Offset, Pattern, Output
+ok(set(t.pages) == {"plane", "bnd", "pattern"} and t.step == "plane" and t.ribbon.current() == "plane", "there are no Input, Offset or Output pages; a new window is on the Plane step")
+ok(not any(hasattr(t, n) for n in ("btn_input", "btn_new", "btn_save", "lbl_input", "build_input", "build_output", "save_assembly", "import_linked", "new_project")),
+   "no Input..., Import, New project... or Save assembly... button or method: the input is the Workbench's")
+ok(t.scene is None and t.outer.currentWidget() is t.empty and not t.ribbon.isVisibleTo(t) and not t.btn_add.isEnabled(), "a new window shows the guidance page (no ribbon, no panels) while there is no input")
+ok(t.empty.title.text() == "No input yet" and "Source cell" in t.empty.text.text(), f"and says where the input comes from: '{t.empty.text.text()[:80]}'")
 ok(t.view.mode is None and t.pick_at((0, 0, 5)) is False, "a click does nothing without an input")
 ok(not t.ribbon.button("plane").isEnabled() and not t.ribbon.button("bnd").isEnabled(), "the Plane and Boundary steps wait for an input")
 # ---- the input
 t.set_source_text(part_text(Box(600, 400, 10), "plate"), "plate", "part")
-ok(t.scene is not None and len(t.scene.bodies) == 1 and "plate" in t.lbl_input.text() and t.btn_add.isEnabled(), f"the input is loaded: '{t.lbl_input.text()}'")
+ok(t.scene is not None and len(t.scene.bodies) == 1 and t.outer.currentWidget() is t.split and t.ribbon.isVisibleTo(t) and t.btn_add.isEnabled(), "the input is loaded: the ribbon and the working view show")
 ok(not t.p["panels"], "(choosing an input by the API makes no panel)")
 t.after_input()
 pn = t.panel()
 ok(pn is not None and t.lst.count() == 1 and t.step == "plane" and t.slot == "plane" and t.view.mode == "plane", "the input chosen in the window: a first panel waits on the Plane step")
-ok(t.ribbon.button("input").mark == "check", "the Input step is ticked")
+ok([t.ribbon.button(k).mark for k in ("plane", "bnd", "pattern")] == [None, None, None], "a new panel has no mark on any step")
+ok([t.lst.item(i).text() for i in range(t.lst.count())] == ["Panel 1"], "the list shows the panel's name and nothing else, also while it waits for its picks")
+ok(not t.box.findChildren(PromptBar) and not t.msg.isVisibleTo(t) and not t.lbl_cfg.isVisibleTo(t), "no prompt banner, no message line and no configuration box on the Plane step of a one-configuration input")
+ok(t.slot_widgets[0].active and "click a plane or a flat face" in t.slot_widgets[0].hint, "the Plane box is lit and says what to click")
+ok(not [l.text() for l in t.box.findChildren(QLabel) if l.text().startswith(("The plane the mesh", "The type follows", "The plane is drawn", "Input:", "Input is in"))], "none of the grey lines the step had (what it is for, the type, the drawing of the plane, the input) is there")
 ok(t.view.plotter is not None and t.last_view_error is None, "the 3D view started and drew: " + str(t.last_view_error))
 ok(t.ribbon.button("plane").isEnabled() and t.ribbon.button("bnd").isEnabled(), "the Plane and Boundary steps are open now")
 
@@ -163,7 +176,7 @@ settle()
 ok(len(v.geo) == 4, "and on again")
 
 # ======================================================================================================================================== picking by pixel: the plane
-ok(t.step == "plane" and "Pick the plane" in texts(t), "the Plane step asks for the plane")
+ok(t.step == "plane" and t.slot == "plane" and "Pick the plane" not in texts(t), "the Plane step waits for the plane with no banner over it")
 hit = v.item_at(*px(t, (0, 0, 5)))
 ok(hit is not None and hit["kind"] == "face" and hit["face"].geom_type.name == "PLANE", "a pixel on the top face would take that face")
 hover(t, (0, 0, 5))
@@ -174,13 +187,14 @@ click(t, (0, 0, 5))
 pl_ = pn["pick"]["plane"]
 ok(pl_ and pl_["k"] == "ref" and [r["k"] for r in pl_["refs"]] == ["face"] and t.step == "plane" and t.slot == "plane", "a click on the top face is the plane (the tool's pick); the Plane step stays for more picks")
 ok(t.ribbon.button("plane").mark == "check", "the Plane step is ticked")
-ok(abs(fc.plane_of(t.scene, pl_).o[2] - 5.0) < 1e-6 and "Pick the plane" not in texts(t) and "plate" in texts(t), f"the plane lies in the face (z = 5), and the line says what it is: '{texts(t)}'")
+ok(abs(fc.plane_of(t.scene, pl_).o[2] - 5.0) < 1e-6 and "plate" in t.slot_widgets[0].text, f"the plane lies in the face (z = 5), and the box says what it is: '{t.slot_widgets[0].text}'")
 t.plane_ok()
 settle()
-ok(t.step == "bnd" and t.slot == "bnd" and "Now pick the boundary" in t.msg.text(), f"OK goes on to the Boundary step: '{t.msg.text()}'")
+ok(t.step == "bnd" and t.slot == "bnd" and not t.msg.isVisibleTo(t), "OK goes on to the Boundary step (nothing is said about it)")
 
 # ======================================================================================================================================== the boundary: prompt, boxes, refusals
-ok("Pick the boundary" in texts(t) and t.slot_widgets[1].active and not t.slot_widgets[0].active, "the Boundary step has its prompt and its box lit")
+ok(t.slot_widgets[1].active and not t.slot_widgets[0].active and not t.box.findChildren(PromptBar), "the Boundary step has its box lit and no banner")
+ok(not [l.text() for l in t.box.findChildren(QLabel) if l.text().startswith(("Picked (click", "Esc stops"))], "and none of the grey lines under the boxes")
 ok("plate" in t.slot_widgets[0].text, f"the Plane box shows what was picked: '{t.slot_widgets[0].text}'")
 hover(t, (299.5, 0, 5))
 ok(v.hover.actor is not None and "edge" in v.hint.text(), f"near an edge the hover is the edge: '{v.hint.text()}'")
@@ -189,11 +203,11 @@ for pt in ((299.5, 0, 5), (-299.5, 0, 5), (0, 199.5, 5)):
 ok(len(pn["pick"]["bnd"]) == 3 and all(s["k"] == "edge" for s in pn["pick"]["bnd"]) and t.errors.get(pn["id"]), f"three edges picked: {t.errors.get(pn['id'])}")
 ok("3 picked" in t.slot_widgets[1].text, f"the Boundary box counts them: '{t.slot_widgets[1].text}'")
 click(t, (0, 199.5, 5))
-ok(len(pn["pick"]["bnd"]) == 2 and "Dropped" in t.msg.text(), "a click on a picked edge again takes it out")
+ok(len(pn["pick"]["bnd"]) == 2 and not t.msg.isVisibleTo(t), "a click on a picked edge again takes it out (said nowhere)")
 click(t, (0, 199.5, 5))
 click(t, (0, -199.5, 5))
 ok(len(pn["pick"]["bnd"]) == 4 and pn["id"] not in t.errors and abs(area(t, pn) - 240000) < 1e-3, "four edges close up: the mesh is made")
-ok(t.ribbon.button("bnd").mark == "check" and "wires" in t.lst.item(0).text(), "the Boundary step is ticked and the list shows the wires")
+ok(t.ribbon.button("bnd").mark == "check" and t.ribbon.button("pattern").mark == "check" and t.lst.item(0).text() == "Panel 1", "the Boundary step is ticked, and so is the Pattern (the panel is laid); the list still says only Panel 1")
 # a plane square is not a boundary: the line says so, in red
 before = len(pn["pick"]["bnd"])
 fake = {"kind": "plane", "spec": {"k": "base", "n": "Top"}, "label": "Top plane"}
@@ -211,7 +225,7 @@ t.change_src("outline")
 # Esc stops picking
 ok(t.slot == "bnd", "back to Outline, waiting for a click")
 t.escape()
-ok(t.slot is None and t.view.mode is None and "Picking stopped" in t.msg.text(), "Esc stops picking")
+ok(t.slot is None and t.view.mode is None, "Esc stops picking")
 ok(t.on_item(edge_it) is False, "and a click then takes nothing")
 t.slot_widgets[1].picked.emit(1)
 settle()
@@ -238,7 +252,7 @@ ok(len(pn["pick"]["bnd"]) == 4, "and takes it again")
 # ======================================================================================================================================== Pattern: the Calculated box, size, wire
 go(t, "pattern")
 ok("Mesh area" in texts(t) and t.calc is not None, "Pattern shows the Calculated box")
-ok("wires" in t.lst.item(0).text(), "the list shows the number of wires")
+ok("Wires (pieces)" in texts(t) and t.lst.item(0).text() == "Panel 1", "the number of wires is in the Calculated box, not in the list")
 edit(t, "mesh", "50")
 edit(t, "wire", "3")
 seg_click(t, "Pattern", "welded")
@@ -284,15 +298,20 @@ ok(pn["params"]["detail"] == "no" and t.last_view_error is None, "and light agai
 edit(t, "mesh", "0")
 ok(pn["id"] in t.errors and "mesh size" in t.errors[pn["id"]] and t.built[pn["id"]] is None, "a mesh size of 0 is reported: " + t.errors[pn["id"]])
 ok(t.err.text() == t.errors[pn["id"]], "and the red line says so")
+ok(t.ribbon.button("pattern").mark == "ask" and t.errors[pn["id"]] in t.ribbon.button("pattern").toolTip() and t.ribbon.button("bnd").mark == "check", "the Pattern step is marked red, its tooltip gives the reason, Plane and Boundary stay green")
 edit(t, "mesh", "50")
-ok(pn["id"] not in t.errors, "and put right again")
+ok(pn["id"] not in t.errors and t.ribbon.button("pattern").mark == "check" and "mesh size" not in t.ribbon.button("pattern").toolTip(), "and put right again: green")
 seg_click(t, "Pattern", "welded")
 edit(t, "mesh_w", "")
 edit(t, "mesh_h", "")
 
 # ======================================================================================================================================== Offset: one for all, one for each edge
-go(t, "offset")
-ok(t.slot is None and t.view.mode is None, "the Offset step does not wait for clicks")
+go(t, "pattern")
+ok(t.slot is None and t.view.mode is None, "the Pattern step does not wait for clicks")
+secs = t.pages["pattern"].findChildren(K.Section)
+ok([x.title for x in secs] == ["Offset", "Advanced", "Calculated"], f"the Pattern step has the folds Offset, Advanced and Calculated, in that order: {[x.title for x in secs]}")
+ok(not secs[0].is_open(), "Offset is closed until an offset is in use")
+ok(secs[0].body.itemAt(0).widget().layout().rowWrapPolicy() == QFormLayout.RowWrapPolicy.WrapLongRows, "its rows wrap (a long label sits over its field): no sideways scroll bar")
 ok("Offset of each edge" in texts(t) and len([e for e in t.box.findChildren(QLineEdit) if e.property("edge") is not None]) == 4, "the Offset step lists the four picked edges, each with a field of its own")
 edit(t, "offset", "10")
 ok(abs(area(t, pn) - 580 * 380) < 1e-3, "the offset above moves all four edges")
@@ -303,6 +322,7 @@ i_nx = next(i for i, s in enumerate(pn["pick"]["bnd"]) if abs(fc.find_edge(t.sce
 i_py = next(i for i, s in enumerate(pn["pick"]["bnd"]) if abs(fc.find_edge(t.scene.bodies[0].solid, s["r"]).center().Y - 200) < 1)
 edit_edge(t, i_px, "30")
 ok(pn["pick"]["bnd"][i_px].get("off") == "30" and abs(area(t, pn) - 570 * 400) < 1e-3, f"an offset of 30 on one edge: the mesh is 570 x 400 ({area(t, pn):.0f})")
+ok(t.pages["pattern"].findChildren(K.Section)[0].is_open(), "Offset opens by itself while an offset is in use")
 edit_edge(t, i_ny, "50")
 ok(abs(area(t, pn) - 570 * 350) < 1e-3, "and 50 on another: 570 x 350")
 edit(t, "offset", "5")
@@ -341,7 +361,7 @@ settle()
 for pt in ((-300, -5, 0), (300, -5, 0), (0, -5, 200), (0, -5, -200)):
     click(tw, pt)
 ok(len(qw["pick"]["bnd"]) == 4 and qw["id"] not in tw.errors and abs(area(tw, qw) - 240000) < 1e-3, f"four edges of a wall face: {tw.errors.get(qw['id'])}")
-go(tw, "offset")
+go(tw, "pattern")
 tx = texts(tw)
 ok("vertical edge" in tx and "horizontal edge" in tx and "sideways" in tx and "up and down" in tx, f"a vertical edge says it moves sideways, a horizontal one up and down: {tx[:300]}")
 vi = next(i for i, s in enumerate(qw["pick"]["bnd"]) if abs(fc.find_edge(tw.scene.bodies[0].solid, s["r"]).center().X) > 100)
@@ -352,13 +372,13 @@ edit_edge(tw, hi, "40")
 ok(abs(area(tw, qw) - 575 * 360) < 1e-3, f"and 40 on a horizontal edge takes 40 off the height: {area(tw, qw):.0f} = 575 x 360")
 tw.close()
 
-# ======================================================================================================================================== output
-go(t, "output")
-seg_click(t, "Output", "only")
-ok(t.p["output"]["fence_only"] is True, "Output: fence only")
-seg_click(t, "Output", "with")
-ok(t.p["output"]["fence_only"] is False, "Output: frame and fence")
-ok("1 of 1 panel" in texts(t), f"the Output step counts the panels laid: {texts(t)[:80]}")
+# ======================================================================================================================================== output (always the input and the panels)
+out_a, errs_a = fc.make_output(t.p, t.scene)
+ok(len(out_a["components"]) == 2 and not errs_a and "output" not in fc.new_project(), "the output is the input and the panel; the project has no output choice any more (no Fence only)")
+t.p["output"] = {"fence_only": True}                            # a project saved before ICN-5 has the old choice: it is ignored
+out_b, _e = fc.make_output(t.p, t.scene)
+ok(len(out_b["components"]) == 2, "an old project that says Fence only still gives the input and the panel")
+del t.p["output"]
 
 # ======================================================================================================================================== a plane of the assembly, a second panel, the list
 go(t, "plane")
@@ -369,11 +389,11 @@ ok(pn["pick"]["plane"] is None and fc.waiting(pn) and t.ribbon.button("plane").m
 t.pick_base_plane("Front")
 ok(pn["pick"]["plane"]["refs"] == [{"c": "@", "k": "plane", "r": {"n": "Front"}}] and pn["id"] in t.errors,
    "the plane can be a plane of the assembly (the edges no longer lie in it, so the area does not close)")
-t.toggle_plane_ref(fc.face_pick(t.scene.bodies[0], top_face), "the top face")
+t.toggle_plane_ref(fc.face_pick(t.scene.bodies[0], top_face))
 ok(len(pn["pick"]["plane"]["refs"]) == 2 and fc.ref_type(t.scene, pn["pick"]["plane"]) == "mid" and "not parallel" in t.errors.get(pn["id"], "") and "not parallel" in texts(t),
    f"a second pick changes the type to Mid plane, and the panel says why the two cannot make one: {t.errors.get(pn['id'])}")
-t.toggle_plane_ref({"c": "@", "k": "plane", "r": {"n": "Front"}}, "the Front plane")
-ok(len(pn["pick"]["plane"]["refs"]) == 1 and pn["id"] not in t.errors and "Dropped" in t.msg.text(), "a pick clicked again is dropped: the top face alone is the plane again")
+t.toggle_plane_ref({"c": "@", "k": "plane", "r": {"n": "Front"}})
+ok(len(pn["pick"]["plane"]["refs"]) == 1 and pn["id"] not in t.errors, "a pick clicked again is dropped: the top face alone is the plane again")
 # ---- the plane's distance: a field of the Plane step, kept in the pick the tool makes (an older pick is turned into it when it is changed)
 pn["pick"]["plane"] = fc.face_pick(t.scene.bodies[0], top_face)
 t.changed(structural=True)
@@ -382,7 +402,7 @@ ok("plane_d" in fields(t) and fields(t)["plane_d"] == "0", f"the Plane step has 
 edit(t, "plane_d", "12")
 pl_ = pn["pick"]["plane"]
 ok(pl_["k"] == "ref" and pl_["d"] == "12" and pn["id"] not in t.errors and abs(t.built[pn["id"]]["frame"].o[2] - 17.0) < 1e-6, f"a distance of 12 moves the top face (z = 5) to z = 17: {pl_}")
-ok("12 mm off" in texts(t), f"and the line says the plane is moved: '{texts(t)}'")
+ok("12 mm off" in t.plane_summary(pn["pick"]["plane"]), f"and the plane's name (the Boundary step's Plane box) says it is moved: '{t.plane_summary(pn['pick']['plane'])}'")
 edit(t, "plane_d", "")
 ok(pl_["d"] == "0" and abs(t.built[pn["id"]]["frame"].o[2] - 5.0) < 1e-6, "emptying the field puts the plane back on the face")
 edit(t, "plane_d", "abc")
@@ -391,6 +411,11 @@ edit(t, "plane_d", "")
 ok(pn["id"] not in t.errors, "and it clears")
 p2 = t.add_panel()
 ok(t.sel == p2["id"] and t.slot == "plane" and t.step == "plane" and t.lst.count() == 2 and fc.waiting(p2), "a second panel waits for its picks on the Plane step")
+ok([t.lst.item(i).text() for i in range(2)] == ["Panel 1", "Panel 2"], "the list has the names Panel 1 and Panel 2")
+t.lst.item(1).setText("Gate")
+ok(p2["name"] == "Gate" and t.lst.item(1).text() == "Gate", "a name typed in the list renames the panel")
+t.lst.item(1).setText("Panel 2")
+ok(p2["name"] == "Panel 2", "(and back)")
 click(t, (0, 0, 5))
 t.plane_ok()
 settle()
@@ -401,9 +426,8 @@ ok(t.sel == pn["id"], "choosing a panel in the list selects it")
 t.remove_panel()
 ok(t.sel == p2["id"] and len(t.p["panels"]) == 1 and pn["id"] not in t.built, "a panel can be removed")
 tmp = tempfile.mkdtemp()
-p_out = os.path.join(tmp, "out.gpa")
-ok(t.save_assembly(p_out) and os.path.isfile(p_out), "Save assembly writes the output")
-oa = am.Assembly.from_json(open(p_out).read())
+out_c, _e = fc.make_output(t.p, t.scene)
+oa = am.Assembly.from_json(json.dumps(out_c))
 ok(len(oa.components) == 2 and all(am.is_embedded(c["path"]) for c in oa.components), f"the output has the plate and the panel, everything inside: {[c['name'] for c in oa.components]}")
 # ---- the project folder
 proj = os.path.join(tmp, "Test.fence")
@@ -434,7 +458,7 @@ for pt in ((300, 20, 40), (300, 380, 40), (20, 200, 40), (580, 200, 40)):
     click(t3, pt)
 ok(len(q["pick"]["bnd"]) == 4 and abs(area(t3, q) - 560 * 360) < 1.0, f"Tube centre: four tubes' top faces: {area(t3, q):.0f} = 560 x 360")
 ok("4 picked" in t3.slot_widgets[1].text and "Tubes" in t3.slot_widgets[1].label, "the box says Tubes and counts them")
-go(t3, "offset")
+go(t3, "pattern")
 ok("Offset of each edge" not in texts(t3), "(no per-edge list for tubes: the offset moves the area between the tubes' middle lines)")
 ok(not t3.last_view_error, "the view drew everything: " + str(t3.last_view_error))
 rgbs = {tuple(np.round(np.asarray(m.cell_data["rgb"]).reshape(-1, 3)[0], 2)) for _a, m in t3.view.groups if "rgb" in m.cell_data}
@@ -581,15 +605,21 @@ q6b = t6.add_panel()
 q6b["pick"]["plane"], q6b["pick"]["bnd"] = fc.face_pick(bB, topB), [fc.edge_pick(bB, e_) for e_ in topB.edges()]
 t6.rebuild(q6)
 t6.changed(structural=True)
-go(t6, "output")
+ok(t6.lbl_cfg.isVisibleTo(t6) and t6.cfg.isVisibleTo(t6) and [t6.cfg.itemText(i) for i in range(t6.cfg.count())] == ["Default", "Tiny", "Huge"] and t6.cfg.currentText() == "Default",
+   "an input with three configurations shows the Configuration box at the top (it was on the Input step)")
+go(t6, "pattern")
+secs6 = {x.title: x for x in t6.pages["pattern"].findChildren(K.Section)}
+ok("Configurations" in secs6 and not secs6["Configurations"].is_open() and "The input has 3 configurations" not in texts(t6), "the per-configuration report is a closed fold under the Pattern step (it was on the Output step), and not worked out until it opens")
+secs6["Configurations"].toggle.setChecked(True)
+settle()
 tx = texts(t6)
-ok("The input has 3 configurations" in tx and "2 of 2 panels laid" in tx, f"the Output step says the input has three configurations: {tx[:120]}")
+ok("The input has 3 configurations" in tx, f"opened, it says the input has three configurations: {tx[:120]}")
 ok("Panel 1: in all 3" in tx, "a panel that could be made in each says so")
 ok("Panel 2: not in Tiny" in tx and "no longer in the assembly" in tx, "a panel that could not be made in Tiny says where and why")
-out6, errs6 = t6.output_assembly()
+out6, errs6 = fc.make_output(t6.p, t6.scene)
 ok(out6 is not None and list(errs6) == ["Panel 2 (Tiny)"], f"the output assembly is made with the same report: {errs6}")
-go(t, "output")
-ok("configurations" not in texts(t), "an input with one configuration shows no such list")
+go(t, "pattern")
+ok("configurations" not in texts(t) and not t.cfg.isVisibleTo(t), "an input with one configuration shows no such box or list")
 t6.close()
 ok(not getattr(t, "last_view_error", None) and not getattr(t3, "last_view_error", None), "the view drew everything: " + str(getattr(t, "last_view_error", "")))
 print("fence tab ok")

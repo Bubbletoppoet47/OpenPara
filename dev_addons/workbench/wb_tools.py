@@ -435,7 +435,7 @@ class TrussAdapter(FileToolAdapter):
 
 
 class FenceHook:
-    """What the Fencing Generator window of a block asks the Workbench: the assembly wired into its Source cell, and where to export the output."""
+    """What the Fencing Generator window of a block asks the Workbench: the assembly wired into its Source cell.  (export_file is the Chain Generator window's: its Save assembly.)"""
 
     def __init__(self, tab, node):
         self.tab, self.node = tab, node

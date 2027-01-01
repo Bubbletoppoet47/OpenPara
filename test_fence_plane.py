@@ -242,7 +242,9 @@ def show(t, w=1500, h=900):
 
 
 def px(t, pt):
-    q = viewpick.project_display(t.view.plotter, [pt])[0]
+    pl = t.view.plotter
+    pl.render_window.SetSize(pl.width(), pl.height())              # (the view has its size once the input is in and the page of the view shows)
+    q = viewpick.project_display(pl, [pt])[0]
     return float(q[0]), float(q[1])
 
 
@@ -299,7 +301,7 @@ ok(t.step == "plane" and t.slot == "plane" and v.mode == "plane", "a new panel w
 ok([w.label for w in t.slot_widgets] == [refgeo.SLOTS["offset"][0][0]] and "Boundary" not in texts(t), f"its boxes are the picks of the type (not the Boundary): {[w.label for w in t.slot_widgets]}")
 ok(set(radios(t)) == {n for _t, n, _nd, _tp in refgeo.PLANE_TYPES} and checked(t) == ["Offset distance"], f"the seven types of the assembly's tool are listed: {checked(t)}")
 ok(button(t, "OK") is not None and button(t, "Cancel") is not None, "OK and Cancel are there while the view waits for a pick")
-ok("Pick the plane" in texts(t), "the line on top asks for the plane")
+ok("Pick the plane" not in texts(t) and "Click a box" not in texts(t) and not t.msg.text(), "no line on top (the boxes and the view's hint say what to pick)")
 ok("Distance (mm)" in " ".join(l.text() for l in t.box.findChildren(QLabel)) and fields(t).get("plane_d") == "0" and "plane_ang" not in fields(t), "Offset distance has a Distance field, 0 to start with")
 ok(set(v.selector.allowed) >= {"general", "point", "edge", "face"} and "body" not in v.selector.allowed, f"the selector has General, Point, Edge and Face: {sorted(v.selector.allowed)}")
 
@@ -309,12 +311,12 @@ ok(v.hover.actor is not None and "Plate: flat face" in v.hint.text(), f"the hove
 click(t, (500, 400, 10))
 pl_ = pn["pick"]["plane"]
 ok(pl_["k"] == "ref" and [r["k"] for r in pl_["refs"]] == ["face"] and abs(fc.plane_of(t.scene, pl_).o[2] - 10.0) < 1e-6, "a click on the plate's top face: the plane lies in it (z = 10)")
-ok("The type follows what you pick" in texts(t) and "Plate: face" in texts(t), "the panel says the type follows the picks, and names the pick")
+ok("The type follows" not in texts(t) and t.slot_widgets[0].text == "Plate: face", "no grey note about the type; the first box names the pick")
 click(t, (200, 200, 110))
 ok(len(pl_["refs"]) == 2 and checked(t) == ["Mid plane"] and abs(fc.plane_of(t.scene, pl_).o[2] - 60.0) < 1e-6, f"a second face: the type becomes Mid plane, half way (z = 60): {checked(t)}")
-ok([w.label for w in t.slot_widgets] == ["Plane or face", "Parallel plane or face"] and "Half way between Plate: face and Post: face" in texts(t), f"two boxes, and the line says what the plane is: {[w.label for w in t.slot_widgets]}")
+ok([w.label for w in t.slot_widgets] == ["Plane or face", "Parallel plane or face"] and t.plane_summary(pl_) == "Half way between Plate: face and Post: face", f"two boxes, and the plane is named (for the Boundary step's box): {[w.label for w in t.slot_widgets]}")
 click(t, (200, 200, 110))
-ok(len(pl_["refs"]) == 1 and "Dropped" in t.msg.text() and checked(t) == ["Offset distance"], "a pick clicked again is dropped (and the type follows)")
+ok(len(pl_["refs"]) == 1 and not t.msg.text() and checked(t) == ["Offset distance"], "a pick clicked again is dropped (and the type follows)")
 hover(t, (100, 100, 10))
 ok(v.hover.actor is not None and "Plate: point" in v.hint.text(), f"near a corner the hover is the corner: '{v.hint.text()}'")
 click(t, (100, 100, 10))
@@ -323,7 +325,7 @@ click(t, (700, 100, 10))
 ok(len(pl_["refs"]) == 3 and [w.label for w in t.slot_widgets][-1] == "Not used by this type", f"a third pick that the type does not use gets a box that says so: {[w.label for w in t.slot_widgets]}")
 click(t, (700, 500, 10))
 ok(len(pl_["refs"]) == 3 and [r["k"] for r in pl_["refs"]] == ["vertex"] * 3 and checked(t) == ["Through 3 points"], f"at most three picks are kept, the newest: {[r['k'] for r in pl_['refs']]} {checked(t)}")
-ok(abs(fc.plane_of(t.scene, pl_).o[2] - 10.0) < 1e-6 and "Through Plate: point, Plate: point and Plate: point" in texts(t), "three corners of the plate make the plane z = 10")
+ok(abs(fc.plane_of(t.scene, pl_).o[2] - 10.0) < 1e-6 and t.plane_summary(pl_) == "Through Plate: point, Plate: point and Plate: point", "three corners of the plate make the plane z = 10")
 # the type chosen by the person stays
 radios(t)["At angle"].setChecked(True)
 settle()
@@ -358,10 +360,10 @@ v.selector.kind = "general"
 click(t, (500, 400, 10))
 edit(t, "plane_d", "12")
 pl_ = pn["pick"]["plane"]
-ok(pl_["d"] == "12" and abs(fc.plane_of(t.scene, pl_).o[2] - 22.0) < 1e-6 and "Parallel to Plate: face, 12 mm off" in texts(t), f"a distance of 12 mm: the plane lies at z = 22 and the line says so: '{texts(t)[:90]}'")
+ok(pl_["d"] == "12" and abs(fc.plane_of(t.scene, pl_).o[2] - 22.0) < 1e-6 and t.plane_summary(pl_) == "Parallel to Plate: face, 12 mm off", f"a distance of 12 mm: the plane lies at z = 22 and is named so: '{t.plane_summary(pl_)}'")
 t.box.findChildren(QCheckBox)[0].setChecked(True)
 settle()
-ok(pl_["flip"] is True and abs(fc.plane_of(t.scene, pl_).o[2] - (-2.0)) < 1e-6 and "flipped" in texts(t), "Flip turns the distance round (z = -2)")
+ok(pl_["flip"] is True and abs(fc.plane_of(t.scene, pl_).o[2] - (-2.0)) < 1e-6 and "flipped" in t.plane_summary(pl_), "Flip turns the distance round (z = -2)")
 t.box.findChildren(QCheckBox)[0].setChecked(False)
 settle()
 edit(t, "plane_d", "abc")
@@ -388,14 +390,14 @@ ok(len(pn["pick"]["plane"]["refs"]) == 2, "(a second pick)")
 t.plane_cancel()
 settle()
 ok(pn["pick"]["plane"] == orig and t.slot is None and v.mode is None and button(t, "OK") is None, "Cancel brings the plane back as it was when the step was opened, and stops picking")
-ok("Parallel to Plate: face, 12 mm off" in texts(t), "(and the line says it)")
+ok(t.plane_summary(pn["pick"]["plane"]) == "Parallel to Plate: face, 12 mm off", "(and the plane is named as it was)")
 t.plane_box_clicked(0)
 settle()
 ok(t.slot == "plane" and button(t, "OK") is not None, "clicking a box makes the view wait for a pick again")
 click(t, (200, 200, 110))
 t.plane_ok()
 settle()
-ok(t.step == "bnd" and t.slot == "bnd" and len(pn["pick"]["plane"]["refs"]) == 2 and "Now pick the boundary" in t.msg.text(), "OK keeps the plane and goes on to the Boundary step")
+ok(t.step == "bnd" and t.slot == "bnd" and len(pn["pick"]["plane"]["refs"]) == 2 and not t.msg.text(), "OK keeps the plane and goes on to the Boundary step")
 ok(t.slot_widgets[0].text.startswith("Half way between") and t.slot_widgets[1].label == "Boundary", f"its Plane box says what the plane is: '{t.slot_widgets[0].text}'")
 go = t.set_step
 go("plane")
@@ -415,7 +417,7 @@ tb = t.scene.body(plate["id"])
 pn["pick"]["plane"] = dict(fc.face_pick(tb, face_of(tb, lambda c: c.Z)), off="12")
 t.changed(structural=True)
 settle()
-ok(pn["pick"]["plane"]["k"] == "face" and fields(t).get("plane_d") == "12" and "Parallel to Plate: face, 12 mm off" in texts(t), "an older pick (a face with an offset of 12) is shown as an Offset distance of 12 - and is not changed by being shown")
+ok(pn["pick"]["plane"]["k"] == "face" and fields(t).get("plane_d") == "12" and t.plane_summary(pn["pick"]["plane"]) == "Parallel to Plate: face, 12 mm off", "an older pick (a face with an offset of 12) is shown as an Offset distance of 12 - and is not changed by being shown")
 edit(t, "plane_d", "20")
 ok(pn["pick"]["plane"]["k"] == "ref" and pn["pick"]["plane"]["d"] == "20" and pn["pick"]["plane"]["refs"][0]["k"] == "face", "changing it makes the pick the tool's own")
 ok(not t.last_view_error, "the view drew everything: " + str(t.last_view_error))

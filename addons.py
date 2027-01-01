@@ -55,8 +55,8 @@ CATALOG = {
                              "angled cuts. Takes its sketch from the Part wired into its Workbench block. Opens .truss files and truss project folders."},
     "fence": {"project_marker": {"marker": "project.json", "format": "openpara-fence"},
               "name": "Fencing Generator",
-              "description": "Wire mesh fencing (chicken wire, welded mesh, chain link) laid over the parts of an assembly: it takes an assembly (a part, an assembly or a truss) and gives back an "
-                             "assembly with the frame and the fence together. Opens .fence project folders."},
+              "description": "Wire mesh fencing (chicken wire, welded mesh, chain link) laid over the parts of an assembly. Takes its assembly (a part, an assembly or a truss) from the block wired into "
+                             "its Workbench block and gives back an assembly with the frame and the fence together. Opens .fence project folders."},
     "chain": {"project_marker": {"marker": "project.json", "format": "openpara-chain"},
               "name": "Chain Generator",
               "description": "Chains of links that hang the way a real chain does: lay a rough path (a straight line, a 3D spline, points picked in the view), pin the ends or any link, and let the chain hang under gravity over an input assembly and a floor until it is at rest, then lock that position. "

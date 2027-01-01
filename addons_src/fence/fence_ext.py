@@ -1,5 +1,5 @@
-"""fence_ext.py - plugs the Fencing Generator add-on into the program (see core/ext.py): the part kind of a wire mesh panel ("fencemesh", built from the recipe kept in the part) and the
-command that starts a fence from the part or assembly on screen."""
+"""fence_ext.py - plugs the Fencing Generator add-on into the program (see core/ext.py): the part kind of a wire mesh panel ("fencemesh", built from the recipe kept in the part).  A fence
+takes its input from the Workbench block wired into its Source cell, so there is no Add command for it."""
 import fence_core as fc
 
 
@@ -43,45 +43,5 @@ def panel(win, form, f):
     form.addRow(note)
 
 
-def fence_from_screen(shell):
-    """Add > Fencing Generator: a new fence project whose input is the part or assembly on screen (as it is now, unsaved edits included)."""
-    from PyQt6.QtWidgets import QMessageBox
-    src = shell.cur()
-    text, name, origin = None, "Input", None
-    try:
-        if hasattr(src, "asm") and hasattr(src.asm, "components"):
-            import json
-            import os
-
-            import asm_embed
-            import asm_model as am
-            a = am.Assembly.from_json(src.asm.to_json())
-            base = os.path.dirname(os.path.abspath(getattr(src, "path", None) or ".")) if getattr(src, "path", None) else os.getcwd()
-            asm_embed.embed_references(a, base)
-            text, origin = a.to_json(), "assembly"
-            name = os.path.splitext(os.path.basename(src.path))[0] if getattr(src, "path", None) else "Assembly"
-            json.loads(text)
-        elif getattr(src, "doc", None) is not None and hasattr(src.doc, "features"):
-            import os
-            text, origin = src.doc.to_json(), "part"
-            name = os.path.splitext(os.path.basename(src.path))[0] if getattr(src, "path", None) else "Part"
-    except Exception as ex:                                                  # noqa: BLE001
-        QMessageBox.information(shell, "Fencing Generator", f"The part on screen could not be read: {ex}")
-        return None
-    if text is None:
-        QMessageBox.information(shell, "Fencing Generator", "Show the part, assembly or truss the fence goes on first, then choose Add > Fencing Generator again.\n\n"
-                                "File > New Fencing Generator starts an empty fence project.")
-        return None
-    t = shell.new_addon_tab("fence")
-    if t is None:
-        return None
-    if not t.need_folder("The fence gets its own .fence folder, with a copy of its input inside."):
-        return t
-    t.set_source_text(text, name, origin)
-    return t
-
-
 def register(ext):
     ext.add_feature("fencemesh", build=build, panel=panel)
-    ext.add_command("add", "Fencing Generator - a fence for this part or assembly", fence_from_screen,
-                    tip="Makes a fence project (wire mesh panels) over the part or assembly on screen")
