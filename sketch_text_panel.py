@@ -397,7 +397,7 @@ class TextPanel:
         r0 = d["rec0"]
         info = self.m.tinfo.get(d["tid"]) or {}
         if d["mode"] == "rot":
-            c = info.get("c")
+            c = info.get("centre")
             if c is None:
                 return
             a = math.degrees(math.atan2(uv[1] - c[1], uv[0] - c[0])) - 90.0

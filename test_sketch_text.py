@@ -133,7 +133,7 @@ rec().update(x=0.0, y=0.0, ang=0.0)
 ed.tx_regen()
 ed.redraw()
 info = ed.m.tinfo[ed.tx["id"]]
-ok(info["mode"] == "straight" and abs(info["c"][0]) < 1e-6, "straight text: its centre is the middle of its frame")
+ok(info["mode"] == "straight" and abs(info["centre"][0]) < 1e-6, "straight text: its centre is the middle of its frame")
 lo, hi = bbox(ed.m)
 # a point on a letter: the first vertex of the first loop
 q = ed.m.tl[min(ed.m.tl)][0]
@@ -147,7 +147,7 @@ h0 = np.array(fr["handle"])
 c = np.array(fr["centre"])
 drag(h0[0], h0[1], c[0] + 30.0, c[1])
 ok(abs(rec()["ang"] + 90.0) < 0.6, f"dragging the round handle to the right of the centre turns the text to -90 degrees ({rec()['ang']:.1f})")
-c2 = np.array(ed.m.tinfo[ed.tx["id"]]["c"])
+c2 = np.array(ed.m.tinfo[ed.tx["id"]]["centre"])
 ok(np.hypot(*(c2 - c)) < 1e-6, "turning is about the centre of the text: the centre stays")
 u["fields"]["ang"].setText("0")
 ok(rec()["ang"] == 0.0, "the Angle box turns it back")

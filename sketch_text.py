@@ -350,7 +350,7 @@ def build(m, rec):
         for p in loops:
             q = p - c0
             out.append(np.column_stack([q[:, 0] * ca - q[:, 1] * sa, q[:, 0] * sa + q[:, 1] * ca]) + ctr)
-        info.update(mode="straight", c=(float(ctr[0]), float(ctr[1])), ang=float(rec.get("ang") or 0.0), hw=float((hi - lo)[0] / 2), hh=float((hi - lo)[1] / 2))
+        info.update(mode="straight", centre=(float(ctr[0]), float(ctr[1])), ang=float(rec.get("ang") or 0.0), hw=float((hi - lo)[0] / 2), hh=float((hi - lo)[1] / 2))
         return [_clean(p, 1e-6 * h) for p in out], msgs, info
     # ---- on a curve
     path = chain_of(m, curve)
@@ -471,7 +471,7 @@ def frame_points(m, tid, pad):
     a = math.radians(info["ang"])
     ca, sa = math.cos(a), math.sin(a)
     hw, hh = info["hw"] + pad, info["hh"] + pad
-    c = np.array(info["c"])
+    c = np.array(info["centre"])
     rot = lambda p: c + np.array([p[0] * ca - p[1] * sa, p[0] * sa + p[1] * ca])
     corners = np.array([rot(p) for p in ((-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh), (-hw, -hh))])
     return {"frame": corners, "top": rot((0.0, hh)), "centre": c, "up": np.array([-sa, ca])}
