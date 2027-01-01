@@ -65,8 +65,9 @@ ICONS = {
     # three sliders standing up: the options
     "sp_options": ('<path class="l" stroke-width="1.200" d="M6 3V21M12 3V21M18 3V21"/><rect class="a" x="3.600" y="14" width="4.800" height="3.600" rx="1"/>'
                    '<rect class="a" x="9.600" y="6.500" width="4.800" height="3.600" rx="1"/><rect class="a" x="15.600" y="11" width="4.800" height="3.600" rx="1"/>', "cfg"),
-    # a circle with a tick: the self-check
-    "sp_selfcheck": ('<circle class="p" cx="12" cy="12" r="9.500"/><path class="n" stroke-width="2.200" d="M7 12.500L10.500 16L17 8.500"/>', "dat"),
+    # a circle with a tick: the self-check (flat, a white disc and its outline without the raised edge: ICN-5)
+    "sp_selfcheck": ('<circle class="p" style="stroke:none" cx="12" cy="12" r="9.500"/><circle class="l" stroke-width="1.500" cx="12" cy="12" r="9.500"/>'
+                     '<path class="n" stroke-width="2.200" d="M7 12.500L10.500 16L17 8.500"/>', "dat"),
     # a report with a pulse line: the diagnostics
     "sp_diagnostics": ('<path class="p" d="M5 2.500H15L19.500 7V21.500H5Z"/><path class="b" d="M15 2.500V7H19.500Z"/>'
                        '<path class="n" stroke-width="1.500" d="M7 15H10L11.500 11.500L13.500 18L15 15H17.500"/>', "cfg"),
