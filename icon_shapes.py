@@ -94,8 +94,9 @@ CORE = {
     # snow: a snowflake, six arms each with a pair of branches, outlined (ICN-5)
     "l_snow": ('<path class="l" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M12.00 12.00L12.00 2.40M12.00 6.72L9.28 4.00M12.00 6.72L14.72 4.00M12.00 12.00L20.31 7.20M16.57 9.36L17.57 5.65M16.57 9.36L20.28 10.35M12.00 12.00L20.31 16.80M16.57 14.64L20.28 13.65M16.57 14.64L17.57 18.35M12.00 12.00L12.00 21.60M12.00 17.28L14.72 20.00M12.00 17.28L9.28 20.00M12.00 12.00L3.69 16.80M7.43 14.64L6.43 18.35M7.43 14.64L3.72 13.65M12.00 12.00L3.69 7.20M7.43 9.36L3.72 10.35M7.43 9.36L6.43 5.65"/><path class="n" stroke-width="0.6" stroke-linecap="round" stroke-linejoin="round" d="M12.00 12.00L12.00 2.40M12.00 6.72L9.28 4.00M12.00 6.72L14.72 4.00M12.00 12.00L20.31 7.20M16.57 9.36L17.57 5.65M16.57 9.36L20.28 10.35M12.00 12.00L20.31 16.80M16.57 14.64L20.28 13.65M16.57 14.64L17.57 18.35M12.00 12.00L12.00 21.60M12.00 17.28L14.72 20.00M12.00 17.28L9.28 20.00M12.00 12.00L3.69 16.80M7.43 14.64L6.43 18.35M7.43 14.64L3.72 13.65M12.00 12.00L3.69 7.20M7.43 9.36L3.72 10.35M7.43 9.36L6.43 5.65"/><circle class="d" cx="12" cy="12" r="1.00"/>', "ana"),
     "l_pinned": ('<path class="b" d="M12 5l6 10H6z"/><path class="l" d="M3 15h18M5 21l3-6M10 21l3-6M15 21l3-6"/><circle class="d" cx="12" cy="5.500" r="1.700"/>', "ana"),
-    "l_pinned_joint": ('<circle class="p" cx="12" cy="12" r="7"/><circle class="d" cx="12" cy="12" r="1.700"/>', "ana"),
-    "l_rigid_joint": ('<circle class="a" cx="12" cy="12" r="7"/>', "ana"),
+    # the joints (ICN-5): flat, a fill and the outline, no raised edge: a pinned joint is a white ring, a rigid joint a purple disc
+    "l_pinned_joint": ('<circle class="p" style="stroke:none" cx="12" cy="12" r="7"/><circle class="l" stroke-width="1.500" cx="12" cy="12" r="7"/>', "ana"),
+    "l_rigid_joint": ('<circle class="a" style="stroke:none" cx="12" cy="12" r="7"/><circle class="l" stroke-width="1.500" cx="12" cy="12" r="7"/>', "ana"),
 
     # ---- one for any run button
     "run": ('<path class="a" d="M7 4l13 8-13 8z"/>', "dat"),
