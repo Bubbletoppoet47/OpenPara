@@ -142,8 +142,9 @@ ok(wb_tools.truss_assembly(W, nT) is None, "a truss whose members have no profil
 # ------------------------------------------------------------------------------------------------------------------------------------ the window: the wired part is offered; members are made
 tw = W.open_cell(nT.id, "document")
 ok(tw is not None and tw.wb is not None, "the truss window of the block has the Workbench hook")
-ch = tw.sketch_choices()
-ok(ch and ch[0][0].startswith("Wired Part: Frame sketch"), f"Import source lists the wired part first ({[c[0] for c in ch][:2]})")
+# (changed with the rebuilt Truss Generator: there is no Import source list; the window has the wired Part's sketch by itself)
+ok(tw.wb.part_block() is not None and tw.wb.part_block().title == "Frame sketch" and tw.p["sketch"]["name"], f"the window has the sketch of the wired part ({tw.p['sketch']['name']})")
+ok(tw.p["name"] == nT.title, "and the truss is named after its block")
 ok(len(tw.lines()) == 3 and tw.p["sketch"]["name"], "the window shows the part's three lines")
 ok(len(tw.p["members"]) == 3 and tw.sel_member == tw.p["members"][0]["id"], "the window has the three members loaded (the first is selected)")
 tw.new_profile()                                          # press a new profile, then click each line: the members get it and are built
@@ -221,30 +222,17 @@ r = sw.edit_component()
 ok(r is not None and r is W.editor_of(nT.id) and len(sw.embed_edit) == nm, "Edit Component on the linked truss opens the Truss Generator block's own window")
 tw = r
 
-# ------------------------------------------------------------------------------------------------------------------------------------ exporting: ask for a folder, write there, add nothing to the project
-dest = os.path.join(T, "out")
-os.makedirs(dest)
-CHOSEN = {"path": dest}
-QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: CHOSEN["path"])
+# ------------------------------------------------------------------------------------------------------------------------------------ no exporting from the window
+# (changed with the rebuilt Truss Generator: the window exports nothing - no cut list, part files, STEP or STL; the truss goes out of its block into an assembly, and the project is the only file)
 n_nodes = len(P.nodes)
 ws_before = sorted(os.listdir(W.workspace))
-tw.export_dialog()
-ex = os.path.join(dest, "exports")
-names = sorted(os.listdir(ex)) if os.path.isdir(ex) else []
-ok(any(n.endswith(".gpa") for n in names) and "cut_list.csv" in names and sum(n.endswith(".gpd") for n in names) == 3, f"the export is in the folder that was chosen ({names})")
-ok(any(os.path.isdir(os.path.join(ex, n)) for n in names), "with the STEP / STL of each configuration")
-gpa = json.load(open(os.path.join(ex, next(n for n in names if n.endswith(".gpa")))))
-ok(all(c_["path"].endswith(".gpd") and not am.is_embedded(c_["path"]) for c_ in gpa["components"]) and not gpa.get("parts"), "the exported assembly names its part files, as it always did")
-ok(len(P.nodes) == n_nodes and sorted(os.listdir(W.workspace)) == ws_before, "and nothing was added to the project: no new block, nothing in its folder")
-CHOSEN["path"] = ""
-shutil.rmtree(ex)
-tw.export_dialog()
-ok(not os.path.exists(ex), "Cancel exports nothing")
-ok(len(P.nodes) == n_nodes, "(and the project is as it was)")
+ok(not hasattr(tw, "export_dialog") and not hasattr(tw, "btn_export") and not hasattr(tw.p, "cut_list") and not hasattr(tc, "export") and not hasattr(tc, "cut_list_csv"), "the truss window and the core have no export and no cut list")
+ok(len(P.nodes) == n_nodes and sorted(os.listdir(W.workspace)) == ws_before, "and the project is as it was: no new block, nothing in its folder")
 
-# a truss that is not in the Workbench exports where its own folder is, as before
+# a truss that is not in the Workbench has no sketch to make members of, and says where its sketch comes from
 tw2 = shell.new_addon_tab("truss", None)
 ok(tw2.wb is None, "(a truss window of its own has no hook)")
+ok(tw2.stack.currentWidget() is tw2.empty and "Workbench" in tw2.empty.text.text(), "and shows no working view, only where a truss gets its sketch")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the file; links lost and found
 f1 = os.path.join(T, "hall.opara")

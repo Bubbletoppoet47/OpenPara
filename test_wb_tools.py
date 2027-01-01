@@ -90,20 +90,36 @@ def circuits_read(w):
     return sorted(p.kind for p in w.scene.parts())
 
 
+def truss_sketch_text():
+    import pm_model as pm, sk_tools as sk
+    d = pm.Document()
+    s = d.add(pm.new_feature("sketch", plane={"base": "Top"})); d.rebuild(); m = d.models[s["id"]]
+    l1 = sk.add_line(m, (0, 0), (3000, 0)); l2 = sk.add_line(m, (3000, 0), (1500, 800)); l3 = sk.add_line(m, (1500, 800), (0, 0))
+    a0, a1 = m.lns[l1]; b0, b1 = m.lns[l2]; c0, c1 = m.lns[l3]
+    sk.con(m, "coincident", [("pt", a1), ("pt", b0)]); sk.con(m, "coincident", [("pt", b1), ("pt", c0)]); sk.con(m, "coincident", [("pt", c1), ("pt", a0)])
+    sk.solve_model(m); d.store_sketch(s["id"])
+    return d.to_json()
+
+
 def truss_edit(w):
-    w.name_edit.setText("Roof truss")
-    w.rename_project()
+    # a truss block has no sketch of its own: a sketch is read from the wired Part, and what is made of it is the edit (a profile on each line)
+    sys.path.insert(0, os.path.join(HERE, "addons_src", "truss"))
+    w.refresh_from_wired(truss_sketch_text())
+    w.new_profile()
+    for lid in list(w.lines()):
+        w.line_picked(lid)
 
 
 def truss_read(w):
-    return w.p["name"]
+    # the truss is named after its block (the block's title, "My truss"); its three lines are members with a profile
+    return (w.p["name"], len(w.p["members"]), all(m["profile"] for m in w.p["members"]))
 
 
 CASES = {
     "sheets": (".opsheet", sheets_edit, sheets_read, 42.0, False),
     "controls": (".opctl", controls_edit, controls_read, ("2s+3", "s^2+3s+2"), False),
     "circuits": (".opcirc", circuits_edit, circuits_read, ["BAT"], False),
-    "truss": (".truss", truss_edit, truss_read, "Roof truss", True),
+    "truss": (".truss", truss_edit, truss_read, ("My truss", 3, True), True),
 }
 
 ok(isinstance(W, wb_tab.WorkbenchTab), "the program opened a Workbench at the start")
@@ -229,7 +245,7 @@ W.sync_editors()
 open(os.path.join(tf, "stray.txt"), "w").write("left over")
 W.node_state[nt.id].pop("base")
 wt = W.open_cell(nt.id, "document")
-ok(not os.path.exists(os.path.join(tf, "stray.txt")) and truss_read(wt) == "Roof truss", "a stray file in the workspace is not part of the document that is opened again")
+ok(not os.path.exists(os.path.join(tf, "stray.txt")) and truss_read(wt) == CASES["truss"][3], "a stray file in the workspace is not part of the document that is opened again")
 ok(W.sync_editors() == [] and "stray.txt" not in nt.data["files"], "and it never gets into the project")
 
 # an empty block refuses to export

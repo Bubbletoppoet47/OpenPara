@@ -395,16 +395,17 @@ def wired_into(tab, node):
     return [k.a for k in tab.project.incoming_all(node.id, "parts")]
 
 
-def block_object(tab, n):
+def block_object(tab, n, into=None):
     """(the JSON of what a block gives an assembly as it is now, "part" | "assembly") or (None, "") for a block with no content.  A part gives its part, an assembly its assembly, a
-    Truss Generator its truss as a sub-assembly (members inside it), a Fencing Generator block its frame and fence as one assembly, a Chain Generator block its input and its locked links as one assembly."""
+    Truss Generator its truss as a sub-assembly (members inside it), a Fencing Generator block its frame and fence as one assembly, a Chain Generator block its input and its locked links as one assembly.
+    into: the block that takes it.  A truss is laid flat in the XY plane for a 2D Assembly and stands on the plane of its sketch for everything else (a 3D Assembly, the Fence and the Chain blocks, no consumer)."""
     if n.kind == "part":
         return n.data.get("doc"), "part"
     if nodes.is_assembly(n.kind):                            # the 3D Assembly, and the 3D assembly a 2D Assembly stands for
         return n.data.get("asm"), "assembly"
     if n.kind == "truss":
         import wb_tools
-        return wb_tools.truss_assembly(tab, n), "assembly"
+        return wb_tools.truss_assembly(tab, n, flat=into is not None and into.kind == "assembly2d"), "assembly"
     if n.kind == "fence":
         import wb_tools
         return wb_tools.fence_assembly(tab, n), "assembly"
@@ -421,7 +422,7 @@ def link_sources_of(tab, node):
         n = tab.project.nodes.get(nid)
         if n is None:
             continue
-        obj, _kind = block_object(tab, n)
+        obj, _kind = block_object(tab, n, into=node)
         if obj is not None:
             out[nid] = obj
     own = node.data.get("asm")
@@ -548,7 +549,7 @@ def project_sources(tab, exclude=None):
             continue
         if n.kind in ("truss", "fence", "chain") and n.id not in wired:  # a truss, a fence or a chain is built to be offered: only the ones wired into this assembly
             continue
-        obj, kind = block_object(tab, n)
+        obj, kind = block_object(tab, n, into=tab.project.nodes.get(exclude))
         if obj is None:
             continue
         out.append({"name": nodes.safe_stem(n.title), "kind": kind, "text": json.dumps(obj), "node": n.id, "linked": n.id in wired, "what": n.kind if n.kind in ("truss", "fence", "chain") else kind})

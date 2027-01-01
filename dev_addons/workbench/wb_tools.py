@@ -312,7 +312,7 @@ class DocumentAdapter(FileToolAdapter):
 
 
 class TrussHook:
-    """What the Truss Generator window of a block asks the Workbench: the sketches of the Part wired into its Sketch cell, that part's document, and where to export."""
+    """What the Truss Generator window of a block asks the Workbench: the document of the Part wired into its Sketch cell, and the block's title (the truss is named after it)."""
 
     def __init__(self, tab, node):
         self.tab, self.node = tab, node
@@ -332,32 +332,26 @@ class TrussHook:
         n = self.part_block()
         return json.dumps(n.data["doc"]) if n is not None else None
 
-    def sketch_choices(self):
-        text = self.take_text()
-        n = self.part_block()
-        if text is None or n is None:
-            return []
-        import truss_core as tc
-        sks = tc.sketch_ids(text)
-        return [(f"Wired Part: {n.title}" + (f" - {nm}" if len(sks) > 1 else ""), text, sid) for sid, nm in sks]
-
-    def export_folder(self, start=""):
-        """The folder the person picks to export into ("" when cancelled).  The files go there and nowhere in the project: a truss is exported as it always was."""
-        from PyQt6.QtWidgets import QFileDialog
-        return QFileDialog.getExistingDirectory(self.tab, "Export the truss into a folder (nothing is added to the project)", "") or ""
+    def title(self):
+        """The block's title: the truss is named after it."""
+        return self.node.title
 
 
-def truss_assembly(tab, node):
+def truss_assembly(tab, node, flat=False):
     """The truss of a Truss Generator block as ONE sub-assembly with its members inside it (every configuration of the sketch in it): the JSON-able dict an assembly takes as a linked
-    component.  Built once for the same content (kept in the block's state).  None when the truss has no sketch or no member that could be built, or the add-on is missing."""
+    component.  Built once for the same content (kept in the block's state).  flat: every line laid in the XY plane, which is what a 2D Assembly takes; otherwise the truss stands on the
+    plane of its sketch (a 3D Assembly, the Fence and Chain blocks).  None when the truss has no sketch or no member that could be built, or the add-on is missing."""
     files = node.data.get("files")
     if not files:
         return None
+    flat = bool(flat)
     sig = hashlib.md5(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
     st = tab.node_state.setdefault(node.id, {})
     c = st.get("asm_cache")
-    if c and c[0] == sig:
-        return c[1]
+    if not c or c.get("sig") != sig:
+        c = st["asm_cache"] = {"sig": sig}
+    if flat in c:
+        return c[flat]
     obj, why = None, ""
     folder = os.path.join(nodes.workspace_of(tab, node), "build.truss")
     shutil.rmtree(folder, ignore_errors=True)
@@ -367,7 +361,7 @@ def truss_assembly(tab, node):
         p = tc.load(folder)
         sk = p.get("sketch")
         if sk and sk.get("doc") and p["members"]:
-            obj, errs = tc.embedded_assembly(p, tc.source_of(p))
+            obj, errs = tc.embedded_assembly(p, tc.source_of(p, "flat" if flat else "sketch"))
             if obj is None:
                 why = "no member could be built: " + "; ".join(f"{k}: {v}" for k, v in list(errs.items())[:3])
         else:
@@ -376,14 +370,15 @@ def truss_assembly(tab, node):
         why = f"{type(ex).__name__}: {ex}"
     finally:
         shutil.rmtree(folder, ignore_errors=True)
-    st["asm_cache"] = (sig, obj)
+    c[flat] = obj
     st["asm_why"] = why
     return obj
 
 
 class TrussAdapter(FileToolAdapter):
-    """Truss Generator: ONE optional input, the Sketch cell, that takes the sketch of the Part wired into it (Refresh reads it again: the members, joints and profiles stay), and ONE
-    output, the truss as a sub-assembly that an assembly takes in its Parts cell (linked: it follows the truss).  Exporting is the window's own and asks for a folder."""
+    """Truss Generator: ONE optional input, the Sketch cell, that takes the sketch of the Part wired into it (the window takes it when the block is opened; Refresh reads it again: the
+    members, joints and profiles stay), and ONE output, the truss as a sub-assembly that an assembly takes in its Parts cell (linked: it follows the truss).  A 3D Assembly gets it standing
+    on the plane of its sketch, a 2D Assembly laid flat (see wb_parts.block_object)."""
 
     def open_cell(self, tab, node, key):
         w = super().open_cell(tab, node, key)
@@ -433,7 +428,7 @@ class TrussAdapter(FileToolAdapter):
         tab.project.touch(node.id, self.first_cell)
         tab.project.set_ready(node.id, self.first_cell, True)
         if rep.get("first"):
-            tab.note(f"{node.label} {node.title}: sketch '{rep['name']}' taken from the wired part." + (f" It has more sketches ({', '.join(rep['others'])}): open the truss and tick them in Sketches in this truss to add their lines." if rep["others"] else ""))
+            tab.note(f"{node.label} {node.title}: sketch '{rep['name']}' taken from the wired part.")
         elif rep.get("missing_lines"):
             tab.note(f"{node.label} {node.title}: members whose sketch line is gone: " + ", ".join(rep["missing_lines"]) + ".")
         return None

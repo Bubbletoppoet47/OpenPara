@@ -141,8 +141,9 @@ ok(wb_tools.truss_assembly(W, nT) is None, "a truss whose members have no profil
 # ------------------------------------------------------------------------------------------------------------------------------------ the window: the wired part is offered; members are made
 tw = W.open_cell(nT.id, "document")
 ok(tw is not None and tw.wb is not None, "the truss window of the block has the Workbench hook")
-ch = tw.sketch_choices()
-ok(ch and ch[0][0].startswith("Wired Part: Frame sketch"), f"Import source lists the wired part first ({[c[0] for c in ch][:2]})")
+# (changed with the rebuilt Truss Generator: there is no Import source list; the window has the wired Part's sketch by itself)
+ok(tw.wb.part_block() is not None and tw.wb.part_block().title == "Frame sketch" and tw.p["sketch"]["name"], f"the window has the sketch of the wired part ({tw.p['sketch']['name']})")
+ok(tw.p["name"] == nT.title, "and the truss is named after its block")
 ok(len(tw.lines()) == 3 and tw.p["sketch"]["name"], "the window shows the part's three lines")
 ok(len(tw.p["members"]) == 3 and tw.sel_member == tw.p["members"][0]["id"], "the window has the three members loaded (the first is selected)")
 tw.new_profile()                                          # press a new profile, then click each line: the members get it and are built

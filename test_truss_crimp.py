@@ -149,16 +149,17 @@ ok(abs(md.info["start"]["angle"]) > 20 and abs(md.info["end"]["angle"]) > 20, f"
 ok(md.length > mv.length * 0 and md.length > 500, f"and has a stock length ({md.length:.1f} mm)")
 
 # the cut list
-row = md.cut_row()
-ok(row["crimp"] == {k: round(auto[k], 3) for k in tc.CRIMP_FIELDS}, f"the cut list carries the crimp sizes ({row['crimp']})")
-ok(row["start_text"].endswith("crimped") and row["end_text"].endswith("crimped") and "conform" in row["start_text"], f"and says crimped ({row['start_text']!r})")
-ok("crimp" not in b.members[by[LB]["id"]].cut_row(), "a member without it has no crimp in the cut list")
+# (changed with the rebuilt Truss Generator: there is no cut list any more; the same facts are read from the member and its joint info)
+crimp = {k: round(md.g.crimp[k], 3) for k in tc.CRIMP_FIELDS}
+ok(crimp == {k: round(auto[k], 3) for k in tc.CRIMP_FIELDS}, f"the member carries the crimp sizes ({crimp})")
+ok(md.info["start"].get("crimp") and md.info["end"].get("crimp") and md.info["start"]["kind"] == "conform", f"and its ends say crimped ({md.info['start']['kind']})")
+ok(not b.members[by[LB]["id"]].g.crimp, "a member without it has no crimp")
 
 # typed sizes: numbers and formulas
 V["crimp"] = {"on": True, "len": "40", "w": "2*20", "h": "10"}
 b2 = tc.Built(p, SRC, "Default", cache=b.cache_out)
 ok(not b2.errors, f"typed sizes build ({b2.errors or 'no errors'})")
-r2 = b2.members[V["id"]].cut_row()["crimp"]
+r2 = {k: round(b2.members[V["id"]].g.crimp[k], 3) for k in tc.CRIMP_FIELDS}
 ok(r2 == {"len": 40.0, "w": 40.0, "h": 10.0}, f"the typed sizes are the ones used ({r2})")
 ok(b2.rebuilt >= 1 and b2.members[V["id"]].solid.volume != mv.solid.volume, f"a change of the sizes rebuilds the member, not the chords ({b2.rebuilt} rebuilt, {b2.reused} reused)")
 ok(b2.reused >= 2, "the members it did not touch are reused")
@@ -171,7 +172,7 @@ tc.set_end(p, V["id"], "end", "free")
 b3 = tc.Built(p, SRC, "Default")
 ok(not b3.errors, f"a free end can be crimped ({b3.errors or 'no errors'})")
 mf = b3.members[V["id"]]
-ok(mf.solid.is_valid and mf.info["end"].get("crimp") and mf.cut_row()["end_text"] == "free crimped", f"it is the oval at the point ({mf.cut_row()['end_text']!r})")
+ok(mf.solid.is_valid and mf.info["end"].get("crimp") and mf.info["end"]["kind"] == "free", f"it is the oval at the point ({mf.info['end']['kind']!r}, crimped)")
 wf, hf = across(mf, "end", 1.0)
 ok(hf <= auto["h"] / 2 + 0.4 and abs(wf - auto["w"] / 2) < 0.5, "the oval of a free end is full size")
 tc.set_end(p, V["id"], "end", "auto")

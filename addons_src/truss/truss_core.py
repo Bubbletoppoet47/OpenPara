@@ -3,7 +3,7 @@ the members meet.
 
 A project is one JSON-able dict (the folder `<name>.truss/` holds it as project.json next to the sketch part it was made from):
 
-    {"format": "openpara-truss", "version": 4, "name": "Roof truss",
+    {"format": "openpara-truss", "version": 5, "name": "Roof truss",
      "sketch": {"doc": <the part document as JSON text>, "sid": <sketch feature id>, "name": "Sketch1"},
      "profiles": [{"id": "p1", "name": "Profile 1", "kind": "rect_tube", "params": {"w": 50.8, "h": 50.8, "t": 3.0}, "color": 0}, ...],
      "members": [member, ...],  "names": {config: {member id: part name}},  "place": {config: {member id: {"dx","dy","dz","rot"}}}, "next": 1}
@@ -35,6 +35,7 @@ import profile_lib as pl
 
 SKETCH_FILE = "sketch.gpd"
 FORMAT = "openpara-truss"
+VERSION = 5
 SEP = "_"
 
 # ---------------------------------------------------------------------------------------------------- expressions
@@ -206,34 +207,22 @@ def _face_from_ops(ops):
 
 # ---------------------------------------------------------------------------------------------------- the sketch
 class SketchSource:
-    """The sketches of a project: one part document (with the configurations) and, per configuration, the lines and the variables.
-    The truss is made from one sketch (sid) or from several sketches of the same part (more): each sketch lies on its own plane, and its lines are lifted into 3D with that plane,
-    so sketches on the Front, Top and Right planes (or on reference planes) make one 3D truss.  frame "flat" (a truss made before 3D, and the default for a project that has
-    none) puts every line in the XY plane whatever plane its sketch is on; frame "sketch" uses the plane of each sketch."""
+    """The sketch of a project: one part document (with the configurations) and, per configuration, the lines and the variables.
+    The truss is made from one sketch (sid).  frame "sketch" lifts its lines into 3D with the plane the sketch lies on (a 3D truss on the sketch's plane, the default);
+    frame "flat" puts every line in the XY plane whatever plane the sketch is on (what a 2D Assembly takes)."""
 
-    def __init__(self, doc_json, sid, more=(), frame="sketch"):
+    def __init__(self, doc_json, sid, frame="sketch"):
         import pm_model as pm
+        if frame not in ("sketch", "flat"):
+            raise TrussError(f"unknown frame {frame}")
         self.pm = pm
         self.text = doc_json
         self.sid = sid
-        self.more = [x for x in dict.fromkeys(more or ()) if x != sid]
         self.frame = frame
         self.doc = pm.Document.from_json(doc_json)
         if self.doc.feature(sid) is None:
             raise TrussError("the sketch is not in the part any more")
         self._cache = {}
-
-    def set_frame(self, frame):
-        if frame != self.frame:
-            self.frame = frame
-            self._lines = {}
-
-    def sids(self):
-        return [self.sid] + self.more
-
-    def key(self, sid, lid):
-        """The id of a line in the truss: the plain line id for the first sketch (as it always was), s<sketch>_<line> for the others."""
-        return lid if sid == self.sid else f"s{sid}_{lid}"
 
     def configs(self):
         return list(self.doc.cfg["names"])
@@ -259,29 +248,25 @@ class SketchSource:
 
     def lines(self, config):
         """{line key: {"p0", "p1": (x, y) in its own sketch, "P0", "P1": (x, y, z) in the truss's space, "length": mm, "angle": degrees in its sketch, "up": the normal of its sketch plane,
-        "sid": its sketch, "lid": its id there}} - construction lines are left out."""
+        "sid": the sketch, "lid": the line's id there}} - construction lines are left out."""
         cache = self.__dict__.setdefault("_lines", {})
         if config in cache:
             return cache[config]
-        d, _m = self._built(config)
+        d, m = self._built(config)
         out = {}
-        for sid in self.sids():
-            m = d.models.get(sid)
-            if m is None:
+        plane = d.planes.get(self.sid)
+        if self.frame == "sketch" and plane is not None:
+            o, xd, yd, zd = (tuple(float(v) for v in plane.origin), tuple(float(v) for v in plane.x_dir), tuple(float(v) for v in plane.y_dir),
+                             tuple(float(v) for v in plane.z_dir))
+        else:
+            o, xd, yd, zd = (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+        lift = lambda p: tuple(o[i] + p[0] * xd[i] + p[1] * yd[i] for i in range(3))
+        for lid in m.lns:
+            if ("ln", lid) in m.constr:
                 continue
-            plane = d.planes.get(sid)
-            if self.frame == "sketch" and plane is not None:
-                o, xd, yd, zd = (tuple(float(v) for v in plane.origin), tuple(float(v) for v in plane.x_dir), tuple(float(v) for v in plane.y_dir),
-                                 tuple(float(v) for v in plane.z_dir))
-            else:
-                o, xd, yd, zd = (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
-            lift = lambda p: tuple(o[i] + p[0] * xd[i] + p[1] * yd[i] for i in range(3))
-            for lid in m.lns:
-                if ("ln", lid) in m.constr:
-                    continue
-                (x0, y0), (x1, y1) = m.line_pts(lid)
-                out[self.key(sid, lid)] = {"p0": (x0, y0), "p1": (x1, y1), "P0": lift((x0, y0)), "P1": lift((x1, y1)), "length": math.hypot(x1 - x0, y1 - y0),
-                                           "angle": math.degrees(math.atan2(y1 - y0, x1 - x0)), "up": zd, "sid": sid, "lid": lid}
+            (x0, y0), (x1, y1) = m.line_pts(lid)
+            out[lid] = {"p0": (x0, y0), "p1": (x1, y1), "P0": lift((x0, y0)), "P1": lift((x1, y1)), "length": math.hypot(x1 - x0, y1 - y0),
+                        "angle": math.degrees(math.atan2(y1 - y0, x1 - x0)), "up": zd, "sid": self.sid, "lid": lid}
         cache[config] = out
         return out
 
@@ -319,26 +304,15 @@ class SketchSource:
 
 # ---------------------------------------------------------------------------------------------------- the project
 def new_project(name="Truss"):
-    return {"format": FORMAT, "version": 5, "name": name, "sketch": None, "frame": "sketch", "profiles": [], "members": [], "names": {}, "place": {},
-            "next": 1, "next_profile": 1}
+    return {"format": FORMAT, "version": VERSION, "name": name, "sketch": None, "profiles": [], "members": [], "names": {}, "place": {}, "next": 1, "next_profile": 1}
 
 
-def project_more(p):
-    """The ids of the sketches of the truss besides the first one (sketch.sid), which lie on planes of their own."""
-    return list((p.get("sketch") or {}).get("more") or [])
-
-
-def source_of(p):
-    """The SketchSource of a project: its part, the sketches in use and how they are placed (None when it has no sketch yet)."""
+def source_of(p, frame="sketch"):
+    """The SketchSource of a project: its part and its sketch, placed on the sketch's plane (frame "sketch") or flat in the XY plane (frame "flat"); None when it has no sketch yet."""
     sk = p.get("sketch")
     if not sk or not sk.get("doc"):
         return None
-    return SketchSource(sk["doc"], sk["sid"], project_more(p), project_frame(p))
-
-
-def project_frame(p):
-    """How the sketches are placed in space: "sketch" = each on its own plane (a 3D truss), "flat" = every line in the XY plane (a truss made before 3D)."""
-    return p.get("frame") or "flat"
+    return SketchSource(sk["doc"], sk["sid"], frame)
 
 
 def to_json(p):
@@ -346,31 +320,22 @@ def to_json(p):
 
 
 def from_json(text):
+    """Read a project.  Only the current format opens (version 5 or newer): a truss from before the joints or the profiles is refused.  A version 5 file that was made with extra
+    sketches or a flat frame opens with its first sketch on the sketch's plane (the members of the extra sketches are not in it any more: they show as members whose line is gone)."""
     p = json.loads(text)
     if p.get("format") != FORMAT:
         raise TrussError("not a truss project")
-    for m in p.get("members", []):                         # a project from before the joints: the hand cuts are gone, the joints are automatic
-        m.pop("cuts", None)
-        m.pop("len", None)
-        m.setdefault("ref", "center")
-        m.setdefault("offset", "0")
+    if not isinstance(p.get("version"), int) or p["version"] < VERSION:
+        raise TrussError(f"this truss was made by an older Truss Generator (version {p.get('version')}) and does not open any more: make it again from its sketch")
+    p.pop("frame", None)
+    sk = p.get("sketch")
+    if isinstance(sk, dict):
+        sk.pop("more", None)
+    for m in p.get("members", []):
         m.setdefault("ends", {})
-    _migrate_profiles(p)
-    for m in p.get("members", []):                         # before Conform Connect existed a butt on a round tube was cut to its curve: it is a conform now
-        for e, j in m["ends"].items():
-            if j.get("kind") == "butt":
-                o = next((x for x in p["members"] if x["id"] == j.get("to")), None)
-                if o is not None and member_profile(p, o) is not None and member_curved(o, p):
-                    j["kind"] = "conform"
     _mend_also(p)
     _mend_miters(p)
-    if p.get("frame") not in ("flat", "sketch"):
-        p["frame"] = "flat"                                # a truss made before 3D lies flat in the XY plane, whatever plane its sketch was on; it stays that way
-    for m in p.get("members", []):                         # a crimped end (an option that was removed) is automatic again
-        for e, j in list(m["ends"].items()):
-            if j.get("kind") == "crimp":
-                m["ends"][e] = {"kind": "auto"}
-    p["version"] = 5
+    p["version"] = VERSION
     return p
 
 
@@ -403,30 +368,6 @@ def _mend_also(p):
                 a.setdefault("gap", "0")
             else:
                 j.pop("also")
-
-
-def _migrate_profiles(p):
-    """Before version 4 a truss had one default profile and a member could have a profile of its own.  Now the profiles are named, the project holds them, and every member points at
-    one (or at none).  The old default becomes Profile 1 when a member used it; members with the same own profile share one."""
-    if "profiles" in p:
-        p.pop("profile", None)
-        return
-    p["profiles"] = []
-    p["next_profile"] = 1
-    members = p.get("members", [])
-    default = p.pop("profile", None) or default_profile()
-    found = {}
-
-    def find(prof):
-        full = {"kind": prof["kind"], "params": {**PROFILES.get(prof["kind"], ("", {}, None))[1], **prof.get("params", {})}}
-        key = json.dumps(full, sort_keys=True, default=str)
-        if key not in found:
-            found[key] = add_profile(p, full["kind"], full["params"])["id"]
-        return found[key]
-    if any(not isinstance(m.get("profile"), dict) for m in members):                  # the default is used: it is Profile 1
-        find(default)
-    for m in members:
-        m["profile"] = find(m["profile"] if isinstance(m.get("profile"), dict) else default)
 
 
 def _nid(p, prefix):
@@ -1142,37 +1083,6 @@ class Member:
             s = Pos(place.get("dx", 0.0), place.get("dy", 0.0), place.get("dz", 0.0)) * s
         return s
 
-    def cut_row(self):
-        def angles(e):
-            i = self.info[e]
-            if i.get("angles"):
-                return list(i["angles"])
-            return ([i["angle"]] if "angle" in i else []) + ([i["also"]["angle"]] if i.get("also") else [])
-
-        def bevels(e):
-            i = self.info[e]
-            if i.get("bevels"):
-                return list(i["bevels"])
-            return ([i.get("bevel", 0.0)] if "angle" in i else []) + ([i["also"].get("bevel", 0.0)] if i.get("also") else [])
-
-        def end_text(e):
-            i = self.info[e]
-            tail = " crimped" if i.get("crimp") else ""
-            if i["kind"] == "free":
-                return "free" + tail
-            txt = f"{i['kind']} " + "/".join(str(a) for a in angles(e))
-            bv = [b for b in bevels(e) if b]
-            if bv:
-                txt += " bevel " + "/".join(str(b) for b in bv)
-            return txt + tail
-        row = {"member": self.m["name"], "profile": self.g.prof["kind"], "params": {k: num(v, self.g.names) for k, v in self.g.prof["params"].items()},
-               "length": round(self.length, 3), "start": self.info["start"], "end": self.info["end"],
-               "start_angles": angles("start"), "end_angles": angles("end"), "start_bevels": bevels("start"), "end_bevels": bevels("end"),
-               "start_text": end_text("start"), "end_text": end_text("end")}
-        if self.g.crimp:
-            row["crimp"] = {k: round(self.g.crimp[k], 3) for k in CRIMP_FIELDS}
-        return row
-
 
 def miter_fit(a, b):
     """How much of the mitred face of member a is matched by the mitred face of member b, in percent (None when it cannot be told).  Two members that were cut on the same bisecting
@@ -1218,13 +1128,12 @@ def miter_fit(a, b):
 
 # ---------------------------------------------------------------------------------------------------- a whole configuration
 class Built:
-    """Every member of one configuration: solids, placed solids, the joints as they were resolved, the cut list, and the problems met."""
+    """Every member of one configuration: solids, placed solids, the joints as they were resolved, and the problems met."""
 
     def __init__(self, project, source, config, cache=None):
         """cache: the cache_out of the previous Built of this truss; a member whose own data, resolved joints and joint partners are unchanged is reused
         instead of being cut again (the booleans are what take the time)."""
         self.project, self.source, self.config = project, source, config
-        source.set_frame(project_frame(project))
         self.members, self.errors, self.resolved, self.warnings = {}, {}, {}, {}
         self.unprofiled = [m["id"] for m in project["members"] if member_profile(project, m) is None]       # not built, and not a problem: each is built as soon as it has a profile
         self.waiting = {}                                    # {member id: {end: id of the member with no profile that this end is waiting for}}
@@ -1291,7 +1200,7 @@ class Built:
                     mb = Member(project, g, ends, geos, gr)
                     mb.build()
                     if not mb.make_storable():
-                        raise TrussError("its shape cannot be saved and read back as a valid solid, even after repair, so it is left out of the exports and the assembly. "
+                        raise TrussError("its shape cannot be saved and read back as a valid solid, even after repair, so it is left out of the assembly. "
                                          "Change its crimp or its end joints a little, or turn the crimp off")
                     self.rebuilt += 1
                 else:
@@ -1400,7 +1309,7 @@ class Built:
                             if o is not None and member_curved(o, self.project):
                                 msgs.append(f"Butt Connect on {o['name']} touches along a line only, because its side is curved. Use Conform Connect.")
             msgs += self.fit_messages(mid)
-            if project_frame(self.project) == "sketch":
+            if self.source.frame == "sketch":
                 msgs += self.near_misses(mid, r)
             if msgs:
                 self.warnings[mid] = "\n".join(dict.fromkeys(msgs))
@@ -1492,16 +1401,6 @@ class Built:
     def placed(self, mid):
         return self.members[mid].placed(self.project["place"].get(self.config, {}).get(mid))
 
-    def cut_list(self):
-        rows = []
-        for m in self.project["members"]:
-            mb = self.members.get(m["id"])
-            if mb:
-                r = mb.cut_row()
-                r["part"] = self.names.get(m["id"], m["name"])
-                rows.append(r)
-        return rows
-
     def hit(self, point, tol=3.0):
         """The member and face under a point picked in the 3D view: (member id, 'left' | 'right' | 'start' | 'end') or None."""
         r = self.hit_detail(point, tol)
@@ -1520,7 +1419,6 @@ class Built:
         if best is None:
             return None
         g = self.members[best].g
-        multi = bool(project_more(self.project))                                # sketches on several planes: a click on the top or the bottom is a face too
         rel = _sub(point, g.c0)
         s_, r_ = _dot(rel, g.u), _dot(rel, g.nl)
         round_ = is_curved(g)
@@ -1534,18 +1432,11 @@ class Built:
             pass
         nz = abs(_dot(nv, g.up))
         m_ = math.sqrt(max(0.0, 1.0 - nz * nz)) if _norm(nv) > 0.5 else 0.0
-        if multi and not round_ and nz > 0.9:
-            return {"mid": best, "face": "top" if _dot(nv, g.up) > 0 else "bottom", "curved": False}
         if m_ > 0.5 and not round_:                                            # a face seen from the side: its direction decides
             cand = {"left": g.nl, "right": _mul(g.nl, -1.0), "start": _mul(g.u, -1.0), "end": g.u}
             face = max(cand, key=lambda k: _dot(nv, cand[k]))
             return {"mid": best, "face": face, "curved": g.prof["kind"] == "rounded_tube" and m_ < 0.95}
         if round_:
-            if multi:
-                rad = _sub(rel, _mul(g.u, s_))
-                ru = _dot(rad, g.up)
-                if abs(ru) > abs(r_) + 1e-9:
-                    return {"mid": best, "face": "top" if ru > 0 else "bottom", "curved": True}
             return {"mid": best, "face": "left" if r_ > 0 else "right", "curved": True}
         dist = {"left": abs(r_ - g.w / 2), "right": abs(r_ + g.w / 2), "start": abs(s_), "end": abs(s_ - g.L0)}      # a top / bottom click
         return {"mid": best, "face": min(dist, key=dist.get), "curved": False}
@@ -1622,18 +1513,8 @@ class Built:
         return Compound([self.placed(mid) for mid in self.members])
 
 
-def cut_list_csv(rows, unit=None):
-    """unit: (name, mm per unit) of the length column; None = mm.  Files and projects hold mm; only this text follows File > Units."""
-    name, k = unit or ("mm", 1.0)
-    out = [f"part,member,profile,length_{name},start,end"]
-    for r in rows:
-        out.append(",".join([r["part"], r["member"], r["profile"], f"{r['length'] / k:.4f}".rstrip("0").rstrip("."), r["start_text"].replace(" ", "_"),
-                             r["end_text"].replace(" ", "_")]))
-    return "\n".join(out) + "\n"
-
-
 def _unique_files(project):
-    """One file name per member, the same in every configuration (the per-configuration names live in the cut list)."""
+    """One name per member, the same in every configuration (the parts inside the truss's assembly)."""
     used, out = set(), {}
     for m in project["members"]:
         base = _clean(m["name"]) or m["id"]
@@ -1643,47 +1524,6 @@ def _unique_files(project):
         used.add(nm.lower())
         out[m["id"]] = nm
     return out
-
-
-def export(project, source, folder, configs=None, step=True, stl=True, unit=None, openpara=True):
-    """Write the project into folder/exports/: ONE set of OpenPara files (a part per member holding every configuration, and one configurable
-    assembly), one cut list with a configuration column, and, per configuration, read-only STEP / STL snapshots in exports/<config>/."""
-    import os
-    from build123d import export_step, export_stl
-    configs = list(configs or source.configs())
-    out = os.path.join(folder, "exports")
-    os.makedirs(out, exist_ok=True)
-    written, errors, builts = [], {}, {}
-    for c in configs:
-        b = Built(project, source, c)
-        builts[c] = b
-        for mid, why in b.errors.items():
-            errors[f"{c}: {mid}"] = why
-    files = _unique_files(project)
-    for c, b in builts.items():
-        if not b.members or not (step or stl):
-            continue
-        sub = os.path.join(out, _clean(c))
-        os.makedirs(sub, exist_ok=True)
-        for mid in b.members:
-            nm = files[mid]
-            if step:
-                export_step(b.placed(mid), os.path.join(sub, nm + ".step")); written.append(f"{_clean(c)}/{nm}.step")
-            if stl:
-                export_stl(b.placed(mid), os.path.join(sub, nm + ".stl")); written.append(f"{_clean(c)}/{nm}.stl")
-        if step:
-            export_step(b.assembly(), os.path.join(sub, "assembly.step")); written.append(f"{_clean(c)}/assembly.step")
-    if openpara and any(b.members for b in builts.values()):
-        written += export_openpara(project, builts, files, out)
-    name_, k = unit or ("mm", 1.0)
-    lines = [f"config,part,member,profile,length_{name_},start,end"]
-    for c, b in builts.items():
-        rows = cut_list_csv(b.cut_list(), unit).splitlines()[1:]
-        lines += [f"{_clean(c)},{r}" for r in rows]
-    with open(os.path.join(out, "cut_list.csv"), "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    written.append("cut_list.csv")
-    return out, written, errors
 
 
 def _config_ids(builts):
@@ -1723,8 +1563,8 @@ def _member_document(m, nm, configs, builts, present):
 
 
 def _configured_assembly(project, builts, files, place_part):
-    """The truss as ONE configurable assembly.  place_part(assembly, member, file name, Document) puts the member's part somewhere and gives the path the component takes: a file
-    name next to the assembly (export_openpara) or a copy inside the assembly (embedded_assembly).  -> the Assembly."""
+    """The truss as ONE configurable assembly.  place_part(assembly, member, name, Document) puts the member's part somewhere and gives the path the component takes: a copy inside the
+    assembly (embedded_assembly).  -> the Assembly."""
     import asm_model
     configs = list(builts)
     a = asm_model.Assembly()
@@ -1760,25 +1600,6 @@ def _configured_assembly(project, builts, files, place_part):
     return a
 
 
-def export_openpara(project, builts, files, out):
-    """One part (.gpd) per member holding one solid per configuration, and one assembly (.gpa) with the same configurations: put it in a bigger
-    assembly as a sub-assembly and pick the configuration there.  The parts sit exactly where they are in the truss, so the assembly places them at the origin."""
-    import os
-    written = []
-
-    def to_file(_a, m, nm, d):
-        with open(os.path.join(out, nm + ".gpd"), "w", encoding="utf-8") as f:
-            f.write(d.to_json())
-        written.append(nm + ".gpd")
-        return nm + ".gpd"
-    a = _configured_assembly(project, builts, files, to_file)
-    asm_name = _clean(project["name"]) or "Truss"
-    with open(os.path.join(out, asm_name + ".gpa"), "w", encoding="utf-8") as f:
-        f.write(a.to_json())
-    written.append(asm_name + ".gpa")
-    return written
-
-
 def embedded_assembly(project, source, configs=None):
     """The truss as ONE configurable assembly whose parts are copies INSIDE it (no files): what a bigger assembly takes as a sub-assembly (the Workbench wires a truss into an
     assembly this way).  -> (the assembly as a JSON-able dict, {"config: member id": why} of what could not be built); (None, errors) when no member could be built."""
@@ -1806,8 +1627,6 @@ def save(project, folder):
         import fileio
         fileio.write_text(os.path.join(folder, SKETCH_FILE), sk["doc"])
         slim["sketch"] = {"sid": sk["sid"], "name": sk["name"], "file": SKETCH_FILE}
-        if sk.get("more"):
-            slim["sketch"]["more"] = list(sk["more"])
     import fileio
     fileio.write_text(os.path.join(folder, "project.json"), to_json(slim))
     return os.path.join(folder, "project.json")
@@ -1830,31 +1649,13 @@ def load(folder):
     return p
 
 
-def reload_sketch(project, folder):
-    """Read sketch.gpd again (after it was edited and saved): the members, joints and profiles stay.  Returns what changed:
+def reload_sketch_text(project, text):
+    """The sketch of the project is this part document now (the same sketch, edited): the members, joints and profiles stay.  Returns what changed:
     {"new_configs": [...], "gone_configs": [...], "missing_lines": [member names whose sketch line is no longer there], "new_members": [ids of the members made for new lines],
     "renamed_configs": [(old name, new name)] of the configurations the part renamed: they keep their id, so they are the same configuration here}."""
-    import os
-    sk = project.get("sketch")
-    path = os.path.join(folder, (sk or {}).get("file") or SKETCH_FILE)
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    return reload_sketch_text(project, text)
-
-
-def reload_sketch_text(project, text):
-    """The sketch of the project is this part document now (the same sketch, edited): the members, joints and profiles stay.  Same report as reload_sketch."""
     sk = project.get("sketch")
     old = source_of(project)
-    ids_now = {i for i, _n in sketch_ids(text)}
-    gone = [i for i in project_more(project) if i not in ids_now]                       # a sketch that is not in the part any more leaves the truss, with its members
-    if gone:
-        sk["more"] = [i for i in project_more(project) if i in ids_now]
-        if not sk["more"]:
-            sk.pop("more")
-        for m in [m for m in project["members"] if any(str(m["line"]).startswith(f"s{i}_") for i in gone)]:
-            remove_member(project, m["id"])
-    new = SketchSource(text, sk["sid"], project_more(project), project_frame(project))
+    new = SketchSource(text, sk["sid"], old.frame if old else "sketch")
     ren = cfg_ids.renames(old.doc.cfg, new.doc.cfg) if old else {}
     for key in ("names", "place"):                                                       # a configuration the part renamed is the same configuration here
         if ren and isinstance(project.get(key), dict):
@@ -1882,8 +1683,8 @@ def sketch_ids(text):
 
 
 def take_sketch(project, text):
-    """A part that is wired to the truss gives its sketch (the Workbench's Refresh of the Sketch cell).  No sketch in the truss yet: the part's first sketch becomes it.  The truss has one:
-    the same sketch (by its id) is read again from the new part, and the members stay.  -> {"first": True, "name": the sketch taken, "others": [names of the other sketches]} for a first
+    """A part that is wired to the truss gives its sketch (the Workbench's Refresh of the Sketch cell, or the truss window when the wire is made).  No sketch in the truss yet: the part's
+    first sketch becomes it.  The truss has one: the same sketch (by its id) is read again from the new part, and the members stay.  -> {"first": True, "name": the sketch taken} for a first
     sketch, else the report of reload_sketch_text.  Raises TrussError when there is nothing to take."""
     sks = sketch_ids(text)
     if not sks:
@@ -1892,47 +1693,9 @@ def take_sketch(project, text):
     if not sk or not sk.get("doc"):
         sid, name = sks[0]
         project["sketch"] = {"doc": text, "sid": sid, "name": name}
-        sync_members(project, SketchSource(text, sid, (), project_frame(project)))
-        return {"first": True, "name": name, "others": [n for _i, n in sks[1:]]}
+        sync_members(project, SketchSource(text, sid))
+        return {"first": True, "name": name}
     if not any(i == sk["sid"] for i, _n in sks):
         raise TrussError(f"the sketch '{sk.get('name')}' is not in the wired part any more (the truss keeps the copy it has)")
     sk["name"] = next(n for i, n in sks if i == sk["sid"])
     return reload_sketch_text(project, text)
-
-
-def add_sketch(project, sid):
-    """Another sketch of the same part joins the truss: its lines are lifted into 3D with its own plane and become members (no profile yet).  A truss with more than one sketch is
-    always placed by the sketch planes.  -> the ids of the members made.  Raises TrussError when the truss has no sketch or the part has no such sketch."""
-    sk = project.get("sketch")
-    if not sk or not sk.get("doc"):
-        raise TrussError("import the first sketch before adding more")
-    if sid == sk["sid"] or sid in project_more(project):
-        return []
-    if not any(i == sid for i, _n in sketch_ids(sk["doc"])):
-        raise TrussError("that sketch is not in the part")
-    sk["more"] = project_more(project) + [sid]
-    project["frame"] = "sketch"
-    return sync_members(project, source_of(project))
-
-
-def remove_sketch(project, sid):
-    """A sketch leaves the truss (the first one cannot): its members go with it, and any joint that named one of them goes back to automatic.  -> the number of members removed."""
-    sk = project.get("sketch")
-    if not sk or sid not in project_more(project):
-        raise TrussError("that sketch is not one of the extra sketches of this truss")
-    gone = [m["id"] for m in project["members"] if str(m["line"]).startswith(f"s{sid}_")]
-    for mid in gone:
-        remove_member(project, mid)
-    sk["more"] = [i for i in project_more(project) if i != sid]
-    if not sk["more"]:
-        sk.pop("more")
-    return len(gone)
-
-
-def set_frame(project, frame):
-    """"sketch": every sketch on its own plane (a 3D truss).  "flat": every line in the XY plane, as a truss made before 3D (only for a truss of one sketch)."""
-    if frame not in ("sketch", "flat"):
-        raise TrussError(f"unknown frame {frame}")
-    if frame == "flat" and project_more(project):
-        raise TrussError("a truss of several sketches is placed by their planes")
-    project["frame"] = frame

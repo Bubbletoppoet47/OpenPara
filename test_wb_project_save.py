@@ -133,21 +133,22 @@ nF0 = W.add_block("fence", 700, 360, title="Empty fence")
 W.scene.make_link(nP.id, "geometry", nT.id, "sketch")
 W.scene.make_link(nPl.id, "geometry", nF.id, "source")
 
-# ------------------------------------------------------------------------------------------------------------------------------------ Import in a Truss block
-tw0 = W.open_cell(nT0.id, "document")
-ok(tw0 is not None and tw0.wb is not None, "an empty Truss block opens")
-ok(visible(tw0, "Import") and not visible(tw0, "New project...") and not visible(tw0, "Update from original") and not visible(tw0, "Import source..."),
-   f"its first screen has ONE Import and no New project / Update from original ({texts(tw0)})")
+# ------------------------------------------------------------------------------------------------------------------------------------ the sketch of a Truss block
+# (changed with the rebuilt Truss Generator: there is no Import / New project / Update from original button; a block takes the sketch of the wired Part by itself when it is opened)
 MSGS.clear()
 ASKED.clear()
 DIALOGS.clear()
-tw0.import_linked()
-ok(not DIALOGS and not ASKED, "Import with nothing wired opens no file picker and asks nothing")
-ok("Sketch cell" in tw0.status_lbl.text() if hasattr(tw0, "status_lbl") else True, "it says which cell to wire (the Sketch cell)")
+tw0 = W.open_cell(nT0.id, "document")
+ok(tw0 is not None and tw0.wb is not None, "an empty Truss block opens")
+ok(tw0.stack.currentWidget() is tw0.empty and "Sketch cell" in tw0.empty.text.text() and not tw0.ribbon.isVisibleTo(tw0),
+   "with nothing wired its first screen says which cell to wire (the Sketch cell); there are no steps yet")
+ok(not any(t in ("Import", "New project...", "Update from original", "Import source...") for t, _v in texts(tw0)), f"and no Import / New project / Update from original button exists ({texts(tw0)})")
+ok(not DIALOGS and not ASKED, "opening it opens no file picker and asks nothing")
 W.scene.refresh()
 tw = W.open_cell(nT.id, "document")
 ok(tw is not None and len(tw.lines()) == 3, "a Truss block with a wired part reads its sketch by itself when it is opened (nothing to choose)")
-ok(visible(tw, "Import") and not visible(tw, "New project...") and not visible(tw, "Import source..."), "and the bar has Import, no New project / Import source")
+ok(tw.p["name"] == nT.title == tw.wb.title(), "and the truss is named after its block")
+ok(tw.ribbon.isVisibleTo(tw) and not any(t in ("Import", "New project...", "Import source...") for t, _v in texts(tw)), "its bar is the three steps, no Import / New project / Import source")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ Import in a Fencing Generator block
 fw0 = W.open_cell(nF0.id, "document")

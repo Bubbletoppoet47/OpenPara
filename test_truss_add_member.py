@@ -101,9 +101,8 @@ ok(da < 1e-4 and db < 1e-4, f"and touches both ({da:.6f}, {db:.6f} mm)")
 inf = mv.info["end"]
 ok(inf["kind"] == "butt" and inf["to"] == A["id"] and inf["also"]["to"] == B["id"] and inf["also"]["shape"] == "flat" and not inf["saddle"], f"the cut list knows both members ({inf})")
 ok(abs(inf["angle"] - 8.531) < 0.01 and abs(inf["also"]["angle"] - 14.036) < 0.01, f"each cut has the angle of its own chord ({inf['angle']}, {inf['also']['angle']})")
-row = mv.cut_row()
-ok(len(row["end_angles"]) == 2 and row["end_angles"] == [inf["angle"], inf["also"]["angle"]] and row["start_angles"] == [], f"the cut row has both angles ({row['end_angles']})")
-ok(row["end_text"] == f"butt {inf['angle']}/{inf['also']['angle']}", f"and the text says both ({row['end_text']})")
+# (changed with the rebuilt Truss Generator: there is no cut list any more, so the cut row and its text are not tested; both angles are in the joint info asserted above)
+ok(mv.info["start"]["kind"] != "butt" and inf["also"]["to"] == B["id"] and inf["angle"] != inf["also"]["angle"], "the end carries both members and both angles, the other end has neither")
 ok(len(bt.joint_highlights(V["id"])) == 2, "both faces are highlighted")
 ok(bt.resolved[V["id"]]["end"]["also"]["to"] == B["id"], "the resolved joint carries it")
 # the longer end: it runs out to the farther of the two faces
@@ -211,7 +210,7 @@ tc.set_end(pc, V["id"], "end", "auto")
 tc.set_end(pc, V["id"], "start", "conform", other=A["id"], also={"to": B["id"]})
 bs = tc.Built(pc, SRC, "Default")
 ok(not bs.errors and "also" in bs.members[V["id"]].info["start"], "the start end can have a second member too")
-ok(len(bs.members[V["id"]].cut_row()["start_angles"]) == 2 or bs.members[V["id"]].info["start"]["saddle"], "and says so in the cut list")
+ok(bs.members[V["id"]].info["start"]["also"]["to"] == B["id"] or bs.members[V["id"]].info["start"]["saddle"], "and says so in the joint info (the cut list is gone)")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the window
 folder = os.path.join(T, "P.truss")

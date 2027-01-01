@@ -1,8 +1,11 @@
-"""Truss Generator: named profiles, members that wait for a profile, every sketch line a member, joints picked on the sketch, no Assembly page.
+"""Truss Generator: named profiles, members that wait for a profile, every sketch line a member, joints picked on the sketch.
 
-Engine: profiles are made and deleted, a member with no profile is not built and does not join anything yet, an old (version 3) project is migrated, every line of a sketch becomes a member.
-Window (offscreen): the profile buttons are a brush, the members list has a profile drop-down in each row, the 3D view fills as members get profiles, Butt / Miter / Conform name their member
-by a click on the sketch (Esc and Cancel stop waiting), and the Export button replaces the Assembly page."""
+Engine: profiles are made and deleted, a member with no profile is not built and does not join anything yet, a truss made by an older Truss Generator is refused, every line of a sketch becomes a member.
+Window (offscreen): the profiles are a list and the pressed row is the brush, the members list has a profile drop-down in each row, the 3D view fills as members get profiles, Butt / Miter /
+Conform name their member by a click on the sketch (Esc and Cancel stop waiting), and the three steps of the ribbon say what is missing.
+
+Changed with the rebuilt Truss Generator (ICN-5): the buttons for the profiles are a list (one row each, the selected row is the pressed profile), the top bar has no New project / Import /
+Update / Export / Sketch buttons, the status line no longer counts the members with no profile (the Members step and its tooltip do), and there is no export and no migration of old projects."""
 import json
 import os
 import sys
@@ -65,7 +68,7 @@ ok(len(LINES) == 3, "the sketch has three lines")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the engine: profiles
 p = fresh()
-ok(p["profiles"] == [] and p["version"] == 5 and p["frame"] == "sketch" and "profile" not in p, "a new truss has no profile at all (there is no default)")
+ok(p["profiles"] == [] and p["version"] == 5 and "frame" not in p and "profile" not in p, "a new truss has no profile at all (there is no default)")
 a = tc.add_profile(p)
 b = tc.add_profile(p, "round_tube", name="Web")
 c = tc.add_profile(p)
@@ -108,19 +111,15 @@ except tc.TrussError as ex:
 ok(json.loads(tc.to_json(p))["profiles"][0]["name"] == "Web" and tc.from_json(tc.to_json(p))["profiles"] == p["profiles"], "the profiles are saved with the project")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the engine: an old project
+# (changed with the rebuilt Truss Generator: a project of an older version is no longer migrated, it is refused)
 old = {"format": tc.FORMAT, "version": 3, "name": "Old", "sketch": {"doc": TEXT, "sid": SID, "name": "Sketch"}, "next": 4, "names": {}, "place": {},
        "profile": {"kind": "rect_tube", "params": {"w": 40, "h": 40, "t": 2}},
-       "members": [{"id": "m1", "name": "Member 1", "line": LINES[0], "profile": None, "ref": "center", "offset": "0", "roll": 0, "ends": {}},
-                   {"id": "m2", "name": "Member 2", "line": LINES[1], "profile": {"kind": "round_tube", "params": {"d": 30, "t": 2}}, "ref": "center", "offset": "0", "roll": 0, "ends": {}},
-                   {"id": "m3", "name": "Member 3", "line": LINES[2], "profile": {"kind": "round_tube", "params": {"d": 30, "t": 2}}, "ref": "center", "offset": "0", "roll": 0, "ends": {}}]}
-mg = tc.from_json(json.dumps(old))
-ok(mg["version"] == 5 and mg["frame"] == "flat" and "profile" not in mg and len(mg["profiles"]) == 2, f"an old project: the default and the one own profile are named profiles ({[x['name'] for x in mg['profiles']]})")
-ok(mg["members"][0]["profile"] == "p1" and mg["members"][1]["profile"] == mg["members"][2]["profile"] == "p2", "members that had the same profile share one")
-ok(mg["profiles"][0]["params"]["w"] == 40 and mg["profiles"][1]["kind"] == "round_tube", "with their sizes")
-ok(len(tc.Built(mg, src, "Default").members) == 3, "and the old truss still builds all three")
-only_own = dict(old, members=old["members"][1:])
-mg2 = tc.from_json(json.dumps(only_own))
-ok(len(mg2["profiles"]) == 1 and mg2["profiles"][0]["kind"] == "round_tube", "when every member had its own, the unused default is not made a profile")
+       "members": [{"id": "m1", "name": "Member 1", "line": LINES[0], "profile": None, "ref": "center", "offset": "0", "roll": 0, "ends": {}}]}
+try:
+    tc.from_json(json.dumps(old))
+    ok(False, "an old project is refused")
+except tc.TrussError as ex:
+    ok("older Truss Generator" in str(ex) and "version 3" in str(ex), f"an old project is refused, with a plain reason ({ex})")
 
 # ------------------------------------------------------------------------------------------------------------------------------------ the engine: a sketch that gets a new line
 ok(tt.arrow_spot(tt.QPointF(0, 0), tt.QPointF(100, 0), []) == 0.5, "the arrow of a line nothing touches is in the middle")
@@ -145,13 +144,32 @@ def settle():
         app.processEvents()
 
 
-ok(not hasattr(t, "pages") and not hasattr(t, "view_a") and not hasattr(t, "cutlist") and t.stack.currentWidget() is t.body, "no Assembly page: one working view")
-ok([b.text() for b in (t.btn_new, t.btn_import, t.btn_refresh, t.btn_export, t.btn_sketch)] == ["New project...", "Import source...", "Update from original", "Export...", "Sketch ▾"], "the Export button is in the bar")
+def row_of(pid):
+    return next(r for r in range(t.prof_list.count()) if t.prof_list.item(r).data(Qt.ItemDataRole.UserRole) == pid)
+
+
+def pressed(pid):
+    """Is the profile's row the selected one in the list (the brush)?"""
+    r = t.prof_list.currentRow()
+    return r >= 0 and t.prof_list.item(r).data(Qt.ItemDataRole.UserRole) == pid and t.prof_list.item(r).isSelected()
+
+
+def click_row(pid):
+    """A real mouse click on the profile's row."""
+    it = t.prof_list.item(row_of(pid))
+    QTest.mouseClick(t.prof_list.viewport(), Qt.MouseButton.LeftButton, pos=t.prof_list.visualItemRect(it).center())
+    settle()
+
+
+ok(not hasattr(t, "view_a") and not hasattr(t, "cutlist") and t.stack.currentWidget() is t.body, "no Assembly page: one working view")
+ok(t.ribbon.isVisibleTo(t) and [t.ribbon.button(k).text() for k in ("profiles", "members", "joints")] == ["Profiles", "Members", "Joints"], "the bar is the three steps")
+ok(not any(b.text() in ("New project...", "Import source...", "Update from original", "Export...", "Sketch ▾") for b in t.findChildren(tt.QPushButton)), "and there is no New project / Import / Update / Export / Sketch button")
 ok(len(t.p["members"]) == 3 and t.sel_member == "m1", "opening a truss: all the members are loaded and the first is selected")
 ok(t.mtable.rowCount() == 3 and [t.mtable.item(i, 0).text() for i in range(3)] == ["m1", "m2", "m3"], "the members list has a row for each")
 ok(t.lbl_count.text() == "0 of 3 have a profile", f"it says how many have a profile ({t.lbl_count.text()})")
-ok(t.built.members == {} and "3 of 3 members have no profile yet" in t.msg.text(), f"the 3D view is blank until a member has a profile ({t.msg.text()})")
-ok([b.text() for b in t.strip.findChildren(tt.QPushButton)] == ["+ New profile"] and t.prof_box.isHidden(), "no profile yet: only the new-profile button, no profile editor")
+ok(t.built.members == {} and t.msg.text() == "" and t.step_marks() == {"profiles": "ask", "members": "ask", "joints": None}, f"the 3D view is blank until a member has a profile; the steps say what is missing, the status line stays empty ({t.msg.text()!r})")
+ok("3 of 3 members have no profile" in t.ribbon.button("members").toolTip(), "the Members step says how many members have none")
+ok(t.btn_newprof.text() == "+ New profile" and t.prof_list.isHidden() and t.prof_box.isHidden(), "no profile yet: no list, only the new-profile button, no profile editor")
 ok(t.no_member.isHidden() and t.mname.isEnabled() and t.mem_head.text().count("m1") == 1, "the member's settings show m1")
 ok([t.mref.itemText(i) for i in range(t.mref.count())] == ["Center", "Right", "Left"], "Line orientation: Center / Right / Left")
 ok([t.end_ed["start"].kind.itemText(i) for i in range(t.end_ed["start"].kind.count())] == ["Automatic", "No Cut", "Butt Connect", "Miter Connect", "Conform Connect"], "the joint list is Automatic, No Cut, Butt Connect, Miter Connect, Conform Connect")
@@ -161,33 +179,33 @@ ok(t.end_ed["start"].tag.text() == "set once this member has a profile", "a join
 t.new_profile()
 settle()
 ok(t.brush == "p1" and not t.prof_box.isHidden() and t.prof.name.text() == "Profile 1" and t.canvas.brush and t.esc.isEnabled(), "+ New profile makes Profile 1 and presses it: its editor shows, the sketch is in brush mode")
-ok(t.strip_buttons["p1"].isChecked() and "Profile 1" in t.prof_head.text(), "the button is pressed and the heading names it")
+ok(pressed("p1") and t.prof_list.count() == 1 and "Profile 1" in t.prof_head.text(), "its row in the list is pressed and the heading names it")
 lid1, lid2, lid3 = [m["line"] for m in t.p["members"]]
 t.line_picked(lid1)
 ok(t.p["members"][0]["profile"] == "p1" and list(t.built.members) == ["m1"] and t.lbl_count.text() == "1 of 3 have a profile", "a click on a line with the brush gives that member the profile and it is built")
-ok("2 of 3 members have no profile yet" in t.msg.text(), f"the status line counts the rest ({t.msg.text()})")
+ok("2 of 3 members have no profile" in t.ribbon.button("members").toolTip() and t.msg.text() == "", "the Members step counts the rest, the status line is empty")
 ok(t.canvas.colors.get(lid1) == tt.PROFILE_COLORS[0] and lid2 not in t.canvas.colors, "the line takes the profile's colour on the sketch; the others stay grey")
 cb = t.mtable.cellWidget(0, 1)
 ok(cb.currentText() == "Profile 1" and t.mtable.cellWidget(1, 1).currentText() == "Choose profile...", "and the row's drop-down shows it")
 t.line_picked(lid2)
 t.line_picked(lid3)
-ok(all(m["profile"] == "p1" for m in t.p["members"]) and len(t.built.members) == 3 and t.msg.text() == "" and t.lbl_count.text() == "", "all three: all built, the status is clear, the count is gone")
+ok(all(m["profile"] == "p1" for m in t.p["members"]) and len(t.built.members) == 3 and t.msg.text() == "" and t.lbl_count.text() == "" and t.step_marks()["members"] == "check", "all three: all built, the status is clear, the count is gone, the Members step is done")
 # the brush is put down by Esc or by pressing the button again
 t.escape()
-ok(t.brush is None and t.prof_box.isHidden() and not t.canvas.brush and not t.esc.isEnabled() and not t.strip_buttons["p1"].isChecked(), "Esc puts the profile down")
-t.strip_buttons["p1"].click()
-ok(t.brush == "p1" and t.strip_buttons["p1"].isChecked(), "pressing it picks it up again")
-t.strip_buttons["p1"].click()
-ok(t.brush is None, "and pressing it again puts it down")
+ok(t.brush is None and t.prof_box.isHidden() and not t.canvas.brush and not t.esc.isEnabled() and t.prof_list.currentRow() == -1, "Esc puts the profile down")
+click_row("p1")
+ok(t.brush == "p1" and pressed("p1"), "clicking its row picks it up again")
+click_row("p1")
+ok(t.brush is None and t.prof_list.currentRow() == -1, "and clicking it again puts it down")
 # no brush: a click only selects
 t.line_picked(lid2)
 ok(t.sel_member == "m2" and t.p["members"][1]["profile"] == "p1", "without a profile pressed a click only selects the member")
 
 # the profile editor: rename, change shape and size; the members that have it are built again
-t.strip_buttons["p1"].click()
+click_row("p1")
 t.prof.name.setText("Chord")
 t.prof.name.editingFinished.emit()
-ok(t.p["profiles"][0]["name"] == "Chord" and t.strip_buttons["p1"].text() == "Chord" and t.mtable.cellWidget(0, 1).currentText() == "Chord", "renaming a profile renames its button and the drop-downs")
+ok(t.p["profiles"][0]["name"] == "Chord" and t.prof_list.item(0).text().startswith("Chord") and t.mtable.cellWidget(0, 1).currentText() == "Chord", "renaming a profile renames its row and the drop-downs")
 len0 = t.built.members["m1"].length
 t.prof.pick_shape("round_tube")                                   # the Round tube card
 ok(t.p["profiles"][0]["kind"] == "round_tube" and "d" in t.prof.fields, "a new shape")
@@ -316,22 +334,8 @@ t.save()
 t2 = tt.TrussTab(None, folder)
 ok(len(t2.p["profiles"]) == 1 and sum(1 for m in t2.p["members"] if m["profile"]) == 1 and len(t2.built.members) == 1, "saved and opened again: the profiles and who has which are kept")
 
-# export
+# a truss with no sketch (and a window of its own) shows only the guidance
 t3 = tt.make_tab(None, None)
-ok(t3.stack.currentWidget() is t3.empty and t3.p["members"] == [] and t3.mtable.rowCount() == 0, "a truss with no sketch shows the guidance")
-INFO.clear()
-t.p["profiles"] = []
-for m in t.p["members"]:
-    m["profile"] = None
-t.refresh_all()
-t.export_dialog()
-ok(INFO and "profile" in INFO[-1], f"Export with no profile on any member says why ({INFO[-1] if INFO else None})")
-tc.add_profile(t.p)
-t.set_brush("p%d" % (int(t.p["next_profile"]) - 1))
-t.line_picked(lid1)
-t.line_picked(lid2)
-t.escape()
-t.export_dialog()
-ok(getattr(t, "last_export", None) and os.path.isfile(t.last_export), f"Export with two members that have a profile writes the assembly ({getattr(t, 'last_export', None)})")
+ok(t3.stack.currentWidget() is t3.empty and t3.p["members"] == [] and t3.mtable.rowCount() == 0 and not t3.ribbon.isVisibleTo(t3), "a truss with no sketch shows the guidance and no steps")
 print("OK truss profiles")
 os._exit(0)

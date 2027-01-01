@@ -31,7 +31,7 @@ ref = tc.Built(p, src, cfg)                                   # the same project
 for k in ref.members:
     a, c = ref.members[k].solid.volume, b3.members[k].solid.volume
     assert abs(a - c) < 1e-6 * max(a, 1), (k, a, c)
-assert [r["length"] for r in ref.cut_list()] == [r["length"] for r in b3.cut_list()]
+assert {k: round(m.length, 3) for k, m in ref.members.items()} == {k: round(m.length, 3) for k, m in b3.members.items()}     # (was the cut list's lengths: the cut list is gone)
 # a change of the sketch (the configuration's variables / lines) invalidates what depends on it
 tc.member(p, mid)["roll"] = 0.0
 b4 = tc.Built(p, src, cfg, cache=b3.cache_out)

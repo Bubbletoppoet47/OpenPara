@@ -1,5 +1,5 @@
 """The tabs look and behave like one program: every tab carries the icon of its kind and is named by one rule; side panels open as wide as
-their contents (nothing cut off); the Truss Generator, Visualize and the Parametric Study have the same bar on top (what it is on the left, its
+their contents (nothing cut off); the Truss Generator (its blue chip, configuration and steps), Visualize and the Parametric Study have the same kind of bar on top (what it is on the left, its
 commands on the right), say what to do while they are empty, and are reached from the Add menu of the part or simulation on screen."""
 import os, sys, tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -100,34 +100,34 @@ asm = sh.new_assembly(); assert not icon_of(asm).isNull() and sh.tab_kind(asm) =
 sh.close_tab(sh.tabs.indexOf(asm))
 
 # ---------------------------------------------------------------- 2. Truss Generator
+# (changed with the rebuilt Truss Generator, ICN-5: the bar has the blue "Truss" chip, the configuration box and the three steps, and no New project / Import / Update / Export / Sketch
+# buttons; an empty truss says where its sketch comes from; there is no Add > Truss Generator command any more, a truss is made from the Part wired into a Workbench block)
 t = sh.new_addon_tab("truss")
 assert not icon_of(t).isNull() and t.title() == "Truss"
-assert t.stack.currentWidget() is t.empty and [b.text() for b in t.empty.buttons] == ["New project...", "Import source..."], "an empty truss says how to begin"
+assert t.stack.currentWidget() is t.empty and t.empty.buttons == [] and "Workbench" in t.empty.text.text(), "an empty truss says where its sketch comes from"
+assert not t.ribbon.isVisibleTo(t), "and shows no steps while there is nothing to do"
 assert t.lbl_cfg.isHidden() and t.cfg.isHidden(), "no configuration box while there is nothing to choose"
 bar = t.layout().itemAt(0).layout()
 order = [bar.itemAt(i).widget() for i in range(bar.count()) if bar.itemAt(i).widget() is not None]
-assert order.index(t.name_edit) < order.index(t.btn_new) < order.index(t.btn_import) < order.index(t.btn_refresh) < order.index(t.btn_export) < order.index(t.btn_sketch), "name left, commands right"
+assert order.index(t.lbl_cfg) < order.index(t.cfg) and not any(hasattr(t, n) for n in ("name_edit", "btn_new", "btn_import", "btn_refresh", "btn_export", "btn_sketch")), "the bar: what it is, then the configuration; no name and no commands"
 assert "…" not in "".join(b.text() for b in t.findChildren(QPushButton)), "three dots, as everywhere else"
-assert all(b.isHidden() for b in (t.btn_new, t.btn_import, t.btn_refresh, t.btn_export, t.btn_sketch)), "the guidance has the commands: the bar does not repeat them"
 sh.close_tab(sh.tabs.indexOf(t))
-# Add > Truss Generator: straight from the part on screen
 acts = [a.text() for a in menu("Add").actions()]
-assert any(a.startswith("Truss Generator") for a in acts), acts
-QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (os.path.join(UD, "Roof.truss"), ""))
-sh.tabs.setCurrentWidget(ptab)
-next(a for a in menu("Add").actions() if a.text().startswith("Truss Generator")).trigger(); settle()
-t = sh.cur()
+assert not any(a.startswith("Truss Generator") for a in acts), acts
+
+# a Truss Generator tab that was opened with its folder (a truss that holds its sketch)
+import truss_core as tc
+TEXT_T = ptab.doc.to_json()
+fold = os.path.join(UD, "Roof.truss")
+pj = tc.new_project("Roof"); tc.take_sketch(pj, TEXT_T); tc.save(pj, fold)
+t = sh.new_addon_tab("truss", fold); settle()
 assert isinstance(t, truss_tab.TrussTab) and t.path and len(t.lines()) == 3, "the truss has the part's sketch"
-assert t.stack.currentWidget() is t.body and t.title() == "Roof" and t.lbl_sketch.text().startswith("Sketch:")
-assert not any(b.isHidden() for b in (t.btn_new, t.btn_import, t.btn_refresh, t.btn_export, t.btn_sketch)), "with a sketch the bar has the project commands"
+assert t.stack.currentWidget() is t.body and t.title() == "Roof" and t.ribbon.isVisibleTo(t), "with a sketch the window has its three steps"
 assert len(t.p["members"]) == 3 and t.no_member.isHidden() and t.mname.isEnabled(), "every line is a member already and the first is selected"
+t.ribbon.select("members"); settle()
 t.mtable.setCurrentCell(1, 0); settle()
 assert t.sel_member == t.p["members"][1]["id"] and t.no_member.isHidden() and t.mname.isEnabled()
 t.say("x" * 400); assert t.msg.text() == "x" * 400 and t.msg.width() < 3000, "a long message never widens the window"
-# with something that is not a part on screen the command says what is needed
-BOX.clear(); n = sh.tabs.count()
-next(a for a in menu("Add").actions() if a.text().startswith("Truss Generator")).trigger()
-assert sh.tabs.count() == n and BOX and "part" in BOX[-1]
 
 # ---------------------------------------------------------------- 3. Visualize
 sh.tabs.setCurrentWidget(ptab)
@@ -136,7 +136,7 @@ assert isinstance(r, render_studio.RenderStudio) and not icon_of(r).isNull(), "a
 settle()
 assert r.title() == "Visualize - roof" and r.top_bar.isVisible() and r.menuBar().isHidden(), "one bar instead of a second menu bar"
 assert sorted(r.bar_buttons) == ["file", "guide", "import", "render", "update"]
-assert r.bar_buttons["import"].text() == "Import source..." and r.bar_buttons["update"].isEnabled(), "the same two commands as the simulations and the Truss"
+assert r.bar_buttons["import"].text() == "Import source..." and r.bar_buttons["update"].isEnabled(), "the same two commands as the simulations"
 for key in ("file", "render"):                               # the drop-down buttons really have their menus (they were once deleted with the menu bar)
     assert r.bar_buttons[key].menu() is r.menus[key] and len([a for a in r.menus[key].actions() if a.text()]) >= 3, key
 assert "Render all cameras" in [a.text() for a in r.bar_buttons["render"].menu().actions()]

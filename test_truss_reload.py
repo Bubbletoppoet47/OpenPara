@@ -50,7 +50,7 @@ def settle():
 def load_project():
     p = tc.load(FOLDER)
     sk = p["sketch"]
-    return p, tc.SketchSource(sk["doc"], sk["sid"], sk.get("more") or (), p.get("frame", "sketch"))
+    return p, tc.SketchSource(sk["doc"], sk["sid"])                       # (changed with the rebuilt Truss Generator: one sketch, no frame kept in the truss)
 
 
 P, SRC = load_project()

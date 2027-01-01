@@ -51,7 +51,7 @@ def length(line):
 # =============================================================================================== the 4 Rail truss: two posts and four crimped rails
 P = tc.load(os.path.join(_HERE, "test_data", "truss_four_rail"))
 sk = P["sketch"]
-SRC = tc.SketchSource(sk["doc"], sk["sid"], sk.get("more") or (), P.get("frame", "sketch"))
+SRC = tc.SketchSource(sk["doc"], sk["sid"])                   # (changed with the rebuilt Truss Generator: one sketch, no frame kept in the truss)
 ASM, ERR = tc.embedded_assembly(P, SRC)
 ok(ASM is not None and not ERR and len(ASM["components"]) == 10, "the 4 Rail truss as an assembly has ten components")
 src = fc.source_from_text(json.dumps(ASM), "truss", "assembly")

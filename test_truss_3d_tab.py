@@ -1,5 +1,9 @@
-"""Truss Generator window, 3D: the sketches of the part in the truss, one sketch at a time in the picture, the member list's Sketch column, Place by the sketch planes,
-Miter Connect with Add member (as many as the corner has), picking a member in the list / the 3D view, the faces a member of another plane can be met on, and Square the sections to the corner.
+"""Truss Generator window: the three steps (Profiles, Members, Joints) and their marks on a truss of one sketch, Miter Connect with Add member (as many as the corner has), picking a member in
+the list / the 3D view, and Square the sections to the corner.
+
+Changed with the rebuilt Truss Generator (ICN-5): there is no Sketches panel, sketch chooser, Sketch column or Place by the sketch planes box (a truss has ONE sketch and always stands on
+its plane), so the three-sketch box, the top / bottom faces and the flat-truss look are not tested here; the corner of three is a flat Y (one plane) and the fit warning is made by turning
+one section by hand.
 
 Offscreen: nothing here needs a screen, the clicks are sent to the widgets."""
 import os
@@ -52,11 +56,9 @@ def sketch(d, plane, lines):
     return s["id"], ids
 
 
-def make(text, sid, folder, kind="rect_tube", more=()):
+def make(text, sid, folder, kind="rect_tube"):
     p = tc.new_project("T3")
     p["sketch"] = {"doc": text, "sid": sid, "name": "S"}
-    if more:
-        p["sketch"]["more"] = list(more)
     pr = tc.add_profile(p, kind) if kind == "rect_tube" else tc.add_profile(p, kind, {"d": 40.0, "t": 3.0})
     tc.sync_members(p, tc.source_of(p))
     for m in p["members"]:
@@ -77,87 +79,45 @@ W, H, D = 1000.0, 800.0, 600.0
 rect = [((0, 0), (W, 0)), ((W, 0), (W, H)), ((W, H), (0, H)), ((0, H), (0, 0))]
 d = pm.Document()
 front, fl = sketch(d, {"base": "Front"}, rect)
-rp = d.add(pm.new_feature("refplane", refs=[{"k": "base", "n": "Front"}], ptype="offset", d=str(D), ang="45", flip=False))
-d.rebuild()
-back, bl = sketch(d, {"ref": rp["id"]}, rect)
-top, tl = sketch(d, {"base": "Top"}, [((0, 0), (0, -D)), ((W, 0), (W, -D))])
-BOX = d.to_json()
+FRAME = d.to_json()
 
-# ------------------------------------------------------------------------------------------------------------------------------------ the sketches panel
-folder = os.path.join(T, "box.truss")
-make(BOX, front, folder)
+# ------------------------------------------------------------------------------------------------------------------------------------ the steps of a truss of one sketch
+folder = os.path.join(T, "frame.truss")
+make(FRAME, front, folder)
 t = open_tab(folder)
-ok(t.sk_box.isVisibleTo(t) and t.sk_list.count() == 3, "the panel lists the three sketches of the part")
-ok(t.sk_list.item(0).checkState() == Qt.CheckState.Checked and t.sk_list.item(1).checkState() == Qt.CheckState.Unchecked, "the first sketch is ticked, the others are not")
-ok(not (t.sk_list.item(0).flags() & Qt.ItemFlag.ItemIsUserCheckable) and "first sketch" in t.sk_list.item(0).text(), "the first sketch cannot be unticked")
-ok(len(t.p["members"]) == 4 and not t.sk_view.isVisibleTo(t) and t.mtable.isColumnHidden(2), "one sketch: four members, no sketch chooser, no Sketch column")
-ok(t.chk_frame.isChecked() and t.chk_frame.isEnabled(), "Place by the sketch planes is on")
+ok([k for k, _n, _t in tt.STEPS] == ["profiles", "members", "joints"] and all(t.ribbon.button(k) is not None for k in ("profiles", "members", "joints")), "the ribbon has the three steps: Profiles, Members, Joints")
+ok(not any(hasattr(t, n) for n in ("sk_box", "sk_list", "sk_view", "chk_frame", "lbl_sketch", "btn_fit", "btn_import", "btn_new", "btn_export", "name_edit", "view_sid")), "and none of the controls that were taken away")
+ok(t.pages.current_key() == "profiles" and t.ribbon.isVisibleTo(t) and t.stack.currentWidget() is t.body, "the window opens on the Profiles page, with the steps showing")
+ok(len(t.p["members"]) == 4 and len(t.p["profiles"]) == 1, "a truss of the one sketch: four members and one profile")
 bb = t.built.assembly().bounding_box()
 ok(bb.size.Y < 60 and bb.size.Z > 700, f"the Front sketch stands upright in the 3D view ({bb.size.Y:.0f} deep, {bb.size.Z:.0f} high)")
-t.chk_frame.setChecked(False)
+marks = t.step_marks()
+ok(marks == {"profiles": "check", "members": "check", "joints": "check"}, f"every step is done: {marks}")
+ok(all("done" in t.ribbon.button(k).toolTip() for k in ("profiles", "members", "joints")), "and each says so in its tooltip")
+t.ribbon.select("members")
 settle()
-bb = t.built.assembly().bounding_box()
-ok(t.p["frame"] == "flat" and bb.size.Z < 60 and bb.size.Y > 700, f"unticked, it lies in the XY plane as a truss made before 3D ({bb.size.Y:.0f} in y, {bb.size.Z:.0f} in z)")
-t.chk_frame.setChecked(True)
+ok(t.pages.current_key() == "members" and t.mtable.rowCount() == 4 and t.mtable.columnCount() == 2, "the Members step lists the four members with their profile")
+t.ribbon.select("joints")
 settle()
-ok(t.p["frame"] == "sketch" and t.built.assembly().bounding_box().size.Z > 700, "ticked again, it stands on its plane")
-
-it = t.sk_list.item(1)
-it.setCheckState(Qt.CheckState.Checked)
-settle()
-ok(tc.project_more(t.p) == [back] and len(t.p["members"]) == 8, "ticking a sketch makes members of its four lines")
-ok(t.sk_view.isVisibleTo(t) and t.sk_view.count() == 2 and not t.mtable.isColumnHidden(2), "the sketch chooser and the Sketch column appear")
-ok(t.view_sid == back and set(t.canvas.lines) == {ln for ln, v in t.lines().items() if v["sid"] == back}, "the picture shows the sketch that was added, and only it")
-ok(not t.chk_frame.isEnabled() and "+ 1 more" in t.lbl_sketch.text(), "a truss of several sketches is always on the planes")
-names = {t.mtable.item(i, 2).text() for i in range(t.mtable.rowCount())}
-ok(len(names) == 2, f"the Sketch column names the sketch of each member ({sorted(names)})")
-first = t.p["members"][0]
-t.select_member(first["id"])
-settle()
-ok(t.view_sid == front and set(t.canvas.lines) == {ln for ln, v in t.lines().items() if v["sid"] == front}, "selecting a member of the other sketch shows that sketch")
-ok(not t.canvas.armed, "no click waits")
-t.sk_view.setCurrentIndex(t.sk_view.findData(back))
-settle()
-ok(t.view_sid == back and all(v["sid"] == back for v in t.canvas.lines.values()), "the chooser changes the picture")
-ok(len(t.built.members) == 4 and len(t.built.unprofiled) == 4 and "no profile yet" in t.msg.text(), f"the new members wait for a profile ({t.msg.text()})")
-for m_ in t.p["members"]:
-    m_["profile"] = t.p["profiles"][0]["id"]
-t.refresh_all()
-settle()
-ok(len(t.built.members) == 8 and not t.built.errors, "given the profile, the 3D view has the members of both")
-t.sk_list.item(2).setCheckState(Qt.CheckState.Checked)
-settle()
-for m_ in t.p["members"]:
-    m_["profile"] = t.p["profiles"][0]["id"]
-t.refresh_all()
-settle()
-ok(len(t.p["members"]) == 10 and len(t.built.members) == 10 and not t.built.errors and not t.built.warnings, f"the Top sketch makes the box ten members, no errors, no warnings ({t.built.warnings or 'none'})")
-ASKED.clear()
-t.sk_list.item(2).setCheckState(Qt.CheckState.Unchecked)
-settle()
-ok(len(t.p["members"]) == 8 and ASKED and "2 members" in ASKED[0], f"unticking asks first, and takes the members out ({ASKED[0] if ASKED else ''})")
-t.save()
-t2 = open_tab(folder)
-ok(tc.project_more(t2.p) == [back] and t2.sk_view.count() == 2, "saved and opened again, the sketches are kept")
-t2.deleteLater()
+ok(t.pages.current_key() == "joints", "and the Joints step shows the joints of the selected member")
 t.deleteLater()
 
 # ------------------------------------------------------------------------------------------------------------------------------------ a corner of three: Miter Connect with Add member
 d4 = pm.Document()
-sx, lx = sketch(d4, {"base": "Top"}, [((0, 0), (500, 0)), ((0, 0), (0, 500))])
-sz, lz = sketch(d4, {"base": "Front"}, [((0, 0), (0, 500))])
+sx, lx = sketch(d4, {"base": "Top"}, [((0, 0), (500, 0)), ((0, 0), (-250, 433.0127)), ((0, 0), (-250, -433.0127))])
 CORNER = d4.to_json()
 folder = os.path.join(T, "corner.truss")
-make(CORNER, sx, folder, more=[sz])
+make(CORNER, sx, folder)
 t = open_tab(folder)
 src = t.src
-kx, ky, kz = lx[0], lx[1], src.key(sz, lz[0])
+kx, ky, kz = lx[0], lx[1], lx[2]
 mem = {m["line"]: m["id"] for m in t.p["members"]}
 X, Y, Z = mem[kx], mem[ky], mem[kz]
+t.ribbon.select("joints")
 t.select_member(X)
 settle()
 se = t.end_ed["start"]
-ok(se.face.findData("top") >= 0 and se.face.findData("bottom") >= 0, "in a 3D truss a joint can be met on a member's top or bottom face")
+ok(se.face.findData("top") < 0 and se.face.findData("bottom") < 0 and se.face.findData("left") >= 0, "a joint can be met on a member's left or right face (no top / bottom: one sketch, one plane)")
 se.kind.setCurrentIndex(se.kind.findData("miter"))
 settle()
 ok(t.armed == "start" and not se.btn_addm.isVisibleTo(se), "Miter Connect waits for the first member; Add member is not there yet")
@@ -205,44 +165,33 @@ ok(tc.member(t.p, X)["ends"]["start"] == {"kind": "miter", "with": Y} and not se
 t.save()
 t.deleteLater()
 
-# ------------------------------------------------------------------------------------------------------------------------------------ two members of two planes: fit warning and Square the sections
+# ------------------------------------------------------------------------------------------------------------------------------------ two members, one section turned: fit warning and Square the sections
 d6 = pm.Document()
-sa, la = sketch(d6, {"base": "Top"}, [((0, 0), (600, 0))])
-sb, lb = sketch(d6, {"base": "Right"}, [((0, 0), (600, 500))])
+sa, la = sketch(d6, {"base": "Top"}, [((0, 0), (600, 0)), ((0, 0), (300, 500))])
 folder = os.path.join(T, "skew.truss")
-p6 = make(d6.to_json(), sa, folder, more=[sb])
+p6 = make(d6.to_json(), sa, folder)
 ids6 = {m["line"]: m["id"] for m in p6["members"]}
-A6, B6 = ids6[la[0]], ids6[tc.source_of(p6).key(sb, lb[0])]
+A6, B6 = ids6[la[0]], ids6[la[1]]
 tc.set_end(p6, A6, "start", "miter", other=B6)
 tc.set_end(p6, B6, "start", "miter", other=A6)
+tc.member(p6, B6)["roll"] = 30.0
 tc.save(p6, folder)
 t = open_tab(folder)
+t.ribbon.select("joints")
 t.select_member(A6)
 settle()
 se = t.end_ed["start"]
+ok(t.step_marks()["joints"] == "ask" and "line up" in t.ribbon.button("joints").toolTip(), "the Joints step is marked and its tooltip says why")
 ok(t.built.warnings.get(A6) and "line up" in t.built.warnings[A6] and "line up" in se.result.text(), f"the joint warns that the faces do not line up ({t.built.warnings.get(A6, '')[:60]}...)")
 ok(se.btn_fix.isVisibleTo(se), "and offers Square the sections to the corner")
 se.btn_fix.click()
 settle()
 ok(not t.built.warnings and all(v > 99.5 for v in t.built.fit.values()), f"pressed: the faces fit ({[round(v) for v in t.built.fit.values()]} %), no warning")
 ok(not se.btn_fix.isVisibleTo(se) and "Turned" in t.msg.text(), f"the button goes and the message says what was turned ({t.msg.text()})")
-ok(float(t.mroll.text()) != 0.0 or tc.member(t.p, B6)["roll"] != 0.0, "the Turn field of the members changed")
-t.deleteLater()
-
-# ------------------------------------------------------------------------------------------------------------------------------------ a flat truss keeps its look
-d8 = pm.Document()
-s8, l8 = sketch(d8, {"base": "Top"}, [((0, 0), (1000, 0)), ((0, 0), (500, 300)), ((500, 300), (1000, 0))])
-folder = os.path.join(T, "flat.truss")
-p8 = make(d8.to_json(), s8, folder)
-p8["frame"] = "flat"
-tc.save(p8, folder)
-t = open_tab(folder)
-t.select_member(t.p["members"][0]["id"])
-settle()
-ok(not t.chk_frame.isChecked() and t.end_ed["end"].face.findData("top") < 0, "a flat truss: Place by the sketch planes is off and there is no Top face to choose")
-ok(not t.sk_view.isVisibleTo(t) and t.mtable.isColumnHidden(2), "and no sketch chooser")
+ok(tc.member(t.p, B6)["roll"] != 30.0 or tc.member(t.p, A6)["roll"] != 0.0, "the Turn field of the members changed")
+ok(t.step_marks()["joints"] == "check", "and the Joints step is done")
 t.deleteLater()
 
 shutil.rmtree(T, ignore_errors=True)
-print("OK truss 3D window")
+print("OK truss window")
 os._exit(0)
