@@ -16,7 +16,7 @@ import traceback
 import numpy as np
 from PyQt6.QtCore import QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QBrush, QColor, QKeySequence
-from PyQt6.QtWidgets import (QAbstractItemView, QWidgetAction, QApplication, QFrame, QTabWidget, QToolButton, QCheckBox, QComboBox, QDockWidget, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget,
+from PyQt6.QtWidgets import (QAbstractItemView, QScrollArea, QWidgetAction, QApplication, QFrame, QTabWidget, QToolButton, QCheckBox, QComboBox, QDockWidget, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget,
                              QInputDialog, QLineEdit, QMainWindow, QMenu, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QToolBar,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -249,7 +249,12 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
         self.props = QWidget()
         self.props_lay = QVBoxLayout(self.props)
         self.props_lay.setContentsMargins(0, 0, 0, 0)
-        pml.addWidget(self.props, 1)
+        self.props_scroll = QScrollArea()             # a tall panel (the Part Generator's, a long list of boxes) scrolls here; without this it set the minimum height of the whole window,
+        self.props_scroll.setWidgetResizable(True)    # the window grew past a laptop screen and its tab bar (at the bottom) was off the screen
+        self.props_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.props_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.props_scroll.setWidget(self.props)
+        pml.addWidget(self.props_scroll, 1)
         self.left.addTab(pmw, icons.icon("tab properties", 26), "")
         self.left.setTabToolTip(1, "Properties")
         gw = QWidget()
