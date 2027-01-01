@@ -256,7 +256,7 @@ asked.clear()
 ctl["metallic"].setValue(0.35)
 ok(all(close(w.proj["appearance"][n]["metallic"], 0.35) for n in names[:2]) and close(w.proj["appearance"][names[2]]["metallic"], 1.0), "one box, both rails")
 ok("scene" in asked, "the 3D view is asked to draw everything again")
-ok(rs.overridden(w.proj, names[1]) == ["metallic"] and "Set for the group: metallic" in ctl["where"].text(), ctl["where"].text())
+ok(rs.overridden(w.proj, names[1]) == ["metallic"] and "Set for the group: metallic" in ctl["reset"].toolTip(), ctl["reset"].toolTip())
 rs.set_override(w.proj, names[0], "color", [0.1, 0.5, 0.2]); w.fill_appearance()                 # what the colour button does
 ok(w.proj["appearance"][names[1]]["color"] == [0.1, 0.5, 0.2] and rs.overridden(w.proj, names[0]) == ["color", "metallic"])
 ctl = w.app_ctrl[names[0]]

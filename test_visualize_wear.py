@@ -163,7 +163,7 @@ ok(abs(rs.wear_of(w.proj, nm[2])["amount"] - 0.7) < 1e-9, "the box sets the amou
 ok(solo["wear_amount"].maximum() == 100 and solo["wear_amount"].minimum() == 0 and solo["wear_amount"].decimals() == 0, "0 to 100 per cent, whole numbers")
 solo["wear_scale"].setValue(2.0); solo["wear_seed"].setValue(9)
 ok(rs.wear_of(w.proj, nm[2])["scale"] == 2.0 and rs.wear_of(w.proj, nm[2])["seed"] == 9)
-ok("surface wear" in solo["where"].text(), solo["where"].text())
+ok("surface wear" in solo["reset"].toolTip(), solo["reset"].toolTip())
 solo["wear_kind"].setCurrentIndex(solo["wear_kind"].findData("paint"))
 shown = [wd.isVisibleTo(solo["wear_kind"].parentWidget()) for _lab, wd in solo["wear_rows"]]
 ok(shown == [True, True, True, True] and rs.wear_of(w.proj, nm[2])["amount"] == 0.7 and rs.wear_of(w.proj, nm[2])["seed"] == 9, "paint shows Edge wear; the numbers stay")

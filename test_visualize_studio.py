@@ -21,14 +21,14 @@ d.add(pm.new_feature("extrude", sketch=s["id"], depth="40")); d.rebuild()
 pa = os.path.join(tmp, "plate.gpd"); open(pa, "w").write(d.to_json())
 w = st.RenderStudio(); w.open_any(pa)
 assert w.proj and len(w.bodies) == 1 and w.pl is not None
-# ---- the ribbon: six steps, then the two ways of looking (Previs, Preview), then Render; no numbers, no arrows; each step opens only its own panel
-steps = ["scene", "appearance", "sun", "spot", "floor", "cameras", "render"]
+# ---- the ribbon: five steps (the floor is a fold of Scene), then the two ways of looking (Previs, Preview), then Render; no numbers, no arrows; each step opens only its own panel
+steps = ["scene", "appearance", "sun", "spot", "cameras", "render"]
 assert w.ribbon.keys() == steps, w.ribbon.keys()
 assert list(w.ribbon.modes) == ["previs", "preview"] and not w.ribbon.arrows and not w.ribbon.arrows_on
-assert [w.ribbon.button(k).number for k in steps] == [None] * 7, "no numbers"
-pages = [w.s_scene, w.s_app, w.s_sun, w.s_spot, w.s_floor, w.s_cam, w.s_out]
+assert [w.ribbon.button(k).number for k in steps] == [None] * 6, "no numbers"
+pages = [w.s_scene, w.s_app, w.s_sun, w.s_spot, w.s_cam, w.s_out]
 heads = [p_.head.text() for p_ in pages]
-assert heads == ["Scene", "Appearance", "Sun and sky", "Spot light", "Floor", "Cameras", "Render"], heads
+assert heads == ["Scene", "Appearance", "Environment", "Spot light", "Cameras", "Render"], heads      # (the approved wording: "Sun and sky" is Environment)
 assert w.s_prev.head.text() == "Preview"
 from PyQt6.QtWidgets import QLabel
 for p_ in pages + [w.s_prev]:                                          # the ribbon button says what the step is: no line of explanation under the heading
@@ -67,15 +67,25 @@ w.b_previs.click(); assert w.b_previs.isChecked(), "clicking the current mode ke
 w.show_step("preview"); assert w.mode == "preview" and w.steps.currentWidget() is w.s_prev
 w.set_mode("previs"); assert w.b_previs.isChecked() and not w.b_preview.isChecked()
 w.show_step("scene")
-# ---- the Cameras page: a list with small buttons beside it, two buttons for the selected camera, the rest folded away
+# ---- the Cameras page: the list (as tall as its cameras), under it the row of Look through, Set from current view and the five small buttons; the rest folded away
 w.show(); w.show_step("cameras"); app.processEvents()
 assert not w.fold_det.is_open() and not w.fold_vid.is_open(), "Camera details and Video path are folded to begin with"
 assert w.cam_o[0].isHidden() and w.an_sec.isHidden() or not w.cam_o[0].isVisible() and not w.an_sec.isVisible()
 w.fold_det.set_open(True); w.fold_vid.set_open(True); app.processEvents()
 assert w.cam_o[0].isVisibleTo(w) and w.cam_fov.isVisibleTo(w) and w.an_sec.isVisibleTo(w) and w.an_curve.isVisibleTo(w)
 w.fold_det.set_open(False); w.fold_vid.set_open(False)
-texts = [b.text() for b in (w.cam_add_btn, w.cam_del_btn, w.cam_up_btn, w.cam_dn_btn, w.cam_more_btn)]
-assert texts == ["+", "\u2715", "\u25b2", "\u25bc", "\u22ef"], texts
+# the five list buttons: kit icons, no text, one size, in the row of Look through / Set from current view (right-aligned), the list above them the whole width
+from PyQt6.QtCore import QSize
+from PyQt6.QtWidgets import QPushButton
+lbtns = (w.cam_add_btn, w.cam_del_btn, w.cam_up_btn, w.cam_dn_btn, w.cam_more_btn)
+assert [b.text() for b in lbtns] == [""] * 5 and all(not b.icon().isNull() for b in lbtns), "icons, not glyph letters"
+assert all(b.minimumSize() == b.maximumSize() == QSize(26, 26) for b in lbtns), "all five the same size"
+look = next(b for b in w.s_cam.findChildren(QPushButton) if b.text() == "Look through")
+assert all(b.parentWidget() is look.parentWidget() for b in lbtns), "they share the row of Look through / Set from current view"
+assert all(b.x() > look.x() + look.width() for b in lbtns) and len({b.y() for b in lbtns}) == 1 and lbtns[-1].geometry().right() > look.parentWidget().width() - 40, "right-aligned, side by side"
+from PyQt6.QtCore import QPoint
+top_of = lambda x_: x_.mapTo(w.s_cam, QPoint(0, 0)).y()
+assert top_of(w.cam_list) + w.cam_list.height() <= top_of(look) and w.cam_list.width() >= w.s_cam.width() - 60, "the list is above the row and as wide as the page"
 acts = [a.text() for a in w.cam_add_btn.menu().actions() if not a.isSeparator()]
 assert acts[0] == "From the current view" and acts[1:] == [n_ + " view" for n_ in st.rs.PRESET_VIEWS], acts
 assert [a.text() for a in w.cam_more_btn.menu().actions()] == ["Export cameras...", "Import cameras..."]

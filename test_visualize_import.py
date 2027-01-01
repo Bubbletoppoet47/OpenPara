@@ -192,7 +192,7 @@ k.add_result(png)
 assert k.res_box.isVisibleTo(k) and not k.res_pic.icon().isNull() and k.res_lbl.text() == "Preview (not saved)"
 final = os.path.join(tmp, "render_Iso.png"); im.save(final); k.add_result(final)
 assert "render_Iso.png" in k.res_lbl.text() and k.last_result == final
-assert "No video path yet" in k.an_info.text() and "b00020" not in k.an_info.text(), "a note, not an error"
+assert k.an_info.text() == "" and "b00020" not in k.an_info.text(), "no gray note: nothing is said about the video path until two cameras are ticked"
 # lengths are shown without tails of digits
 k.cam_o[0].setValue(176.48994321); assert k.cam_o[0].text() == "176.49", k.cam_o[0].text()
 

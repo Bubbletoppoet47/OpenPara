@@ -220,15 +220,18 @@ w.draw_scene(); items, labels = w.helper_items(); assert any("Spot light" == t f
 na = len(actors())
 w.set_mode("preview"); w.draw_scene()
 assert len(actors()) < na and w.helper_items() == ([], []) and not w.top.actors and not [k for k in w.pl.renderer.actors if k.startswith("vh")]
-assert w.tool_move.isHidden() and w.tool_lock.isHidden() and w.view_overlay.isHidden(), "the switches and the overlay are only there in Previs"
+assert w.view_overlay.isHidden(), "the overlay (the axis a drag is locked to) is only there in Previs"
 w.set_mode("previs"); w.draw_scene(); assert len(actors()) == na
-assert not w.tool_move.isHidden() and not w.view_overlay.isHidden()
+assert not w.view_overlay.isHidden()
 # the ground follows the up direction and the floor
 w.proj["up"] = "+Z"; w.proj["floor"]["on"] = False; w.draw_scene()
 lo, hi = w.model_bounds()
 assert w.scene_info["ground"] == (2, 1.0, float(lo[2]))
+assert w.proj["floor"]["auto"] is True, "a new project starts with the floor on Auto"
 w.proj["floor"]["on"] = True; w.proj["floor"]["z"] = -7.5; w.draw_scene()
-assert w.scene_info["ground"] == (2, 1.0, -7.5)
+assert w.scene_info["ground"] == (2, 1.0, float(lo[2])) and w.proj["floor"]["z"] == float(lo[2]), "Auto: the floor is at the bottom of the model, whatever height was in the project"
+w.proj["floor"]["auto"] = False; w.proj["floor"]["z"] = -7.5; w.draw_scene()
+assert w.scene_info["ground"] == (2, 1.0, -7.5), "Auto off: the height is the person's"
 w.proj["up"] = "-Y"; w.draw_scene()
 assert w.scene_info["ground"][0] == 1 and w.scene_info["ground"][1] == -1.0
 w.proj["up"] = "+Z"; w.proj["floor"]["on"] = False

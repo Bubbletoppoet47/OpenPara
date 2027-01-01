@@ -175,11 +175,12 @@ ok(w2.o_bg.itemText(2).startswith("Transparent") and w2.s_app.isEnabled())
 name = w2.bodies[0][0]
 ctl = w2.app_ctrl[name]
 ok(isinstance(ctl["metallic"], QDoubleSpinBox) and isinstance(ctl["roughness"], QDoubleSpinBox) and not any(isinstance(x, QSlider) for x in w2.s_app.findChildren(QSlider)), "typed numbers here too")
-ok(ctl["reset"].text() == "Restore original" and not ctl["reset"].isEnabled() and "All from the part" in ctl["where"].text())
+ok(ctl["reset"].text() == "Restore original" and not ctl["reset"].isEnabled() and "All from the part" in ctl["reset"].toolTip().split("\n")[0], "no gray note under the boxes: the button's tip says where the look comes from")
 ok(close(ctl["metallic"].value(), 1.0) and close(ctl["roughness"].value(), 0.30), "the material's look, the part set nothing")
 ctl["metallic"].setValue(0.4)
 ok(rs.overridden(w2.proj, name) == ["metallic"] and close(w2.proj["appearance"][name]["metallic"], 0.4) and w2.dirty)
-ok(ctl["reset"].isEnabled() and "metallic" in ctl["where"].text() and "roughness" not in ctl["where"].text())
+tip = ctl["reset"].toolTip().split("\n")[0]
+ok(ctl["reset"].isEnabled() and "metallic" in tip and "roughness" not in tip)
 # (the colour dialog is a modal window: its result goes in through set_override, as the button does)
 rs.set_override(w2.proj, name, "color", [0, 0, 1]); w2.fill_appearance()
 ok(rs.overridden(w2.proj, name) == ["color", "metallic"], "refilled from the project")
@@ -327,7 +328,7 @@ st_.show_key("one"); app.processEvents()
 ok(st_.sizeHint().height() == h1 and st_.current_key() == "one")
 
 # ================================================================ 9. the icons of the steps
-ok([k for _s, k in vis_icons.STEPS] == [f"vz_{s}" for s in ("scene", "appearance", "sun", "spot", "floor", "cameras", "previs", "preview", "render")])
+ok([k for _s, k in vis_icons.STEPS] == [f"vz_{s}" for s in ("scene", "appearance", "sun", "spot", "cameras", "previs", "preview", "render")], "the floor is a fold of Scene: no step, no icon")
 vis_icons.register()
 ok(all(icon_kit.has(k) for _s, k in vis_icons.STEPS))
 ok(all(vis_icons.icon(s) is not None and not vis_icons.icon(s).isNull() for s, _k in vis_icons.STEPS))

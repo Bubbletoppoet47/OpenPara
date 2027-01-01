@@ -163,7 +163,7 @@ assert close(cams[0]["origin"], before[0]) and close(cams[0]["target"], before[1
 
 # ---- a camera without a target lock: camera and aim move together (the same way, the same distance)
 w.set_sel(("cam", 1))
-assert w.cur_cam == 1 and w.steps.current_key() == "cameras" and not w.cam_lock.isChecked() and not w.tool_lock.isChecked()
+assert w.cur_cam == 1 and w.steps.current_key() == "cameras" and not w.cam_lock.isChecked()
 c1 = cams[1]
 O1, T1 = np.array(c1["origin"], float), np.array(c1["target"], float)
 x0, y0 = part_pos(1)
@@ -174,10 +174,10 @@ assert np.linalg.norm(dO) > 1.0 and close(dO, dT) and abs(dO[0]) < 1e-6 and abs(
 w.move_end(stt)
 assert w.sel_pos() is not None and close(w.sel_pos(), c1["origin"])
 # lock it again: the target is where the aim point is now, and the camera swings round it from now on
-w.tool_lock.setChecked(True)
-assert c1.get("lock") is True and w.cam_lock.isChecked(), "the switch in the view and the box in the panel are one setting"
+w.cam_lock.setChecked(True)
+assert c1.get("lock") is True and w.cam_lock.isChecked(), "Target lock in Camera details is the camera's one setting (there is no switch in the view any more)"
 w.cam_lock.setChecked(False)
-assert c1.get("lock") is False and not w.tool_lock.isChecked()
+assert c1.get("lock") is False
 w.cam_lock.setChecked(True)
 
 # ---- dragging the target: the camera stays, its direction follows
@@ -201,7 +201,7 @@ w.set_sel(("cam", 0))
 
 # ---- the spot light: moved by its glyph or its handles, its aim point likewise
 w.set_sel(("spot",))
-assert w.steps.current_key() == "spot" and w.sel_pos() is not None and close(w.sel_pos(), P["spot"]["pos"]) and not w.tool_lock.isEnabled()
+assert w.steps.current_key() == "spot" and w.sel_pos() is not None and close(w.sel_pos(), P["spot"]["pos"])
 S0, ST0 = list(P["spot"]["pos"]), list(P["spot"]["target"])
 x0, y0 = part_pos(0)
 stt = w.move_begin(x0, y0, None)
@@ -244,8 +244,8 @@ w.cam_list.setCurrentRow(0)
 
 # ---- no handles and no moves while looking through a camera, with Move off, or in Preview
 assert w.move_active()
-w.tool_move.setChecked(False); assert not w.move_active() and w.handles_pos() is None and "Move is off" in w.hint_text()
-w.tool_move.setChecked(True)
+w.move_box.setChecked(False); assert not w.move_active() and w.handles_pos() is None     # (the box in Camera details: no switch in the view, no hint line)
+w.move_box.setChecked(True)
 w.view_cam = 0; assert not w.move_active(); w.view_cam = -1
 w.set_mode("preview"); assert not w.move_active(); w.set_mode("previs"); assert w.move_active()
 
@@ -303,11 +303,11 @@ mx, my = scr((np.array(fseg[0]) + np.array(fseg[1])) / 2)
 mouse(QEvent.Type.MouseButtonPress, mx, my); mouse(QEvent.Type.MouseButtonRelease, mx, my)
 assert w.sel == ("cam", 1)
 # with Move off the hook does nothing
-w.set_sel(("cam", 0)); w.tool_move.setChecked(False)
+w.set_sel(("cam", 0)); w.move_box.setChecked(False)
 x0, y0 = part_pos(0) if False else (mx, my)
 mouse(QEvent.Type.MouseButtonPress, mx, my); mouse(QEvent.Type.MouseMove, mx + 60, my + 60); mouse(QEvent.Type.MouseButtonRelease, mx + 60, my + 60)
 assert w.sel == ("cam", 0) and w.mover.state is None
-w.tool_move.setChecked(True)
+w.move_box.setChecked(True)
 # the hover lights the part under the mouse
 w.set_sel(("cam", 0))
 xh, yh = part_pos(1)
@@ -326,7 +326,7 @@ assert w.save_project()
 os.remove(pa)
 w2 = st.RenderStudio(); w2.open_any(fd)
 assert [c.get("lock", True) for c in w2.proj["cameras"]][:2] == [True, False]
-w2.cam_selected(1); assert not w2.cam_lock.isChecked() and not w2.tool_lock.isChecked()
+w2.cam_selected(1); assert not w2.cam_lock.isChecked()
 w2.cam_selected(0); assert w2.cam_lock.isChecked()
 old = dict(P["cameras"][0]); old.pop("lock", None)
 w2.proj["cameras"][0] = old; w2.cam_selected(0); assert w2.cam_lock.isChecked() and w2.draw_scene() is None, "a camera saved before the lock existed is locked"

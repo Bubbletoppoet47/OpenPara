@@ -99,7 +99,7 @@ def zero():
 
 
 w.draw_scene, w.apply_lights, w.draw_helpers = ds, al, dh
-for sp in (w.o_w, w.o_h, w.o_spp, w.an_fps, w.sun_date, w.sun_time):
+for sp in (w.o_w, w.o_h, w.o_spp, w.an_fps, w.sun_date, w.sun_time, w.sun_int, w.sun_amb, w.sp_pow, w.fl_rough):
     assert sp.keyboardTracking() is False, sp
 w.mode_clicked("previs"); wait(300); zero()
 # a change of the sun: the lights are drawn again, the model is not
@@ -110,23 +110,19 @@ zero()
 for v in (10, 20, 30, 40, 50):
     w.sun_north.setValue(v)
 wait(300); assert cnt["lights"] == 1 and cnt["scene"] == 0, cnt
-# a slider held down: values go into the project at once, nothing is drawn until it is let go, then one redraw
+# Brightness is a typed number (no slider to hold): it counts when Enter is pressed or the box is left, not at every key; then one redraw of the lights
 zero()
-w.sun_int.sliderPressed.emit()
-for v in range(110, 200, 10):
-    w.sun_int.setValue(v)
-    wait(40)
-wait(300)
-assert cnt["lights"] == 0 and cnt["scene"] == 0 and not cnt["helpers"], ("a held slider draws nothing", cnt)
-assert abs(P["sun"]["intensity"] - 1.9) < 1e-9, "but the value is in the project"
-w.sun_int.sliderReleased.emit(); wait(300)
-assert cnt["lights"] == 1 and cnt["scene"] == 0, ("let go: one redraw of the lights", cnt)
-assert w.hold == 0 and w.pending is None
-# the same for the others: spot power, floor roughness (a floor change is a whole redraw)
-zero(); w.sp_pow.sliderPressed.emit(); w.sp_pow.setValue(120); w.sp_pow.setValue(130); wait(250); assert cnt["lights"] == 0
-w.sp_pow.sliderReleased.emit(); wait(250); assert cnt["lights"] == 1 and P["spot"]["power"] == 130.0
-zero(); w.fl_rough.sliderPressed.emit(); w.fl_rough.setValue(20); wait(250); assert cnt["scene"] == 0
-w.fl_rough.sliderReleased.emit(); wait(250); assert cnt["scene"] == 1 and abs(P["floor"]["roughness"] - 0.2) < 1e-9
+w.sun_int.lineEdit().setText("150"); w.sun_int.lineEdit().setText("190")
+assert abs(P["sun"]["intensity"] - 1.0) < 1e-9 and cnt["lights"] == 0, "typing: not yet"
+w.sun_int.interpretText(); wait(300)
+assert abs(P["sun"]["intensity"] - 1.9) < 1e-9, "Enter: the value is in the project (whole per cent)"
+assert cnt["lights"] == 1 and cnt["scene"] == 0, ("one redraw of the lights", cnt)
+assert w.pending is None
+# the same for the others: Even light, spot power, floor roughness (a floor change is a whole redraw)
+zero(); w.sun_amb.setValue(30); wait(250); assert cnt["lights"] == 1 and abs(P["ambient"] - 0.3) < 1e-9
+zero(); w.sp_pow.setValue(130); wait(250); assert cnt["lights"] == 1 and P["spot"]["power"] == 130.0
+zero(); w.fl_rough.setValue(0.2); wait(250); assert cnt["scene"] == 1 and abs(P["floor"]["roughness"] - 0.2) < 1e-9
+w.sun_amb.setValue(0); wait(250)
 # a floor on is a whole redraw; a camera box is only the cameras; a setting only the renderer uses is no redraw at all
 zero(); w.fl_on.setChecked(True); wait(300); assert cnt["scene"] == 1, cnt
 zero(); w.cam_fov.setValue(50.0); wait(300); assert cnt["scene"] == 0 and cnt["lights"] == 0 and cnt["helpers"], cnt
@@ -152,8 +148,7 @@ after = w.pl.renderer.actors
 assert set(after) == set(before) and all(after[k] is before[k] for k in before), "the model's actors are not rebuilt by a change of the lights"
 pos1 = [tuple(l.position) for l in w.pl.renderer.lights]
 assert len(pos1) == len(pos0) and pos1 != pos0, "the sun light moved"
-zero(); w.sun_int.sliderPressed.emit(); w.sun_int.setValue(60); wait(250); assert cnt["lights"] == 0
-w.sun_int.sliderReleased.emit(); wait(300); assert cnt["lights"] == 1 and cnt["scene"] == 0
+zero(); w.sun_int.setValue(60); wait(300); assert cnt["lights"] == 1 and cnt["scene"] == 0
 w.mode_clicked("previs"); wait(300)
 
 # ======================================================= 3. a camera drag draws only the camera that moves (no flicker)

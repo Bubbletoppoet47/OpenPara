@@ -19,7 +19,7 @@ stay; the cameras, looks, floor and spot light start again, because they depend 
 </ul>
 
 <h3>2. The three stages</h3>
-<p>The ribbon across the top lists the steps in the order you do them: <b>Scene, Appearance, Sun and sky, Spot light, Floor, Cameras</b>, then
+<p>The ribbon across the top lists the steps in the order you do them: <b>Scene, Appearance, Environment, Spot light, Cameras</b>, then
 <b>Previs</b> and <b>Preview</b>, then <b>Render</b>. A click on a step shows only that step's settings on the left; the 3D view stays where it is.
 <b>Previs</b> and <b>Preview</b> are the two ways of looking: they switch the 3D view at once (the lit one, in teal, is the one you see), and Preview
 opens its own settings on the left. The three stages are the views you look at:</p>
@@ -29,27 +29,28 @@ the sun (yellow, with an arrow for the way its light travels) and the spot light
 <tr><td><b>Preview</b></td><td>A live lit view of the same scene: sky light, sun, shadows. Orbit freely or look through a camera.</td></tr>
 <tr><td><b>Render</b></td><td>The finished picture or video, ray traced. This is the slow, accurate one, written to a file.</td></tr>
 </table>
-<p>In the 3D view the left button turns, the wheel zooms and the middle button pans.</p>
+<p>In the 3D view the left button turns, the wheel zooms and the middle button pans. The view cube (top right) turns the view to a side, an edge or a corner, and the
+compass (bottom left) shows the axes.</p>
 
 <h3>3. Looks, lights and floor</h3>
 <ul>
 <li><b>Appearance:</b> one block for each body. Colour; Metallic (0 paint or plastic, 1 bare metal) and Roughness (0 mirror-like, 1 matt),
 both typed as numbers from 0 to 1. They come from the part: its <b>Display</b> tab (colour, metallic, roughness), else its material. In an
-assembly the component's own Display setting wins over its part's. What you set here wins over all of that, and says so under the boxes;
-<b>Restore original</b> (or a right-click on one box) takes it back. <b>Update from original</b> brings a changed part look in
+assembly the component's own Display setting wins over its part's. What you set here wins over all of that, and <b>Restore original</b>
+(or a right-click on one box) takes it back; the button's tip says what was set here. <b>Update from original</b> brings a changed part look in
 and keeps what you set here.</li>
 <li><b>Surface wear</b> (in each body's and each group's box): <b>Rust</b> treats the colour, metallic and roughness as bare metal that rusts;
 <b>Painted wear</b> treats them as paint that chips (edges first) and shows rusty metal. <b>Amount</b> is the share of the surface that is worn,
 counted over the whole group; <b>Pattern size</b> and <b>Seed</b> change the pattern, and <b>Edge wear</b> (paint) how much sooner edges wear.
 Crevices, edges and up-facing faces go first. A group shares its wear like its colour.</li>
-<li><b>Sun and sky:</b> date, clock time, UTC offset, latitude and longitude give the real position of the sun; the readout shows its height
-and direction. <b>Use this computer's date and time now</b> takes the date, the time and the UTC offset from the clock, and <b>Place</b> sets the
-latitude, longitude and UTC offset of a city (Mesa, Phoenix, Tucson, Los Angeles, London, Tokyo ...); typing other numbers makes it Custom. <b>North direction</b> says where north is in the model. <b>Sun shadows</b> off leaves only soft sky light. <b>Even light</b>
+<li><b>Environment:</b> date, clock time, UTC offset, latitude and longitude give the real position of the sun; the readout shows its height
+and direction. <b>Computer date and time</b> takes the date, the time and the UTC offset from the clock, and <b>Place</b> sets the
+latitude, longitude and UTC offset of a city (Mesa, Phoenix, Tucson, Los Angeles, London, Tokyo ...); typing other numbers makes it Custom. <b>North direction</b> says where north is in the model. <b>Sun shadows</b> off leaves only soft sky light. <b>Brightness</b> (%) is the strength of the sun; <b>Even light</b> (%)
 adds a plain white light from everywhere, useful at night or with the sun off.</li>
-<li><b>Spot light:</b> where it is, the point it aims at, power, cone angle and colour.</li>
-<li><b>Floor:</b> a flat plane under the model, off to begin with. <b>At the bottom of the model</b> puts it there. With the floor off
-the picture is the model alone, with nothing under it.</li>
-<li><b>Scene &gt; Up direction of the model</b> stands the model on another side. A part drawn on the Front plane may need +Y.</li>
+<li><b>Spot light:</b> where it is, the point it aims at, power (a typed number), cone angle and colour.</li>
+<li><b>Scene &gt; Floor:</b> a flat plane under the model, off to begin with. <b>Auto</b> keeps it at the bottom of the model (the height box is greyed);
+untick it to type a height. <b>Roughness</b> is a number from 0 (mirror) to 1 (matt). With the floor off the picture is the model alone, with nothing under it.</li>
+<li><b>Scene &gt; Vertical orientation</b> stands the model on another side. A part drawn on the Front plane may need +Y.</li>
 </ul>
 
 <h3>4. Cameras</h3>
@@ -58,7 +59,7 @@ the picture is the model alone, with nothing under it.</li>
 (Iso, Front, Top ...) that frames the whole model. <b>&#10005;</b> deletes the selected camera, <b>&#9650;</b> and <b>&#9660;</b> move it in the list,
 and <b>&#8943;</b> exports the cameras to a file or imports them from one.</li>
 <li>Select a camera, then <b>Look through</b> it, <b>Set from current view</b> to move it, or open <b>Camera details</b> to type its position,
-target, roll and field of view. <b>Roll</b> tilts the picture's horizon: 0 keeps the ground level, + turns the camera clockwise, - anticlockwise; it stays when the
+target, roll and field of view. There too: <b>Move in the view</b> (drag cameras and the spot light with the mouse; hold X, Y or Z to lock a drag to that axis) and <b>Target lock</b>. <b>Roll</b> tilts the picture's horizon: 0 keeps the ground level, + turns the camera clockwise, - anticlockwise; it stays when the
 camera is moved. A video path turns smoothly from one camera's roll to the next.</li>
 <li>Double-click a name to rename it. The name becomes the file name of its picture.</li>
 </ul>

@@ -593,7 +593,7 @@ def new_project(bodies, meshes, source=""):
         "ambient": 0.0,
         "spot": {"on": False, "pos": [float(cen[0] + diag), float(cen[1] - diag), float(hi[2] + diag)], "target": [float(x) for x in cen],
                  "power": 50.0, "cone": 35.0, "color": [1.0, 1.0, 1.0]},
-        "floor": {"on": False, "z": float(lo[2]), "color": [0.62, 0.62, 0.62], "roughness": 0.8},
+        "floor": {"on": False, "auto": True, "z": float(lo[2]), "color": [0.62, 0.62, 0.62], "roughness": 0.8},
         "render": {"width": 1280, "height": 720, "spp": 128, "exposure": 0.5, "max_depth": 8, "background": "transparent", "bg_color": [1.0, 1.0, 1.0],
                    "denoise": False, "fireflies": True, "video_format": "prores"},
         "output": {"folder": "", "name": "render"},

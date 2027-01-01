@@ -29,7 +29,7 @@ import time
 from datetime import datetime
 
 import numpy as np
-from PyQt6.QtCore import QDate, QEvent, QPointF, QProcess, QRectF, QSize, Qt, QTime, QTimer, QUrl
+from PyQt6.QtCore import QDate, QEvent, QProcess, QRectF, QSize, Qt, QTime, QTimer, QUrl
 from PyQt6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDateEdit, QDialog, QDockWidget, QDoubleSpinBox, QFileDialog,
                              QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
@@ -205,13 +205,6 @@ def dlen(lo, hi, val, step=10.0, w=92):
     return s
 
 
-def slider(val, lo=0, hi=100):
-    s = QSlider(Qt.Orientation.Horizontal)
-    s.setRange(lo, hi)
-    s.setValue(int(val))
-    return s
-
-
 def color_button(rgb, tip=""):
     """A small colour swatch (it has no text, so its tooltip says what it colours)."""
     b = QPushButton()
@@ -343,8 +336,8 @@ class SharpOverlay(QWidget):
 
 
 class ViewOverlay(QWidget):
-    """On top of the Previs 3D view, mouse clicks pass through: Blender's axis gizmo (which way the view looks), a line of hints at the bottom, and the name of the axis
-    a move is locked to at the top."""
+    """On top of the Previs 3D view, mouse clicks pass through: the name of the axis a move is locked to, at the top.  (Which way the view looks is the part
+    window's view cube and compass, drawn by the view itself.)"""
 
     def __init__(self, parent, win):
         super().__init__(parent)
@@ -361,54 +354,17 @@ class ViewOverlay(QWidget):
 
     def paintEvent(self, _ev):
         win = self.win
-        if win.pl is None or vg is None:
+        note = win.axis_note
+        if win.pl is None or vg is None or note is None:
             return
-        W, H = self.width(), self.height()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         f = QFont(self.font())
-        f.setPointSize(9)
+        f.setBold(True)
+        f.setPointSize(10)
         p.setFont(f)
-        p.setPen(QColor("#4b5a76"))
-        p.drawText(QRectF(14, H - 30, W - 28, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, win.hint_text())
-        note = win.axis_note
-        if note is not None:
-            col = QColor.fromRgbF(*[c * 0.72 for c in vg.AXIS_RGB[note[0]]])
-            f.setBold(True)
-            f.setPointSize(10)
-            p.setFont(f)
-            p.setPen(col)
-            p.drawText(QRectF(0, 12, W, 24), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, note[1])
-        try:
-            b = vg.Basis.of(win.pl)
-        except Exception:  # noqa: BLE001
-            return
-        cx, cy, Rr = W - 62.0, 70.0, 34.0
-        items = []
-        for i in range(3):
-            for sgn in (1, -1):
-                v = np.eye(3)[i] * sgn
-                items.append((-float(v @ b.fw), i, sgn, QPointF(cx + Rr * float(v @ b.rt), cy - Rr * float(v @ b.up))))
-        items.sort(key=lambda t: t[0])                                  # the ones behind first
-        for _d, i, sgn, pt in items:
-            col = QColor.fromRgbF(*vg.AXIS_RGB[i])
-            if sgn > 0:
-                p.setPen(QPen(col, 2.2))
-                p.drawLine(QPointF(cx, cy), pt)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(col)
-                p.drawEllipse(pt, 9.5, 9.5)
-                p.setPen(QColor("#111111"))
-                g = QFont(self.font())
-                g.setPointSize(8)
-                g.setBold(True)
-                p.setFont(g)
-                p.drawText(QRectF(pt.x() - 9, pt.y() - 9, 18, 18), Qt.AlignmentFlag.AlignCenter, vg.AXIS_NAMES[i])
-            else:
-                p.setPen(QPen(col, 1.4))
-                p.setBrush(QColor.fromRgbF(*[min(1.0, c * 0.55 + 0.35) for c in vg.AXIS_RGB[i]]))
-                p.drawEllipse(pt, 7, 7)
-
+        p.setPen(QColor.fromRgbF(*[c * 0.72 for c in vg.AXIS_RGB[note[0]]]))
+        p.drawText(QRectF(0, 12, self.width(), 24), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, note[1])
 
 class RenderStudio(QMainWindow):
     def __init__(self, path=None, shell=None, src_widget=None, gpr=None, folder=None):
@@ -450,7 +406,6 @@ class RenderStudio(QMainWindow):
         self.timer.setInterval(120)
         self.timer.timeout.connect(self.flush_redraw)
         self.pending = None                                  # what the next redraw has to do: None (a whole scene) | "helpers" | "lights" | "scene"
-        self.hold = 0                                        # above 0 while a slider is held: nothing is redrawn until it is let go
         self.queue = []                                      # what the Render button still has to do after the one that runs now
         self.cfgs = []                                       # [(id, name)] of the configurations of the model (cfg_model.py); the box in the Scene step lists them
         self.cfg_shown = None                                # the name of the configuration the bodies on screen are in
@@ -476,7 +431,6 @@ class RenderStudio(QMainWindow):
         self.helper_names = []                               # the helpers (grid, cameras, lights) are named actors, so they can be drawn again alone
         self.hot = None                                      # the part of the move handles under the mouse
         self.axis_note = None                                # (axis, text) while a move is locked to an axis
-        self.drag_text = None                                # what a drag in progress says in the hint line
         self.top = self.mover = self.ed = None
         self._view_key = None
         self.helper_timer = QTimer(self)
@@ -723,7 +677,7 @@ class RenderStudio(QMainWindow):
                 self.pl.set_background(vg.BG_BOTTOM, top=vg.BG_TOP)    # the soft light gradient (Blender's light look)
                 if navview is not None:
                     try:                                               # the part window's mouse: middle drag turns about a feature of the model, the wheel zooms to the cursor
-                        self.navview = navview.attach(self.pl, say=lambda m: self.statusBar().showMessage(str(m)[:300]))
+                        self.navview = navview.attach(self.pl, say=lambda m: self.statusBar().showMessage(str(m)[:300]), cube=True)   # the view cube, top right
                         self.nav = self.navview.hook
                     except Exception:                                  # noqa: BLE001
                         self.nav = self.navview = None
@@ -972,10 +926,30 @@ class RenderStudio(QMainWindow):
         self.cfg_combo.hide()
         self.up_combo = QComboBox()
         self.up_combo.addItems(["+Z", "-Z", "+Y", "-Y", "+X", "-X"])
-        self.up_combo.setToolTip("Which direction of the model is UP.  The floor is flat, perpendicular to it.  Change it to stand the model on "
+        self.up_combo.setToolTip("Which direction of the model is vertical (up).  The floor is flat, perpendicular to it.  Change it to stand the model on "
                                  "another side (a part drawn on the Front plane may need +Y).")
         self.up_combo.currentTextChanged.connect(self.up_changed)
-        self.s_scene.form.addRow("Up direction of the model", self.up_combo)
+        self.s_scene.form.addRow("Vertical orientation", self.up_combo)
+        # ---- floor (a fold of the Scene page)
+        self.fold_floor = ui_kit.Fold("Floor", open_=True)
+        f = self.fold_floor.form
+        self.fl_on = QCheckBox("On")
+        self.fl_on.setToolTip("A plane under the model, for shadows and reflections.")
+        self.fl_z = dlen(-1e6, 1e6, 0, 1.0, 84)
+        self.fl_z.setToolTip("Height of the floor along the model's vertical orientation (in the program's length unit, File > Units).")
+        self.fl_auto = QCheckBox("Auto")
+        self.fl_auto.setToolTip("On: the floor sits at the bottom of the model and follows it when the model or its vertical orientation changes.  Off: the height is yours.")
+        self.fl_rough = dspin(0.0, 1.0, 0.8, 0.05, 2, 72)
+        self.fl_rough.setToolTip("0 = a mirror, 1 = completely matt.")
+        self.fl_col = color_button([0.6, 0.6, 0.6], "Colour of the floor")
+        f.addRow(self.fl_on)
+        self.len_labels = []
+        lb = QLabel(unitctl.label("Height (mm)"))
+        self.len_labels.append((lb, "Height (mm)"))
+        f.addRow(lb, row(self.fl_z, self.fl_auto))
+        f.addRow("Roughness", self.fl_rough)
+        f.addRow("Colour", self.fl_col)
+        self.s_scene.form.addRow(self.fold_floor)
         self.steps.add_page("scene", self.s_scene)
         # ---- appearance
         self.s_app = StepPage("Appearance")
@@ -985,11 +959,12 @@ class RenderStudio(QMainWindow):
         self.s_app.form.addRow(self.app_host)
         self.steps.add_page("appearance", self.s_app)
         # ---- sun
-        self.s_sun = StepPage("Sun and sky")
+        self.s_sun = StepPage("Environment")
         f = self.s_sun.form
         self.sun_on = QCheckBox("Sun and sky light")
-        self.sun_shadows = QCheckBox("Sun shadows (off = soft sky light only)")
-        self.sun_now = QPushButton("Use this computer's date and time now")
+        self.sun_shadows = QCheckBox("Sun shadows")
+        self.sun_shadows.setToolTip("Off: soft sky light only, no shadows from the sun.")
+        self.sun_now = QPushButton("Computer date and time")
         self.sun_now.setToolTip("Sets the date, the time and the UTC offset from this computer's clock.")
         self.sun_now.clicked.connect(lambda _=False: self.sun_use_now())
         self.sun_date = QDateEdit()
@@ -1013,10 +988,10 @@ class RenderStudio(QMainWindow):
         self.sun_north = dspin(-360, 360, 0, 5, 1)
         self.sun_north.setToolTip("Where north is, as an angle clockwise from the model's +Y direction seen from above.  0 = the model's +Y is north, "
                                   "+X is east.")
-        self.sun_int = slider(100, 5, 400)
+        self.sun_int = dspin(5, 400, 100, 5, 0, 72)          # per cent, typed
         self.sun_turb = dspin(2, 10, 3, 0.5, 1)
         self.sun_turb.setToolTip("Haze of the air: 2 clear, 6+ hazy.")
-        self.sun_amb = slider(0, 0, 100)
+        self.sun_amb = dspin(0, 100, 0, 5, 0, 72)           # per cent, typed
         self.sun_amb.setToolTip("An extra even white light from everywhere (useful with the sun off).")
         self.sun_read = QLabel()
         f.addRow(self.sun_on)
@@ -1029,9 +1004,9 @@ class RenderStudio(QMainWindow):
         f.addRow("Latitude", self.sun_lat)
         f.addRow("Longitude", self.sun_lon)
         f.addRow("North direction (deg)", self.sun_north)
-        f.addRow("Brightness", self.sun_int)
+        f.addRow("Brightness (%)", self.sun_int)
         f.addRow("Haze", self.sun_turb)
-        f.addRow("Even light", self.sun_amb)
+        f.addRow("Even light (%)", self.sun_amb)
         f.addRow(self.sun_read)
         self.steps.add_page("sun", self.s_sun)
         # ---- spot
@@ -1040,11 +1015,10 @@ class RenderStudio(QMainWindow):
         self.sp_on = QCheckBox("Spot light")
         self.sp_pos = [dlen(-1e6, 1e6, 0) for _ in range(3)]
         self.sp_tgt = [dlen(-1e6, 1e6, 0) for _ in range(3)]
-        self.sp_pow = slider(50, 1, 300)
+        self.sp_pow = dspin(1, 300, 50, 5, 0, 72)
         self.sp_cone = dspin(5, 85, 35, 5, 0)
         self.sp_col = color_button([1, 1, 1], "Colour of the spotlight")
         f.addRow(self.sp_on)
-        self.len_labels = []
         for text, ws in (("Position x y z (mm)", self.sp_pos), ("Aims at x y z (mm)", self.sp_tgt)):
             lb = QLabel(unitctl.label(text))
             self.len_labels.append((lb, text))
@@ -1053,79 +1027,61 @@ class RenderStudio(QMainWindow):
         f.addRow("Cone angle (deg)", self.sp_cone)
         f.addRow("Colour", self.sp_col)
         self.steps.add_page("spot", self.s_spot)
-        # ---- floor
-        self.s_floor = StepPage("Floor")
-        f = self.s_floor.form
-        self.fl_on = QCheckBox("Floor")
-        self.fl_z = dlen(-1e6, 1e6, 0, 1.0, 84)
-        self.fl_z.setToolTip("Height of the floor along the model's up direction (in the program's length unit, File > Units).")
-        b1 = QPushButton("At the bottom of the model")
-        b1.clicked.connect(self.floor_bottom)
-        self.fl_col = color_button([0.6, 0.6, 0.6], "Colour of the floor")
-        self.fl_rough = slider(80)
-        f.addRow(self.fl_on)
-        lb = QLabel(unitctl.label("Height (mm)"))
-        self.len_labels.append((lb, "Height (mm)"))
-        f.addRow(lb, row(self.fl_z, b1))
-        f.addRow("Colour", self.fl_col)
-        f.addRow("Roughness", self.fl_rough)
-        self.steps.add_page("floor", self.s_floor)
         # ---- cameras
         self.s_cam = StepPage("Cameras")
         f = self.s_cam.form
         self.cam_list = QListWidget()
-        self.cam_list.setMaximumHeight(130)
         self.cam_list.currentRowChanged.connect(self.cam_selected)
         self.cam_list.itemChanged.connect(self.cam_renamed)
         self.cam_list.setToolTip("A ticked camera is a keyframe of the video path; the order of the list is the order of the path. Double-click a name to rename it.")
 
-        def small(text, tip, menu=False):
+        def small(key, tip, menu=False):
+            """One of the five list buttons: the same size and ink for all (icons of the kit, vz_cl_*)."""
             b_ = QToolButton()
-            b_.setText(text)
+            b_.setIcon(vis_icons.icon(key, 22))
+            b_.setIconSize(QSize(18, 18))
             b_.setToolTip(tip)
-            b_.setFixedSize(30, 28)
-            b_.setStyleSheet("QToolButton { border:1px solid #b9c4cc; border-radius:4px; background:white; font-size:14px; } QToolButton:hover { background:#e6efff; }"
+            b_.setFixedSize(26, 26)
+            b_.setStyleSheet("QToolButton { border:1px solid #b9c4cc; border-radius:4px; background:white; } QToolButton:hover { background:#e6efff; }"
                              "QToolButton::menu-indicator { image:none; }")
             if menu:
                 b_.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
             return b_
-        self.cam_add_btn = small("+", "Add a camera: from the view you are looking at, or a standard view", menu=True)
+        self.cam_add_btn = small("cl_add", "Add a camera: from the view you are looking at, or a standard view", menu=True)
         m_add = QMenu(self.cam_add_btn)
         m_add.addAction("From the current view").triggered.connect(lambda _=False: self.cam_add_view())
         m_add.addSeparator()
         for nm in rs.PRESET_VIEWS:
             m_add.addAction(nm + " view").triggered.connect(lambda _=False, n=nm: self.cam_add_preset(n))
         self.cam_add_btn.setMenu(m_add)
-        self.cam_del_btn = small("\u2715", "Delete the selected camera")
+        self.cam_del_btn = small("cl_del", "Delete the selected camera")
         self.cam_del_btn.clicked.connect(self.cam_delete)
-        self.cam_up_btn = small("\u25b2", "Move the selected camera up the list")
+        self.cam_up_btn = small("cl_up", "Move the selected camera up the list (the order of the list is the order of the video path)")
         self.cam_up_btn.clicked.connect(lambda: self.cam_move(-1))
-        self.cam_dn_btn = small("\u25bc", "Move the selected camera down the list")
+        self.cam_dn_btn = small("cl_dn", "Move the selected camera down the list (the order of the list is the order of the video path)")
         self.cam_dn_btn.clicked.connect(lambda: self.cam_move(1))
-        self.cam_more_btn = small("\u22ef", "Export the cameras to a file, or import them from one", menu=True)
+        self.cam_more_btn = small("cl_more", "Export the cameras to a file, or import them from one", menu=True)
         m_more = QMenu(self.cam_more_btn)
         m_more.addAction("Export cameras...").triggered.connect(lambda _=False: self.export_cameras())
         m_more.addAction("Import cameras...").triggered.connect(lambda _=False: self.import_cameras())
         self.cam_more_btn.setMenu(m_more)
-        side = QVBoxLayout()
-        side.setSpacing(4)
-        for b_ in (self.cam_add_btn, self.cam_del_btn, self.cam_up_btn, self.cam_dn_btn, self.cam_more_btn):
-            side.addWidget(b_)
-        side.addStretch(1)
-        lr = QHBoxLayout()
-        lr.setContentsMargins(0, 0, 0, 0)
-        lr.addWidget(self.cam_list, 1)
-        lr.addLayout(side)
-        lw = QWidget()
-        lw.setLayout(lr)
-        f.addRow(lw)
+        f.addRow(self.cam_list)                                  # the whole width; as tall as its cameras (fit_cam_list)
         b_look = QPushButton("Look through")
         b_look.setToolTip("Shows the 3D view from the selected camera.")
         b_look.clicked.connect(self.cam_look)
         b_upd = QPushButton("Set from current view")
         b_upd.setToolTip("Moves the selected camera to where you are looking now.")
         b_upd.clicked.connect(self.cam_update)
-        f.addRow(row(b_look, b_upd))
+        rw = QWidget()                                           # Look through, Set from current view ... and, on the right, the five list buttons
+        rl = QHBoxLayout(rw)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(4)
+        rl.addWidget(b_look)
+        rl.addWidget(b_upd)
+        rl.addStretch(1)
+        for b_ in (self.cam_add_btn, self.cam_del_btn, self.cam_up_btn, self.cam_dn_btn, self.cam_more_btn):
+            rl.addWidget(b_)
+        f.addRow(rw)
         self.cam_o = [dlen(-1e6, 1e6, 0) for _ in range(3)]
         self.cam_t = [dlen(-1e6, 1e6, 0) for _ in range(3)]
         self.cam_fov = dspin(5, 120, 35, 1, 1)
@@ -1142,7 +1098,13 @@ class RenderStudio(QMainWindow):
         self._roll_shown = 0.0                                   # the value the box was given last: a different value in it means the person typed one
         fd.addRow("Roll (deg)", self.cam_roll)
         fd.addRow("Field of view (deg)", self.cam_fov)
-        self.cam_lock = QCheckBox("Target lock (stays aimed at the target when moved)")
+        self.move_box = QCheckBox("Move in the view")
+        self.move_box.setToolTip("Drag cameras and the spot light in the view: grab the arrows, the squares or the circle of the handles, or the camera itself.  Hold X, Y or Z while "
+                                 "dragging to lock the move to that axis; Esc puts it back.  Off: the view cannot move anything.")
+        self.move_box.setChecked(True)
+        self.move_box.toggled.connect(self.move_toggled)
+        fd.addRow(self.move_box)
+        self.cam_lock = QCheckBox("Target lock")
         self.cam_lock.setToolTip("On: moving the camera in the 3D view swings it round its target, which stays where it is.  Off: the camera and its aim move together "
                                  "and it keeps looking the same way.  The target is the \"Looks at\" point above.")
         self.cam_lock.setChecked(True)
@@ -1154,9 +1116,11 @@ class RenderStudio(QMainWindow):
         self.fold_vid = ui_kit.Fold("Video path")
         f = self.fold_vid.form
         self.an_curve = QComboBox()
-        self.an_curve.addItems(["Curved (smooth through the cameras)", "Straight (point to point)"])
+        self.an_curve.addItems(["Curved", "Straight"])
+        self.an_curve.setToolTip("Curved: a smooth path through the cameras.  Straight: point to point.")
         self.an_ease = QComboBox()
-        self.an_ease.addItems(["Constant speed", "Ease in / out (gentle start and stop)"])
+        self.an_ease.addItems(["Constant speed", "Ease in / out"])
+        self.an_ease.setToolTip("Ease in / out: a gentle start and a gentle stop.")
         self.an_sec = dspin(1, 600, 10, 1, 1)
         self.an_fps = QSpinBox()
         self.an_fps.setRange(5, 120)
@@ -1167,7 +1131,6 @@ class RenderStudio(QMainWindow):
         self.an_show.setChecked(True)
         self.an_show.toggled.connect(lambda _=False: self.want_redraw("helpers"))
         self.run_btns_extra = []
-        f.addRow(note_label("Tick two or more cameras above (start, middle, end ...) and put them in order: they are the keyframes."))
         f.addRow("Path", self.an_curve)
         f.addRow("Speed", self.an_ease)
         f.addRow("Length (seconds)", self.an_sec)
@@ -1394,9 +1357,8 @@ class RenderStudio(QMainWindow):
 
     STEPS = [("scene", "Scene", "The model and which way is up."),
              ("appearance", "Appearance", "Colour, metallic and roughness of each body."),
-             ("sun", "Sun and\nsky", "Where the sun is, and the sky that lights the scene."),
+             ("sun", "Environment", "Where the sun is, and the sky that lights the scene."),
              ("spot", "Spot\nlight", "An extra light you aim at the model."),
-             ("floor", "Floor", "A plane under the model for shadows and reflections."),
              ("cameras", "Cameras", "Where pictures are taken from, and the path of a video.")]
 
     def make_ribbon(self):
@@ -1482,12 +1444,13 @@ class RenderStudio(QMainWindow):
     # ================================================================ binding of the controls
     def connect_props(self):
         """Every control tells `changed` what it changed, so that only that is drawn again: "lights" (the sun, the sky, the spot light), "helpers" (the cameras and the
-        video path), "scene" (the floor, the looks - the whole scene) or "none" (a setting that only the render uses).  A slider that is held down draws nothing until it is
-        let go; a typed number counts when Enter is pressed or the box is left (setKeyboardTracking(False))."""
+        video path), "scene" (the floor, the looks - the whole scene) or "none" (a setting that only the render uses).  A typed number counts when Enter is pressed or the
+        box is left (setKeyboardTracking(False))."""
         ch = self.changed
         for w in (self.sun_on, self.sun_shadows, self.sp_on):
             w.toggled.connect(lambda _=False: ch("lights"))
         self.fl_on.toggled.connect(lambda _=False: ch("scene"))
+        self.fl_auto.toggled.connect(self.floor_auto_toggled)
         for w in (self.o_fire, self.o_den):
             w.toggled.connect(lambda _=False: ch("none"))
         for w in [self.sun_tz, self.sun_north, self.sp_cone] + self.sp_pos + self.sp_tgt:
@@ -1502,8 +1465,6 @@ class RenderStudio(QMainWindow):
         self.cam_roll.valueChanged.connect(self.roll_changed)
         for w, kind in ((self.sun_int, "lights"), (self.sun_amb, "lights"), (self.sp_pow, "lights"), (self.fl_rough, "scene")):
             w.valueChanged.connect(lambda _=0, k=kind: ch(k))
-            w.sliderPressed.connect(self.hold_on)                # a held slider draws nothing until it is let go
-            w.sliderReleased.connect(self.hold_off)
         self.sun_date.dateChanged.connect(lambda _=None: ch("lights"))
         self.sun_time.timeChanged.connect(lambda _=None: ch("lights"))
         self.o_size.currentIndexChanged.connect(self.size_changed)
@@ -1564,8 +1525,7 @@ class RenderStudio(QMainWindow):
         self.o_vfmt.blockSignals(False)
 
     def setEnabled_props(self, on):
-        self.hold = 0
-        for s in (self.s_app, self.s_sun, self.s_spot, self.s_floor, self.s_cam, self.s_prev, self.s_out, self.up_combo, self.b_previs, self.b_preview, self.ribbon):
+        for s in (self.s_app, self.s_sun, self.s_spot, self.fold_floor, self.s_cam, self.s_prev, self.s_out, self.up_combo, self.b_previs, self.b_preview, self.ribbon):
             s.setEnabled(on)
         for b in self.run_btns + self.run_btns_extra:
             b.setEnabled(on and not self.busy)
@@ -1637,23 +1597,25 @@ class RenderStudio(QMainWindow):
             self.sun_lat.setValue(s["lat"])
             self.sun_lon.setValue(s["lon"])
             self.sun_north.setValue(s["north"])
-            self.sun_int.setValue(int(round(s["intensity"] * 100)))
+            self.sun_int.setValue(round(s["intensity"] * 100))
             self.sun_turb.setValue(s["turbidity"])
-            self.sun_amb.setValue(int(round(p.get("ambient", 0) * 100)))
+            self.sun_amb.setValue(round(p.get("ambient", 0) * 100))
             sp = p["spot"]
             self.sp_on.setChecked(sp["on"])
             for w, v in zip(self.sp_pos, sp["pos"]):
                 w.setValue(v)
             for w, v in zip(self.sp_tgt, sp["target"]):
                 w.setValue(v)
-            self.sp_pow.setValue(int(sp["power"]))
+            self.sp_pow.setValue(round(sp["power"]))
             self.sp_cone.setValue(sp["cone"])
             set_button_color(self.sp_col, sp["color"])
             fl = p["floor"]
             self.fl_on.setChecked(fl["on"])
             self.fl_z.setValue(fl["z"])
+            self.fl_auto.setChecked(bool(fl.get("auto", False)))        # a project saved before Auto existed keeps its height
+            self.fl_z.setEnabled(not self.fl_auto.isChecked())
             set_button_color(self.fl_col, fl["color"])
-            self.fl_rough.setValue(int(round(fl["roughness"] * 100)))
+            self.fl_rough.setValue(float(fl["roughness"]))
             r = p["render"]
             k = next((i for i, (_t, w, h) in enumerate(SIZES) if w == r["width"] and h == r["height"]), len(SIZES) - 1)
             self.o_size.setCurrentIndex(k)
@@ -1706,7 +1668,7 @@ class RenderStudio(QMainWindow):
         sp["target"] = [w.value() for w in self.sp_tgt]
         sp["power"], sp["cone"] = float(self.sp_pow.value()), self.sp_cone.value()
         fl = p["floor"]
-        fl["on"], fl["z"], fl["roughness"] = self.fl_on.isChecked(), self.fl_z.value(), self.fl_rough.value() / 100.0
+        fl["on"], fl["z"], fl["auto"], fl["roughness"] = self.fl_on.isChecked(), self.fl_z.value(), self.fl_auto.isChecked(), self.fl_rough.value()
         r = p["render"]
         r["width"], r["height"], r["spp"], r["exposure"] = self.o_w.value(), self.o_h.value(), self.o_spp.value(), self.o_exp.value()
         r["background"] = ["sky", "color", "transparent"][self.o_bg.currentIndex()]
@@ -1754,10 +1716,8 @@ class RenderStudio(QMainWindow):
         cams = [c["name"] for c in self.proj["cameras"] if c.get("anim")]
         a = self.proj["anim"]
         n = max(2, int(round(a["seconds"] * a["fps"])))
-        if len(cams) < 2:
-            self.an_info.setText("<span style='color:#53647c'>No video path yet: tick at least two cameras in the list.</span>")
-        else:
-            self.an_info.setText(f"{n} frames from {len(cams)} cameras: " + " -> ".join(cams))
+        self.an_info.setVisible(len(cams) >= 2)                 # nothing to say until there are two keyframes
+        self.an_info.setText(f"{n} frames from {len(cams)} cameras: " + " -> ".join(cams) if len(cams) >= 2 else "")
         self.update_items_note()
         if redraw:
             self.want_redraw(redraw)
@@ -1776,13 +1736,12 @@ class RenderStudio(QMainWindow):
 
     def want_redraw(self, kind="scene"):
         """Ask for a redraw of `kind` ("helpers": cameras, sun and spot light glyphs, the video path; "lights": the lights too; "scene": everything).  The asks of
-        the next moments are joined into the biggest one and done once, 120 ms after the last; nothing is done while a slider is held."""
+        the next moments are joined into the biggest one and done once, 120 ms after the last."""
         if kind not in self.REDRAW_RANK:
             return
         if self.pending is None or self.REDRAW_RANK[kind] > self.REDRAW_RANK[self.pending]:
             self.pending = kind
-        if self.hold == 0:
-            self.timer.start()
+        self.timer.start()
 
     def flush_redraw(self):
         kind, self.pending = self.pending or "scene", None
@@ -1794,15 +1753,6 @@ class RenderStudio(QMainWindow):
             self.refresh_helpers()
         else:
             self.draw_scene()
-
-    def hold_on(self):
-        self.hold += 1
-        self.timer.stop()
-
-    def hold_off(self):
-        self.hold = max(0, self.hold - 1)
-        if self.hold == 0 and self.pending is not None:
-            self.timer.start(1)                               # one redraw, now that the slider is let go
 
     def sun_dir(self):
         """Where the sun is, as a direction in the model's coordinates (None: sun off, or the Preview, which makes its own light)."""
@@ -2035,7 +1985,7 @@ class RenderStudio(QMainWindow):
         n = self.px_target()
         if n <= 0:
             return self.sharp_hide()
-        if (self.hold or self.pending is not None or self.timer.isActive() or self.play_timer.isActive() or self.px_busy
+        if (self.pending is not None or self.timer.isActive() or self.play_timer.isActive() or self.px_busy
                 or QApplication.mouseButtons() != Qt.MouseButton.NoButton):
             self.px_timer.start()                               # not still yet: look again in a moment
             return
@@ -2635,12 +2585,9 @@ class RenderStudio(QMainWindow):
         self.app_boxes = {}
         gm = rs.group_map(self.proj)
         names = [n for n, _s, _m in self.bodies]
-        mats = {n: m for n, _s, m in self.bodies}
         # ---- link several bodies: pick them in the list, then Link
-        self.app_lay.addWidget(note_label("Bodies in a group share colour, metallic, roughness and surface wear: change one and the rest follow. Pick two or more bodies below "
-                                          "(Ctrl or Shift click), then Link selected."))
         self.app_find = QLineEdit()
-        self.app_find.setPlaceholderText("Find a body by name")
+        self.app_find.setPlaceholderText("Search")
         self.app_find.setClearButtonEnabled(True)
         self.app_find.blockSignals(True)
         self.app_find.setText(keep_find)
@@ -2696,12 +2643,10 @@ class RenderStudio(QMainWindow):
             f = QFormLayout(box)
             f.setContentsMargins(6, 4, 6, 4)
             gname = QLineEdit(g["name"])
-            gname.setToolTip("The name of this group (type to rename it).")
+            gname.setToolTip("The name of this group (type to rename it).  Bodies in a group share colour, metallic, roughness and surface wear: change one and the rest follow.\n"
+                             f"{bodies_text(len(present))}: " + ", ".join(present))
             gname.editingFinished.connect(lambda gid=g["id"], w=gname: self.rename_group(gid, w.text()))
             f.addRow("Group", gname)
-            shown = ", ".join(present[:3]) + (f" and {len(present) - 3} more" if len(present) > 3 else "")
-            f.addRow(ElidedLabel(f"{bodies_text(len(present))}: {shown}", Qt.TextElideMode.ElideRight, css="color:#53647c; font-size:11px; padding:0 4px;"))
-            f.itemAt(f.rowCount() - 1, QFormLayout.ItemRole.SpanningRole).widget().setToolTip(", ".join(present))
             ctl = self.look_rows(f, rep, ap, "this group")
             ungroup = QPushButton("Ungroup")
             ungroup.setToolTip("Takes the group apart. Every body keeps the look it has now.")
@@ -2723,7 +2668,6 @@ class RenderStudio(QMainWindow):
             f = QFormLayout(box)
             f.setContentsMargins(6, 4, 6, 4)
             f.addRow(ElidedLabel(name, bold=True))
-            f.addRow(note_label(mats.get(name) or "no material"))
             self.app_ctrl[name] = self.look_rows(f, name, ap, "this body")
             self.app_lay.addWidget(box)
             self.show_source_note(name)
@@ -2744,7 +2688,7 @@ class RenderStudio(QMainWindow):
             pass
 
     def look_rows(self, f, name, ap, what):
-        """Colour, Metallic, Roughness, the note on where the look comes from and Restore original, added to form `f` for body `name` (for a look group:
+        """Colour, Metallic, Roughness, surface wear and Restore original (its tooltip says where the look comes from), added to form `f` for body `name` (for a look group:
         its first member, since a change to any member is a change to the group). Returns the controls."""
         cb = color_button(ap["color"])
         cb.setToolTip(f"Colour of {what} (right-click: back to the part's colour)")
@@ -2755,15 +2699,12 @@ class RenderStudio(QMainWindow):
         met = self.look_box(name, "metallic", ap["metallic"], "0 = paint or plastic, 1 = bare metal.")
         wear = self.wear_rows(f, name, ap, what)
         reset = QPushButton("Restore original")
-        reset.setToolTip(f"Takes away what was set here for {what}: it looks as the part (or the assembly) says again - its Display tab, else its material.")
         reset.clicked.connect(lambda _=False, n=name: self.reset_body(n))
-        where = note_label("")
         f.addRow("Colour", cb)
         f.addRow("Metallic", met)
         f.addRow("Roughness", rough)
-        f.addRow(where)
         f.addRow(reset)
-        return dict({"color": cb, "roughness": rough, "metallic": met, "where": where, "reset": reset}, **wear)
+        return dict({"color": cb, "roughness": rough, "metallic": met, "reset": reset, "what": what}, **wear)
 
     WEAR_CHOICES = (("none", "None"), ("rust", "Rust"), ("paint", "Painted wear"))
 
@@ -2921,17 +2862,18 @@ class RenderStudio(QMainWindow):
         return sp
 
     def show_source_note(self, name):
-        """Under a body's boxes: where its look comes from."""
+        """Where a body's look comes from: the tooltip of its Restore original button (which is there only when something was set here)."""
         c = self.app_ctrl.get(name)
         if c is None:
             return
         over = rs.overridden(self.proj, name)
         names = {"color": "colour", "metallic": "metallic", "roughness": "roughness", "wear": "surface wear"}
         grp = name in rs.group_map(self.proj)
-        c["where"].setText(("Set for the group: " + ", ".join(names[k] for k in over) + ". The rest comes from each part." if over else
-                            "All from each part: its Display tab, else its material.") if grp else
-                           ("Set here: " + ", ".join(names[k] for k in over) + ". The rest comes from the part." if over else
-                            "All from the part: its Display tab, else its material."))
+        where = (("Set for the group: " + ", ".join(names[k] for k in over) + ". The rest comes from each part." if over else
+                  "All from each part: its Display tab, else its material.") if grp else
+                 ("Set here: " + ", ".join(names[k] for k in over) + ". The rest comes from the part." if over else
+                  "All from the part: its Display tab, else its material."))
+        c["reset"].setToolTip(where + f"\nRestore original takes away what was set here for {c['what']}: it looks as the part (or the assembly) says again - its Display tab, else its material.")
         c["reset"].setEnabled(bool(over))
 
     def pick_body_color(self, name, btn):
@@ -2984,14 +2926,25 @@ class RenderStudio(QMainWindow):
         for w in self.sp_pos + self.sp_tgt + self.cam_o + self.cam_t + [self.fl_z]:
             w.refresh_unit()
 
+    def floor_level(self, lo, hi):
+        """The height of the bottom of the model along the vertical orientation (what Auto puts the floor at)."""
+        up = self.proj.get("up", "+Z")
+        ax = rs.UP_AXES[up]
+        return float(lo[ax]) if up[0] == "+" else float(-hi[ax])
+
     def floor_bottom(self):
         if self.proj is None:
             return
-        lo, hi = self.model_bounds()
-        up = self.proj.get("up", "+Z")
-        ax = rs.UP_AXES[up]
-        z = float(lo[ax]) if up[0] == "+" else float(-hi[ax])
-        self.fl_z.setValue(z)
+        self.fl_z.setValue(self.floor_level(*self.model_bounds()))
+
+    def floor_auto_toggled(self, on):
+        """Auto ticked: the height box is greyed and the floor goes to the bottom of the model (and stays there); unticked: the height is the person's."""
+        self.fl_z.setEnabled(not on)
+        if self.proj is None or getattr(self, "loading", False):
+            return
+        if on:
+            self.floor_bottom()
+        self.changed("scene")
 
     def up_changed(self, text):
         if self.proj is None or getattr(self, "loading", False) or text == self.proj.get("up"):
@@ -2999,7 +2952,7 @@ class RenderStudio(QMainWindow):
         self.proj["up"] = text
         self.floor_bottom()
         lo, hi = self.model_bounds()
-        r = QMessageBox.question(self, "Up direction", "Re-aim the cameras for the new up direction (replace them by the standard Iso and Front cameras)?")
+        r = QMessageBox.question(self, "Vertical orientation", "Re-aim the cameras for the new vertical orientation (replace them by the standard Iso and Front cameras)?")
         if r == QMessageBox.StandardButton.Yes:
             self.proj["cameras"] = [rs.view_camera(lo, hi, rs.PRESET_VIEWS["Iso"], name="Iso", up=text),
                                     rs.view_camera(lo, hi, rs.PRESET_VIEWS["Front"], name="Front", up=text)]
@@ -3018,11 +2971,20 @@ class RenderStudio(QMainWindow):
             it.setCheckState(Qt.CheckState.Checked if c.get("anim") else Qt.CheckState.Unchecked)
             self.cam_list.addItem(it)
         self.cam_list.blockSignals(False)
+        self.fit_cam_list()
         if 0 <= self.cur_cam < self.cam_list.count():
             self.cam_list.setCurrentRow(self.cur_cam)
         self.cam_selected(self.cur_cam)
         self.fill_view_combos()
         self.fill_render_cams()
+
+    CAM_ROWS_MAX = 8
+
+    def fit_cam_list(self):
+        """The list is as tall as its cameras: at least one row, at most eight, and then it scrolls."""
+        n = self.cam_list.count()
+        rh = self.cam_list.sizeHintForRow(0) if n else self.cam_list.fontMetrics().height() + 6
+        self.cam_list.setFixedHeight(min(self.CAM_ROWS_MAX, max(1, n)) * rh + 2 * self.cam_list.frameWidth() + 2)
 
     def cam_selected(self, i, redraw=True):
         self.cur_cam = i
@@ -3413,6 +3375,13 @@ class RenderStudio(QMainWindow):
             self.queue = []
 
     # ================================================================ the 3D view
+    def add_compass(self):
+        """The part window's compass (bottom left; the view cube, top right, is the mouse hook's).  It is the view's, not the model's: nothing can pick it."""
+        before = set(self.pl.renderer.actors)
+        self.pl.add_axes()
+        for k in set(self.pl.renderer.actors) - before:
+            self.pl.renderer.actors[k].SetPickable(False)
+
     def draw_scene(self, reset=False):
         pl = self.pl
         if pl is None or self.proj is None:
@@ -3426,8 +3395,17 @@ class RenderStudio(QMainWindow):
             self.passes_off()
             pl.suppress_rendering = True                     # no half-drawn frames while the scene is rebuilt
             pl.clear()
+            self.add_compass()
             lo, hi = self.model_bounds()
             cen, diag = 0.5 * (lo + hi), float(np.linalg.norm(hi - lo))
+            fl = p["floor"]
+            if fl.get("auto"):                               # Auto: the floor sits at the bottom of the model, whatever made the model change
+                z = self.floor_level(lo, hi)
+                if abs(z - float(fl["z"])) > 1e-9:
+                    fl["z"] = z
+                    self.fl_z.blockSignals(True)
+                    self.fl_z.setValue(z)
+                    self.fl_z.blockSignals(False)
             prev = self.mode == "preview"
             self.preview_scene_setup(prev, cen, diag)
             for (name, _s, _m), (v, n, f) in zip(self.bodies, self.meshes):
@@ -3485,33 +3463,13 @@ class RenderStudio(QMainWindow):
         self.statusBar().showMessage(str(msg)[:300])
 
     def make_move_tools(self, w):
-        """The layer the handles are drawn on, the mouse hook, the hints and axis gizmo, and the Move and Target lock switches in the corner of the view."""
+        """The layer the handles are drawn on, the mouse hook and the overlay (the axis a drag is locked to).  Move and Target lock are in Camera details."""
         self.top = vm.TopLayer(self.pl)
         self.ed = vm.ViewEd(self.pl)
-        self.mover = vm.MoveHook(self.pl, self)               # before the switches below, so that a click on them is not taken for a click in the view
+        self.mover = vm.MoveHook(self.pl, self)
         self.view_overlay = ViewOverlay(w, self)
         self.view_overlay.setGeometry(0, 0, w.width(), w.height())
         self.view_overlay.show()
-        css = ("QPushButton { background:#ffffff; color:#2d3a52; border:1px solid #c3ccd9; border-radius:11px; padding:3px 14px; font-size:12px; }"
-               "QPushButton:hover { border-color:#0e7f86; } QPushButton:checked { background:#0e7f86; color:white; border-color:#0e7f86; }"
-               "QPushButton:disabled { color:#9aa6b8; background:#f3f5f8; }")
-        self.tool_move = QPushButton("Move", w)
-        self.tool_move.setToolTip("Drag cameras and the spot light in the view: grab the arrows, the squares or the circle of the handles, or the camera itself.  Hold X, Y or Z while "
-                                  "dragging to lock the move to that axis; Esc puts it back.  Off: the view cannot move anything.")
-        self.tool_lock = QPushButton("Target lock", w)
-        self.tool_lock.setToolTip("A camera with a target lock stays aimed at its target when you move it (it swings round the target).  Without it, the camera and its aim "
-                                  "move together.  This is the setting of the selected camera.")
-        for b in (self.tool_move, self.tool_lock):
-            b.setCheckable(True)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setStyleSheet(css)
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.adjustSize()
-        self.tool_move.setChecked(True)
-        self.tool_move.move(10, 8)
-        self.tool_lock.move(self.tool_move.x() + self.tool_move.width() + 6, 8)
-        self.tool_move.toggled.connect(self.move_toggled)
-        self.tool_lock.toggled.connect(self.lock_toggled)
         self.pl.camera.AddObserver("ModifiedEvent", self.view_changed)
 
     def cur_camera(self):
@@ -3519,21 +3477,15 @@ class RenderStudio(QMainWindow):
         return p["cameras"][self.cur_cam] if p is not None and 0 <= self.cur_cam < len(p["cameras"]) else None
 
     def sync_tools(self):
-        """The switches and the overlay follow the mode (they are only there in Previs) and the selected camera's target lock."""
-        if getattr(self, "tool_move", None) is None:
+        """The overlay follows the mode (it is only there in Previs) and the Target lock box follows the selected camera."""
+        if getattr(self, "view_overlay", None) is None:
             return
-        prev = self.mode == "preview"
         c = self.cur_camera()
         on = bool(c.get("lock", True)) if c is not None else True
-        self.tool_move.setVisible(not prev)
-        self.tool_lock.setVisible(not prev)
-        self.view_overlay.setVisible(not prev)
-        self.tool_lock.setEnabled(c is not None and self.sel[0] in ("cam", "tgt"))
-        for wdg in (self.tool_lock, getattr(self, "cam_lock", None)):
-            if wdg is not None:
-                wdg.blockSignals(True)
-                wdg.setChecked(on)
-                wdg.blockSignals(False)
+        self.view_overlay.setVisible(self.mode != "preview")
+        self.cam_lock.blockSignals(True)
+        self.cam_lock.setChecked(on)
+        self.cam_lock.blockSignals(False)
         self.view_overlay.update()
 
     def move_toggled(self, on):
@@ -3551,18 +3503,6 @@ class RenderStudio(QMainWindow):
             self.sel = ("cam", self.cur_cam)
         self.sync_tools()
         self.mark("helpers")
-
-    def hint_text(self):
-        k = self.sel[0]
-        if not self.move_on:
-            return "Move is off  ·  cameras and lights stay where they are"
-        c = self.cur_camera()
-        what = {"cam": "Drag the camera  ·  " + ("the target stays where it is" if c is None or c.get("lock", True) else "it keeps looking the same way"),
-                "tgt": "Drag the target  ·  the camera turns to follow it",
-                "spot": "Drag the spot light  ·  it keeps aiming at its target",
-                "spt": "Drag the aim point  ·  the spot light turns to follow it",
-                "sun": "The sun's place comes from the date, time and place on the Sun and sky page"}.get(k, "")
-        return what if k == "sun" else what + "   ·   hold X, Y or Z to lock the drag to that axis"
 
     def view_changed(self, *_a):
         """The view turned or zoomed: the round parts of the helpers face the viewer, so they are drawn again (a moment later, not at every step of the turn)."""
@@ -3778,7 +3718,14 @@ class RenderStudio(QMainWindow):
             self.hot = part
             self.draw_top()
 
+    def over_cube(self, x, y):
+        """Is device pixel (x, y) of the view on the view cube (top right)?  A press there belongs to the cube, not to a camera drawn behind it."""
+        cube = getattr(self.nav, "cube", None)
+        return cube is not None and bool(cube.inside(x, y))
+
     def move_click(self, x, y):
+        if self.over_cube(x, y):
+            return
         k = vm.pick_glyph(self.ed, self.pick_groups(), x, y)
         if k is not None:
             self.set_sel(k)
@@ -3786,6 +3733,8 @@ class RenderStudio(QMainWindow):
     def move_begin(self, x, y, axis=None):
         """A drag starts at pixel (x, y): on a part of the move handles it moves the selected thing that way, on a glyph it takes that thing (selecting it) and moves it
         freely in the view plane.  Returns the drag, or None when there is nothing to take."""
+        if self.over_cube(x, y):
+            return None
         b = vg.Basis.of(self.pl)
         key = part = None
         pos = self.handles_pos()
