@@ -408,11 +408,22 @@ RIBBON_QSS = ("QToolButton { font-size:11px; padding:2px; border:1px solid trans
               "QToolButton:checked { background:#e8eef8; border:1px solid transparent; }")      # the step you are on: a faint tint
 MODE_QSS = (f"QToolButton:checked {{ background:{TEAL}; color:white; border:1px solid {TEAL}; }}"
             "QToolButton:hover:!checked { background:#d8eef0; }")                      # a mode button lit: teal like the big action buttons
-MARKS = {"check": ("\u2713", GOOD), "bolt": ("\u26a1", WARN), "ask": ("?", BAD)}      # ready / needs a look / something is missing
+# The mark of a step is a thin line round its whole button: green = done ("check"), red = something it needs is not there yet ("ask").
+# "bolt" (the step can be done now) is still worked out by the windows and kept on the button, but it is not drawn while SHOW_BOLT is False;
+# switching it on draws it as a yellow line (WARN), with nothing else to change.
+MARKS = {"check": GOOD, "ask": BAD, "bolt": WARN}
+SHOW_BOLT = False
+
+
+def mark_colour(mark):
+    """The colour of the line a step's mark draws round its button, or None when the mark is not drawn."""
+    if mark == "bolt" and not SHOW_BOLT:
+        return None
+    return MARKS.get(mark)
 
 
 class StepButton(QToolButton):
-    """One step of a ribbon: an icon over its name and, when there is one, a small mark top right.  The step you are on has a faint tint.  (`number` is kept for old callers; steps are not numbered on the ribbon.)"""
+    """One step of a ribbon: an icon over its name and, when it has a mark, a thin green or red line round the button (mark_colour).  The step you are on has a faint tint.  (`number` is kept for old callers; steps are not numbered on the ribbon.)"""
 
     def __init__(self, key, text, number=None, icon=None, tip=""):
         super().__init__()
@@ -430,20 +441,14 @@ class StepButton(QToolButton):
 
     def paintEvent(self, ev):
         super().paintEvent(ev)
+        col = mark_colour(self.mark)
+        if col is None:
+            return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        f = QFont(self.font())
-        f.setPixelSize(9)
-        f.setBold(True)
-        p.setFont(f)
-        if self.mark in MARKS:
-            ch, col = MARKS[self.mark]
-            p.setBrush(QColor(col))
-            p.setPen(Qt.PenStyle.NoPen)
-            r = QRectF(self.width() - 15, 4, 11, 11)
-            p.drawEllipse(r)
-            p.setPen(QColor("#ffffff"))
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, ch)
+        p.setPen(QPen(QColor(col), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5), 5, 5)
 
 
 class StepRibbon(QFrame):
@@ -451,7 +456,7 @@ class StepRibbon(QFrame):
     window's ribbon).  Exactly one is lit; `picked(key)` is sent when the user chooses one.  No arrows and no numbers between or on the steps
     (the order is the order left to right); StepRibbon(arrows=True) brings the small "then" arrows back.
 
-        add(key, text, icon=None, tip="", number=None)      set_mark(key, "check" | "bolt" | "ask" | None)
+        add(key, text, icon=None, tip="", number=None)      set_mark(key, "check" | "bolt" | "ask" | None)   (a green line, a yellow one that is held back, a red one)
         select(key)   current()   keys()   button(key)      set_step_visible(key, on)   set_step_enabled(key, on)   clear()
         add_gap()                                            a thin divider between groups of buttons
         add_mode(key, text, icon=None, tip="")               a button that is not a step but a way of looking (Previs / Preview): teal when lit,
