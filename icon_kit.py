@@ -78,6 +78,7 @@ def _ensure():
         import icon_shapes       # the rest of the program's drawings
         import sketch_rel_icons  # the Add Relation / Dimension panel of a sketch
         register(icon_shapes.CORE)
+        register_layered(icon_shapes.LAYERS)
         icon_set.register_shapes()
         sketch_rel_icons.register()
         icon_common.register()

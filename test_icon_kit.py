@@ -31,12 +31,17 @@ ROLES = {"b", "p", "a", "l", "n", "d", "k", "th"}
 ELEM = re.compile(r'<(path|circle|ellipse|rect) class="(\w+)"([^>]*?)\s*/>')
 INK = QColor(icon_kit.LOOK["ink"]).rgb() & 0xFFFFFF
 for k in KEYS:
-    inner, hue = icon_kit._SHAPES[k]
-    assert hue in icon_kit.HUES, (k, hue)
-    found = ELEM.findall(inner)
-    assert found, k
-    assert len(found) == inner.count("<"), (k, "an element the kit cannot read")
-    assert {r for _t, r, _a in found} <= ROLES, (k, {r for _t, r, _a in found} - ROLES)
+    # an icon of layers (register_layered) is checked layer by layer: each "frag" layer is a drawing of its own with its own hue
+    drawings = [(t, h) for kind, t, h in icon_kit._LAYERED[k] if kind == "frag"] if k in icon_kit._LAYERED else [icon_kit._SHAPES[k]]
+    assert drawings, k
+    found = []
+    for inner, hue in drawings:
+        assert hue in icon_kit.HUES, (k, hue)
+        part = ELEM.findall(inner)
+        assert part, k
+        assert len(part) == inner.count("<"), (k, "an element the kit cannot read")
+        assert {r for _t, r, _a in part} <= ROLES, (k, {r for _t, r, _a in part} - ROLES)
+        found += part
     for size in (16, 24, 40):
         for ratio in (1, 2):
             img = icon_kit.image(k, size, ratio)
