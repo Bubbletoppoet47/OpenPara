@@ -62,9 +62,9 @@ ICONS = {
     "sp_stop": ('<path class="a" d="M8 2.500H16L21.500 8V16L16 21.500H8L2.500 16V8Z"/><path class="p" d="M6.500 10.500H17.500V13.500H6.500Z"/>', "cut"),
     # two analyses that overlap: the coupling
     "sp_coupling": ('<circle class="b" cx="8.800" cy="12" r="6.600"/><circle class="a" cx="15.200" cy="12" r="6.600"/>', "ana"),
-    # three sliders standing up: the options
-    "sp_options": ('<path class="l" stroke-width="1.200" d="M6 3V21M12 3V21M18 3V21"/><rect class="a" x="3.600" y="14" width="4.800" height="3.600" rx="1"/>'
-                   '<rect class="a" x="9.600" y="6.500" width="4.800" height="3.600" rx="1"/><rect class="a" x="15.600" y="11" width="4.800" height="3.600" rx="1"/>', "cfg"),
+    # a gear: the options (flat, a slate disc with its outline and a white hole, no raised edge: ICN-5)
+    "sp_options": ('<path class="a" style="stroke:none" d="M9.84 4.92L10.40 2.43L13.60 2.43L14.16 4.92L15.47 5.47L17.63 4.10L19.90 6.37L18.53 8.53L19.08 9.84L21.57 10.40L21.57 13.60L19.08 14.16L18.53 15.47L19.90 17.63L17.63 19.90L15.47 18.53L14.16 19.08L13.60 21.57L10.40 21.57L9.84 19.08L8.53 18.53L6.37 19.90L4.10 17.63L5.47 15.47L4.92 14.16L2.43 13.60L2.43 10.40L4.92 9.84L5.47 8.53L4.10 6.37L6.37 4.10L8.53 5.47Z"/><path class="l" stroke-width="1.500" stroke-linejoin="round" d="M9.84 4.92L10.40 2.43L13.60 2.43L14.16 4.92L15.47 5.47L17.63 4.10L19.90 6.37L18.53 8.53L19.08 9.84L21.57 10.40L21.57 13.60L19.08 14.16L18.53 15.47L19.90 17.63L17.63 19.90L15.47 18.53L14.16 19.08L13.60 21.57L10.40 21.57L9.84 19.08L8.53 18.53L6.37 19.90L4.10 17.63L5.47 15.47L4.92 14.16L2.43 13.60L2.43 10.40L4.92 9.84L5.47 8.53L4.10 6.37L6.37 4.10L8.53 5.47Z"/>'
+                   '<circle class="p" style="stroke:none" cx="12" cy="12" r="3.200"/><circle class="l" stroke-width="1.500" cx="12" cy="12" r="3.200"/>', "cfg"),
     # a circle with a tick: the self-check (flat, a white disc and its outline without the raised edge: ICN-5)
     "sp_selfcheck": ('<circle class="p" style="stroke:none" cx="12" cy="12" r="9.500"/><circle class="l" stroke-width="1.500" cx="12" cy="12" r="9.500"/>'
                      '<path class="n" stroke-width="2.200" d="M7 12.500L10.500 16L17 8.500"/>', "dat"),
