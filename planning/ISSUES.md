@@ -16,7 +16,36 @@ every chat and every build sees the same list.
 - Design choices and mock-ups are in `planning/design/` (start with its `README.md`), and an item can point to them.
 - Dates are the day it was reported or done (Phoenix time).
 
-Areas: ANN Annotator, TRN Trainer, WB Workbench, DRW Drawings, ASM2D 2D Assembly, TRS Truss Generator, FNC Fencing, CHN Chain Generator, TUT Tutorial, DOC Documents, VIS Visualize, CFG Configurations, Save As and the toolbar block (BLK-1, BLK-2 are in it), SIM Simulation windows, ICN Icons, CPL Coupled Physics, VW 3D view (look and selection), PRT Part window (sketch and features), NAM persistent names for faces, edges and points, SLC Slicer, PA printed-part analysis, SCN Scan map and Mesh surface, GEN whole program and tests.
+Areas: UIS UI standard (one look and one behaviour), ANN Annotator, TRN Trainer, WB Workbench, DRW Drawings, ASM2D 2D Assembly, TRS Truss Generator, FNC Fencing, CHN Chain Generator, TUT Tutorial, DOC Documents, VIS Visualize, CFG Configurations, Save As and the toolbar block (BLK-1, BLK-2 are in it), SIM Simulation windows, ICN Icons, CPL Coupled Physics, VW 3D view (look and selection), PRT Part window (sketch and features), NAM persistent names for faces, edges and points, SLC Slicer, PA printed-part analysis, SCN Scan map and Mesh surface, GEN whole program and tests.
+
+---
+
+## UIS: UI standard (one look and one behaviour)
+
+Design: `planning/design/ui-standards/README.md` (the rules, the patterns to copy, the register). Asked for by Ian, Fri 2027-01-01 18:19: the same thing must look and behave the same in every window, it is tracked here, and every new side panel or picture of one is made from the document. **Nothing below is fixed.** The document's register has the file and line of each difference; none is changed until Ian has answered the decisions at the foot of that page.
+
+### Open
+
+- **UIS-1** Nine sliders set a value where the rule is a typed number (`config_panels.py:524`, `annotator_analyse.py:274`, `autotune_tab.py:284, 363, 367`, `towers_tab.py:227`, `wb_testing_view.py:104`, `lidar_view_dialog.py:189`, `pe_reader.py:186`); twelve scrub a time or position and wait for his decision. *Fixed when:* each of the nine takes a typed number and a test finds no `QSlider` that sets a value.
+- **UIS-2** Reverse and flip have eight wordings and two kinds of widget (tick, push button). *Fixed when:* one tick "Reverse direction" where something has a direction, "Flip" only for a plane or mate side, and a test that lists the labels.
+- **UIS-3** Five ways to give a direction (axis dropdown, picked edge or face, angle, x y z, axis list) and no Reference box. *Fixed when:* the Reference and Reverse spec (S7) is agreed and one control replaces them.
+- **UIS-4** Older panels pick with a button ("Pick axis in the view", "Pick face", "Use the selected edge", "Pick line", "Select nodes with a box"). *Fixed when:* they use pick boxes.
+- **UIS-5** ✔ OK / ✖ Cancel: four ways to finish, three places for the buttons, two spacings of the glyph. *Fixed when:* Ian has chosen the place and every panel follows.
+- **UIS-6** A tick is built two ways (caption left with a bare box, or text on the box). *Fixed when:* one.
+- **UIS-7** Caption above the box (Offset, Pattern, Text) against 179 forms with the caption on the left. *Fixed when:* decided and applied.
+- **UIS-8** Four kinds of heading in a panel (step ribbon, numbered section, group box, bold label) and 49 tab widgets. *Fixed when:* decided and applied.
+- **UIS-9** The formula-name popup is in the Part window only; 75 spin boxes take numbers but no formulas. *Fixed when:* every number box of a panel takes a number, a global or a formula, with the popup.
+- **UIS-10** Angle units are written "(deg)" 47, "(degrees)" 14, "(°)" 7 times. *Fixed when:* one.
+- **UIS-11** "…" in 15 labels where the convention is "...". *Fixed when:* none left.
+- **UIS-12** Title case in the Part end conditions. *Fixed when:* sentence case.
+- **UIS-13** Fixed "(mm)" labels in the Gear generator (21) and the Workbench example (5) may not follow File > Units. *Fixed when:* tried in inches and either converted or shown not to need it.
+- **UIS-14** A hotkey in a button label (`mesh/viewer.py:202`, `circuits_tab.py:327`). *Fixed when:* removed or moved to the tooltip.
+- **UIS-15** Error colours: see GEN-5.
+- **UIS-16** *(limit)* The register comes from a text scan, not from opening each window; the Workbench, Sheets and Annotator groups were counted and only the findings listed were read, and `parked_addons/` was not scanned.
+
+### Done
+
+- 2027-01-01 **UIS-0** (asked for by Ian, 18:19) The UI standard written: `planning/design/ui-standards/README.md`, with the index line in `planning/design/README.md` and a line in `docs/DESIGN_PRINCIPLES.md` section 1 that every new panel follows it. Notes only; no program file changed.
 
 ---
 
