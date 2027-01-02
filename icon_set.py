@@ -37,6 +37,7 @@ PICKS = {
     'chamfer': ('<path class="b" d="M3 4h12l6 6v10H3z"/><path class="n" d="M15 4l6 6"/>', 'feat'),
     'mirror': ('<path class="a" d="M3 5l7 7-7 7z"/><path class="b" d="M21 5l-7 7 7 7z"/><path class="n" stroke-dasharray="2 2" d="M12 2.5v19"/>', 'feat'),
     'partgen': ('<path class="b" d="M21.02 10.21L21.02 13.79L17.74 15.83L15.83 17.74L13.79 21.02L10.21 21.02L8.17 17.74L6.26 15.83L2.98 13.79L2.98 10.21L6.26 8.17L8.17 6.26L10.21 2.98L13.79 2.98L15.83 6.26L17.74 8.17z"/><circle class="a" cx="12" cy="12" r="2.6"/>', 'feat'),
+    'weld': ('<path class="b" d="M2.5 17.5h19v4h-19z"/><path class="b" d="M10 3.5h4v14h-4z"/><path class="a" d="M10 10.5c-1 1.5-1 2.500-2.200 3.500-1.200 1-2.300 1.800-3.300 3.500H10z"/><path class="a" d="M14 10.5c1 1.5 1 2.500 2.200 3.500 1.200 1 2.300 1.800 3.300 3.500H14z"/>', 'feat'),
     'imported': ('<path class="b" d="M4 12.5h16v8H4z"/><path class="n" d="M12 3v9M8.500 8.500L12 12l3.500-3.500"/>', 'feat'),
     'refplane': ('<path class="b" d="M7 5h13l-3 14H4z"/>', 'ref'),
     'equations': ('<rect class="b" x="3.5" y="3.5" width="17" height="17" rx="3"/><path class="n" d="M16.5 7.5h-8l3.5 4.5-3.5 4.5h8"/>', 'cfg'),
@@ -97,13 +98,13 @@ LABELS = {
     "extruded boss/base": "boss_extrude", "revolved boss/base": "boss_revolve", "swept boss/base": "boss_sweep", "lofted boss/base": "boss_loft",
     "extruded cut": "cut_extrude", "revolved cut": "cut_revolve", "swept cut": "cut_sweep", "lofted cut": "cut_loft",
     "reference geometry": "tb_refgeo", "fillet": "fillet", "chamfer": "chamfer", "mirror": "mirror", "part generator": "partgen",
-    "linear pattern": "pattern", "linear component pattern": "pattern", "mirror components": "mirror", "mate": "mate",
+    "linear pattern": "pattern", "linear component pattern": "pattern", "mirror components": "mirror", "mate": "mate", "weld": "weld",
 }
 # part features (the "kind" of a feature) -> icon key
 FEATURE = {"sketch": "sketch", "extrude": "boss_extrude", "cut": "cut_extrude", "fillet": "fillet", "chamfer": "chamfer", "revolve": "boss_revolve",
            "revolve_cut": "cut_revolve", "partgen": "partgen", "imported": "imported", "sweep": "boss_sweep", "sweep_cut": "cut_sweep", "loft": "boss_loft",
            "loft_cut": "cut_loft", "pattern": "pattern", "mirror": "mirror", "refplane": "refplane", "refaxis": "refaxis", "refpoint": "refpoint",
-           "flatten": "feat_flat_pattern"}
+           "flatten": "feat_flat_pattern", "weld": "weld"}
 # the glyph a tree row used to start with -> icon key
 GLYPH = {"▯": "plane", "⊹": "origin", "∿": "simulation", "◉": "render", "▣": "component", "▱": "refplane", "⁞": "refaxis", "·": "refpoint", "☷": "pattern", "⚯": "mate", "∑": "equations", "◈": "material"}
 

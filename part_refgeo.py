@@ -455,6 +455,8 @@ def mini_pick(self, data):
         return True
     if self.partgen_pick_tree(kind, key):
         return True
+    if self.weld_pick_tree(kind, key):
+        return True
     f = self.doc.feature(self.sel) if self.sel else None
     if f is not None and f["kind"] == "mirror":
         if kind == "plane":

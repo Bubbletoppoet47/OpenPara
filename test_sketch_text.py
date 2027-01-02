@@ -46,7 +46,7 @@ w.update_all(fit=True)
 
 # ---- the entry: Tools > Text, Part only, not on the Sketch tab
 tools = next(b for b in w.ribbon.findChildren(QToolButton) if b.text().replace("\n", " ").strip() == "Tools" and b.menu() is not None)
-ok([a.text() for a in tools.menu().actions()] == ["Part Generator", "Flat Pattern", "Text"], "Tools menu: Part Generator, Flat Pattern, Text")
+ok([a.text() for a in tools.menu().actions()] == ["Part Generator", "Flat Pattern", "Text", "Weld"], "Tools menu: Part Generator, Flat Pattern, Text, Weld")
 ok(not any("text" in k.lower() for k in w.act), "no Text button on the Sketch tab or anywhere else in the ribbon")
 ok(tools.menu().actions()[2].icon().isNull() is False, "the Text entry has its icon")
 w.command("text")

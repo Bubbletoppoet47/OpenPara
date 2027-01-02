@@ -16,7 +16,7 @@ import viewpick
 CUT_COL = (0.90, 0.20, 0.20)
 ADD_COL = (0.20, 0.45, 0.95)
 FADE = 0.42
-KINDS = ("extrude", "cut", "revolve", "revolve_cut", "sweep", "sweep_cut", "loft", "loft_cut", "fillet", "chamfer", "pattern", "mirror", "partgen")
+KINDS = ("extrude", "cut", "revolve", "revolve_cut", "sweep", "sweep_cut", "loft", "loft_cut", "fillet", "chamfer", "pattern", "mirror", "partgen", "weld")
 DIFF_KINDS = ("fillet", "chamfer", "pattern", "mirror")        # shown as (before - after) in red and (after - before) in blue
 # Features that change no shape, or whose own dialog is the preview, and so draw nothing over the part.  EVERY feature kind is in KINDS or here
 # (tests/test_preview.py checks it): a new kind must get a preview or be listed here with the reason.
@@ -84,12 +84,13 @@ def preview_info(self):
                 parts = [(blue if blue is not None else tool, ADD_COL)]
         else:
             tool, mode = d.feature_tool(f, before)
-            if mode == "cut":
-                red = _diff(tool, before, "&") if before is not None else tool
-                parts = [(red if red is not None else tool, CUT_COL)]
-            else:
-                blue = _diff(tool, before, "-") if before is not None else tool
-                parts = [(blue if blue is not None else tool, ADD_COL)]
+            for t in (tool if isinstance(tool, (list, tuple)) else [tool]):        # a weld gives one tool for each run
+                if mode == "cut":
+                    red = _diff(t, before, "&") if before is not None else t
+                    parts.append((red if red is not None else t, CUT_COL))
+                else:
+                    blue = _diff(t, before, "-") if before is not None else t
+                    parts.append((blue if blue is not None else t, ADD_COL))
     except Exception:
         parts = []
     info = {"f": f, "before": before, "parts": parts, "cut": any(c_ == CUT_COL for _s, c_ in parts)}

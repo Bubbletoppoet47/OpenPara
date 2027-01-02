@@ -37,7 +37,7 @@ FUNCS.update({"abs": abs, "min": min, "max": max, "round": round})
 
 
 # features that add or remove a shape and so can be repeated by a pattern / mirror
-SOLID_FEATURES = ("extrude", "cut", "revolve", "revolve_cut", "sweep", "sweep_cut", "loft", "loft_cut")
+SOLID_FEATURES = ("extrude", "cut", "revolve", "revolve_cut", "sweep", "sweep_cut", "loft", "loft_cut", "weld")
 
 class ModelError(Exception):
     pass
@@ -53,9 +53,10 @@ def new_feature(kind, **kw):
 NAMING = {"sketch": "none", "refplane": "none", "refaxis": "none", "refpoint": "none",
           "extrude": "tool", "cut": "tool", "revolve": "tool", "revolve_cut": "tool", "sweep": "tool", "sweep_cut": "tool", "loft": "tool", "loft_cut": "tool",
           "fillet": "round", "chamfer": "round", "pattern": "copies", "mirror": "copies", "imported": "order",
-          "partgen": "weak", "fencemesh": "weak", "flatten": "weak"}
+          "partgen": "weak", "fencemesh": "weak", "flatten": "weak", "weld": "weak"}
 
 
+WELD_WAITING = "pick the edge the weld goes along"
 FLAT_WAITING = "pick the face that stays in place: click the biggest flat face of the sheet"       # (the panel shows this as a hint, not as an error)
 
 
@@ -102,7 +103,7 @@ class Document:
         title = {"sketch": "Sketch", "extrude": "Boss-Extrude", "cut": "Cut-Extrude", "fillet": "Fillet", "chamfer": "Chamfer",
                  "revolve": "Boss-Revolve", "revolve_cut": "Cut-Revolve", "sweep": "Boss-Sweep", "sweep_cut": "Cut-Sweep",
                  "loft": "Boss-Loft", "loft_cut": "Cut-Loft", "pattern": "Pattern", "mirror": "Mirror",
-                 "refplane": "Plane", "refaxis": "Axis", "refpoint": "Point", "partgen": "Part", "imported": "Imported", "flatten": "Flat-Pattern"}[k]
+                 "refplane": "Plane", "refaxis": "Axis", "refpoint": "Point", "partgen": "Part", "imported": "Imported", "flatten": "Flat-Pattern", "weld": "Weld"}[k]
         if k == "partgen":
             title = (feat.get("gen") or "Part").replace(" ", "-")
         if k == "pattern":
@@ -294,6 +295,8 @@ class Document:
             return self.run_partgen(f, solid)
         if k == "flatten":
             return self.run_flatten(f, solid)
+        if k == "weld":
+            return self.run_weld(f, solid)
         if k == "imported":
             return self.run_imported(f, solid)
         if k in ("sweep", "sweep_cut"):
@@ -1059,6 +1062,102 @@ class Document:
         out.update(thickness=res.thickness, k=res.k, size=res.size, area=res.area, bends=[{"angle": b.angle, "r_in": b.r_in, "length": b.length, "width": b.width, "line": b.line} for b in res.bends])
         return self.clean(res.solid)
 
+    # ------------------------------------------------------------------ Weld (weld.py): a bead along an edge, with its ripple
+    def weld_spec(self, f):
+        n = self.num
+        spec = {"profile": f.get("profile", "Concave fillet"), "a": n(f.get("a", "4")), "b": n(f.get("b", "4")), "wave": f.get("wave", "Sine"), "pitch": n(f.get("pitch", "2")),
+                "depth": n(f.get("depth", "0.5")), "sharp": n(f.get("sharp", "0")), "skew": n(f.get("skew", "0")), "bow": n(f.get("bow", "0.6")),
+                "taper0": bool(f.get("taper0", True)), "taper1": bool(f.get("taper1", True)), "taper_len": n(f.get("taper_len", "3"))}
+        return spec
+
+    def weld_splits(self, f, body):
+        """{"points": [xyz], "planes": [(origin, normal)], "equal": n} of a weld's splits, as they are in `body`."""
+        out = {"points": [], "planes": [], "equal": 0}
+        mode = f.get("split_mode", "point")
+        if mode == "equal":
+            out["equal"] = int(round(self.num(f.get("equal", "2"))))
+            if out["equal"] < 2:
+                raise ModelError("split the weld into at least 2 equal parts")
+            return out
+        for it in f.get("splits") or []:
+            if it.get("k") == "plane":
+                pl = self.resolve_plane(it["spec"], body)
+                out["planes"].append((np.array(tuple(pl.origin)), np.array(tuple(pl.z_dir))))
+            elif it.get("k") == "refpoint":
+                e = self.refgeo.get(it["ref"])
+                if e is None:
+                    raise ModelError("the point it splits at is not built")
+                out["points"].append(np.array(e["p"], float))
+            else:
+                v = Document._resolved(it["r"], body, "vertex")
+                c = v.center()
+                out["points"].append(np.array([c.X, c.Y, c.Z]))
+        return out
+
+    def weld_direction(self, f, body):
+        """The direction the beads travel towards (the Reference of the panel: an edge, an axis or a plane's normal), or None = the direction of the edge."""
+        rd = f.get("refdir")
+        if not rd:
+            return None
+        if rd.get("k") == "edge":
+            return self.edge_vec(rd["r"], body)
+        if rd.get("k") == "axis":
+            e = self.refgeo.get(rd["ref"])
+            if e is None:
+                raise ModelError("the axis it follows is not built")
+            return np.array(e["d"], float)
+        pl = self.resolve_plane(rd["spec"], body)
+        return np.array(tuple(pl.z_dir), float)
+
+    def run_weld(self, f, solid, tool_only=False):
+        """Weld: a bead (or, past 180 degrees, a round) along the picked edges (weld.py).  What the panel shows (the runs, the angle between the faces) is left in ext_out[f["id"]].
+        tool_only: (the solids of the bead, "add" | "cut") for a pattern or a mirror."""
+        import weld
+        out = self.ext_out[f["id"]] = {}
+        if solid is None:
+            raise ModelError("there is nothing to weld yet")
+        if not f.get("edges"):
+            raise ModelError(WELD_WAITING)
+        spec = self.weld_spec(f)
+        tools, mode, runs, phi, segs, length, arrows = [], None, 0, None, 0, 0.0, []
+        for b in solid.solids():
+            nmg.carry(solid, b)
+            es = []
+            for ref in f["edges"]:
+                try:
+                    es.append(self.resolve_edge(ref, b))
+                except ModelError:
+                    pass
+            if not es:
+                continue
+            f1 = self.resolve_face(f["face1"], b) if f.get("face1") else None
+            f2 = self.resolve_face(f["face2"], b) if f.get("face2") else None
+            try:
+                ts, md, info = weld.make(b, es, spec, bool(f.get("auto", True)), f1, f2, self.weld_splits(f, b), self.weld_direction(f, b), bool(f.get("reverse")))
+            except weld.WeldError as ex:
+                raise ModelError(str(ex))
+            if mode not in (None, md):
+                raise ModelError("a bead and a round cannot be one weld: pick them separately")
+            mode = md
+            tools += ts
+            runs += len(info["runs"]) or len(ts)
+            segs += info["segments"]
+            length += info["length"]
+            arrows += info["arrows"]
+            phi = info["phi"] if phi is None else (min(phi[0], info["phi"][0]), max(phi[1], info["phi"][1]))
+        if not tools:
+            raise ModelError("an edge it refers to no longer exists")
+        out.update(runs=runs, phi=phi, kind="bead" if mode == "add" else "round", segments=segs, length=length, arrows=arrows)
+        if tool_only:
+            return tools, mode
+        res = solid
+        for t in tools:
+            res = self.join_add(f, res, t) if mode == "add" else self.join_cut(f, res, t)
+        bad = weld.check_join(solid, res, tools, mode)
+        if bad:
+            raise ModelError(bad)
+        return self.clean(res)
+
     def run_partgen(self, f, solid):
         """A part made by the Part Generator add-on: the add-on builds it; without the add-on the feature keeps its data and reports it."""
         import ext
@@ -1219,7 +1318,9 @@ class Document:
             return self.run_loft(g, solid_before, tool_only=True), "add"
         if k == "loft_cut":
             return self.run_loft(g, solid_before, tool_only=True), "cut"
-        raise ModelError(f"{g['name']} cannot be patterned (only extrudes, cuts, revolves, sweeps and lofts)")
+        if k == "weld":
+            return self.run_weld(g, solid_before, tool_only=True)
+        raise ModelError(f"{g['name']} cannot be patterned (only extrudes, cuts, revolves, sweeps, lofts and welds)")
 
     def source_tools(self, f, solid):
         """[(tool, mode)] of the features listed in f['features'] (each rebuilt from the part before it)."""
@@ -1330,11 +1431,15 @@ class Document:
             return self.clean(out)
         out = solid
         for tool, mode in self.source_tools(f, solid):
+            parts = list(tool) if isinstance(tool, (list, tuple)) else [tool]            # (a weld is several runs)
             for i, mv in enumerate(moves, 1):
-                t = nmg.moved(tool, mv(tool), pre(mv, i))
-                r = out + t if mode == "add" else out - t
-                nmg.after_op(r, [out, t], fid)
-                out = r
+                for j, part in enumerate(parts):
+                    t = nmg.moved(part, mv(part), pre(mv, i))
+                    r = out + t if mode == "add" else out - t
+                    if not r.solids() or not r.is_valid:
+                        raise ModelError("a copy does not fit the part it lands on")
+                    nmg.after_op(r, [out, t], fid)
+                    out = r
         return self.clean(out)
 
     def run_pattern(self, f, solid):
@@ -1829,6 +1934,8 @@ class Document:
                 out += [("count", "Copies", "number"), ("angle", "Angle", "angle")]
         elif k == "flatten":
             out.append(("kfactor", "K-factor", "number"))
+        elif k == "weld":
+            out += [("a", "Width", "length"), ("b", "Height", "length"), ("pitch", "Pitch", "length"), ("depth", "Depth", "length")]
         elif k == "refplane":
             if f.get("ptype") == "offset" and "d" in f:
                 out.append(("d", "Distance", "length"))

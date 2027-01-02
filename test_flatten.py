@@ -220,7 +220,7 @@ check("flatten" in pp.NO_PREVIEW, "the feature is listed with the kinds that dra
 tools = next((b for b in w.ribbon.findChildren(QToolButton) if b.text().strip() == "Tools"), None)
 check(tools is not None and tools.menu() is not None, "the Part Features ribbon has a Tools button with a drop-down")
 acts = tools.menu().actions()
-check([a.text() for a in acts] == ["Part Generator", "Flat Pattern", "Text"], f"Tools: {[a.text() for a in acts]}")        # Text joined the drop-down (PRT-11, Ian 13:18: text goes in Tools)
+check([a.text() for a in acts] == ["Part Generator", "Flat Pattern", "Text", "Weld"], f"Tools: {[a.text() for a in acts]}")        # Text joined the drop-down (PRT-11, Ian 13:18: text goes in Tools), Weld after it (PRT-14)
 check(all(not a.icon().isNull() for a in acts), "each entry has its icon")
 check(not tools.icon().isNull() and "partgen" not in w.act, "the Tools button has an icon; the Part Generator is no longer a button of its own")
 labels_of_ribbon = [b.text().replace("\n", " ") for b in w.ribbon.findChildren(QToolButton)]

@@ -44,6 +44,7 @@ import navpivot
 import mini_tree
 import part_refgeo
 import part_flatten
+import part_weld
 import part_preview
 import part_repeat
 import part_section
@@ -73,7 +74,7 @@ LIVE_MS = 220                                           # a number typed in a fe
 
 ICON_MENUS = ("Tools",)                                 # the drop-down buttons whose entries carry a small icon
 ICON = {"sketch": "✎", "extrude": "▣", "cut": "▢", "fillet": "◜", "chamfer": "◿",
-        "revolve": "◔", "revolve_cut": "◒", "partgen": "⚙", "imported": "⇩", "sweep": "⥁", "sweep_cut": "⥀", "loft": "⏢", "loft_cut": "⏥", "pattern": "☷", "mirror": "⧓", "refplane": "▱", "refaxis": "⁞", "refpoint": "·", "flatten": "▭"}
+        "revolve": "◔", "revolve_cut": "◒", "partgen": "⚙", "imported": "⇩", "sweep": "⥁", "sweep_cut": "⥀", "loft": "⏢", "loft_cut": "⏥", "pattern": "☷", "mirror": "⧓", "refplane": "▱", "refaxis": "⁞", "refpoint": "·", "flatten": "▭", "weld": "≋"}
 
 
 class MainWindow(view3d.FitWhenSized, QMainWindow):
@@ -169,8 +170,9 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             ("menu_cmd", "▱", "Reference\nGeometry", "Planes, axes and points to sketch on, mirror about or mate to", [
                 ("Plane", lambda: self.command("refplane")), ("Axis", lambda: self.command("refaxis")), ("Point", lambda: self.command("refpoint"))]),
             "|",
-            ("menu_cmd", "🛠", "Tools", "Part Generator (gears and other parts from a few parameters), Flat Pattern (lay a sheet-metal part flat) and Text (letters in the open sketch)", [
-                ("Part Generator", lambda: self.command("partgen")), ("Flat Pattern", lambda: self.command("flatten")), ("Text", lambda: self.command("text"))]),
+            ("menu_cmd", "🛠", "Tools", "Part Generator (gears and other parts from a few parameters), Flat Pattern (lay a sheet-metal part flat), Text (letters in the open sketch) and Weld (a rippled bead along an edge)", [
+                ("Part Generator", lambda: self.command("partgen")), ("Flat Pattern", lambda: self.command("flatten")), ("Text", lambda: self.command("text")),
+                ("Weld", lambda: self.command("weld"))]),
         ]), "Part Features")
         T = lambda name: (lambda: self.set_tool(name))
         self.menu_btns = {}
@@ -503,6 +505,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
         self.menu_btns[b] = names
 
     def pm_ok(self):
+        self.weld_slot = "edge"
         self.axis_pick = False
         self.face_pick = None
         self.rp_pick = None
@@ -512,6 +515,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
         self.left.setCurrentIndex(0)
 
     def pm_cancel(self):
+        self.weld_slot = "edge"
         self.axis_pick = False
         self.face_pick = None
         self.rp_pick = None
@@ -755,6 +759,9 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             return
         if key == "flatten":
             self.start_flatten()
+            return
+        if key == "weld":
+            self.start_weld()
             return
         if key == "text":
             if not self.ed.active:
@@ -1211,9 +1218,10 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
                 w.setParent(None)
                 w.deleteLater()
 
-    def expr_edit(self, form, label, feat, key, store=None, kind=None):
+    def expr_edit(self, form, label, feat, key, store=None, kind=None, live_on=True):
         """A box for a number / formula.  A length (label with '(mm)', or an Offset) is shown and read in the current unit
-        (File > Units) and kept in mm; a count or an angle is shown as it is."""
+        (File > Units) and kept in mm; a count or an angle is shown as it is.  live_on=False: the value is applied when the box is left or Enter is pressed, not while
+        typing (a feature that takes seconds to build, like the weld)."""
         if kind is None:
             kind = "length" if ("(mm)" in label or key == "offset") else "number"
         tgt0 = feat if store is None else store
@@ -1249,7 +1257,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             self.update_all(keep_props=True)
 
         def typed(_t=None):
-            if self.preview_feature() is feat:
+            if live_on and self.preview_feature() is feat:
                 timer.start()
 
         def done():
@@ -1652,7 +1660,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             return
         self.props_title.setText(f"{f['name']}  ({f['kind']})")
         st = d.status.get(f["id"], "")
-        waiting = (f["kind"] in ("fillet", "chamfer") and not f.get("edges")) or "pick the face to extrude up to" in st or part_flatten.waiting(st)
+        waiting = (f["kind"] in ("fillet", "chamfer") and not f.get("edges")) or "pick the face to extrude up to" in st or part_flatten.waiting(st) or part_weld.waiting(st)
         if st.startswith("error") and not waiting:
             lab = QLabel(st)
             lab.setStyleSheet("color:#c00000;")
@@ -1673,6 +1681,8 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             self.partgen_panel(form, f)
         elif k == "flatten":
             self.flatten_panel(form, f)
+        elif k == "weld":
+            self.weld_panel(form, f)
         elif k in ext.KIND_ADDON:                                  # a kind another add-on brought (the Fencing Generator add-on's wire mesh panel)
             self.addon_feature_panel(form, f)
         elif k == "imported":
@@ -2034,7 +2044,11 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
             self.refresh_block()
             return
         self.stale = False
-        self.doc.rebuild()
+        busy = part_weld.busy_start(self)
+        try:
+            self.doc.rebuild()
+        finally:
+            part_weld.busy_end(busy)
         if self.ed is not None and self.ed.active and (self.doc.feature(self.ed.sk_id) is None or self.ed.sk_id not in self.doc.planes):
             self.ed.end()
             self.mode_label.setText("Editing Part")
@@ -2097,7 +2111,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
         if info is not None:                               # a feature is being previewed: its edges / faces are those of the part before it
             return info["before"]
         f = d.feature(self.sel) if self.sel else None
-        if f is not None and f["kind"] in ("fillet", "chamfer") and d.status.get(f["id"]) == "ok":
+        if f is not None and f["kind"] in ("fillet", "chamfer", "weld") and d.status.get(f["id"]) == "ok":
             i = d.features.index(f)
             return d.after.get(d.features[i - 1]["id"]) if i > 0 else None
         return d.solid
@@ -2351,7 +2365,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
                     if pick is solid and self.view_cells is not None:      # a view that stands still gets the outlines of a picture of the part instead (outlines.py)
                         self.set_outlines(solid, line_actor)
             f = d.feature(self.sel) if self.sel else None
-            hot = list(self.sel_edges) + (list(f["edges"]) if f is not None and f["kind"] in ("fillet", "chamfer") else [])
+            hot = list(self.sel_edges) + (list(f["edges"]) if f is not None and f["kind"] in ("fillet", "chamfer", "weld") else [])
             polys = []
             for ref in hot:
                 try:
@@ -2403,6 +2417,7 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
         self.draw_preview(pl, pv)
         self.draw_partgen(pl, pv)
         self.draw_flatten(pl, pv)
+        self.draw_weld(pl, pv)
         self.draw_section(pl, pv)
         if self.vis["origin"] and self.show_origin_item:
             L = 0.45 * size
@@ -2959,6 +2974,9 @@ class MainWindow(view3d.FitWhenSized, QMainWindow):
         if not sketching and self.flat_pick_active():
             self.pick_flat_face(x, y)
             return
+        if not sketching and self.weld_pick_active():
+            self.pick_weld(x, y, shift)
+            return
         if not sketching and self.rp_pick_active():
             self.rp_pick_click(x, y)
             return
@@ -3116,6 +3134,7 @@ part_preview.install(MainWindow)
 part_repeat.install(MainWindow)
 part_section.install(MainWindow)
 part_flatten.install(MainWindow)
+part_weld.install(MainWindow)
 
 
 def main():
