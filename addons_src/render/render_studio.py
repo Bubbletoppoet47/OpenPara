@@ -1042,7 +1042,7 @@ class RenderStudio(QMainWindow):
             b_.setIconSize(QSize(18, 18))
             b_.setToolTip(tip)
             b_.setFixedSize(26, 26)
-            b_.setStyleSheet("QToolButton { border:1px solid #b9c4cc; border-radius:4px; background:white; } QToolButton:hover { background:#e6efff; }"
+            b_.setStyleSheet("QToolButton { border:1px solid #b2b8c0; border-radius:4px; background:white; } QToolButton:hover { background:#cfe3fb; }"
                              "QToolButton::menu-indicator { image:none; }")
             if menu:
                 b_.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)

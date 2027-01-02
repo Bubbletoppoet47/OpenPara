@@ -14,8 +14,8 @@ import sketch_rel_icons
 import suggest
 import ui_kit as K
 
-BTN_CSS = ("QPushButton { text-align:left; padding:4px 8px; border:1px solid #cfd6e0; border-radius:6px; background:white; } "
-           "QPushButton:hover { background:#eef4f7; } QPushButton:checked { border:2px solid #0e7f86; background:#e6f3f4; }")
+BTN_CSS = ("QPushButton { text-align:left; padding:4px 8px; border:1px solid #cbd3e0; border-radius:6px; background:white; } "
+           "QPushButton:hover { background:#cfe3fb; } QPushButton:checked { border:2px solid #0e9488; background:#92c8c6; }")
 
 
 def fill(app, ed):

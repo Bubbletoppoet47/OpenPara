@@ -20,10 +20,10 @@ import pyvista as pv
 # Blender's colours: the axes, the selected object, ordinary objects, the little names
 AXIS_RGB = ((1.0, 0.20, 0.32), (0.545, 0.863, 0.0), (0.157, 0.565, 1.0))
 AXIS_NAMES = ("X", "Y", "Z")
-SEL_COL, SEL_TEXT = "#FFAA40", "#E07B00"
-CAM_COL, LIGHT_COL, TEXT_COL = "#101010", "#3a3a3a", "#222222"
-BG_TOP, BG_BOTTOM = "#f3f6fa", "#cdd7e6"                  # the soft light gradient behind the scene
-GRID_COL, GRID_FAR = "#b5c0d0", "#d9e0ea"                 # the grid near the middle, and as it fades away
+SEL_COL, SEL_TEXT = "#ff7300", "#c27a00"
+CAM_COL, LIGHT_COL, TEXT_COL = "#10204d", "#555f6c", "#10204d"
+BG_TOP, BG_BOTTOM = "#ffffff", "#cbd3e0"                  # the soft light gradient behind the scene
+GRID_COL, GRID_FAR = "#b2b8c0", "#cbd3e0"                 # the grid near the middle, and as it fades away
 CAM_SIZE = 0.11                                           # a camera's pyramid is about 3 of these deep
 SPOT_CONE = 0.28                                          # the longest the cone of a spot light is drawn
 LINE = 1.5
@@ -245,7 +245,7 @@ def target_glyph(origin, target, diag, selected):
     out = [thin(target_segments(target, diag), col, 1.8 if selected else 1.4)]
     d = _dashed(origin, target, 0.05 * diag, 0.028 * diag)
     if d is not None:
-        out.append((d, dict(color=mix(BG_BOTTOM, col if selected else "#000000", 0.75), line_width=1.1, lighting=False)))
+        out.append((d, dict(color=mix(BG_BOTTOM, col if selected else "#10204d", 0.75), line_width=1.1, lighting=False)))
     return out
 
 
@@ -386,7 +386,7 @@ def handles_glyph(o, gl, basis, active=None):
         col = mix(AXIS_RGB[i], (1, 1, 1), 0.38) if active == i else AXIS_RGB[i]
         out.append(thin([(o + a * HANDLE_ARROW[0] * gl, o + a * HANDLE_ARROW[1] * gl)], col, 3.6 if active == i else 2.6))
         out.append((pv.Cone(center=o + a * 0.92 * gl, direction=a, height=0.26 * gl, radius=0.085 * gl, resolution=28), dict(color=col, lighting=False)))
-    out.append((_ring(o, basis.rt, basis.up, HANDLE_RING * gl, 48), dict(color="#5a5a5a", line_width=1.4, lighting=False)))
+    out.append((_ring(o, basis.rt, basis.up, HANDLE_RING * gl, 48), dict(color="#555f6c", line_width=1.4, lighting=False)))
     out.append((_ring(o, basis.rt, basis.up, 0.128 * gl, 48), dict(color=(1, 1, 1), line_width=3.0 if active == "free" else 2.6, lighting=False)))
     return out
 

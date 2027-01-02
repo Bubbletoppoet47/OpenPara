@@ -230,7 +230,7 @@ def arrow_spot(a, b, others):
     return (best[0] + best[1]) / 2
 
 
-PROFILE_COLORS = ["#1d4ed8", "#0e8f7e", "#7c3aed", "#be185d", "#4d7c0f", "#0369a1", "#9d174d", "#6d28d9"]
+PROFILE_COLORS = ["#2d60c4", "#1a7c76", "#6a49a7", "#963670", "#317652", "#6aa0e0", "#9c6914", "#5f6b7a"]
 NO_PROFILE = "#667085"                                        # a member with no profile yet: grey
 SELECTED_COLOR = "#e8590c"
 
@@ -342,7 +342,7 @@ class SketchCanvas(QWidget):
         p.fillRect(self.rect(), QColor("#ffffff"))
         f = self._map()
         if f is None:
-            p.setPen(QColor("#667085"))
+            p.setPen(QColor("#5f6b7a"))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No sketch yet")
             return
         segs = {k: (f(ln["p0"]), f(ln["p1"])) for k, ln in self.lines.items() if k in self.members}
@@ -807,7 +807,7 @@ class ProfileEditor(QWidget):
 
 JOINTS = [("auto", "Automatic"), ("free", "No Cut"), ("butt", "Butt Connect"), ("miter", "Miter Connect"), ("conform", "Conform Connect")]
 NEEDS_MEMBER = ("butt", "miter", "conform")
-WAITING_STYLE = "color:#c2410c; font-weight:600;"                  # the words that say a joint waits for a click on a member
+WAITING_STYLE = "color:#9c6914; font-weight:600;"                  # the words that say a joint waits for a click on a member
 FACES = [("auto", "Nearest (automatic)"), ("left", "Left face"), ("right", "Right face"), ("start", "Start end face"), ("end", "End end face")]
 
 
@@ -1388,7 +1388,7 @@ class TrussTab(QWidget):
         rl.setSpacing(4)
         self.banner = QLabel("")                                 # while a joint waits for the member it meets
         self.banner.setWordWrap(True)
-        self.banner.setStyleSheet("background:#fff4e6; border:1px solid #ffc078; border-radius:6px; color:#b34700; font-weight:600; padding:5px 8px;")
+        self.banner.setStyleSheet("background:#ffffff; border:1px solid #c27a00; border-radius:6px; color:#9c6914; font-weight:600; padding:5px 8px;")
         self.banner.hide()
         rl.addWidget(self.banner)
         self.view_split = QSplitter(Qt.Orientation.Vertical)     # the sketch over the 3D view; the divider keeps its place while the tab is open
@@ -1500,7 +1500,7 @@ class TrussTab(QWidget):
         self.add_to(pg, row)
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet("color:#dde3ee;")
+        sep.setStyleSheet("color:#cbd3e0;")
         self.add_to(pg, sep)
         self.mem_head = QLabel("")
         self.add_to(pg, self.mem_head)
@@ -1876,7 +1876,7 @@ class TrussTab(QWidget):
             it = self.mtable.item(i, 0)
             if it is not None:
                 warn = self.built.warnings.get(m["id"], "") if self.built else ""
-                it.setForeground(QBrush(QColor("#c92a2a")) if m["id"] in bad else QBrush(QColor("#d9480f")) if warn else QBrush())
+                it.setForeground(QBrush(QColor("#be362e")) if m["id"] in bad else QBrush(QColor("#d9480f")) if warn else QBrush())
                 it.setToolTip(bad.get(m["id"], "") or warn)
 
     def current_member(self):
@@ -2174,7 +2174,7 @@ class TrussTab(QWidget):
             w_.set_fix(self.can_square(m["id"], e_))
         mb = self.built.members.get(m["id"]) if self.built else None
         err = self.built.errors.get(m["id"], "") if self.built else ""
-        self.stock.setStyleSheet(f"color:{'#c92a2a' if err else ui_kit.MUTED};")
+        self.stock.setStyleSheet(f"color:{'#be362e' if err else ui_kit.MUTED};")
         self.stock.setText(f"Length  {unitctl.length_text(mb.length, 6)}" if mb else err)
 
     def can_square(self, mid, end):

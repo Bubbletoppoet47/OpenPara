@@ -1,12 +1,12 @@
 """draw_large_assembly.py - the icon of the Large Assembly Mode button (VW-14): the chosen Assembly icon
 (planning/design/icons/block-icons/drawings/final_10_assembly.svg, three shaded cubes) with five cubes instead of three, arrangement C (Ian, 2026-12-27):
 two cubes, two cubes, then one, the teal one on top.  Drawn exactly like the three-cube icon (checked pixel for pixel when it was made): same light and tone
-overlays (white 0.499 on the left face, navy 0.26 on the right face, white 0.293 over the teal top), ink outline 0.53, grey-blue #cbd3e0 / pale #f3fbff /
-logo teal #12b5b0.
+overlays (white 0.499 on the left face, navy 0.26 on the right face, white 0.293 over the teal top), ink outline 0.53, grey-blue #cbd3e0 / paper white #ffffff /
+the palette's assembly teal #0e9488 (recoloured to the palette 2027-01-01; the first drawing had pale #f3fbff and logo teal #12b5b0).
 
     python draw_large_assembly.py      writes large_assembly_c.svg here and ../../../../icon_lam.py (the data for icon_kit.register_layered)
 """
-INK, TEAL, GREY, PALE = "#10204d", "#12b5b0", "#cbd3e0", "#f3fbff"
+INK, TEAL, GREY, PALE = "#10204d", "#0e9488", "#cbd3e0", "#ffffff"
 
 
 def _d(*pts):

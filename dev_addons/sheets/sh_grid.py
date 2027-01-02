@@ -662,7 +662,7 @@ class Grid(QAbstractScrollArea):
                 rc = self.cell_rect(r, c)
                 p.drawPolygon(QPolygonF([QPointF(rc.right() - 8, rc.top()), QPointF(rc.right(), rc.top()), QPointF(rc.right(), rc.top() + 8)]))
         if self.marks:                                                  # values a part table's column refuses (the part would refuse them at its next refresh)
-            p.setBrush(QBrush(QColor(176, 0, 32, 26)))
+            p.setBrush(QBrush(QColor(190, 54, 46, 26)))
             p.setPen(QPen(ERR_INK, 1.4))
             for (sh, r, c) in self.marks:
                 if sh == sheet and r_first <= r <= r_last and c_first <= c <= c_last:

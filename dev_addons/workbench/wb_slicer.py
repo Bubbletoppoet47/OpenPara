@@ -786,9 +786,9 @@ def open_preview(tab, node, adapter, res):
     from PyQt6.QtWidgets import QDialog, QFileDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget
     from orca_core import roles as R
     info = summary(res)
-    colours = {"Outer wall": "#2e5aa8", "Inner wall": "#7aa3d9", "Overhang wall": "#c44", "Sparse infill": "#d6892b", "Internal solid infill": "#b5651d", "Top surface": "#c22",
-               "Bottom surface": "#7a3", "Bridge": "#a0a", "Internal Bridge": "#a5a", "Gap infill": "#fa0", "Skirt": "#888", "Brim": "#999", "Support": "#2aa",
-               "Support interface": "#2cc", "Ironing": "#e88", "Custom": "#aaa"}
+    colours = {"Outer wall": "#6aa0e0", "Inner wall": "#9bb8f2", "Overhang wall": "#b54c4a", "Sparse infill": "#c27a00", "Internal solid infill": "#dabe8f", "Top surface": "#e8392e",
+               "Bottom surface": "#2e8b57", "Bridge": "#b83280", "Internal Bridge": "#d6a2c2", "Gap infill": "#ff7300", "Skirt": "#808a9c", "Brim": "#999999", "Support": "#0e9488",
+               "Support interface": "#92c8c6", "Ironing": "#eea09c", "Custom": "#b2b8c0"}
 
     class LayerView(QWidget):
         def __init__(self):
@@ -799,7 +799,7 @@ def open_preview(tab, node, adapter, res):
         def paintEvent(self, _e):
             p = QPainter(self)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            p.fillRect(self.rect(), QColor("#1b1d21"))
+            p.fillRect(self.rect(), QColor("#10204d"))
             lay = res.paths.layer_slice(self.layer)
             if not len(lay):
                 return
@@ -817,7 +817,7 @@ def open_preview(tab, node, adapter, res):
                 if len(pts) < 2:
                     continue
                 name = R.role_name(lay.role[i])
-                pen = QPen(QColor(colours.get(name, "#ccc")), max(1.0, float(lay.width[i]) * s))
+                pen = QPen(QColor(colours.get(name, "#cbd3e0")), max(1.0, float(lay.width[i]) * s))
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)
                 p.setPen(pen)
                 for a, b in zip(pts[:-1], pts[1:]):

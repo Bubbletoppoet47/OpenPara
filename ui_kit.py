@@ -404,10 +404,10 @@ def hline():
 
 # ---------------------------------------------------------------------------------------------- steps: a ribbon on top, one panel at a time
 RIBBON_QSS = ("QToolButton { font-size:11px; padding:2px; border:1px solid transparent; border-radius:3px; }"
-              "QToolButton:hover { background:#e6efff; } QToolButton:disabled { color:#a0a0a0; }"
-              "QToolButton:checked { background:#e8eef8; border:1px solid transparent; }")      # the step you are on: a faint tint
+              "QToolButton:hover { background:#cfe3fb; } QToolButton:disabled { color:#999999; }"
+              "QToolButton:checked { background:#cfe3fb; border:1px solid transparent; }")      # the step you are on: the ribbon's pressed tint
 MODE_QSS = (f"QToolButton:checked {{ background:{TEAL}; color:white; border:1px solid {TEAL}; }}"
-            "QToolButton:hover:!checked { background:#d8eef0; }")                      # a mode button lit: teal like the big action buttons
+            "QToolButton:hover:!checked { background:#92c8c6; }")                      # a mode button lit: teal like the big action buttons
 # The mark of a step is a thin line round its whole button.  A step with nothing in it has no mark at all (no line, never red):
 #   "check" green  = done                "warn" yellow (AMBER) = started but not finished, or it carries a warning: take a look
 #   "ask"   red    = a real error: something that was put in is wrong and cannot be built

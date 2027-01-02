@@ -39,7 +39,7 @@ def no_dots(items, what):
 
 # ---------------------------------------------------------------- Blender's colours
 assert vg.AXIS_RGB[0][0] > 0.9 and vg.AXIS_RGB[1][1] > 0.8 and vg.AXIS_RGB[2][2] > 0.5, "X red, Y green, Z blue"
-assert vg.SEL_COL.lower() == "#ffaa40" and vg.CAM_COL.lower() == "#101010"
+assert vg.SEL_COL.lower() == "#ff7300" and vg.CAM_COL.lower() == "#10204d"
 
 # ---------------------------------------------------------------- the camera
 cam = {"name": "A", "origin": [-130.0, -155.0, 165.0], "target": [0.0, 0.0, 18.0], "up": [0, 0, 1], "fov": 30.0}

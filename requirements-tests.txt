@@ -1,0 +1,6 @@
+# Packages the tests need that no add-on lists.  The kit that runs every test on a computer ("Run candidate tests.bat", setup_python.py) installs them into its
+# test Python next to the add-ons' own packages.  One pin a line; a # starts a comment.  The program itself does not read this file.
+# Sheets (dev_addons/sheets): .xlsx in and out.  The add-on downloads openpyxl into the user's folder when it runs (sh_deps.py); a test run has a home folder
+# of its own and downloads nothing, so without these two the Excel parts of test_sheets_xlsx.py and test_sheets_tab.py are skipped and test_sheets_media.py fails.
+openpyxl==3.1.5
+et_xmlfile==2.0.0

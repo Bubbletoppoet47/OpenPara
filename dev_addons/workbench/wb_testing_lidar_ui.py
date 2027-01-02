@@ -110,7 +110,7 @@ class LidarSide(QObject):
     def _build_card(self, ana):
         box = QFrame()
         box.setObjectName("lidarnet")
-        box.setStyleSheet("QFrame#lidarnet{background:#ffffff; border:1px solid #ababab;}")
+        box.setStyleSheet("QFrame#lidarnet{background:#ffffff; border:1px solid #b2b8c0;}")
         v = QVBoxLayout(box)
         v.setContentsMargins(10, 8, 10, 8)
         v.setSpacing(4)

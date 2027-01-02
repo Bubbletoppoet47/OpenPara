@@ -36,8 +36,8 @@ import ui_kit
 
 STYLE_BUTTONS = [("wireframe", "Wireframe"), ("hlv", "Hidden Lines\nVisible"), ("hlr", "Hidden Lines\nRemoved"), ("shaded_edges", "Shaded With\nEdges"), ("shaded", "Shaded")]
 DIM_ICON = {"h": "dr_dim_h", "v": "dr_dim_v", "a": "dr_dim_len", "dia": "dr_dim_dia", "rad": "dr_dim_rad", "ang": "dr_dim_ang"}
-TEXT_COLORS = [("Black", "#000000"), ("Dark grey", "#555555"), ("Red", "#c0392b"), ("Orange", "#d35400"), ("Green", "#1e8449"), ("Blue", "#1f5fbf"), ("Purple", "#7d3c98")]
-FILL_COLORS = [("Light yellow", "#fff2a8"), ("Light green", "#d5f5d0"), ("Light blue", "#d6e6ff"), ("Light red", "#ffd6d6"), ("Light orange", "#ffe0b8"), ("Light grey", "#e6e6e6")]
+TEXT_COLORS = [("Ink", "#10204d"), ("Dark grey", "#555f6c"), ("Red", "#be362e"), ("Amber", "#c27a00"), ("Green", "#2a7a4f"), ("Blue", "#2d60c4"), ("Purple", "#6a49a7")]
+FILL_COLORS = [("Sand", "#dabe8f"), ("Light green", "#9ec5b2"), ("Light blue", "#cfe3fb"), ("Light red", "#e2a9a8"), ("Light purple", "#beace0"), ("Light grey", "#cbd3e0")]
 BIG_QSS = "QToolButton{font-size:11px; padding:2px;} QToolButton:checked{background:#cfe3fb; border:1px solid #6aa0e0;} QToolButton:disabled{color:#a0a0a0;}"
 
 
@@ -117,7 +117,7 @@ class PaperPreview(QWidget):
         room = QRectF(self.rect()).adjusted(24, 20, -24, -44)
         k = min(room.width() / w, room.height() / h)
         r = QRectF(room.center().x() - w * k / 2, room.center().y() - h * k / 2, w * k, h * k)
-        p.fillRect(r.translated(3, 4), QColor(0, 0, 0, 55))
+        p.fillRect(r.translated(3, 4), QColor(16, 32, 77, 55))
         p.fillRect(r, QColor("#ffffff"))
         p.setPen(QPen(QColor("#7d8799"), 1))
         p.drawRect(r)
@@ -641,7 +641,7 @@ class ColorButton(QToolButton):
         return QIcon(pm)
 
     def _more(self):
-        c = QColorDialog.getColor(QColor(self.color or "#000000"), self, "Colour")
+        c = QColorDialog.getColor(QColor(self.color or "#10204d"), self, "Colour")
         if c.isValid():
             self.picked.emit(c.name())
 
@@ -655,12 +655,12 @@ class ColorButton(QToolButton):
         f.setBold(True)
         f.setPixelSize(14)
         p.setFont(f)
-        p.setPen(QColor("#2a3447"))
+        p.setPen(QColor("#10204d"))
         p.drawText(QRectF(0, 0, 22, 17), Qt.AlignmentFlag.AlignCenter, self.glyph)
         if hx:
             p.fillRect(QRectF(3, 17, 16, 4), QColor(hx))
         else:
-            p.setPen(QPen(QColor("#9aa3b2"), 1))
+            p.setPen(QPen(QColor("#8793ad"), 1))
             p.drawRect(QRectF(3, 17, 15, 3))
         p.end()
         self.setIcon(QIcon(pm))
@@ -1038,7 +1038,7 @@ class RulerStrip(QWidget):
 
 # A button that cannot be pressed looks grey: the program's theme gives every widget the same text colour (QWidget { color: ... }), disabled ones too, so without this a greyed out Replace
 # or Restore looks like any other button.
-GREY_OUT_QSS = "QPushButton:disabled { color:#9aa3b2; background:#eef1f6; border:1px solid #dde2ea; }"
+GREY_OUT_QSS = "QPushButton:disabled { color:#8793ad; background:#ffffff; border:1px solid #cbd3e0; }"
 
 
 class FractionRow(QFrame):
@@ -1503,7 +1503,7 @@ class OutlinePanel(QWidget):
                                         "right-click for more.  Delete empties the picked cells; the grip at the corner moves the table.  Merge cells joins the picked cells into one, "
                                         "for a title row."))
         self.t_pick = QLabel("")
-        self.t_pick.setStyleSheet("font-weight:600; color:#2a3447;")
+        self.t_pick.setStyleSheet("font-weight:600; color:#10204d;")
         self.t_font = QComboBox()
         self.t_font.addItem("Default", "")
         for fam in QFontDatabase.families():
@@ -1810,7 +1810,7 @@ class OutlinePanel(QWidget):
                 self.a_dec.setCurrentIndex(max(0, self.a_dec.findData(a.get("dec"))))
                 self.a_view.setText(d.view(a["view"])["name"])
                 self.a_state.setText("Its geometry is not in the model any more.  Delete it, or change the model back." if a.get("lost") else "")
-                self.a_state.setStyleSheet("color:#c0392b;")
+                self.a_state.setStyleSheet("color:#be362e;")
                 self.show_nearest(a)
                 self.details.setCurrentIndex(4)
             else:

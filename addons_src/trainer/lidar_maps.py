@@ -314,7 +314,7 @@ def render_examples(items, range_m, size=(288, 216)):
     by = head + n * (ph + lab + pad) + 6
     _bar(dr, pad, by, 2 * pw, 12, spec, f_small)
     _text(dr, (pad, by + 48), "dots: error of the answer at the dot (the scale of the maps).  depth map: near to far, " + f"nearest answer to {range_m:g} m, even in the logarithm."
-          + (f"  black: {lv.BLANK_TEXT}." if any(lv.has_blank(it.get("depth")) for it in items) else ""), f_small, SOFT)
+          + (f"  white: {lv.BLANK_TEXT}." if any(lv.has_blank(it.get("depth")) for it in items) else ""), f_small, SOFT)
     return img
 
 

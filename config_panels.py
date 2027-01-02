@@ -13,8 +13,8 @@ def color_css(c):
     return "#%02x%02x%02x" % tuple(int(round(255 * x)) for x in c)
 
 
-LOCK_TEXT = QColor("#7b8494")
-LOCK_FILL = QColor("#f1f3f7")
+LOCK_TEXT = QColor("#7a869c")
+LOCK_FILL = QColor(203, 211, 224, 90)
 
 
 def lock_icon(px=12):
@@ -49,10 +49,10 @@ class ConfigPanel(QWidget):
         crow = QHBoxLayout(self.chip_row)
         crow.setContentsMargins(0, 0, 0, 0)
         self.chip = QLabel()
-        self.chip.setStyleSheet("background:#e8f1fd; color:#14529f; padding:1px 9px; border-radius:9px;")
+        self.chip.setStyleSheet("background:#cfe3fb; color:#2d60c4; padding:1px 9px; border-radius:9px;")
         self.chip.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.chip_more = QLabel()
-        self.chip_more.setStyleSheet("color:#7b8494;")
+        self.chip_more.setStyleSheet("color:#7a869c;")
         self.chip_more.setWordWrap(True)
         crow.addWidget(self.chip)
         crow.addWidget(self.chip_more, 1)
@@ -559,7 +559,7 @@ class DisplayPanel(QWidget):
 
     @staticmethod
     def style_box(sp, from_material):
-        sp.setStyleSheet("color:#8a93a6;" if from_material else "color:#1f2a3c; font-weight:600;")
+        sp.setStyleSheet("color:#8793ad;" if from_material else "color:#10204d; font-weight:600;")
 
     def set_number(self, store, key, v, box):
         self.owner.snapshot()

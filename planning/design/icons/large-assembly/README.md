@@ -2,7 +2,7 @@
 
 Asked for by Ian, Sun 2026-12-27 22:07 ("go ahead and make the ribbon renderings along with the icon") and 22:12 ("build on the assembly icon that we have, but instead of 3 blocks we use 5"). Three arrangements of five cubes were shown at 22:13; Ian chose **C** at 22:15 ("I like option c"): two cubes, two cubes, then one, the teal one on top.
 
-It is the chosen Assembly icon (`../block-icons/drawings/final_10_assembly.svg`, three shaded cubes, 2000 A bevel look) drawn with five cubes. Same light, same tone overlays, same outline (0.53), same colours (grey-blue `#cbd3e0`, pale `#f3fbff`, logo teal `#12b5b0` on the top cube only). The 19 Workbench block icons are not changed.
+It is the chosen Assembly icon (`../block-icons/drawings/final_10_assembly.svg`, three shaded cubes, 2000 A bevel look) drawn with five cubes. Same light, same tone overlays, same outline (0.53), same colours as the palette has them (grey-blue `#cbd3e0`, paper white `#ffffff`, the assembly teal `#0e9488` on the top cube only; the first drawing used pale `#f3fbff` and logo teal `#12b5b0`, which are not palette colours, and was recoloured on 2027-01-01). The 19 Workbench block icons are not changed.
 
 | File | What it is |
 |---|---|

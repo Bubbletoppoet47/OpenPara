@@ -211,7 +211,7 @@ svg_file = os.path.join(HERE, "planning", "design", "icons", "large-assembly", "
 if os.path.exists(svg_file):
     ok(open(svg_file, encoding="utf-8").read() == icon_lam.LAYERS["large_assembly"][0][1], "icon_lam.py holds the drawing in planning/design/icons/large-assembly/ (arrangement C)")
 svg = icon_lam.LAYERS["large_assembly"][0][1]
-ok(svg.count('stroke-width="0.53" stroke-linejoin="round"/>') == 5 and svg.count('fill="#10204d" fill-opacity="0.26"') == 5 and svg.count('fill="#12b5b0"') == 3,
+ok(svg.count('stroke-width="0.53" stroke-linejoin="round"/>') == 5 and svg.count('fill="#10204d" fill-opacity="0.26"') == 5 and svg.count('fill="#0e9488"') == 3,
    "it is drawn with five cubes (five outlines, five shaded right faces) and one of them teal")
 img = icon_kit.pixmap("large_assembly", 48).toImage()
 cols = {(img.pixelColor(x, y).red(), img.pixelColor(x, y).green(), img.pixelColor(x, y).blue()) for x in range(48) for y in range(48) if img.pixelColor(x, y).alpha() > 200}

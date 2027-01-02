@@ -171,7 +171,7 @@ try:
     t = tt.TrussTab(None, folder)
     settle()
     i = next(i for i, m in enumerate(t.p["members"]) if m["id"] == m5)
-    ok(t.mtable.item(i, 0).foreground().color().name() == "#c92a2a", "the member is red in the member list")
+    ok(t.mtable.item(i, 0).foreground().color().name() == "#be362e", "the member is red in the member list")
     ok("cannot be saved" in t.mtable.item(i, 0).toolTip(), "with the reason as its tooltip")
 finally:
     tc.Member.make_storable = orig

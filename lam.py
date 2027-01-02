@@ -35,7 +35,7 @@ MIN_GAIN = 1.15              # a part whose coarse mesh has fewer than this much
 QUIET_MS = 150               # the camera must stand still this long before the fine surfaces come back
 
 LABEL = "Large Assembly Mode"
-LABEL_CSS = "padding:0 10px; color:#7a4a00; background:#fff1d6; border-left:1px solid #e6c98f;"
+LABEL_CSS = "padding:0 10px; color:#10204d; background:#dabe8f; border-left:1px solid #c27a00;"
 TIP = ("Large Assembly Mode: a faster, plainer view for big assemblies. It switches on by itself above the number of components set in Settings > Assembly; "
        "what it turns off is listed there.")
 

@@ -189,13 +189,13 @@ undo_before, tab_text_before = len(w.undo), sh.tabs.tabText(sh.tabs.indexOf(w))
 TARGET[0] = os.path.join(TMP, "part.gpd")
 sh.acts["save"].trigger()
 ok(w.path == TARGET[0] and os.path.isfile(TARGET[0]), "Ctrl+S saved the new part")
-ok(A.status.text().startswith("Saved ") and "c00000" not in A.status.styleSheet() and "1a7f37" in A.status.styleSheet(), ("the text says Saved, in green", A.status.text(), A.status.styleSheet()))
+ok(A.status.text().startswith("Saved ") and "c00000" not in A.status.styleSheet() and "2a7a4f" in A.status.styleSheet(), ("the text says Saved, in green", A.status.text(), A.status.styleSheet()))
 ok(not A.switch.isChecked(), "the switch was off: the text still shows")
 ok(copies() == {}, "saved: the copy is gone")
 ok(not sh.tab_dirty(w), "saved: not dirty")
 # the green goes after a few seconds
 FAKE[0] += autosave.FLASH_S + 0.5; A.sync()
-ok("1a7f37" not in A.status.styleSheet() and A.status.text().startswith("Saved "), "the text stays, the green goes")
+ok("2a7a4f" not in A.status.styleSheet() and A.status.text().startswith("Saved "), "the text stays, the green goes")
 # --- Ctrl+S saves at once even when nothing changed
 writes = []
 real_wt = fileio.write_text

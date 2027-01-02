@@ -18,9 +18,9 @@ import trainer_study as ts
 
 DEFAULT = {"sizes": [], "epochs": "", "train": "", "score": "", "out": "", "name": "", "last": "", "resume": False}
 FIRST_INPUTS = ("size", "epochs", "stride_train", "stride_val")                 # ticked in a new sweep study (Seed and the rest are offered, not ticked)
-NOTE = "color:#53647c; font-size:11px;"
-RED = "color:#b00020; font-size:11px;"
-AMBER = "color:#a05000; font-size:11px;"
+NOTE = "color:#5e6877; font-size:11px;"
+RED = "color:#be362e; font-size:11px;"
+AMBER = "color:#9c6914; font-size:11px;"
 REPORT_NOTE = "One text about the last sweep (what was set, every run, its numbers and files, and what looks wrong) to paste into a message."
 
 
@@ -157,7 +157,7 @@ class Extension:
     def build(self):
         box = QFrame()
         box.setObjectName("sweeppanel")
-        box.setStyleSheet("QFrame#sweeppanel { border:1px solid #cfd6e0; border-radius:4px; }")
+        box.setStyleSheet("QFrame#sweeppanel { border:1px solid #cbd3e0; border-radius:4px; }")
         v = QVBoxLayout(box)
         v.setContentsMargins(8, 6, 8, 6)
         v.setSpacing(4)
@@ -177,10 +177,10 @@ class Extension:
             b.setText(name)
             b.setCheckable(True)
             b.setToolTip(f"Try the size {name}.")
-            b.setStyleSheet("QToolButton { border:1px solid #b7c0cc; border-radius:3px; padding:2px 9px; background:#ffffff; color:#27364d; }"
-                            "QToolButton:hover { border-color:#53647c; }"
-                            "QToolButton:checked { background:#12807f; border-color:#12807f; color:#ffffff; }"
-                            "QToolButton:disabled { color:#9aa5b5; background:#f0f2f5; }")
+            b.setStyleSheet("QToolButton { border:1px solid #b2b8c0; border-radius:3px; padding:2px 9px; background:#ffffff; color:#10204d; }"
+                            "QToolButton:hover { border-color:#5e6877; }"
+                            "QToolButton:checked { background:#1a7c76; border-color:#1a7c76; color:#ffffff; }"
+                            "QToolButton:disabled { color:#8793ad; background:#ffffff; }")
             b.toggled.connect(lambda _on, self=self: self.sizes_changed())
             row.addWidget(b)
             self.size_btns[name] = b
@@ -217,7 +217,7 @@ class Extension:
         v.addWidget(self.lbl_problem)
         line = QFrame()
         line.setFrameShape(QFrame.Shape.HLine)
-        line.setStyleSheet("color:#cfd6e0;")
+        line.setStyleSheet("color:#cbd3e0;")
         v.addWidget(line)
         g = QGridLayout()
         g.setHorizontalSpacing(6)

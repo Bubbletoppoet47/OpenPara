@@ -45,9 +45,9 @@ TYPE_WORDS = {"number": "number", "whole": "whole number", "yesno": "yes/no", "c
 WORD_TYPES = {"number": "number", "numeric": "number", "whole number": "whole", "whole": "whole", "integer": "whole", "count": "whole", "yes/no": "yesno", "yesno": "yesno",
               "boolean": "yesno", "bool": "yesno", "choice": "choice", "list": "choice", "text": "text"}
 HEAD_FILL = "#cfe3fb"
-GREY = "#6b7280"
+GREY = "#5f6b7a"
 BANDS = {"c": "Part picks", "x": "Suppress component", "m": "Suppress mate"}         # the title row of an assembly's table says which columns are which (CFG-18)
-BAND_FILL = {"c": "#d9e7fb", "x": "#fde7c6", "m": "#fde7c6"}
+BAND_FILL = {"c": "#cfe3fb", "x": "#dabe8f", "m": "#dabe8f"}
 
 
 class PlaceError(Exception):

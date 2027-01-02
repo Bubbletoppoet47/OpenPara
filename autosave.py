@@ -281,7 +281,7 @@ class AutoSave(QObject):
                                 else "AutoSave is on: the file is written a moment after each change."))
         self.status.setText(st["msg"])                         # (shown whether or not the switch is on: a Ctrl+S says it saved)
         flash = clock() < st["flash"]
-        self.status.setStyleSheet("color:#c00000;" if st["bad"] else "color:#1a7f37;font-weight:600;" if flash else "color:#4a5872;")
+        self.status.setStyleSheet("color:#c00000;" if st["bad"] else "color:#2a7a4f;font-weight:600;" if flash else "color:#4a5872;")
         made = self.keeper.last_written(w)
         self.status.setToolTip(("Recovery copy of the unsaved work made at " + time.strftime("%I:%M:%S %p", time.localtime(made)).lstrip("0") + ". It never replaces your file.")
                                if made else "Unsaved work is kept in a recovery copy a few seconds after you stop editing (your file is not touched).")

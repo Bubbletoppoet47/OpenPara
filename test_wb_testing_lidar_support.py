@@ -5,7 +5,7 @@ A stand-in for the Trainer's lidar_predict.py gives, next to each map, the chanc
 program does.  What it checks: the maps come back with NaN in the cells below the network's threshold and the guess untouched elsewhere, a network that does not say it gives the maps it
 always gave; the dot test does not answer the dots in blank cells (they are counted, they are not errors, the error is worked out at the others, against numbers worked out here from the
 made-up session), the share of unanswered dots is in the summary, the CSV and the report's findings (and not when there are none); a box whose middle is blank has no distance and one whose
-middle is not does; the heat map shows the blank cells black; the threshold in the program's line is the one used.
+middle is not does; the heat map shows the blank cells white; the threshold in the program's line is the one used.
 python test_wb_testing_lidar_support.py"""
 import csv
 import json
@@ -169,7 +169,7 @@ ok([o[6] for o in out] == [3.0, None], f"the run gives the first box its distanc
 print("--- the picture")
 heat = m0.astype(np.float64)
 img = wtl.compose((24, 32), None, heat, 20.0)
-ok(tuple(img[5, 25]) == (0, 0, 0) and tuple(img[5, 5]) != (0, 0, 0), "the heat map shows the blank cells black (not the no-data grey)")
+ok(tuple(img[5, 25]) == (255, 255, 255) and tuple(img[5, 5]) != (255, 255, 255), "the heat map shows the blank cells white (not the no-data grey)")
 ok(tuple(img[5, 25]) != tuple(lv._GREY.astype(np.uint8)), "which is not the colour of 'no data'")
 ok(lv.has_blank(heat) and not lv.has_blank(np.full((3, 3), 5.0)) and not lv.has_blank(None), "the viewer can tell whether a map has blank cells")
 ok(wtl.dot_errors(m0, np.array([100, 300]), np.array([100, 100]), np.array([3.0, 3.0]), W, H, 20.0)[1] != wtl.dot_errors(m0, np.array([100, 300]), np.array([100, 100]), np.array([3.0, 3.0]), W, H, 20.0)[1], "the error of a dot in a blank cell is NaN, not a number")

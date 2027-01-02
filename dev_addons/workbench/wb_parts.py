@@ -577,7 +577,7 @@ class InsertDialog:
                         "QComboBox::drop-down { border:none; width:22px; }"
                         "QScrollArea { border:none; background:#ffffff; }"
                         "QScrollBar:vertical { width:8px; background:transparent; }"
-                        "QScrollBar::handle:vertical { background:#cfd6e0; border-radius:4px; min-height:30px; }"
+                        "QScrollBar::handle:vertical { background:#cbd3e0; border-radius:4px; min-height:30px; }"
                         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }")
         v = QVBoxLayout(d)
         v.setContentsMargins(16, 14, 16, 14)
@@ -620,7 +620,7 @@ class InsertDialog:
             kind = QLabel((it.get("what") or ("part" if it["kind"] == "part" else "assembly")) + (f"  ·  ×{it['here']} here" if it.get("here") else ""))
             kind.setStyleSheet(f"color:{ui_kit.FAINT}; font-size:11px;")
             h.addWidget(kind)
-            cb.toggled.connect(lambda on, f=f: (f.setStyleSheet(f"QFrame#row {{ background:{'#f1f6ff' if on else '#ffffff'}; }}"), self.sync()))
+            cb.toggled.connect(lambda on, f=f: (f.setStyleSheet(f"QFrame#row {{ background:{'#cfe3fb' if on else '#ffffff'}; }}"), self.sync()))
             f.mousePressEvent = lambda ev, cb=cb: cb.toggle()          # a click anywhere on the row ticks it
             self.col.addWidget(f)
             self.rows.append((it, f, cb, dot))

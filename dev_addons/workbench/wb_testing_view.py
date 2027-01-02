@@ -19,10 +19,10 @@ LAYERS = (("camera", "Camera", "The camera picture. Switch it off to see the hea
           ("heat", "Heat map", "The network's depth map over the picture. It is there once a network has been run on this session: press Run dot test, or Run analysis with a network chosen."),
           ("dots", "LiDAR dots", "The LiDAR returns (the Test page's Dots in boxes / All dots say which ones)."),
           ("error", "Error", "Each LiDAR dot coloured by how well the network did there: teal when within the tolerance, orange when not (needs a network that has been run)."))
-CHIP = ("QPushButton{padding:3px 11px; border:1px solid #4a5160; border-radius:11px; color:#e6e9ee; background:transparent;}"
-        "QPushButton:checked{background:#e6e9ee; color:#1b1f25; font-weight:600;}"
-        "QPushButton:disabled{color:#5b6372; border-color:#3a404c;}")
-GOOD, BAD = "#0e9488", "#e0702f"                                        # within the tolerance / outside it (the palette's teal, and the Analyse tab's fail colour)
+CHIP = ("QPushButton{padding:3px 11px; border:1px solid #555f6c; border-radius:11px; color:#cbd3e0; background:transparent;}"
+        "QPushButton:checked{background:#cbd3e0; color:#10204d; font-weight:600;}"
+        "QPushButton:disabled{color:#5e6877; border-color:#1f3a6e;}")
+GOOD, BAD = "#0e9488", "#ff7300"                                        # within the tolerance / outside it (the palette's teal, and the Analyse tab's fail colour)
 
 
 def qimage_rgb(arr):
@@ -64,7 +64,7 @@ class LegendStrip(QWidget):
         f = QFont(p.font())
         f.setPixelSize(9)
         p.setFont(f)
-        p.setPen(QColor("#aeb6c4"))
+        p.setPen(QColor("#b2b8c0"))
         for t, label in lv.ticks(self.range_m):
             x = 1 + t * w
             p.drawLine(int(x), 12, int(x), 15)
@@ -80,7 +80,7 @@ class LayerBar(QWidget):
     def __init__(self, on_change):
         super().__init__()
         self.on_change = on_change
-        self.setStyleSheet("LayerBar{background:#1b1f25;} QLabel{color:#aeb6c4;}")
+        self.setStyleSheet("LayerBar{background:#1f3a6e;} QLabel{color:#b2b8c0;}")
         self.setAutoFillBackground(True)
         row = QHBoxLayout(self)
         row.setContentsMargins(12, 6, 12, 6)
@@ -141,9 +141,9 @@ class LayerCanvas(ana.AnalysisCanvas):
         t, win = self.tab, self.win
         qimg = t.frame_image(t.cur)
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#23272e"))
+        p.fillRect(self.rect(), QColor("#10204d"))
         if qimg is None:
-            p.setPen(QColor("#aeb6c4"))
+            p.setPen(QColor("#b2b8c0"))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Open a session folder (Open session…) to see its photos here.\nOr try the example.")
             p.end()
             return

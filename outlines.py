@@ -732,7 +732,7 @@ def attach_readout(layer, widget, tag, lift=0):
     except Exception:                                    # noqa: BLE001
         return None
     lbl = QLabel("", widget)
-    lbl.setStyleSheet("background:rgba(255,255,255,170); color:#16324f; padding:2px 6px; border-radius:4px; font-size:11px;")
+    lbl.setStyleSheet("background:rgba(255,255,255,170); color:#10204d; padding:2px 6px; border-radius:4px; font-size:11px;")
     lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
     lbl.hide()
     log = os.path.join(paths.user_dir(), "outlines.log")

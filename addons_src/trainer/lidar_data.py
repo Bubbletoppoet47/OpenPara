@@ -768,7 +768,7 @@ def bins_text(head, range_m, dmin=DMIN):
 # ---------------------------------------------------------------- insufficient LiDAR support: where the network says "I cannot tell"
 # The loss of the distance answer is only at cells that hold a dot, so in a place with no dots (a far building, the sky, a dark car, a glass door, the corner of the lens) nothing ever told the
 # network what to answer and it simply extrapolates.  The network therefore also gives every cell a second answer: the chance that the cell has support, that is, that LiDAR dots lie close
-# enough around it for a distance there to mean something.  A cell the network gives less than the threshold is left blank (black in the viewer) and says "insufficient LiDAR support": it
+# enough around it for a distance there to mean something.  A cell the network gives less than the threshold is left blank (white in the viewer) and says "insufficient LiDAR support": it
 # is not "far" and not "nothing there", only "outside what I can predict" (beyond the range, dots too sparse, lens corner, glass, dark surface: any reason).  The answer is trained
 # only where the picture's own dots give a clear label (support_labels): near a dot is supported, in a patch with no dot at all is not, in between nothing is asked.
 SUPPORT_NAME = "insufficient LiDAR support"

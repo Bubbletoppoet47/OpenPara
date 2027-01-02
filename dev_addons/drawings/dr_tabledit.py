@@ -25,9 +25,9 @@ from dr_model import DrawingError
 GUT_PX = 11.0                      # the strips beside a table (rows on the left, columns above): their width on the screen
 PLUS_PX = 7.0                      # the radius of the "+"
 EDGE_PX = 3.0                      # a table is moved by its outer rules: this close to them
-ACCENT = QColor("#2b7de9")
-SEL_FILL = QColor(43, 125, 233, 46)
-GUT_FILL, GUT_LINE, GUT_SEL = QColor("#eef1f6"), QColor("#b9c2d0"), QColor("#cfe0fa")
+ACCENT = QColor("#2f6fed")
+SEL_FILL = QColor(47, 111, 237, 46)
+GUT_FILL, GUT_LINE, GUT_SEL = QColor("#ffffff"), QColor("#b2b8c0"), QColor("#cfe3fb")
 NAV = {Qt.Key.Key_Left: (0, -1), Qt.Key.Key_Right: (0, 1), Qt.Key.Key_Up: (-1, 0), Qt.Key.Key_Down: (1, 0)}
 
 
@@ -441,10 +441,10 @@ class TableEditor(QObject):
             w.setFont(f)
             w.setAlignment({"left": Qt.AlignmentFlag.AlignLeft, "center": Qt.AlignmentFlag.AlignHCenter, "right": Qt.AlignmentFlag.AlignRight}[st["align"]] | Qt.AlignmentFlag.AlignVCenter)
             # (the font is in the style sheet too: a widget with a style sheet takes its font from it)
-            w.setStyleSheet("QLineEdit { font-family: '%s'; font-size: %dpx; font-weight: %s; font-style: %s; text-decoration: %s; background: %s; color: %s; border: 2px solid #2b7de9; "
-                            "padding: 0 %dpx; selection-background-color: #9ec1f3; selection-color: #000; }"
+            w.setStyleSheet("QLineEdit { font-family: '%s'; font-size: %dpx; font-weight: %s; font-style: %s; text-decoration: %s; background: %s; color: %s; border: 2px solid #2f6fed; "
+                            "padding: 0 %dpx; selection-background-color: #9bb8f2; selection-color: #10204d; }"
                             % (f.family().replace("'", ""), px, "bold" if st["bold"] else "normal", "italic" if st["italic"] else "normal", "underline" if st["underline"] else "none",
-                               st["fill"] or "#ffffff", st["color"] or "#1f2a3c", pad))
+                               st["fill"] or "#ffffff", st["color"] or "#10204d", pad))
         need = QFontMetrics(e["font"]).horizontalAdvance(w.text() + "  ") + 2 * pad + 4
         geo = (int(round(p0.x())), int(round(p0.y())), int(max((lay["xs"][c1 + 1] - lay["xs"][c]) * k, need)), int(max((lay["ys"][r] - lay["ys"][r1 + 1]) * k, px + 6)))
         if (w.x(), w.y(), w.width(), w.height()) != geo:
@@ -861,7 +861,7 @@ class TableEditor(QObject):
                 p.drawRect(QRectF(xs[j], H - (top + g), xs[j + 1] - xs[j], g))
             p.setBrush(GUT_FILL)
             p.drawRect(QRectF(left - g, H - (top + g), g, g))                       # the grip that moves the table
-            gp = QPen(QColor("#5b6b85"))
+            gp = QPen(QColor("#5f6b7a"))
             gp.setWidthF(1.0 / k)
             p.setPen(gp)
             cx, cy, a = left - g / 2.0, H - (top + g / 2.0), g * 0.3

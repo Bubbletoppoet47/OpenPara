@@ -3461,7 +3461,7 @@ class AssemblyWindow(lam.Mixin, view3d.FitWhenSized, QMainWindow):
             self.props_lay.addWidget(hint)
         if getattr(self, "mate_error", ""):
             er = QLabel(self.mate_error)
-            er.setStyleSheet("color:#c00000;")
+            er.setStyleSheet("color:#be362e;")
             er.setWordWrap(True)
             self.props_lay.addWidget(er)
 
@@ -3564,7 +3564,7 @@ class AssemblyWindow(lam.Mixin, view3d.FitWhenSized, QMainWindow):
         st = self.asm.status.get(mid, "")
         if st.startswith("error"):
             er = QLabel(st)
-            er.setStyleSheet("color:#c00000;")
+            er.setStyleSheet("color:#be362e;")
             er.setWordWrap(True)
             self.props_lay.addWidget(er)
         for r in m["refs"]:

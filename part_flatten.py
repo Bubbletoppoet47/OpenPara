@@ -93,7 +93,7 @@ def flatten_panel(self, form, f):
     else:
         text = "Fixed face: none yet"
     lab = QLabel(text)
-    lab.setStyleSheet("color:#b4561f;" if on else "color:#14602a;" if has else "")
+    lab.setStyleSheet("color:#9c6914;" if on else "color:#317652;" if has else "")
     lab.setWordWrap(True)
     form.addRow(lab)
     row = QHBoxLayout()

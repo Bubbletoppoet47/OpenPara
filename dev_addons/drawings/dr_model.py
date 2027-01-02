@@ -1107,7 +1107,7 @@ class Drawing:
                 raise DrawingError("The size of the text must be between 2 and 200 points.")
         for k in ("color", "fill"):
             if style.get(k) is not None and IT._hex(style[k]) is None:
-                raise DrawingError(f"The {k} is written like #ff8800.")
+                raise DrawingError(f"The {k} is written like #ff7300.")
         if style.get("align") is not None and style["align"] not in IT.TABLE_ALIGNS:
             raise DrawingError("The alignment is left, center or right.")
         if style.get("font") is not None and not str(style["font"]).strip():

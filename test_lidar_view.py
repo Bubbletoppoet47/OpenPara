@@ -93,11 +93,11 @@ ok(lv.readout(None, None, 3, 4, W, H, 30) == "x 3, y 4   no LiDAR dot here", "wi
 # ---- a network's blank cells: insufficient LiDAR support
 bm = np.full((3, 4), 5.0)
 bm[1, 2] = np.nan
-grey_img, black_img = lv.colorize(bm, 30.0), lv.colorize(bm, 30.0, blank=True)
+grey_img, blank_img = lv.colorize(bm, 30.0), lv.colorize(bm, 30.0, blank=True)
 ok(tuple(grey_img[1, 2]) == tuple(lv._GREY.astype(np.uint8)), "a NaN is the no-data grey, as ever")
-ok(tuple(black_img[1, 2]) == (0, 0, 0) and np.array_equal(black_img[0], grey_img[0]) and np.array_equal(black_img[2], grey_img[2]), "with blank=True a NaN is black (the network says insufficient LiDAR support), and nothing else changes")
+ok(tuple(blank_img[1, 2]) == (255, 255, 255) and np.array_equal(blank_img[0], grey_img[0]) and np.array_equal(blank_img[2], grey_img[2]), "with blank=True a NaN is white (the network says insufficient LiDAR support), and nothing else changes")
 far = lv.colorize(np.full((1, 1), 30.0), 30.0, blank=True)
-ok(tuple(far[0, 0]) != (0, 0, 0) and tuple(far[0, 0]) != tuple(black_img[1, 2]), "the range ('far', navy) is not the blank")
+ok(tuple(far[0, 0]) != (255, 255, 255) and tuple(far[0, 0]) != tuple(blank_img[1, 2]), "the range ('far', navy) is not the blank")
 ok(lv.has_blank(bm) and not lv.has_blank(np.full((2, 2), 3.0)) and not lv.has_blank(None) and lv.BLANK_TEXT == "insufficient LiDAR support", "has_blank, and the words of the legend")
 ok(lv.readout(bm, d2, 33, 20, W, H, 30, "network") == "x 33, y 20   network: insufficient LiDAR support   no LiDAR dot here", lv.readout(bm, d2, 33, 20, W, H, 30, "network"))
 ok(lv.readout(bm, d2, 10, 10, W, H, 30, "network").startswith("x 10, y 10   network: 5.0 m"), "and a cell that was answered reads as before")

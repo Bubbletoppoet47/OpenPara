@@ -1045,8 +1045,8 @@ def value_map(u, v, val, W, H, w, h, empty_px=0.0, k=4):
     return est.reshape(h, w).astype(np.float32)
 
 
-DIV_LO, DIV_MID, DIV_HI = _hex("#2d60c4"), _hex("#e9ecef"), _hex("#c0392b")
-CONF_LO, CONF_HI = _hex("#e6e9ee"), _hex("#0e9488")
+DIV_LO, DIV_MID, DIV_HI = _hex("#2d60c4"), _hex("#ffffff"), _hex("#be362e")
+CONF_LO, CONF_HI = _hex("#ffffff"), _hex("#0e9488")
 
 
 def diverging(x, span):

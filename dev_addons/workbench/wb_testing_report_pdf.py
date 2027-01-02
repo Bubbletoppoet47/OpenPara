@@ -18,8 +18,8 @@ import wb_testing_report as wr
 PAGE_W, PAGE_H, MARGIN = 612.0, 792.0, 54.0                     # Letter, in points
 WIDTH = PAGE_W - 2 * MARGIN
 DPI = 600
-INK, MUTED, NAVY, TEAL, BLUE, SAND, ORANGE = "#1f2a3c", "#5a6577", "#10204d", "#0e9488", "#2d60c4", "#dabe8f", "#e0702f"
-GRID, PANEL, RULE, FAINT = "#e1e5ec", "#f3f5f8", "#c9d0db", "#9aa5b8"
+INK, MUTED, NAVY, TEAL, BLUE, SAND, ORANGE = "#10204d", "#5e6877", "#10204d", "#0e9488", "#2d60c4", "#dabe8f", "#ff7300"
+GRID, PANEL, RULE, FAINT = "#cbd3e0", "#ffffff", "#cbd3e0", "#8793ad"
 PICS_WORST, PICS_BEST = 5, 3
 MAX_CLASSES = 7                                                  # the box test is shown by class for this many classes (the ones with most boxes)
 FAMILIES = ["Segoe UI", "Inter", "Helvetica Neue", "Helvetica", "Arial", "DejaVu Sans"]
@@ -481,7 +481,7 @@ def chart_density(rep):
         ticks = [(v, f"{v:g}") for v in nice_ticks(hi)]
         ax.frame(ticks, ticks, "LiDAR distance of the dot (m)", "network answer (m)", grid=False)
         top = float(counts.max()) or 1.0
-        ramp = [rgb("#ffffff"), rgb("#9fd6cf"), rgb(TEAL), rgb(BLUE), rgb(NAVY)]
+        ramp = [rgb("#ffffff"), rgb("#92c8c6"), rgb(TEAL), rgb(BLUE), rgb(NAVY)]
         p.setPen(Qt.PenStyle.NoPen)
         for r in range(counts.shape[0]):
             for c in range(counts.shape[1]):
@@ -580,7 +580,7 @@ def chart_position(rep):
         if not vals:
             return text_note(p, rect, "too few dots to say where in the picture")
         lo, hi = min(vals), max(vals)
-        stops = [rgb("#e8f4f2"), rgb(TEAL), rgb(BLUE), rgb(NAVY)]
+        stops = [rgb("#ffffff"), rgb(TEAL), rgb(BLUE), rgb(NAVY)]
         for r in range(ny):
             for c in range(nx):
                 v = pos["median_rel"][r][c]

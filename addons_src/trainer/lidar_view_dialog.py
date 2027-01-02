@@ -120,7 +120,7 @@ class LegendBar(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_range(self, range_m, blank=False):
-        """blank: the map has cells the network left blank, so the legend names the black."""
+        """blank: the map has cells the network left blank, so the legend names the white."""
         self.range_m = float(range_m)
         self.blank = bool(blank)
         self.update()
@@ -136,7 +136,7 @@ class LegendBar(QWidget):
             p.drawLine(QPointF(x, 14), QPointF(x, 18))
             tw = p.fontMetrics().horizontalAdvance(label)
             p.drawText(QPointF(min(max(left, x - tw / 2), self.width() - tw - 2), 32), label)
-        if self.blank:                                                      # black = the network says "insufficient LiDAR support" there
+        if self.blank:                                                      # white = the network says "insufficient LiDAR support" there
             tw = p.fontMetrics().horizontalAdvance(lv.BLANK_TEXT)
             x = max(left + 14, self.width() - 8 - tw - 14)
             p.setBrush(QColor(lv.BLANK))

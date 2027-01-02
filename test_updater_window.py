@@ -81,7 +81,10 @@ def select(w, version):
 
 
 def started_fine(inst, w):
+    """Waits for the program's own note AND for the window to have read it: what the tests then check is what the window says, and that is set a moment after the note is there
+    (the window's helper thread hands its verdict to the window)."""
     pump(lambda: core.read_run_state(inst).get("ok") and not w.busy, what="started fine")
+    pump(lambda: "started fine" in w.status.text(), timeout=30, what="the window says it started fine (it says: %r)" % w.status.text())
 
 
 def pids_with_command(text):
@@ -213,7 +216,8 @@ def main():
     w.did_not_start("manual", False)
     started_fine(inst, w)
     assert inst.version == "0.8.6.100" and [h for h in T.FAKE.downloads() if "app-0.8.6.100" in h] == before, "the saved copy was used, nothing downloaded"
-    assert code("foo") == "CODE = '0.8.6.100'" and "started fine" in w.status.text()
+    assert code("foo") == "CODE = '0.8.6.100'", "the add-ons of the saved copy are back: foo is %r" % code("foo")
+    assert "started fine" in w.status.text(), w.status.text()
     T.close_program(inst)
     pump(lambda: not w.program_open)
     # Start safely: every add-on off

@@ -454,7 +454,7 @@ class SettingsDialog(QDialog):
         solver_note.setWordWrap(True)
         self.section("Assembly", [("drag_solver", None)], extra=self.assembly_extra(solver_note))
         self.cores_note = QLabel("")
-        self.cores_note.setStyleSheet("color:#506080;")
+        self.cores_note.setStyleSheet("color:#5e6877;")
         self.cores_note.setWordWrap(True)
         perf_extra = QWidget()
         pl = QVBoxLayout(perf_extra)
@@ -600,7 +600,7 @@ class SettingsDialog(QDialog):
         gl.addLayout(auto)
         note = QLabel("The Large Assembly Mode button on the Assembly ribbon turns it on or off by hand.")
         note.setWordWrap(True)
-        note.setStyleSheet("color:#506080;")
+        note.setStyleSheet("color:#5e6877;")
         gl.addWidget(note)
         gl.addWidget(QLabel("While the mode is on:"))
         self.lam_boxes = {}
