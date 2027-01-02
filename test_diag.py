@@ -76,6 +76,15 @@ def pump(ms=120):
     QTest.qWait(ms)
 
 
+def own_stalls(n, min_s, wait=10.0):
+    """The stalls recorded after the first n that lasted min_s or more: the ones this test made.  The watcher measures by the clock, so a computer that was busy
+    with something else for a moment (twelve tests at once) adds stalls of a few tenths of a second with none of this test's work in them; those are not asked about."""
+    t0 = time.time()
+    while time.time() - t0 < wait and not [s for s in diag._stalls[n:] if s["seconds"] >= min_s]:
+        pump(50)
+    return [s for s in diag._stalls[n:] if s["seconds"] >= min_s]
+
+
 def p(name):
     return os.path.join(UD, name)
 
@@ -194,8 +203,9 @@ pump(150)
 n_st = len(diag._stalls)
 time.sleep(0.7)                                              # the window thread is blocked
 pump(250)
-ok(len(diag._stalls) == n_st + 1, "a blocked window is one stall: %d" % (len(diag._stalls) - n_st))
-st = diag._stalls[-1]
+mine = own_stalls(n_st, 0.5)
+ok(len(mine) == 1, "a blocked window is one stall: %d" % len(mine))
+st = mine[-1] if mine else diag._stalls[-1]
 ok(0.5 < st["seconds"] < 1.5, "its length: %.2f s" % st["seconds"])
 ok("test_diag.py" in st["where"] and "sleep" not in st["where"] or "test_diag.py" in st["text"], "its place is the line of the test: " + st["where"])
 ok(st["tab"] == "Analysis Solver", "and the tab that was open")
@@ -205,8 +215,8 @@ ok(any("did not answer" in t for t in texts("stall")), "and it is in the timelin
 # ============================================================ 6. jobs
 class Busy(QThread):
     def run(self):
-        t = time.time()
-        while time.time() - t < 0.5:
+        t = time.thread_time()
+        while time.thread_time() - t < 0.45:                 # 0.45 s of this thread's processor time, however long the computer takes to give it
             sum(range(20000))
 
 
@@ -534,8 +544,9 @@ with diag.timed("Test step outer", slow=99, detail="outer"):
         open_steps = diag._steps_open(threading.get_ident())
         evals_during.append(len(evals))
 pump(400)
-ok(len(diag._stalls) == n_st + 1, "a 3.4 s busy stretch is one stall: %d" % (len(diag._stalls) - n_st))
-st = diag._stalls[-1]
+mine = own_stalls(n_st, 3.0)
+ok(len(mine) == 1, "a 3.4 s busy stretch is one stall: %d" % len(mine))
+st = mine[-1] if mine else diag._stalls[-1]
 txt = st["text"]
 ok(st["long"] and 3.0 < st["seconds"] < 4.5, "it is a long stall of %.1f s" % st["seconds"])
 ok(live_in_file == [True, True], "the stall was written down WHILE it lasted (a freeze that ends in End Task keeps its line): " + str(live_in_file))
@@ -570,8 +581,9 @@ for i in range(4):
     with diag.timed("Test feature", slow=99, detail="Feat%d" % i):
         phase_a(0.7 if i != 2 else 1.4)
 pump(400)
-st = diag._stalls[-1]
-ok(len(diag._stalls) == n_st + 1, "a rebuild of four features is one stall of %.1f s" % st["seconds"])
+mine = own_stalls(n_st, 2.5)
+st = mine[-1] if mine else diag._stalls[-1]
+ok(len(mine) == 1, "a rebuild of four features is one stall of %.1f s" % st["seconds"])
 m = _re.search(r"Test feature: ([\d.]+) s \((\d+) %\), in 4 different ones; the one open longest: Feat2 \(([\d.]+) s\)", st["text"])
 ok(m is not None and int(m.group(2)) >= 80, "the steps of one name are one row that names the longest: " + (m.group(0) if m else st["text"][:300]))
 ok("Test feature" in st["steps"] and st["steps"]["Test feature"] >= 2.0, "and the stall keeps seconds by step name: " + str(st["steps"]))
@@ -593,8 +605,9 @@ th.start()
 time.sleep(1.6)
 th.join()
 pump(400)
-st = diag._stalls[-1]
-ok(len(diag._stalls) == n_st + 1 and st["w_cpu"] / st["wall"] < 0.3, "a window that only waits is told apart: the window thread worked %.0f %%" % (100 * st["w_cpu"] / st["wall"]))
+mine = own_stalls(n_st, 1.2)
+st = mine[-1] if mine else diag._stalls[-1]
+ok(len(mine) == 1 and st["w_cpu"] / st["wall"] < 0.3, "a window that only waits is told apart: the window thread worked %.0f %%" % (100 * st["w_cpu"] / st["wall"]))
 if psutil is not None:
     ok("the other threads' processor time while it lasted: burner" in st["text"] or "burner" in st["text"], "and the other thread's processor time is named: " + [x for x in st["text"].split("\n") if "other threads' processor" in x][0:1].__str__())
     ok("memory " in st["text"] and "disk and pipes: read" in st["text"], "and the memory and disk counters are in it")
@@ -642,8 +655,9 @@ diag.TRACE_MAX = 6
 n0 = len(diag._stalls)
 phase_a(1.6)
 pump(400)
-st = diag._stalls[-1]
-ok(len(diag._stalls) == n0 + 1 and "phase_a" in st["text"], "with a limit of 6 looks one stall still gives its table: " + str(len(diag._stalls) - n0))
+mine = own_stalls(n0, 1.2)
+st = mine[-1] if mine else diag._stalls[-1]
+ok(len(mine) == 1 and "phase_a" in st["text"], "with a limit of 6 looks one stall still gives its table: " + str(len(mine)))
 diag.TRACE_MAX = 4000
 
 # what was double-clicked and what asked for a menu
@@ -666,8 +680,8 @@ if psutil is not None:
     from PyQt6.QtCore import QProcess
     n0 = len(lines("job"))
     pr = QProcess()
-    pr.start(sys.executable, ["-c", "import time\nt=time.time()\nwhile time.time()-t<3.2: sum(range(3000))"])
-    t_end = time.time() + 8
+    pr.start(sys.executable, ["-c", "import time\nwhile time.process_time()<1.6: sum(range(3000))"])      # 1.6 s of processor time, however long the computer takes to give it
+    t_end = time.time() + 90
     while pr.state() != QProcess.ProcessState.NotRunning and time.time() < t_end:
         pump(100)
     pump(200)

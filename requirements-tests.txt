@@ -4,3 +4,7 @@
 # of its own and downloads nothing, so without these two the Excel parts of test_sheets_xlsx.py and test_sheets_tab.py are skipped and test_sheets_media.py fails.
 openpyxl==3.1.5
 et_xmlfile==2.0.0
+# PDF editor AI check (dev_addons/pdf_editor): the add-on downloads tokenizers into the user's folder when it runs (pe_deps.py); a test run downloads nothing.
+# Kept on the last 0.x release: the test builds its stand-in tokenizer with TemplateProcessing(special_tokens=...), which 1.0 no longer takes, and the program
+# stays below 1 (AI_PINS) for the same reason.
+tokenizers==0.23.3

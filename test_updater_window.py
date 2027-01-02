@@ -56,6 +56,18 @@ class Script:
         return a
 
 
+SAID = []                                           # everything the windows said to the person through say(), in order
+_say = ou_window.UpdaterWindow.say
+
+
+def _said(self, text):
+    SAID.append(text)
+    _say(self, text)
+
+
+ou_window.UpdaterWindow.say = _said
+
+
 def window(inst, script=None, **kw):
     w = ou_window.UpdaterWindow(inst, **kw)
     w.ask = script or Script()
@@ -81,10 +93,13 @@ def select(w, version):
 
 
 def started_fine(inst, w):
-    """Waits for the program's own note AND for the window to have read it: what the tests then check is what the window says, and that is set a moment after the note is there
-    (the window's helper thread hands its verdict to the window)."""
+    """Waits for the program's own note AND for the window to have said that the start went fine; -> what it said.  What the window SAYS is what is checked: the line
+    under the list is the window's current word, and its poll (every half second) swaps the note for "Waiting for ... to close" as soon as it sees the program open -
+    a moment sooner or later than a test looks, depending on how busy the computer is."""
+    n = len(SAID)
     pump(lambda: core.read_run_state(inst).get("ok") and not w.busy, what="started fine")
-    pump(lambda: "started fine" in w.status.text(), timeout=30, what="the window says it started fine (it says: %r)" % w.status.text())
+    pump(lambda: any("started fine" in t for t in SAID[n:]), timeout=30, what="the window says it started fine (it said: %r)" % SAID[n:])
+    return next(t for t in SAID[n:] if "started fine" in t)
 
 
 def pids_with_command(text):
@@ -152,15 +167,15 @@ def main():
     w = window(inst, sc)
     loaded(w)
     w.b_update.click()
-    started_fine(inst, w)
+    note = started_fine(inst, w)
     assert inst.version == "0.8.6.108" and inst.saved_version() is None, "a healthy start drops the safety copy"
     assert "Install 0.8.6.108" in sc.asked[0][1] and "Start OpenPara Playground now?" in sc.asked[1][1], sc.asked
     assert sc.asked[0][1].count("kept as a saved copy") == 1
-    assert "started fine" in w.status.text(), w.status.text()
+    assert note == "OpenPara Playground 0.8.6.108 started fine. Close it before changing anything here.", note
     assert core.read_run_state(inst)["version"] == "0.8.6.108"
     pump(lambda: w.program_open, what="the window notices the program")
     assert not w.b_update.isEnabled() and not w.b_install.isEnabled() and not w.b_repair.isEnabled() and not w.b_safe.isEnabled(), "buttons wait for the program to close"
-    assert w.b_report.isEnabled() and "started fine" in w.status.text() and "Close it before changing anything" in w.status.text()
+    assert w.b_report.isEnabled() and "close" in w.status.text().lower(), "the line under the list says the program has to be closed first: " + w.status.text()
     w_open = window(inst)                                      # the updater opened (Help > Open the updater) while the program runs
     pump(lambda: w_open.program_open and "Waiting for OpenPara Playground to close" in w_open.status.text(), what="the second window waits")
     assert not w_open.b_update.isEnabled() and not w_open.b_install.isEnabled()
@@ -214,16 +229,16 @@ def main():
     before = [h for h in T.FAKE.downloads() if "app-0.8.6.100" in h]
     sc.answers = ["Go back to 0.8.6.100"]
     w.did_not_start("manual", False)
-    started_fine(inst, w)
+    note = started_fine(inst, w)
     assert inst.version == "0.8.6.100" and [h for h in T.FAKE.downloads() if "app-0.8.6.100" in h] == before, "the saved copy was used, nothing downloaded"
     assert code("foo") == "CODE = '0.8.6.100'", "the add-ons of the saved copy are back: foo is %r" % code("foo")
-    assert "started fine" in w.status.text(), w.status.text()
+    assert note.startswith("OpenPara Playground 0.8.6.100 started fine"), note
     T.close_program(inst)
     pump(lambda: not w.program_open)
     # Start safely: every add-on off
     w.b_safe.click()
-    pump(lambda: core.read_run_state(inst).get("ok") and not w.busy, what="the safe start")
-    assert core.read_run_state(inst)["safe"] is True and "started fine" in w.status.text()
+    note = started_fine(inst, w)
+    assert core.read_run_state(inst)["safe"] is True and "started fine" in note, note
     finish(w, inst)
 
     # ============================================================ E. another runtime

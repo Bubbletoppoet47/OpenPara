@@ -29,7 +29,9 @@ OCR_MB = 100                                       # rough: the models are insid
 OCR_BUNDLED = {"numpy": "numpy", "pillow": "PIL", "shapely": "shapely", "onnxruntime": "onnxruntime"}   # wheel -> module: not downloaded again when it is
                                                                                                     # already there (the program's own, or the other pack's)
 AI = "pdfeditor_aicheck"
-AI_PINS = ["tokenizers>=0.15"]                     # on its own (--no-deps): its requirements are only for downloading models from the Hub, which is not used
+# tokenizers 1.0 no longer has encode / enable_truncation / get_vocab_size on its Tokenizer (they moved to the object compile() returns), which pe_aidet.Model uses:
+# stay below 1 until the program is moved over.  Packs already downloaded are not touched by this.
+AI_PINS = ["tokenizers>=0.15,<1"]                  # on its own (--no-deps): its requirements are only for downloading models from the Hub, which is not used
 AI_RUNTIME_PINS = ["onnxruntime>=1.16"]            # only when the program or another pack does not have it (numpy comes with the program)
 AI_MB = 20
 NATURAL = "pdfeditor_natural"

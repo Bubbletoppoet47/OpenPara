@@ -1238,16 +1238,19 @@ assert sum(len(f.calls) for f in made2) == 12 - done1, (done1, [len(f.calls) for
 assert sum(isinstance(v, pe_aidet.Verdict) for t in r.ai_results for v in r.ai_results[t]) == 12 and "Done" in r.status.full
 r.shutdown()
 
-# ---- Closing the tab while it runs ends the work
+# ---- Closing the tab while it runs ends the work (a closed tab is told nothing - ReaderTab.tell - so what ends is the worker thread, not the tab's busy flag)
 made = []
 r = make_reader()
 r.AI_MAKE = slow_make
+threads_before = threading.active_count()
 r.ai_b_run.click()
 until(lambda: sum(len(f.calls) for f in made) >= 1)
+assert threading.active_count() > threads_before, "the worker is running"
 runner = r.ai_runner
 r.shutdown()
 assert runner.cancel.is_set() and r.ai_cancel.is_set() and not r.ai_timer.isActive()
-until(lambda: not r.ai_busy)
+until(lambda: threading.active_count() <= threads_before)
+assert r.closed and r.tell("ai_done", "") is False, "nothing more is reported to the closed tab"
 
 # ---- one test cannot be had (its model page does not answer): that is said, the other test still runs, and a later run fetches it
 pe_aipacks.remove_pack("qwen05")
@@ -1361,7 +1364,7 @@ r.ai_refresh_rows()
 assert "Needs a download of about 150 MB, once." in r.ai_notes["classifier"].text(), r.ai_notes["classifier"].text()
 run_and_wait(r, button=r.ai_b_run)
 assert ASK == [("download", 150, ["Trained classifier", "a few small packages"], False)], ASK
-assert inst == [["tokenizers>=0.15"]] and set(r.ai_results) == {"classifier"} and not r.ai_errors and pk["ok"]
+assert inst == [["tokenizers>=0.15,<1"]] and set(r.ai_results) == {"classifier"} and not r.ai_errors and pk["ok"]
 assert strengths(r) == expected_strengths(["classifier"])
 r.shutdown()
 pe_deps.ai_ready = real_ready
@@ -1372,7 +1375,7 @@ if pe_deps.site_dir(pe_deps.AI) in sys.path:
 # ======================================================================================================================= 9. the packages of the AI check (pe_deps)
 import importlib.util
 
-assert pe_deps.AI == "pdfeditor_aicheck" and pe_deps.AI_PINS == ["tokenizers>=0.15"] and pe_deps.AI_RUNTIME_PINS == ["onnxruntime>=1.16"] and pe_deps.AI_MB == 20
+assert pe_deps.AI == "pdfeditor_aicheck" and pe_deps.AI_PINS == ["tokenizers>=0.15,<1"] and pe_deps.AI_RUNTIME_PINS == ["onnxruntime>=1.16"] and pe_deps.AI_MB == 20
 assert pe_deps.ai_ready() and pe_deps.ai_ready(deep=True)
 real_spec = importlib.util.find_spec
 importlib.util.find_spec = lambda m, *a, **k: None if m == "tokenizers" else real_spec(m, *a, **k)
@@ -1393,7 +1396,7 @@ def fake_installer(pins, target, progress):
 msgs = []
 pe_deps.install_ai(lambda t, f=None: msgs.append(t), fake_installer)
 site = pe_deps.site_dir(pe_deps.AI)
-assert calls == [(["tokenizers>=0.15"], site + ".new")] and os.path.isfile(os.path.join(site, "ai_stand_in.py")) and not os.path.exists(site + ".new") and msgs == ["fake"]
+assert calls == [(["tokenizers>=0.15,<1"], site + ".new")] and os.path.isfile(os.path.join(site, "ai_stand_in.py")) and not os.path.exists(site + ".new") and msgs == ["fake"]
 assert site in sys.path and sys.path.index(site) > 0 and sys.path[-1] != "", "added to the search path, after what the program has"
 pe_deps.add_to_path(pe_deps.AI)
 assert sys.path.count(site) == 1
@@ -1446,7 +1449,7 @@ for name in (["numpy"] if "--no-deps" not in a else []) + [p.split(">")[0] for p
     target = os.path.join(UD, "ai_target")
     pe_deps.ai_installer(pe_deps.AI_PINS, target, lambda t, f=None: None)
     got = [json.loads(l) for l in open(log)]
-    assert got == [{"no_deps": True, "pins": ["tokenizers>=0.15"]}], got                      # onnxruntime is there: not asked for
+    assert got == [{"no_deps": True, "pins": ["tokenizers>=0.15,<1"]}], got                      # onnxruntime is there: not asked for
     assert sorted(os.listdir(target)) == ["tok_copy", "tokenizers-1.0.dist-info"], os.listdir(target)
     os.remove(log)
     real_have = pe_deps._have
@@ -1454,7 +1457,7 @@ for name in (["numpy"] if "--no-deps" not in a else []) + [p.split(">")[0] for p
     target2 = os.path.join(UD, "ai_target2")
     pe_deps.ai_installer(pe_deps.AI_PINS, target2, lambda t, f=None: None)
     got = [json.loads(l) for l in open(log)]
-    assert got == [{"no_deps": True, "pins": ["tokenizers>=0.15"]}, {"no_deps": False, "pins": ["onnxruntime>=1.16"]}], got
+    assert got == [{"no_deps": True, "pins": ["tokenizers>=0.15,<1"]}, {"no_deps": False, "pins": ["onnxruntime>=1.16"]}], got
     names2 = set(os.listdir(target2))
     assert {"tok_copy", "ort_copy2"} <= names2 and "numpy_copy2" not in names2, names2         # numpy comes with the program
     pe_deps._have = real_have
